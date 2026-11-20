@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::{Error, MinecraftDir, Result};
+use crate::{Error, MinecraftDir, ResourcePack, Result, pack};
 
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_OBJECT_BYTES: u64 = 128 * 1024 * 1024;
@@ -25,6 +25,7 @@ struct RawObject {
 pub struct AssetStore {
     objects_dir: PathBuf,
     hashes: HashMap<String, String>,
+    packs: Vec<ResourcePack>,
 }
 
 impl MinecraftDir {
@@ -65,14 +66,48 @@ impl AssetStore {
         Ok(Self {
             objects_dir,
             hashes,
+            packs: Vec::new(),
         })
+    }
+
+    pub fn with_packs(mut self, packs: Vec<ResourcePack>) -> Self {
+        self.packs = packs;
+        self
     }
 
     pub fn contains(&self, name: &str) -> bool {
         self.hashes.contains_key(name)
+            || (!self.packs.is_empty()
+                && self
+                    .packs
+                    .iter()
+                    .any(|pack| pack.contains(&format!("assets/{name}"))))
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        if !self.packs.is_empty() {
+            let path = format!("assets/{name}");
+            for pack in self.packs.iter().rev().filter(|pack| pack.contains(&path)) {
+                match pack.read(&path) {
+                    Err(Error::MissingFile(_)) => {}
+                    layer => return layer,
+                }
+            }
+        }
+        self.read_base(name)
+    }
+
+    pub fn read_layers(&self, name: &str) -> Result<Vec<Vec<u8>>> {
+        let mut layers = Vec::new();
+        pack::append_layer(&mut layers, self.read_base(name))?;
+        let path = format!("assets/{name}");
+        for pack in self.packs.iter().filter(|pack| pack.contains(&path)) {
+            pack::append_layer(&mut layers, pack.read(&path))?;
+        }
+        Ok(layers)
+    }
+
+    fn read_base(&self, name: &str) -> Result<Vec<u8>> {
         let hash = self
             .hashes
             .get(name)

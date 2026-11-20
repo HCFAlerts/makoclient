@@ -8,27 +8,45 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 env_logger.workspace = true
 glam.workspace = true
+itoa = "1"
+jiff.workspace = true
 log.workspace = true
+lz4_flex = "0.11"
 mako-assets.workspace = true
 mako-audio.workspace = true
 mako-auth.workspace = true
+mako-integrated-server.workspace = true
 mako-inventory.workspace = true
 mako-mods.workspace = true
+mako-particles.workspace = true
 mako-physics.workspace = true
 mako-protocol.workspace = true
 mako-render.workspace = true
+mako-sysmem.workspace = true
 mako-world.workspace = true
+getrandom = "0.4"
+if-addrs = "0.13"
+image-webp.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
 profiling.workspace = true
 png.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1 = "0.11"
+tempfile = "3"
+socket2 = "0.6"
 wgpu.workspace = true
 winit.workspace = true
+arboard.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { workspace = true, features = ["wayland-data-control"] }
 
 [features]
 dev = []
@@ -37,3 +55,6 @@ tracy = ["profiling/profile-with-tracy"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }

@@ -24,10 +24,16 @@ struct VertexOut {
     @location(2) color: vec4<f32>,
 };
 
+const SKY_DEPTH: f32 = 0.9999995;
+
+fn behind_everything(clip: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(clip.xy, clip.w * SKY_DEPTH, clip.w);
+}
+
 @vertex
 fn vs_flat(v: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip = sky.view_proj * vec4<f32>(v.pos, 1.0);
+    out.clip = behind_everything(sky.view_proj * vec4<f32>(v.pos, 1.0));
     out.pos = v.pos;
     out.uv = v.uv;
     out.color = v.color;
@@ -37,7 +43,7 @@ fn vs_flat(v: VertexIn) -> VertexOut {
 @vertex
 fn vs_celestial(v: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip = sky.view_proj * (sky.celestial * vec4<f32>(v.pos, 1.0));
+    out.clip = behind_everything(sky.view_proj * (sky.celestial * vec4<f32>(v.pos, 1.0)));
     out.pos = v.pos;
     out.uv = v.uv;
     out.color = v.color;
@@ -58,10 +64,11 @@ fn fs_color(v: VertexOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_star(v: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(v.color.rgb, v.color.a * sky.params.x);
+    return vec4<f32>(v.color.rgb, v.color.a * sky.params.x * sky.params.z);
 }
 
 @fragment
 fn fs_body(v: VertexOut) -> @location(0) vec4<f32> {
-    return textureSample(body, body_sampler, v.uv);
+    let texel = textureSample(body, body_sampler, v.uv);
+    return vec4<f32>(texel.rgb, texel.a * sky.params.z);
 }

@@ -1,0 +1,65 @@
+{
+ "name": "fly_gamemode_creative_to_survival",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 6,
+   "keys": ""
+  },
+  {
+   "ticks": 1,
+   "keys": "J"
+  },
+  {
+   "ticks": 2,
+   "keys": ""
+  },
+  {
+   "ticks": 1,
+   "keys": "J"
+  },
+  {
+   "ticks": 12,
+   "keys": "J"
+  },
+  {
+   "ticks": 10,
+   "keys": "W"
+  },
+  {
+   "ticks": 40,
+   "keys": ""
+  }
+ ],
+ "creative": true,
+ "fall": true,
+ "events": [
+  {
+   "tick": 30,
+   "gamemode": "survival"
+  }
+ ]
+}

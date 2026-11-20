@@ -1,0 +1,48 @@
+# Packet recorder
+
+Use it when something looks wrong on a real server (holograms, maps, scoreboards, chunks). The client saves what the server sent. A developer plays it back on a PC, so the bug shows up again and can be fixed fast.
+
+## Record (3 steps)
+
+1. Open the Mako menu, go to Settings, then Developer. Turn on "Record server packets". (Or start the client with `--record-packets`.)
+2. Join the server and walk around the place with the bug. The chat shows `[Mako] Recording packets to <path>`.
+3. Leave the server. The chat shows `[Mako] Packet recording saved to <path>`.
+
+The setting is off by default. It stays on until you turn it off. A new file starts at every join.
+
+## Where the file is
+
+In the Mako data folder, in `recordings`:
+
+- Windows: `%APPDATA%\mako-client\recordings\`
+- Linux: `~/.config/mako-client/recordings/`
+
+The name is `<server>-<date>_<time>.makorec`. Files are compressed. A 10 minute walk is usually a few MB.
+
+## Send it
+
+Send the `.makorec` file to the Mako team (chat message or file share). Say what looks wrong and where in the lobby.
+
+## What is inside
+
+- Only what the server sent to you after the join finished (Play packets). This includes chat, player names and the world.
+- Not inside: login, encryption, your Microsoft or Minecraft token, anything your client sent, anything you typed.
+
+The file shows what the server showed you. Do not send a file from a private server unless the owner is fine with it.
+
+## Replay (developer)
+
+```
+python3 tools/replay-server.py <file>.makorec
+cargo run -p mako-client -- --connect 127.0.0.1:25599
+```
+
+- The server binds `127.0.0.1` only. It accepts an offline login with any name.
+- It sends the packets with the original timing. `--fast` sends them without waiting. `--port <n>` changes the port.
+- It skips Keep Alive, Set Compression, Resource Pack Send and Disconnect. After the last packet it keeps the client connected with its own Keep Alive.
+- Your own entity id is the one from the recording. The server prints it at start.
+- The login UUID comes from the offline name, so the own entry in the recorded player list can differ from it.
+
+## File format
+
+`MAKOREC1`, then one zlib stream. In the stream: protocol number (i32, little endian), then records of `time_ms` (u32), `length` (u32), `length` bytes. The bytes are one decompressed and decrypted packet: packet id as var int, then the body. `time_ms` counts from the end of the login. A file that was cut off (crash) still reads up to the cut. Readers check every length (1 to 8 MiB). Code: `crates/mako-protocol/src/recording.rs`.

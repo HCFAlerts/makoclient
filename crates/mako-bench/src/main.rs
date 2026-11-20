@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion] [--stream sync|queued]";
+const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion] [--stream sync|queued] [--far CHUNKS]";
 
 pub fn peak_rss_kb() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
@@ -112,6 +112,10 @@ fn table(report: &Value) {
     );
     eprintln!("  frames            : {}", g["frames"]);
     eprintln!("  average FPS       : {:>9.1}", get(g, "avg_fps"));
+    eprintln!(
+        "  presented FPS     : {:>9.1}  (frames handed to the screen)",
+        get(g, "presented_fps")
+    );
     eprintln!("  1% low FPS        : {:>9.1}", get(g, "low_1pct_fps"));
     eprintln!("  0.1% low FPS      : {:>9.1}", get(g, "low_0_1pct_fps"));
     eprintln!(
@@ -127,7 +131,27 @@ fn table(report: &Value) {
         get(s, "mesh_ms"),
         get(s, "upload_ms")
     );
+    if let Some(steps) = g["avg_step_us"].as_object() {
+        let line: Vec<String> = steps
+            .iter()
+            .map(|(name, us)| format!("{name} {:.0}", us.as_f64().unwrap_or(f64::NAN)))
+            .collect();
+        eprintln!("  CPU us per frame  : {}", line.join("  "));
+    }
     eprintln!("  peak RSS          : {:>9.0} MB", get(g, "peak_rss_mb"));
+    if let (Some(lod), false) = (g["lod"].as_object(), g["setup"]["lod"].is_null()) {
+        eprintln!(
+            "  far terrain       : {} chunks, settled in {:.0} ms wall, {} tiles built in {:.0} ms CPU, {:.1} MB on the GPU ({} resident tiles), {:.0} tiles / {:.0} triangles drawn per frame",
+            g["setup"]["lod"]["chunks"],
+            get(&g["setup"]["lod"], "settle_wall_ms"),
+            lod["built_tiles"],
+            lod["build_cpu_ms"].as_f64().unwrap_or(f64::NAN),
+            lod["gpu_mb"].as_f64().unwrap_or(f64::NAN),
+            lod["resident_tiles"],
+            lod["avg_drawn_tiles"].as_f64().unwrap_or(f64::NAN),
+            lod["avg_drawn_triangles"].as_f64().unwrap_or(f64::NAN),
+        );
+    }
     eprintln!(
         "  per frame         : {:.0} draw calls, {:.0} visible sections ({:.0} occluded), {:.0} quads",
         get(g, "avg_draw_calls"),
@@ -184,6 +208,7 @@ fn main() -> Result<()> {
         scene: terrain::Scene::Hills,
         occlusion: true,
         stream: gpu::Stream::Off,
+        far: None,
     };
     let mut cpu_only = false;
     let mut iter = args.iter();
@@ -207,6 +232,7 @@ fn main() -> Result<()> {
                     _ => bail!("{USAGE}"),
                 }
             }
+            "--far" => settings.far = Some(value()?.parse()?),
             "--frames" => settings.frames = value()?.parse()?,
             "--radius" => settings.radius = value()?.parse()?,
             "--size" => settings.size = parse_size(value()?)?,

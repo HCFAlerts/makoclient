@@ -18,6 +18,6 @@ The self-hosted Poppins font files are distributed under the SIL Open Font Licen
 
 ## Tektur
 
-The launcher brand font, Tektur (copyright 2023 The Tektur Project Authors, https://github.com/hyvyys/Tektur), is distributed under the SIL Open Font License 1.1 with no Reserved Font Name. The bundled file `launcher/assets/fonts/tektur-latin-variable.woff2` is the Latin subset of the variable font as packaged by Fontsource (`@fontsource-variable/tektur` 5.3.0). The full notice is retained in `launcher/assets/fonts/Tektur-OFL.txt`.
+The launcher brand font, Tektur (copyright 2023 The Tektur Project Authors, https://github.com/hyvyys/Tektur), is distributed under the SIL Open Font License 1.1 with no Reserved Font Name. The bundled file `launcher/assets/fonts/tektur-latin-variable.woff2` is the Latin subset of the variable font as packaged by Fontsource (`@fontsource-variable/tektur` 5.3.0). The full notice is retained in `launcher/assets/fonts/Tektur-OFL.txt`. The in-game wordmark uses `crates/mako-render/assets/fonts/Tektur-SemiBold.ttf`, a static instance of that file at weight 650 and width 100 made with fontTools; its notice is in `crates/mako-render/assets/fonts/Tektur-OFL.txt`.
 
 The launcher artwork, logo and icons are our own.

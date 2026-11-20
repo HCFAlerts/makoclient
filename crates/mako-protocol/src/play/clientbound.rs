@@ -17,9 +17,11 @@ use crate::slot::{read_slot, write_slot};
 
 pub const MAX_BULK_COLUMNS: usize = 1024;
 pub const MAX_BLOCK_RECORDS: usize = 1 << 16;
+pub const MAX_EXPLOSION_RECORDS: usize = MAX_DECOMPRESSED_LEN / 3;
 pub const MAX_PLUGIN_DATA: usize = 1 << 20;
 pub const MAX_WINDOW_SLOTS: usize = 256;
 const MAX_CHANNEL_CHARS: usize = 20;
+const MAX_PAINTING_TITLE_CHARS: usize = 13;
 const MAX_LEVEL_TYPE_CHARS: usize = 16;
 
 fn block_state_from_var_int(value: i32) -> Result<BlockState> {
@@ -746,6 +748,32 @@ impl Packet for ChangeGameState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnGlobalEntity {
+    pub entity_id: i32,
+    pub kind: u8,
+    pub pos: FixedPos,
+}
+
+impl Packet for SpawnGlobalEntity {
+    const ID: i32 = 0x2c;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_u8(out, self.kind);
+        write_fixed(out, self.pos);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            kind: read_u8(r)?,
+            pos: read_fixed(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMessage {
     pub channel: String,
@@ -860,6 +888,42 @@ fn write_delta(out: &mut Vec<u8>, d: [i8; 3]) {
     }
 }
 
+const MAX_STATISTICS: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    pub entries: Vec<(String, i32)>,
+}
+
+impl Packet for Statistics {
+    const ID: i32 = 0x37;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        let count = self.entries.len();
+        if count > MAX_STATISTICS {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_STATISTICS,
+            });
+        }
+        write_var_int(out, count as i32);
+        for (key, value) in &self.entries {
+            write_string(out, key, MAX_STRING_CHARS)?;
+            write_var_int(out, *value);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let count = read_count(r, MAX_STATISTICS)?;
+        let mut entries = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            entries.push((read_string(r, MAX_STRING_CHARS)?, read_var_int(r)?));
+        }
+        Ok(Self { entries })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPlayer {
     pub entity_id: i32,
@@ -945,6 +1009,87 @@ impl Packet for SpawnObject {
             yaw,
             data,
             velocity,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachEntity {
+    pub entity_id: i32,
+    pub vehicle_id: i32,
+    pub leash: bool,
+}
+
+impl Packet for AttachEntity {
+    const ID: i32 = 0x1b;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i32(out, self.entity_id);
+        write_i32(out, self.vehicle_id);
+        write_bool(out, self.leash);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_i32(r)?,
+            vehicle_id: read_i32(r)?,
+            leash: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnPainting {
+    pub entity_id: i32,
+    pub title: String,
+    pub position: Position,
+    pub direction: u8,
+}
+
+impl Packet for SpawnPainting {
+    const ID: i32 = 0x10;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_string(out, &self.title, MAX_PAINTING_TITLE_CHARS)?;
+        write_position(out, self.position);
+        write_u8(out, self.direction);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            title: read_string(r, MAX_PAINTING_TITLE_CHARS)?,
+            position: read_position(r)?,
+            direction: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnExperienceOrb {
+    pub entity_id: i32,
+    pub pos: FixedPos,
+    pub count: i16,
+}
+
+impl Packet for SpawnExperienceOrb {
+    const ID: i32 = 0x11;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_fixed(out, self.pos);
+        write_i16(out, self.count);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            pos: read_fixed(r)?,
+            count: read_i16(r)?,
         })
     }
 }
@@ -1216,10 +1361,10 @@ impl Packet for Explosion {
     const ID: i32 = 0x27;
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.records.len() > MAX_BLOCK_RECORDS {
+        if self.records.len() > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: self.records.len(),
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         write_f32(out, self.x);
@@ -1243,10 +1388,10 @@ impl Packet for Explosion {
         let radius = read_f32(r)?;
         let count = read_i32(r)?;
         let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
-        if count > MAX_BLOCK_RECORDS {
+        if count > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: count,
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         let mut records = Vec::with_capacity(count.min(1024));
@@ -1287,5 +1432,196 @@ impl Packet for SetExperience {
             level: read_var_int(r)?,
             total: read_var_int(r)?,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackSend {
+    pub url: String,
+    pub hash: String,
+}
+
+impl Packet for ResourcePackSend {
+    const ID: i32 = 0x48;
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            url: read_string(r, 32767)?,
+            hash: read_string(r, 40)?,
+        })
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.url, 32767)?;
+        write_string(out, &self.hash, 40)
+    }
+}
+
+pub const ABILITY_INVULNERABLE: u8 = 0x01;
+pub const ABILITY_FLYING: u8 = 0x02;
+pub const ABILITY_ALLOW_FLYING: u8 = 0x04;
+pub const ABILITY_CREATIVE_MODE: u8 = 0x08;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Packet for PlayerAbilities {
+    const ID: i32 = 0x39;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.flags);
+        write_f32(out, self.fly_speed);
+        write_f32(out, self.walk_speed);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            flags: read_u8(r)?,
+            fly_speed: read_f32(r)?,
+            walk_speed: read_f32(r)?,
+        })
+    }
+}
+
+const MAX_PROPERTIES: usize = 1 << 16;
+const MAX_MODIFIERS: usize = 1 << 16;
+const MAX_PROPERTY_KEY_CHARS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttributeModifier {
+    pub uuid: u128,
+    pub amount: f64,
+    pub operation: i8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperty {
+    pub key: String,
+    pub value: f64,
+    pub modifiers: Vec<AttributeModifier>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperties {
+    pub entity_id: i32,
+    pub properties: Vec<EntityProperty>,
+}
+
+impl Packet for EntityProperties {
+    const ID: i32 = 0x20;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.properties.len() > MAX_PROPERTIES {
+            return Err(Error::TooManyEntries {
+                len: self.properties.len(),
+                max: MAX_PROPERTIES,
+            });
+        }
+        write_var_int(out, self.entity_id);
+        write_i32(out, self.properties.len() as i32);
+        for property in &self.properties {
+            if property.modifiers.len() > MAX_MODIFIERS {
+                return Err(Error::TooManyEntries {
+                    len: property.modifiers.len(),
+                    max: MAX_MODIFIERS,
+                });
+            }
+            write_string(out, &property.key, MAX_PROPERTY_KEY_CHARS)?;
+            write_f64(out, property.value);
+            write_var_int(out, property.modifiers.len() as i32);
+            for modifier in &property.modifiers {
+                write_uuid(out, modifier.uuid);
+                write_f64(out, modifier.amount);
+                write_i8(out, modifier.operation);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let entity_id = read_var_int(r)?;
+        let count = read_i32(r)?;
+        let count = usize::try_from(count).map_err(|_| Error::TooManyEntries {
+            len: 0,
+            max: MAX_PROPERTIES,
+        })?;
+        if count > MAX_PROPERTIES {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_PROPERTIES,
+            });
+        }
+        let mut properties = Vec::with_capacity(count.min(16));
+        for _ in 0..count {
+            let key = read_string(r, MAX_PROPERTY_KEY_CHARS)?;
+            let value = read_f64(r)?;
+            let modifier_count =
+                usize::try_from(read_var_int(r)?).map_err(|_| Error::TooManyEntries {
+                    len: 0,
+                    max: MAX_MODIFIERS,
+                })?;
+            if modifier_count > MAX_MODIFIERS {
+                return Err(Error::TooManyEntries {
+                    len: modifier_count,
+                    max: MAX_MODIFIERS,
+                });
+            }
+            let mut modifiers = Vec::with_capacity(modifier_count.min(16));
+            for _ in 0..modifier_count {
+                modifiers.push(AttributeModifier {
+                    uuid: read_uuid(r)?,
+                    amount: read_f64(r)?,
+                    operation: read_i8(r)?,
+                });
+            }
+            properties.push(EntityProperty {
+                key,
+                value,
+                modifiers,
+            });
+        }
+        Ok(Self {
+            entity_id,
+            properties,
+        })
+    }
+}
+
+pub const MAX_TAB_MATCHES: usize = 1 << 14;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabComplete {
+    pub matches: Vec<String>,
+}
+
+impl Packet for TabComplete {
+    const ID: i32 = 0x3a;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.matches.len() > MAX_TAB_MATCHES {
+            return Err(Error::TooManyEntries {
+                len: self.matches.len(),
+                max: MAX_TAB_MATCHES,
+            });
+        }
+        write_var_int(out, self.matches.len() as i32);
+        for m in &self.matches {
+            write_string(out, m, MAX_STRING_CHARS)?;
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let count = read_count(r, MAX_TAB_MATCHES)?;
+        let mut matches = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            matches.push(read_string(r, MAX_STRING_CHARS)?);
+        }
+        Ok(Self { matches })
     }
 }

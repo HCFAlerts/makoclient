@@ -1,0 +1,279 @@
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{Auth, AuthError, GameSession, Secret, valid_name, valid_uuid};
+
+const BACKEND: &str = "the Mako account server";
+const MAX_TOKEN_LEN: usize = 512;
+const MAX_ITEMS: usize = 256;
+const MAX_ITEM_LEN: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct BackendConfig {
+    pub beta_gate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Me {
+    pub uuid: String,
+    pub name: String,
+    pub entitlements: Vec<String>,
+    pub cosmetics: Vec<String>,
+}
+
+impl Me {
+    pub fn has(&self, entitlement: &str) -> bool {
+        self.entitlements.iter().any(|item| item == entitlement)
+    }
+}
+
+#[derive(Deserialize)]
+struct Start {
+    server_id: String,
+}
+
+#[derive(Deserialize)]
+struct Finish {
+    token: String,
+}
+
+fn valid_server_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn valid_item(item: &str) -> bool {
+    (1..=MAX_ITEM_LEN).contains(&item.len())
+        && item
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+fn status_error(status: u16) -> AuthError {
+    match status {
+        429 => AuthError::RateLimited,
+        status => AuthError::Status {
+            service: BACKEND,
+            status,
+        },
+    }
+}
+
+impl Auth {
+    pub fn backend_config(&self) -> Result<BackendConfig, AuthError> {
+        let url = format!("{}/v1/config", self.endpoints().backend);
+        let reply = self.send(self.http().get(url))?;
+        if !reply.status.is_success() {
+            return Err(status_error(reply.status.as_u16()));
+        }
+        reply.json(BACKEND)
+    }
+
+    pub fn backend_login(&self, session: &GameSession) -> Result<Secret, AuthError> {
+        let base = &self.endpoints().backend;
+        let reply = self.send(self.http().post(format!("{base}/v1/login/start")))?;
+        if !reply.status.is_success() {
+            return Err(status_error(reply.status.as_u16()));
+        }
+        let start: Start = reply.json(BACKEND)?;
+        if !valid_server_id(&start.server_id) {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        self.join_server(session, &start.server_id)?;
+        let body = json!({"username": session.name, "server_id": start.server_id});
+        let reply = self.send(
+            self.http()
+                .post(format!("{base}/v1/login/finish"))
+                .json(&body),
+        )?;
+        if !reply.status.is_success() {
+            return Err(status_error(reply.status.as_u16()));
+        }
+        let finish: Finish = reply.json(BACKEND)?;
+        if finish.token.len() > MAX_TOKEN_LEN || !crate::valid_token(&finish.token) {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(Secret::new(finish.token))
+    }
+
+    pub fn backend_me(&self, token: &Secret) -> Result<Me, AuthError> {
+        let url = format!("{}/v1/me", self.endpoints().backend);
+        let reply = self.send(self.http().get(url).bearer_auth(token.expose()))?;
+        match reply.status.as_u16() {
+            200..=299 => {}
+            401 => return Err(AuthError::InvalidSession),
+            status => return Err(status_error(status)),
+        }
+        let me: Me = reply.json(BACKEND)?;
+        let items_ok = |items: &[String]| {
+            items.len() <= MAX_ITEMS && items.iter().all(|item| valid_item(item))
+        };
+        if !valid_uuid(&me.uuid)
+            || !valid_name(&me.name)
+            || !items_ok(&me.entitlements)
+            || !items_ok(&me.cosmetics)
+        {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(me)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::microsoft::tests::auth;
+    use crate::minecraft::tests::UUID;
+    use crate::mock::{MockServer, json};
+
+    const SERVER_ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn session() -> GameSession {
+        GameSession {
+            name: "Notch".into(),
+            uuid: UUID.into(),
+            access_token: Secret::new("MC-TOKEN".into()),
+        }
+    }
+
+    #[test]
+    fn config_reads_the_gate() {
+        let server = MockServer::start(|_| json(200, serde_json::json!({"beta_gate": true})));
+        assert_eq!(
+            auth(&server).backend_config(),
+            Ok(BackendConfig { beta_gate: true })
+        );
+        assert_eq!(server.paths(), ["GET /v1/config"]);
+    }
+
+    #[test]
+    fn config_errors_are_clear() {
+        let server = MockServer::start(|_| json(503, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_config(),
+            Err(AuthError::Status {
+                service: BACKEND,
+                status: 503
+            })
+        );
+        let server = MockServer::start(|_| json(200, serde_json::json!({"beta_gate": "yes"})));
+        assert_eq!(
+            auth(&server).backend_config(),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn login_joins_at_mojang_and_sends_only_the_name_and_server_id_to_us() {
+        let server = MockServer::start(|request| match request.path.as_str() {
+            "/v1/login/start" => json(200, serde_json::json!({"server_id": SERVER_ID})),
+            "/session/minecraft/join" => {
+                assert_eq!(request.json()["accessToken"], "MC-TOKEN");
+                assert_eq!(request.json()["serverId"], SERVER_ID);
+                (204, Vec::new())
+            }
+            "/v1/login/finish" => {
+                assert!(!request.body.contains("MC-TOKEN"));
+                assert!(request.header("authorization").is_none());
+                assert_eq!(
+                    request.json(),
+                    serde_json::json!({"username": "Notch", "server_id": SERVER_ID})
+                );
+                json(200, serde_json::json!({"token": "m1.payload.mac"}))
+            }
+            other => panic!("unexpected {other}"),
+        });
+        let token = auth(&server).backend_login(&session()).unwrap();
+        assert_eq!(token.expose(), "m1.payload.mac");
+        assert_eq!(
+            server.paths(),
+            [
+                "POST /v1/login/start",
+                "POST /session/minecraft/join",
+                "POST /v1/login/finish"
+            ]
+        );
+    }
+
+    #[test]
+    fn login_stops_when_the_join_fails_or_the_answers_are_bad() {
+        let server = MockServer::start(|request| match request.path.as_str() {
+            "/v1/login/start" => json(200, serde_json::json!({"server_id": SERVER_ID})),
+            _ => json(
+                403,
+                serde_json::json!({"error": "ForbiddenOperationException"}),
+            ),
+        });
+        assert_eq!(
+            auth(&server).backend_login(&session()).err(),
+            Some(AuthError::InvalidSession)
+        );
+        assert_eq!(server.paths().len(), 2);
+
+        let server = MockServer::start(|_| json(200, serde_json::json!({"server_id": "not hex!"})));
+        assert_eq!(
+            auth(&server).backend_login(&session()).err(),
+            Some(AuthError::Unexpected(BACKEND))
+        );
+        assert_eq!(server.paths().len(), 1);
+
+        let server = MockServer::start(|request| match request.path.as_str() {
+            "/v1/login/start" => json(200, serde_json::json!({"server_id": SERVER_ID})),
+            "/session/minecraft/join" => (204, Vec::new()),
+            _ => json(401, serde_json::json!({"error": "not_joined"})),
+        });
+        assert_eq!(
+            auth(&server).backend_login(&session()).err(),
+            Some(AuthError::Status {
+                service: BACKEND,
+                status: 401
+            })
+        );
+    }
+
+    #[test]
+    fn me_sends_the_bearer_token_and_validates_the_answer() {
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID,
+                    "name": "Notch",
+                    "entitlements": ["beta"],
+                    "cosmetics": ["mako_beta"]
+                }),
+            )
+        });
+        let me = auth(&server)
+            .backend_me(&Secret::new("m1.a.b".into()))
+            .unwrap();
+        assert!(me.has("beta"));
+        assert!(!me.has("admin"));
+        assert_eq!(me.cosmetics, ["mako_beta"]);
+    }
+
+    #[test]
+    fn me_rejects_bad_answers_and_expired_tokens() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|_| json(401, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_me(&token).err(),
+            Some(AuthError::InvalidSession)
+        );
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID,
+                    "name": "Notch",
+                    "entitlements": ["Bad Item"],
+                    "cosmetics": []
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_me(&token).err(),
+            Some(AuthError::Unexpected(BACKEND))
+        );
+    }
+}

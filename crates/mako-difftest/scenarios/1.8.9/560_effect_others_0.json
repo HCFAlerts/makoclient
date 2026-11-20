@@ -1,0 +1,121 @@
+{
+ "name": "effect_others_0",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": ""
+  },
+  {
+   "ticks": 25,
+   "keys": "W"
+  },
+  {
+   "ticks": 25,
+   "keys": "WR"
+  },
+  {
+   "ticks": 40,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  },
+  {
+   "ticks": 30,
+   "keys": "J"
+  },
+  {
+   "ticks": 10,
+   "keys": "S"
+  },
+  {
+   "ticks": 20,
+   "keys": "WDJ",
+   "yaw": 90
+  },
+  {
+   "ticks": 20,
+   "keys": "WR",
+   "yaw": 0
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "effects": [
+  {
+   "id": 5,
+   "amplifier": 0
+  },
+  {
+   "id": 9,
+   "amplifier": 0
+  },
+  {
+   "id": 10,
+   "amplifier": 0
+  },
+  {
+   "id": 11,
+   "amplifier": 0
+  },
+  {
+   "id": 13,
+   "amplifier": 0
+  },
+  {
+   "id": 14,
+   "amplifier": 0
+  },
+  {
+   "id": 16,
+   "amplifier": 0
+  },
+  {
+   "id": 17,
+   "amplifier": 0
+  },
+  {
+   "id": 18,
+   "amplifier": 0
+  },
+  {
+   "id": 21,
+   "amplifier": 0
+  },
+  {
+   "id": 22,
+   "amplifier": 0
+  },
+  {
+   "id": 23,
+   "amplifier": 0
+  }
+ ]
+}

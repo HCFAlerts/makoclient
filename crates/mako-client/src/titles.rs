@@ -3,6 +3,7 @@ use mako_render::Ui;
 
 use crate::chat::{self, Span, Translations};
 use crate::font::BitmapFont;
+use crate::server_ui::mask_spans;
 use crate::text::{draw_spans_scaled, spans_width};
 
 const TICKS_PER_SECOND: f32 = 20.0;
@@ -57,6 +58,11 @@ impl Default for TitleState {
 impl TitleState {
     fn total(&self) -> f32 {
         (self.fade_in as i64 + self.stay as i64 + self.fade_out as i64) as f32
+    }
+
+    pub fn mask(&mut self, local: &str, nick: Option<&str>) {
+        mask_spans(&mut self.title, local, nick);
+        mask_spans(&mut self.subtitle, local, nick);
     }
 
     pub fn apply(&mut self, action: &TitleAction, lang: &Translations) {
@@ -164,6 +170,10 @@ impl ActionBar {
     pub fn set(&mut self, json: &str, lang: &Translations) {
         self.text = chat::parse(json, lang);
         self.timer = ACTION_BAR_TICKS;
+    }
+
+    pub fn mask(&mut self, local: &str, nick: Option<&str>) {
+        mask_spans(&mut self.text, local, nick);
     }
 
     pub fn advance(&mut self, dt: f32) {

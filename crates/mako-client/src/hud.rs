@@ -4,15 +4,23 @@ use std::time::{Duration, Instant};
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
 use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
-use mako_world::inventory::HOTBAR_START;
+use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
+use crate::achievements::Map;
+use crate::book::{Book, BookAction};
+use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
-use crate::chat_view::ChatView;
+use crate::chat_view::{ChatSettings, ChatView};
+use crate::crosshair::Crosshair;
+use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
+use crate::sign_editor::SignEdit;
+use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
+use mako_protocol::play::ClientPacket;
 
 const WHITE: u32 = 0xffffff;
 const XP_GREEN: u32 = 0x80ff20;
@@ -26,10 +34,14 @@ const LINK_BUTTON_W: f32 = 98.0;
 pub enum Screen {
     Playing,
     Paused,
+    Achievements,
+    Statistics,
     Chat(String),
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
+    Sign(SignEdit),
+    Book(Book),
 }
 
 impl Screen {
@@ -44,12 +56,19 @@ impl Screen {
 pub enum MenuAction {
     Resume,
     Options,
+    Achievements,
+    Statistics,
+    Pause,
+    StatTab(statistics::Tab),
+    StatSort(usize),
     Quit,
     OpenLink,
     CancelLink,
     Respawn,
     ConfirmDeathQuit,
     QuitToTitle,
+    SignDone,
+    Book(BookAction),
 }
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
@@ -61,24 +80,53 @@ const YES_NO_W: f32 = 150.0;
 struct Button {
     label: &'static str,
     action: Option<MenuAction>,
-    row: f32,
+    x: f32,
+    y: f32,
+    width: f32,
 }
 
-const BUTTONS: [Button; 3] = [
+const BUTTONS: [Button; 6] = [
     Button {
         label: "Back to Game",
         action: Some(MenuAction::Resume),
-        row: 24.0,
+        x: -100.0,
+        y: 8.0,
+        width: 200.0,
     },
     Button {
         label: "Options...",
         action: Some(MenuAction::Options),
-        row: 96.0,
+        x: -100.0,
+        y: 80.0,
+        width: 98.0,
+    },
+    Button {
+        label: "Open to LAN",
+        action: None,
+        x: 2.0,
+        y: 80.0,
+        width: 98.0,
     },
     Button {
         label: "Disconnect",
         action: Some(MenuAction::Quit),
-        row: 120.0,
+        x: -100.0,
+        y: 104.0,
+        width: 200.0,
+    },
+    Button {
+        label: "Achievements",
+        action: Some(MenuAction::Achievements),
+        x: -100.0,
+        y: 32.0,
+        width: 98.0,
+    },
+    Button {
+        label: "Statistics",
+        action: Some(MenuAction::Statistics),
+        x: 2.0,
+        y: 32.0,
+        width: 98.0,
     },
 ];
 
@@ -129,14 +177,19 @@ const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
 #[derive(Debug, Clone, Default)]
 pub struct HudInfo {
     pub fps: u32,
+    pub fps_shown: u32,
     pub position: Option<(f64, f64, f64)>,
+    pub reduced_debug: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub chunks: usize,
     pub entities: usize,
     pub health: Option<f32>,
+    pub max_health: Option<f32>,
     pub food: Option<i32>,
+    pub mount: Option<(f32, f32)>,
     pub experience: Option<(f32, i32)>,
+    pub horse_jump: Option<f32>,
     pub survival: bool,
     pub server: Option<String>,
     pub flying: bool,
@@ -149,6 +202,7 @@ pub struct HudInfo {
     pub wither: bool,
     pub regeneration: bool,
     pub hunger: bool,
+    pub debug: DebugInfo,
 }
 
 pub struct Hud {
@@ -156,13 +210,19 @@ pub struct Hud {
     pub debug: bool,
     pub hidden: bool,
     pub covered: bool,
+    pub editing_layout: bool,
     pub hardcore: bool,
+    pub border_warning: f32,
+    pub local: bool,
+    pub stats: Stats,
+    pub achievements: Map,
     pub server_ui: ServerUi,
     font: BitmapFont,
     chat: ChatView,
     lang: Arc<Translations>,
     cursor: (f32, f32),
     pub items: Arc<ItemIcons>,
+    pub tick_alpha: f32,
     vitals: Vitals,
 }
 
@@ -174,16 +234,33 @@ fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
 }
 
-const HEARTS: u32 = 10;
+const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const HEARTS_PER_ROW: u32 = 10;
 const MAX_HEARTS: u32 = 40;
+const MOUNT_MAX_HEARTS: u32 = 30;
+
+fn horse_jump_fill(power: f32) -> i32 {
+    (power * 183.0) as i32
+}
 
 fn health_points(health: f32) -> i32 {
     health.max(0.0).ceil() as i32
 }
 
+fn mount_hearts_count(max_health: f32) -> u32 {
+    ((max_health.max(0.0) / 2.0).ceil() as u32).min(MOUNT_MAX_HEARTS)
+}
+
 fn absorption_points(absorption: f32) -> i32 {
     absorption.max(0.0).ceil().min(60.0) as i32
+}
+
+fn heart_layout(info: &HudInfo) -> (u32, u32) {
+    let max_health = info.max_health.unwrap_or(DEFAULT_MAX_HEALTH).max(0.0);
+    let absorption = absorption_points(info.absorption);
+    let hearts = (((max_health + absorption as f32) / 2.0).ceil() as u32).min(MAX_HEARTS);
+    let health_hearts = hearts - (absorption as u32).div_ceil(2).min(hearts);
+    (hearts, health_hearts)
 }
 
 const AUTO_SCALE_LIMIT: u32 = 4;
@@ -211,13 +288,19 @@ impl Hud {
             debug: false,
             hidden: false,
             covered: false,
+            editing_layout: false,
             hardcore: false,
+            border_warning: 0.0,
+            local: false,
+            stats: Stats::default(),
+            achievements: Map::default(),
             server_ui: ServerUi::default(),
             font,
             chat: ChatView::default(),
             lang: Arc::new(Translations::default()),
             cursor: (-1.0, -1.0),
             items: Arc::default(),
+            tick_alpha: 0.0,
             vitals: Vitals::default(),
         }
     }
@@ -233,6 +316,10 @@ impl Hud {
                 },
             );
         }
+    }
+
+    pub fn set_font(&mut self, font: BitmapFont) {
+        self.font = font;
     }
 
     pub fn set_lang(&mut self, lang: Arc<Translations>) {
@@ -251,15 +338,35 @@ impl Hud {
         self.chat.reset_scroll();
     }
 
+    pub fn set_chat_settings(&mut self, settings: ChatSettings) {
+        self.chat.set_settings(&self.font, settings);
+    }
+
+    pub fn chat_links_prompt(&self) -> bool {
+        self.chat.links_prompt()
+    }
+
+    #[cfg(test)]
+    pub fn chat_message_texts(&self) -> Vec<String> {
+        self.chat.message_texts()
+    }
+
+    pub fn can_send_chat(&self, text: &str) -> bool {
+        self.chat.can_send(text)
+    }
+
     pub fn chat_click(&self, height: f32) -> Option<Arc<Click>> {
         self.chat.click_at(&self.font, self.cursor, height)
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
+        if self.screen == Screen::Achievements {
+            self.achievements.moved(self.cursor);
+        }
     }
 
-    pub fn push_chat(&mut self, spans: Vec<Span>, now: Instant) {
+    pub fn push_chat(&mut self, spans: Vec<Span>, position: i8, now: Instant) {
         let pieces: Vec<Styled> = spans
             .into_iter()
             .map(|span| Styled {
@@ -268,36 +375,92 @@ impl Hud {
                 hover: None,
             })
             .collect();
-        self.push_chat_styled(&pieces, now);
+        self.push_chat_styled(&pieces, position, now);
     }
 
-    pub fn push_chat_styled(&mut self, pieces: &[Styled], now: Instant) {
-        self.chat.push(&self.font, pieces, now);
+    pub fn replace_screenshot_line(&mut self, path: &std::path::Path, spans: Vec<Span>) {
+        let pieces: Vec<Styled> = spans
+            .into_iter()
+            .map(|span| Styled {
+                span,
+                click: None,
+                hover: None,
+            })
+            .collect();
+        self.chat.replace_where(
+            &self.font,
+            |click| matches!(click, Click::Screenshot(_, target) if target == path),
+            &pieces,
+        );
+    }
+
+    pub fn push_chat_styled(&mut self, pieces: &[Styled], position: i8, now: Instant) {
+        self.chat.push(&self.font, pieces, position, now);
     }
 
     pub fn type_text(&mut self, text: &str) {
-        if let Screen::Chat(line) = &mut self.screen {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if line.chars().count() < MAX_CHAT_CHARS {
-                    line.push(c);
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if line.chars().count() < MAX_CHAT_CHARS {
+                        line.push(c);
+                    }
                 }
             }
+            Screen::Sign(edit) => edit.type_text(&self.font, text),
+            Screen::Book(book) => book.type_text(&self.font, text),
+            _ => {}
         }
     }
 
     pub fn backspace(&mut self) {
-        if let Screen::Chat(line) = &mut self.screen {
-            line.pop();
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                line.pop();
+            }
+            Screen::Sign(edit) => edit.backspace(),
+            Screen::Book(book) => book.backspace(),
+            _ => {}
         }
     }
 
-    fn button_rect(size: (f32, f32), button: &Button) -> Rect {
+    pub fn book_act(&mut self, action: BookAction) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.act(action),
+            _ => None,
+        }
+    }
+
+    pub fn book_enter(&mut self) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.enter(&self.font),
+            _ => None,
+        }
+    }
+
+    pub fn sign_line_up(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.up();
+        }
+    }
+
+    pub fn sign_line_down(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.down();
+        }
+    }
+
+    fn button_rect((w, h): (f32, f32), button: &Button) -> Rect {
         Rect::new(
-            size.0 / 2.0 - BUTTON_W / 2.0,
-            size.1 / 4.0 + button.row - 16.0,
-            BUTTON_W,
+            (w / 2.0).floor() + button.x,
+            (h / 4.0).floor() + button.y,
+            button.width,
             BUTTON_H,
         )
+    }
+
+    pub fn press_achievement_map(&mut self, size: (f32, f32)) {
+        self.achievements.press(size, self.cursor);
     }
 
     pub fn button_hovered(&self, size: (f32, f32)) -> bool {
@@ -331,8 +494,21 @@ impl Hud {
                 .map(|(_, action)| action),
             Screen::Paused => BUTTONS
                 .iter()
-                .find(|b| Self::button_rect(size, b).contains(self.cursor))
-                .and_then(|b| b.action),
+                .find(|button| Self::button_rect(size, button).contains(self.cursor))
+                .and_then(|button| button.action),
+            Screen::Achievements
+                if !self.stats.pending() && Map::done(size).contains(self.cursor) =>
+            {
+                Some(MenuAction::Pause)
+            }
+            Screen::Statistics => self
+                .stats
+                .click(size, self.cursor)
+                .map(|click| match click {
+                    statistics::Click::Done => MenuAction::Pause,
+                    statistics::Click::Tab(tab) => MenuAction::StatTab(tab),
+                    statistics::Click::Sort(column) => MenuAction::StatSort(column),
+                }),
             Screen::Dead { buttons_at } if now >= *buttons_at => self
                 .death_buttons()
                 .iter()
@@ -342,6 +518,10 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::Book(book) => book.click(size, self.cursor).map(MenuAction::Book),
+            Screen::Sign(_) => SignEdit::done_button(size)
+                .contains(self.cursor)
+                .then_some(MenuAction::SignDone),
             _ => None,
         }
     }
@@ -402,6 +582,32 @@ impl Hud {
         }
     }
 
+    fn border_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.border_warning <= 0.0 || !matches!(self.screen, Screen::Playing | Screen::Chat(_)) {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.border_warning) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
+    fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
+        widgets::dim(ui);
+        let title = self.text("sign.edit", "Edit sign message:");
+        self.font
+            .draw_centered(ui, (size.0 / 2.0).floor(), 40.0, &title, rgb(WHITE));
+        edit.draw(ui, &self.font, size, now);
+        let done = self.text("gui.done", "Done");
+        widgets::button(
+            ui,
+            &self.font,
+            SignEdit::done_button(size),
+            &done,
+            true,
+            self.cursor,
+        );
+    }
+
     fn death_quit(&self, ui: &mut Ui, size: (f32, f32)) {
         widgets::dim(ui);
         let message = self.text("deathScreen.quit.confirm", "Are you sure you want to quit?");
@@ -413,15 +619,33 @@ impl Hud {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        info: &HudInfo,
+        inventory: &Inventory,
+        now: Instant,
+        crosshair: Option<Crosshair>,
+    ) {
         let size = ui.size();
         if self.hidden && self.screen == Screen::Playing {
             return;
         }
-        if self.screen != Screen::Paused && !self.debug {
-            Self::crosshair(ui, size);
+        if matches!(self.screen, Screen::Playing | Screen::Chat(_))
+            && !self.debug
+            && !self.editing_layout
+        {
+            if let Some(crosshair) = crosshair {
+                crosshair.draw(ui, (size.0 / 2.0, size.1 / 2.0));
+            } else {
+                Self::crosshair(ui, size);
+            }
         }
+        self.border_vignette(ui, size);
         self.hotbar(ui, size, inventory);
+        if let Some(power) = info.horse_jump {
+            Self::horse_jump_bar(ui, size, power);
+        }
         if info.survival {
             self.vitals(ui, size, info);
         }
@@ -431,19 +655,36 @@ impl Hud {
         self.draw_chat(ui, size, now);
         self.server_ui.draw(ui, &self.font);
         if let Screen::Chat(_) = self.screen {
-            self.chat.draw_hover(ui, &self.font, self.cursor, true);
+            self.chat
+                .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
         }
         if self.screen == Screen::Paused && !self.covered {
             self.pause_menu(ui, size);
         }
         match &self.screen {
+            Screen::Achievements => self.achievements.draw(
+                ui,
+                &self.font,
+                &self.lang,
+                &self.items,
+                &self.stats,
+                self.cursor,
+            ),
+            Screen::Statistics => {
+                self.stats
+                    .draw(ui, &self.font, &self.lang, &self.items, self.cursor)
+            }
             Screen::ConfirmLink(url) => self.confirm_link(ui, size, url),
             Screen::Dead { buttons_at } => {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
+            Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),
             _ => {}
         }
+        self.stats
+            .draw_toast(ui, &self.font, &self.lang, &self.items, now);
     }
 
     fn crosshair(ui: &mut Ui, (w, h): (f32, f32)) {
@@ -476,7 +717,17 @@ impl Hud {
         for i in 0..9 {
             if let Some(stack) = inventory.slot(HOTBAR_START + i) {
                 let ix = x + 3.0 + i as f32 * 20.0;
+                let start = ui.vertex_count();
                 self.items.draw(ui, ix, top, stack);
+                let pop = f32::from(inventory.pop(i)) - self.tick_alpha;
+                if pop > 0.0 {
+                    let grow = 1.0 + pop / f32::from(POP_TICKS);
+                    ui.scale_since(
+                        start,
+                        (ix + 8.0, top + 12.0),
+                        (1.0 / grow, (grow + 1.0) / 2.0),
+                    );
+                }
             }
         }
         for i in 0..9 {
@@ -493,7 +744,7 @@ impl Hud {
         (left, top, row_height): (f32, f32, f32),
         info: &HudInfo,
         health: i32,
-        hearts: u32,
+        (hearts, health_hearts): (u32, u32),
     ) {
         let vitals = &self.vitals;
         let blink = vitals.blinking();
@@ -520,8 +771,8 @@ impl Hud {
             };
             heart(ui, background);
             let slot = i as i32;
-            if slot >= HEARTS as i32 {
-                let points = (slot - HEARTS as i32) * 2 + 1;
+            if slot >= health_hearts as i32 {
+                let points = (slot - health_hearts as i32) * 2 + 1;
                 match points.cmp(&absorption) {
                     std::cmp::Ordering::Less => heart(ui, 160.0),
                     std::cmp::Ordering::Equal => heart(ui, 169.0),
@@ -545,12 +796,49 @@ impl Hud {
         }
     }
 
+    fn mount_hearts(&self, ui: &mut Ui, (right, top): (f32, f32), health: f32, max_health: f32) {
+        let v = if self.hardcore { 45.0 } else { 0.0 };
+        let points = health_points(health);
+        for i in 0..mount_hearts_count(max_health) {
+            let x = right - (i % HEARTS_PER_ROW) as f32 * 8.0 - 9.0;
+            let y = top - (i / HEARTS_PER_ROW) as f32 * 10.0;
+            ui.sprite(x, y, 9.0, 9.0, icon(16.0, v, 9.0, 9.0), rgb(WHITE));
+            let slot = i as i32 * 2 + 1;
+            match slot.cmp(&points) {
+                std::cmp::Ordering::Less => {
+                    ui.sprite(x, y, 9.0, 9.0, icon(52.0, v, 9.0, 9.0), rgb(WHITE))
+                }
+                std::cmp::Ordering::Equal => {
+                    ui.sprite(x, y, 9.0, 9.0, icon(61.0, v, 9.0, 9.0), rgb(WHITE))
+                }
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+    }
+
+    fn horse_jump_bar(ui: &mut Ui, (w, h): (f32, f32), power: f32) {
+        let left = (w / 2.0 - 91.0).floor();
+        let y = h - 29.0;
+        ui.sprite(left, y, 182.0, 5.0, icon(0.0, 84.0, 182.0, 5.0), rgb(WHITE));
+        let filled = horse_jump_fill(power);
+        if filled > 0 {
+            let filled = filled as f32;
+            ui.sprite(
+                left,
+                y,
+                filled,
+                5.0,
+                icon(0.0, 89.0, filled, 5.0),
+                rgb(WHITE),
+            );
+        }
+    }
+
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
         let top = h - 39.0;
-        let absorption = absorption_points(info.absorption);
-        let hearts = (HEARTS + (absorption as u32).div_ceil(2)).min(MAX_HEARTS);
+        let (hearts, health_hearts) = heart_layout(info);
         let rows = hearts.div_ceil(HEARTS_PER_ROW) as i32;
         let row_height = (10 - (rows - 2)).max(3) as f32;
         if let Some(health) = info.health {
@@ -559,7 +847,7 @@ impl Hud {
                 (left, top, row_height),
                 info,
                 health_points(health),
-                hearts,
+                (hearts, health_hearts),
             );
         }
         if info.armor > 0 {
@@ -575,7 +863,9 @@ impl Hud {
                 ui.sprite(x, y, 9.0, 9.0, icon(u, 9.0, 9.0, 9.0), rgb(WHITE));
             }
         }
-        if let Some(food) = info.food {
+        if let Some((mount_health, mount_max)) = info.mount {
+            self.mount_hearts(ui, (right, top), mount_health, mount_max);
+        } else if let Some(food) = info.food {
             let (background, filled) = if info.hunger {
                 (133.0, 36.0)
             } else {
@@ -616,6 +906,9 @@ impl Hud {
                 ui.sprite(x, top - 10.0, 9.0, 9.0, icon(u, 18.0, 9.0, 9.0), rgb(WHITE));
             }
         }
+        if info.horse_jump.is_some() {
+            return;
+        }
         if let Some((bar, level)) = info.experience {
             let y = h - 29.0;
             ui.sprite(left, y, 182.0, 5.0, icon(0.0, 64.0, 182.0, 5.0), rgb(WHITE));
@@ -641,40 +934,13 @@ impl Hud {
     }
 
     fn debug_screen(&self, ui: &mut Ui, (w, _): (f32, f32), info: &HudInfo) {
-        let mut left = vec![
-            format!("Mako Client 1.8.9 ({} fps)", info.fps),
-            format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
-        ];
-        if let Some((x, y, z)) = info.position {
-            left.push(String::new());
-            left.push(format!("XYZ: {x:.3} / {y:.5} / {z:.3}"));
-            left.push(format!(
-                "Block: {} {} {}",
-                x.floor() as i64,
-                y.floor() as i64,
-                z.floor() as i64
-            ));
-            let yaw = info.yaw.rem_euclid(360.0);
-            let facing = match ((yaw + 45.0) / 90.0) as i32 % 4 {
-                0 => "south (Towards positive Z)",
-                1 => "west (Towards negative X)",
-                2 => "north (Towards negative Z)",
-                _ => "east (Towards positive X)",
-            };
-            left.push(format!(
-                "Facing: {facing} ({:.1} / {:.1})",
-                wrap_degrees(info.yaw),
-                info.pitch
-            ));
-        }
-        if info.flying {
-            left.push("Flying".to_string());
-        }
-        let mut right = Vec::new();
-        if let Some(server) = &info.server {
-            right.push(format!("Server: {server}"));
-        }
         let background = rgba(0x505050, 0.56);
+        let left = debug_screen::left(info);
+        let left_width = left
+            .iter()
+            .map(|line| self.font.width(line))
+            .fold(0.0, f32::max);
+        let room = (w - left_width - 16.0).max(0.0);
         for (i, line) in left.iter().enumerate() {
             if line.is_empty() {
                 continue;
@@ -690,13 +956,30 @@ impl Hud {
             );
             self.font.draw_flat(ui, 2.0, y, line, rgb(0xe0e0e0));
         }
-        for (i, line) in right.iter().enumerate() {
+        for (i, line) in debug_screen::right(info).iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
             let y = 2.0 + i as f32 * LINE;
-            let lw = self.font.width(line);
+            let base = rgb(0xe0e0e0);
+            let mut spans = crate::chat::legacy(line, base);
+            let plain = crate::chat::plain(&spans);
+            if self.font.width(&plain) > room {
+                spans = crate::chat::legacy(&self.fit_debug_line(&plain, room), base);
+            }
+            let lw = crate::text::spans_width(&self.font, &spans);
             ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
-            self.font
-                .draw_flat(ui, w - lw - 2.0, y, line, rgb(0xe0e0e0));
+            crate::text::draw_spans(&self.font, ui, (w - lw - 2.0, y), &spans, 1.0, false);
         }
+    }
+
+    fn fit_debug_line(&self, line: &str, room: f32) -> String {
+        if self.font.width(line) <= room {
+            return line.to_string();
+        }
+        let dots = "...";
+        let head = self.fit_head(line, room - self.font.width(dots));
+        format!("{head}{dots}")
     }
 
     fn draw_chat(&self, ui: &mut Ui, (w, h): (f32, f32), now: Instant) {
@@ -773,12 +1056,16 @@ impl Hud {
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for button in &BUTTONS {
-            let rect = Self::button_rect(size, button);
+            let label = if self.local && button.action == Some(MenuAction::Quit) {
+                "Save and Quit to Title"
+            } else {
+                button.label
+            };
             widgets::button(
                 ui,
                 &self.font,
-                rect,
-                button.label,
+                Self::button_rect(size, button),
+                label,
                 button.action.is_some(),
                 self.cursor,
             );
@@ -786,17 +1073,50 @@ impl Hud {
     }
 }
 
-fn wrap_degrees(value: f32) -> f32 {
-    let v = value.rem_euclid(360.0);
-    if v >= 180.0 { v - 360.0 } else { v }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::Format;
 
     fn hud() -> Hud {
         Hud::new(BitmapFont::from_atlas(&[]))
+    }
+
+    #[test]
+    fn heart_count_follows_max_health_and_absorption() {
+        let layout = |max_health: Option<f32>, absorption: f32| {
+            heart_layout(&HudInfo {
+                max_health,
+                absorption,
+                ..HudInfo::default()
+            })
+        };
+        assert_eq!(layout(None, 0.0), (10, 10));
+        assert_eq!(layout(Some(20.0), 4.0), (12, 10));
+        assert_eq!(layout(Some(40.0), 0.0), (20, 20));
+        assert_eq!(layout(Some(21.0), 0.0), (11, 11));
+        assert_eq!(layout(Some(6.0), 3.0), (5, 3));
+        assert_eq!(layout(Some(1024.0), 0.0), (MAX_HEARTS, MAX_HEARTS));
+        assert_eq!(layout(Some(f32::NAN), 0.0), (0, 0));
+    }
+
+    #[test]
+    fn the_horse_jump_bar_fills_one_eighty_three_pixels_per_full_charge() {
+        assert_eq!(horse_jump_fill(0.0), 0);
+        assert_eq!(horse_jump_fill(0.4), 73);
+        assert_eq!(horse_jump_fill(1.0), 183);
+        assert_eq!(horse_jump_fill(-0.1), -18);
+    }
+
+    #[test]
+    fn mount_hearts_follow_the_mount_maximum_up_to_three_rows() {
+        assert_eq!(mount_hearts_count(20.0), 10);
+        assert_eq!(mount_hearts_count(21.0), 11);
+        assert_eq!(mount_hearts_count(0.0), 0);
+        assert_eq!(mount_hearts_count(-4.0), 0);
+        assert_eq!(mount_hearts_count(f32::NAN), 0);
+        assert_eq!(mount_hearts_count(60.0), MOUNT_MAX_HEARTS);
+        assert_eq!(mount_hearts_count(1024.0), MOUNT_MAX_HEARTS);
     }
 
     #[test]
@@ -837,9 +1157,47 @@ mod tests {
         hud.set_cursor(options.x + 5.0, options.y + 5.0);
         assert!(!hud.button_hovered(size));
         hud.screen = Screen::Paused;
-        let quit = Hud::button_rect(size, &BUTTONS[2]);
+        let lan = Hud::button_rect(size, &BUTTONS[2]);
+        hud.set_cursor(lan.x + 1.0, lan.y + 1.0);
+        assert_eq!(hud.click(size), None);
+        let quit = Hud::button_rect(size, &BUTTONS[3]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
+    }
+
+    #[test]
+    fn pause_buttons_sit_in_the_vanilla_places() {
+        let size = (427.0, 240.0);
+        let rects: Vec<_> = BUTTONS
+            .iter()
+            .map(|button| {
+                let r = Hud::button_rect(size, button);
+                (button.label, r.x, r.y, r.w)
+            })
+            .collect();
+        assert_eq!(
+            rects,
+            [
+                ("Back to Game", 113.0, 68.0, 200.0),
+                ("Options...", 113.0, 140.0, 98.0),
+                ("Open to LAN", 215.0, 140.0, 98.0),
+                ("Disconnect", 113.0, 164.0, 200.0),
+                ("Achievements", 113.0, 92.0, 98.0),
+                ("Statistics", 215.0, 92.0, 98.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn pause_progress_buttons_work() {
+        let mut hud = hud();
+        let size = (427.0, 240.0);
+        hud.screen = Screen::Paused;
+        for button in &BUTTONS[4..6] {
+            let rect = Hud::button_rect(size, button);
+            hud.set_cursor(rect.x + 1.0, rect.y + 1.0);
+            assert_eq!(hud.click(size), button.action);
+        }
     }
 
     #[test]
@@ -906,19 +1264,29 @@ mod tests {
                 vec![Span {
                     text: i.to_string(),
                     color: rgb(WHITE),
+                    format: Format::default(),
                 }],
+                0,
                 now,
             );
         }
-        hud.push_chat(Vec::new(), now);
+        hud.push_chat(Vec::new(), 0, now);
         assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
     }
 
     #[test]
-    fn degrees_wrap_like_the_debug_screen() {
-        assert_eq!(wrap_degrees(190.0), -170.0);
-        assert_eq!(wrap_degrees(-190.0), 170.0);
-        assert_eq!(wrap_degrees(45.0), 45.0);
+    fn chat_settings_pass_through_to_the_view() {
+        let mut hud = hud();
+        assert!(hud.chat_links_prompt());
+        assert!(hud.can_send_chat("hello"));
+        hud.set_chat_settings(ChatSettings {
+            visibility: crate::game_options::ChatVisibility::Hidden,
+            links_prompt: false,
+            ..ChatSettings::default()
+        });
+        assert!(!hud.chat_links_prompt());
+        assert!(!hud.can_send_chat("hello"));
+        assert!(!hud.can_send_chat("/help"));
     }
 
     #[test]
@@ -947,7 +1315,9 @@ mod tests {
             vec![Span {
                 text: "hello".into(),
                 color: rgb(WHITE),
+                format: Format::default(),
             }],
+            0,
             now,
         );
         for debug in [false, true] {
@@ -963,7 +1333,7 @@ mod tests {
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));
-                hud.draw(&mut ui, &info, &inventory, now);
+                hud.draw(&mut ui, &info, &inventory, now, None);
             }
         }
     }

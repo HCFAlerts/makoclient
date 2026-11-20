@@ -86,7 +86,7 @@ fn read_length<R: Read>(r: &mut R) -> Result<usize> {
     usize::try_from(len).map_err(|_| Error::NegativeLength(i64::from(len)))
 }
 
-fn read_exact_vec<R: Read>(r: &mut R, len: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_exact_vec<R: Read>(r: &mut R, len: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     let read = r.take(len as u64).read_to_end(&mut buf)?;
     if read != len {

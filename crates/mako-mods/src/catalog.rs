@@ -1,3 +1,5 @@
+use crate::KeyBind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     PvpHud,
@@ -32,12 +34,20 @@ pub enum SettingKind {
         options: &'static [&'static str],
         default: usize,
     },
+    Key {
+        default: KeyBind,
+    },
+    Color {
+        default: u32,
+        alpha: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SettingDef {
     pub key: &'static str,
     pub label: &'static str,
+    pub help: &'static str,
     pub kind: SettingKind,
 }
 
@@ -58,18 +68,142 @@ impl ModInfo {
     }
 }
 
-const fn toggle(key: &'static str, label: &'static str, default: bool) -> SettingDef {
+const fn toggle(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    default: bool,
+) -> SettingDef {
     SettingDef {
         key,
         label,
+        help,
         kind: SettingKind::Toggle { default },
     }
 }
 
-const BACKGROUND: SettingDef = toggle("background", "Background", true);
+const fn color(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    default: u32,
+    alpha: bool,
+) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        help,
+        kind: SettingKind::Color { default, alpha },
+    }
+}
 
-pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
-pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
+const fn key(label: &'static str, help: &'static str, default: KeyBind) -> SettingDef {
+    SettingDef {
+        key: "key",
+        label,
+        help,
+        kind: SettingKind::Key { default },
+    }
+}
+
+const fn range(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    (min, max, step): (f32, f32, f32),
+    default: f32,
+) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        help,
+        kind: SettingKind::Range {
+            min,
+            max,
+            step,
+            default,
+        },
+    }
+}
+
+const fn choice(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    options: &'static [&'static str],
+) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        help,
+        kind: SettingKind::Choice {
+            options,
+            default: 0,
+        },
+    }
+}
+
+const BACKGROUND_HELP: &str = "Draws a dark box behind the text so it is easy to read.";
+const BACKGROUND: SettingDef = toggle("background", "Background", BACKGROUND_HELP, true);
+const NO_BACKGROUND: SettingDef = toggle("background", "Background", BACKGROUND_HELP, false);
+const BLUR: SettingDef = toggle(
+    "blur",
+    "Blur behind",
+    "Blurs the game behind the box. Costs a little frame time while it is on.",
+    false,
+);
+const BACKGROUND_COLOR: SettingDef = color(
+    "background_color",
+    "Background color",
+    "Color and see-through amount of the box behind the text.",
+    0x0f121799,
+    true,
+);
+const TEXT_COLOR: SettingDef = color(
+    "text_color",
+    "Text color",
+    "Color of the text and icons.",
+    0xffffffff,
+    false,
+);
+const BORDER: SettingDef = toggle(
+    "border",
+    "Border",
+    "Draws a thin line around the box.",
+    false,
+);
+const BORDER_COLOR: SettingDef = color(
+    "border_color",
+    "Border color",
+    "Color of the line around the box.",
+    0xffffff66,
+    true,
+);
+const MATCH_THEME: SettingDef = toggle(
+    "match_theme",
+    "Match theme",
+    "Draws labels and the border in your menu accent color.",
+    false,
+);
+
+pub const STYLE_KEYS: &[&str] = &[
+    "background",
+    "blur",
+    "background_color",
+    "text_color",
+    "border",
+    "border_color",
+    "match_theme",
+];
+
+pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle", "Snap"];
+pub const COUNTER_ITEMS: &[&str] = &[
+    "Arrows",
+    "Golden apples",
+    "Ender pearls",
+    "Potions",
+    "Snowballs",
+];
 
 pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
@@ -80,10 +214,31 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.0)),
         settings: &[
+            toggle(
+                "mouse",
+                "Show mouse buttons",
+                "Adds the left and right mouse buttons under the keys.",
+                true,
+            ),
+            toggle(
+                "space",
+                "Show space bar",
+                "Adds a bar that lights up when you jump.",
+                true,
+            ),
+            toggle(
+                "mouse_cps",
+                "Show CPS on mouse buttons",
+                "Writes your clicks per second on the mouse buttons.",
+                false,
+            ),
             BACKGROUND,
-            toggle("mouse", "Show mouse buttons", true),
-            toggle("space", "Show space bar", true),
-            toggle("mouse_cps", "Show CPS on mouse buttons", false),
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -93,7 +248,21 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.072)),
-        settings: &[BACKGROUND, toggle("right", "Show right clicks", true)],
+        settings: &[
+            toggle(
+                "right",
+                "Show right clicks",
+                "Shows right clicks next to left clicks.",
+                true,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::FPS,
@@ -102,7 +271,15 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.0)),
-        settings: &[BACKGROUND],
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::ARMOR_STATUS,
@@ -112,8 +289,25 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.92)),
         settings: &[
-            toggle("durability", "Show durability", true),
-            toggle("held", "Show held item", true),
+            toggle(
+                "durability",
+                "Show durability",
+                "Shows how many uses each piece has left.",
+                true,
+            ),
+            toggle(
+                "held",
+                "Show held item",
+                "Adds the item in your hand under the armor.",
+                true,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -122,8 +316,22 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows active potion effects and their time left.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.54)),
-        settings: &[toggle("icons", "Show icons", true)],
+        hud: Some((0.0, 0.7)),
+        settings: &[
+            toggle(
+                "icons",
+                "Show icons",
+                "Shows the effect icon next to its name.",
+                true,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::COORDINATES,
@@ -131,8 +339,22 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your position and facing direction.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.167)),
-        settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
+        hud: Some((0.0, 0.25)),
+        settings: &[
+            toggle(
+                "facing",
+                "Show facing",
+                "Adds the direction you look at under the position.",
+                true,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::TOGGLE_SPRINT,
@@ -140,8 +362,22 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Press sprint once to keep sprinting.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.35)),
-        settings: &[toggle("status", "Show status text", true)],
+        hud: Some((0.0, 0.4825)),
+        settings: &[
+            toggle(
+                "status",
+                "Show status text",
+                "Shows a short line on screen while the toggle is on.",
+                true,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::FREELOOK,
@@ -151,23 +387,665 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "mode",
-                label: "Key mode",
-                kind: SettingKind::Choice {
-                    options: FREELOOK_MODES,
-                    default: 0,
-                },
-            },
-            SettingDef {
-                key: "key",
-                label: "Key",
-                kind: SettingKind::Choice {
-                    options: FREELOOK_KEYS,
-                    default: 0,
-                },
-            },
-            toggle("third_person", "Third person view", true),
+            choice(
+                "mode",
+                "Key mode",
+                "Hold the key, press it once to turn on and off, or snap to the back view.",
+                FREELOOK_MODES,
+            ),
+            key(
+                "Key",
+                "The key or mouse button that starts freelook.",
+                KeyBind::single(crate::keys::LEFT_ALT),
+            ),
+            toggle(
+                "third_person",
+                "Third person view",
+                "Switches to the back view while you look around.",
+                true,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::PING,
+        name: "Ping",
+        description: "Shows your server-reported latency.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.1441)),
+        settings: &[
+            toggle(
+                "label",
+                "Show ping label",
+                "Writes \"ms\" after the number.",
+                false,
+            ),
+            toggle(
+                "latency_colors",
+                "Color by latency",
+                "Green for a good connection, yellow and red for a slow one.",
+                false,
+            ),
+            toggle(
+                "hide_unavailable",
+                "Hide when unavailable",
+                "Hides the box when the server sends no ping.",
+                false,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::DIRECTION,
+        name: "Direction",
+        description: "Shows your heading as a direction, compass point or degrees.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.4234)),
+        settings: &[
+            choice(
+                "format",
+                "Display",
+                "Shows the direction as a name with its axis, a compass point or degrees.",
+                &["Name + axis", "Compass", "Degrees"],
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::CUSTOM_CROSSHAIR,
+        name: "Custom crosshair",
+        description: "Customize the aiming mark at the center of your screen.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            choice(
+                "shape",
+                "Shape",
+                "The form of the crosshair until you draw your own.",
+                &["Cross", "Gapped cross", "Dot"],
+            ),
+            range(
+                "size",
+                "Size",
+                "How long the crosshair lines are.",
+                (2.0, 10.0, 1.0),
+                5.0,
+            ),
+            choice(
+                "color",
+                "Color",
+                "Color of the crosshair.",
+                &["White", "Red", "Green", "Cyan", "Yellow"],
+            ),
+            range(
+                "thickness",
+                "Line thickness",
+                "How thick the crosshair lines are.",
+                (1.0, 3.0, 0.5),
+                1.0,
+            ),
+            range(
+                "gap",
+                "Center gap",
+                "Empty space in the middle of the cross.",
+                (1.0, 5.0, 0.5),
+                1.0,
+            ),
+            toggle(
+                "outline",
+                "Black outline",
+                "Adds a dark edge so the crosshair shows on bright blocks.",
+                false,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::ZOOM,
+        name: "Zoom",
+        description: "Magnifies your view while you hold the zoom key.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            key(
+                "Zoom key",
+                "Hold this key or mouse button to zoom.",
+                KeyBind::single(crate::keys::KEY_C),
+            ),
+            range(
+                "fov_percent",
+                "Starting field of view",
+                "How far you zoom in at first. Lower is closer.",
+                (10.0, 75.0, 5.0),
+                crate::zoom::DEFAULT_FOV_PERCENT,
+            ),
+            toggle(
+                "scroll",
+                "Scroll to adjust",
+                "The mouse wheel zooms in and out while you hold the key.",
+                true,
+            ),
+            toggle(
+                "smooth",
+                "Smooth transition",
+                "Eases into the zoom instead of jumping.",
+                true,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::FLY_BOOST,
+        name: "Creative fly boost",
+        description: "Flies faster in creative when you hold sprint.",
+        category: Category::PvpHud,
+        new: true,
+        hud: None,
+        settings: &[range(
+            "multiplier",
+            "Speed multiplier",
+            "Extra speed on top of vanilla sprint flight. Servers can turn this off.",
+            (
+                crate::fly_boost::MIN_MULTIPLIER,
+                crate::fly_boost::MAX_MULTIPLIER,
+                0.5,
+            ),
+            crate::fly_boost::DEFAULT_MULTIPLIER,
+        )],
+    },
+    ModInfo {
+        id: crate::ITEM_COUNTER,
+        name: "Item counter",
+        description: "Counts one item across your inventory and hotbar.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.3364)),
+        settings: &[
+            choice(
+                "item",
+                "Item",
+                "The item that is counted in your inventory and hotbar.",
+                COUNTER_ITEMS,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::PLAYTIME,
+        name: "Playtime",
+        description: "Shows how long you have been in this session.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.4324)),
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::DAY_COUNTER,
+        name: "Day counter",
+        description: "Shows the in-game day, counted like the F3 screen.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.5625)),
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::STOPWATCH,
+        name: "Stopwatch",
+        description: "A stopwatch on a key: press to start, again to stop, again to reset.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.175)),
+        settings: &[
+            key(
+                "Stopwatch key",
+                "Starts, stops and resets the stopwatch. Set a key to use it.",
+                KeyBind::NONE,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::COMBO,
+        name: "Combo counter",
+        description: "Counts your hits on players in a row without taking damage.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.0)),
+        settings: &[
+            toggle(
+                "hide_zero",
+                "Hide at 0",
+                "Shows the counter only during a combo.",
+                false,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::HEALTH_INDICATOR,
+        name: "Health indicator",
+        description: "Shows the health of other players under their name tag and above mobs.",
+        category: Category::PvpHud,
+        new: true,
+        hud: None,
+        settings: &[
+            choice(
+                "display",
+                "Display",
+                "Shows health as hearts or as a number.",
+                &["Hearts", "Number"],
+            ),
+            toggle(
+                "color_by_health",
+                "Color by health",
+                "Colors the display green, yellow, or red as health changes.",
+                false,
+            ),
+            toggle(
+                "players",
+                "Show on players",
+                "Shows health under the name tags of other players.",
+                true,
+            ),
+            toggle(
+                "mobs",
+                "Show above mobs",
+                "Shows health above mobs too.",
+                true,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::COOLDOWNS,
+        name: "Cooldowns",
+        description: "Shows a timer after you throw an ender pearl or eat a golden apple.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.25)),
+        settings: &[
+            range(
+                "pearl_seconds",
+                "Ender pearl timer (0 = off)",
+                "Seconds the timer runs after you throw an ender pearl.",
+                (0.0, 60.0, 1.0),
+                15.0,
+            ),
+            range(
+                "apple_seconds",
+                "Golden apple timer (0 = off)",
+                "Seconds the timer runs after you eat a golden apple.",
+                (0.0, 60.0, 1.0),
+                0.0,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::CLOCK,
+        name: "Clock",
+        description: "Shows the local time.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.1)),
+        settings: &[
+            choice(
+                "format",
+                "Time format",
+                "Shows the time as 14:30 or as 2:30 PM.",
+                &["24-hour", "12-hour"],
+            ),
+            toggle(
+                "seconds",
+                "Show seconds",
+                "Adds seconds to the time.",
+                false,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::SERVER_ADDRESS,
+        name: "Server address",
+        description: "Shows the address of the server you joined.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.93)),
+        settings: &[
+            toggle(
+                "singleplayer",
+                "Show Singleplayer",
+                "Shows the word Singleplayer when you play alone.",
+                false,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::MEMORY,
+        name: "Memory",
+        description: "Shows how much memory the game process uses.",
+        category: Category::Performance,
+        new: true,
+        hud: Some((1.0, 0.5)),
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::TOGGLE_SNEAK,
+        name: "Toggle sneak",
+        description: "Press sneak once to keep sneaking.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.5375)),
+        settings: &[
+            toggle(
+                "status",
+                "Show status text",
+                "Shows a short line on screen while the toggle is on.",
+                true,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::HURT_CAM,
+        name: "Hurt cam",
+        description: "Scales the camera tilt when you take damage.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[range(
+            "strength",
+            "Tilt strength",
+            "100 % is the normal tilt, 0 % turns it off.",
+            (0.0, 100.0, 5.0),
+            100.0,
+        )],
+    },
+    ModInfo {
+        id: crate::BLOCK_OUTLINE,
+        name: "Block outline",
+        description: "Changes the colour, thickness and fill of the block selection outline.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color(
+                "color",
+                "Outline color",
+                "Color of the lines around the block you look at.",
+                0x00000066,
+                true,
+            ),
+            range(
+                "thickness",
+                "Line thickness",
+                "How thick the outline lines are.",
+                (1.0, 5.0, 0.5),
+                2.0,
+            ),
+            toggle(
+                "fill",
+                "Fill selected faces",
+                "Tints the faces of the block you look at.",
+                false,
+            ),
+            color(
+                "fill_color",
+                "Fill color",
+                "Color of the tint on the faces.",
+                0xffffff33,
+                true,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::FOV_CHANGER,
+        name: "FOV changer",
+        description: "Stops sprinting and speed effects from changing your field of view.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle(
+                "no_sprint",
+                "Hide sprint FOV change",
+                "Your view does not widen when you sprint.",
+                true,
+            ),
+            toggle(
+                "no_effects",
+                "Hide speed and slowness FOV change",
+                "Your view does not change with speed or slowness effects.",
+                true,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::HIT_COLOUR,
+        name: "Hit colour",
+        description: "Changes the colour and strength of the red flash on hurt entities.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color(
+                "color",
+                "Flash color",
+                "Color of the flash on a hurt player or mob.",
+                0xff0000ff,
+                false,
+            ),
+            range(
+                "strength",
+                "Flash strength",
+                "How strong the flash is. 30 % is the normal flash.",
+                (0.0, 100.0, 5.0),
+                30.0,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::NICK_HIDER,
+        name: "Nick hider",
+        description: "Replaces your own name with a custom text on your screen. Servers never see it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[toggle(
+            "skin",
+            "Hide skin (show Steve or Alex)",
+            "Shows the default skin for you instead of your own.",
+            false,
+        )],
+    },
+    ModInfo {
+        id: crate::GLINT_COLOR,
+        name: "Glint color",
+        description: "Changes the color of the enchantment glint.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color(
+                "color",
+                "Color",
+                "Color of the shine on enchanted items.",
+                crate::glint::DEFAULT_COLOR,
+                false,
+            ),
+            range(
+                "strength",
+                "Strength",
+                "How bright the shine is.",
+                (20.0, 200.0, 10.0),
+                crate::glint::DEFAULT_STRENGTH,
+            ),
+            toggle(
+                "shiny_potions",
+                "Shiny potions",
+                "Adds the shine to every potion.",
+                false,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::MOTION_BLUR,
+        name: "Motion blur",
+        description: "Blends each frame of the world with the one before it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[range(
+            "strength",
+            "Strength",
+            "How long the trail of old frames stays.",
+            (
+                crate::motion_blur::MIN_STRENGTH,
+                crate::motion_blur::MAX_STRENGTH,
+                1.0,
+            ),
+            crate::motion_blur::DEFAULT_STRENGTH,
+        )],
+    },
+    ModInfo {
+        id: crate::FULLBRIGHT,
+        name: "Fullbright",
+        description: "Lights up dark caves and nights so you can see everything.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            range(
+                "brightness",
+                "Brightness",
+                "How much light is added. 100 % is full light.",
+                (10.0, 100.0, 5.0),
+                100.0,
+            ),
+            key(
+                "Toggle key",
+                "A key that turns fullbright on and off in game.",
+                KeyBind::NONE,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::OLD_ANIMATIONS,
+        name: "1.7 animations",
+        description: "Brings back the 1.7 look of blocking, held items and eating. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle(
+                "block_hit",
+                "Swing while blocking",
+                "Your sword swings when you click while blocking.",
+                true,
+            ),
+            toggle(
+                "first_person_items",
+                "1.7 item positions (first person)",
+                "Holds the sword, bow and rod like in 1.7.",
+                true,
+            ),
+            toggle(
+                "third_person_item",
+                "1.7 held item (third person)",
+                "Other players hold items like in 1.7.",
+                true,
+            ),
+            toggle(
+                "armour_tint",
+                "Red armor when hurt",
+                "Armor turns red with the body when hit.",
+                false,
+            ),
+            toggle(
+                "eating",
+                "1.7 eating and drinking",
+                "Uses the 1.7 eating and drinking motion.",
+                true,
+            ),
         ],
     },
 ];
@@ -191,6 +1069,12 @@ mod tests {
             let keys: HashSet<_> = info.settings.iter().map(|s| s.key).collect();
             assert_eq!(keys.len(), info.settings.len(), "{}", info.id);
             for setting in info.settings {
+                assert!(
+                    !setting.help.is_empty() && setting.help.len() <= 90,
+                    "{} {}",
+                    info.id,
+                    setting.key
+                );
                 match setting.kind {
                     SettingKind::Choice { options, default } => assert!(default < options.len()),
                     SettingKind::Range {
@@ -200,6 +1084,17 @@ mod tests {
                         step,
                     } => assert!(min < max && (min..=max).contains(&default) && step > 0.0),
                     SettingKind::Toggle { .. } => {}
+                    SettingKind::Key { default } => {
+                        assert!(default.codes().all(crate::keys::valid_code))
+                    }
+                    SettingKind::Color { default, alpha } => {
+                        assert!(alpha || default & 0xff == 0xff)
+                    }
+                }
+            }
+            if info.hud.is_some() {
+                for style in STYLE_KEYS {
+                    assert!(info.setting(style).is_some(), "{} {style}", info.id);
                 }
             }
             if let Some((x, y)) = info.hud {

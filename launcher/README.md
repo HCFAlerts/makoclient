@@ -25,11 +25,14 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 ## This build
 
-- Play: pick a game version and open the game main menu. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
+- Play: the PLAY button opens the game main menu; Singleplayer and the version picker sit under it. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
 - Mods: a coming-soon page with the official Peakstone mark bundled locally.
 - Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. Vertical sync applies the next time the game launches. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
-- Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
+- Client log: the latest 16 KB of client output, reloaded every second while the log is open.
+- Instance Settings: vertical sync for the selected version (and checker textures in the Dev build).
+- The launcher window hides while the game runs and comes back when the game exits, also after a crash. After a crash it shows "The game crashed" with Open report and Copy report (browser preview: `?session=crashed`, add `&sharing` for the sent text).
+- Beta gate: when the account Worker says `beta_gate` is on and the account has no `beta`, Play is replaced by "Get beta access" and "Join the waitlist" (browser preview: `?account=signed-in&beta=locked`, also `beta=checking` and `&offline`). Off by default. See [docs/launcher.md](../docs/launcher.md#beta-gate-2026-11-19).
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
@@ -53,7 +56,7 @@ python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa
 
 The test uses temporary application data. It drives the real webview, loads an old preferences file that still has saved servers, checks the version picker and the Mods page, rejects invalid settings, versions and mods, checks persistence across restart, launches the game through Launch, rejects duplicate launches, opens the client log, verifies unexpected process exits and stops the game. It never modifies your launcher settings or contacts a server. Screenshots are saved in `.local/`.
 
-All art is our own pixel art, drawn by `tools/render-launcher-art.mjs` with Node's `zlib` only. `assets/ocean.png` (the Play banner and the Settings header strip) is a 480x270 night ocean scaled up 8x. `assets/breach.png` (a mako shark breaking the water), `assets/isle.png` (a floating island with a lighthouse and a waterfall), `assets/dusk.png` (a blue-hour sea with a setting sun) and `assets/storm.png` (lightning over a rough sea) are 240x135 scenes scaled up 4x for the news cards, the Mods header strip and the changelog. Regenerate them all with `node tools/render-launcher-art.mjs` (optional argument: output folder); the output is the same on every run. `app.js` sizes each picture to a whole number of device pixels per art pixel and frames it on the focus point in its `data-focus` attribute (art pixels), so it stays crisp at any size; keep the sizes in its `ART` table in sync with the generator. Icons are original inline SVG geometry. The design rules are in `docs/11-ui-design.md`; the visual references in `docs/feather-ui-reference.md`.
+All art is our own pixel art, drawn by `tools/render-launcher-art.mjs` with Node's `zlib` only. `assets/ocean.png` (the Play banner and the Settings header strip) is a 480x270 night ocean scaled up 8x. On Play, `scene.js` animates it on a canvas on the same art-pixel grid: stars, clouds, shooting stars, water glints, the lighthouse beam and the swimming shark fin. Keep its coordinates in sync with the generator. `assets/breach.png` (a mako shark breaking the water), `assets/isle.png` (a floating island with a lighthouse and a waterfall), `assets/dusk.png` (a blue-hour sea with a setting sun) and `assets/storm.png` (lightning over a rough sea) are 240x135 scenes scaled up 4x for the news cards, the Mods header strip and the changelog. Regenerate them all with `node tools/render-launcher-art.mjs` (optional argument: output folder); the output is the same on every run. `app.js` sizes each picture to a whole number of device pixels per art pixel and frames it on the focus point in its `data-focus` attribute (art pixels), so it stays crisp at any size; keep the sizes in its `ART` table in sync with the generator. Icons are original inline SVG geometry. The design rules are in `docs/11-ui-design.md`; the visual references in `docs/feather-ui-reference.md`.
 
 The window has no system title bar. The top bar is the drag region (double-click toggles maximize) and carries our own minimize, maximize and close buttons; `capabilities/main.json` allows only these window actions next to the launcher commands. The window stays resizable from its edges.
 
@@ -63,9 +66,11 @@ The window has no system title bar. The top bar is the drag region (double-click
 python tools/install-launcher.py
 ```
 
-This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Client** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
+This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Launcher** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
 
 Run the command again after updating the source to refresh both the launcher and game. Use `--release` for an optimized release build. Installed copies remain usable when the repository's build folder is cleaned. The launcher uses its GTK application ID so GNOME associates the window with the correct application and icon.
+
+Use `--minecraft-dir /path/to/install` to point the desktop entry to an existing 1.8.9 asset installation. The directory must contain `versions/1.8.9/1.8.9.jar`.
 
 The desktop entry and icon are stored under `${XDG_DATA_HOME:-~/.local/share}/applications/eu.makomc.launcher.desktop` and `icons/hicolor/256x256/apps/eu.makomc.launcher.png`. Removing the desktop entry hides the app; `~/.local/lib/mako-client` contains only the installed executables. Preferences remain in the separate per-user launcher config directory.
 

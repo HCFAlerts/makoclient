@@ -16,11 +16,25 @@ const SOUND_PREFIX: &str = "minecraft/sounds/";
 
 pub trait SoundFiles: Send + 'static {
     fn read(&self, path: &str) -> Option<Vec<u8>>;
+
+    fn read_layers(&self, path: &str) -> Vec<Vec<u8>> {
+        self.read(path).into_iter().collect()
+    }
 }
 
 impl SoundFiles for mako_assets::AssetStore {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         mako_assets::AssetStore::read(self, path).ok()
+    }
+
+    fn read_layers(&self, path: &str) -> Vec<Vec<u8>> {
+        match mako_assets::AssetStore::read_layers(self, path) {
+            Ok(layers) => layers,
+            Err(error) => {
+                log::warn!("cannot read {path}: {error}");
+                self.read(path).into_iter().collect()
+            }
+        }
     }
 }
 
@@ -50,6 +64,48 @@ struct Playing {
     frames: Vec<[f32; 2]>,
 }
 
+struct Record {
+    at: [i32; 3],
+    buffer: Arc<StreamBuffer>,
+    stream: OggStream,
+    frames: Vec<[f32; 2]>,
+}
+
+pub const MAX_RECORDS: usize = 8;
+const RECORD_VOLUME: f32 = 4.0;
+
+fn refill(buffer: &StreamBuffer, stream: &mut OggStream, frames: &mut Vec<[f32; 2]>) -> bool {
+    while buffer.queue.len() + STREAM_REFILL_MARGIN < STREAM_QUEUE_FRAMES {
+        if frames.is_empty() {
+            match stream.next_packet() {
+                Ok(Some(packet)) => {
+                    let channels = usize::from(stream.channels);
+                    *frames = packet
+                        .chunks_exact(channels)
+                        .rev()
+                        .map(|c| {
+                            let l = f32::from(c[0]) / 32768.0;
+                            [l, f32::from(c[channels - 1]) / 32768.0]
+                        })
+                        .collect();
+                }
+                Ok(None) => return true,
+                Err(error) => {
+                    log::warn!("stream: {error}");
+                    return true;
+                }
+            }
+        }
+        while let Some(frame) = frames.pop() {
+            if buffer.queue.push(frame).is_err() {
+                frames.push(frame);
+                return false;
+            }
+        }
+    }
+    false
+}
+
 pub struct Core<F: SoundFiles> {
     files: F,
     catalog: Catalog,
@@ -62,6 +118,7 @@ pub struct Core<F: SoundFiles> {
     rng: Rng,
     scheduler: Scheduler,
     music: Option<Playing>,
+    records: Vec<Record>,
 }
 
 impl<F: SoundFiles> Core<F> {
@@ -85,6 +142,7 @@ impl<F: SoundFiles> Core<F> {
             rng: Rng(seed | 1),
             scheduler: Scheduler::new(0.0),
             music: None,
+            records: Vec::new(),
         }
     }
 
@@ -160,6 +218,7 @@ impl<F: SoundFiles> Core<F> {
     }
 
     pub fn tick(&mut self, now: f64) {
+        self.pump_records();
         self.tick_music(now);
     }
 
@@ -236,45 +295,93 @@ impl<F: SoundFiles> Core<F> {
         let Some(playing) = &mut self.music else {
             return;
         };
-        let mut ended = false;
-        while playing.buffer.queue.len() + STREAM_REFILL_MARGIN < STREAM_QUEUE_FRAMES {
-            if playing.frames.is_empty() {
-                match playing.stream.next_packet() {
-                    Ok(Some(packet)) => {
-                        let channels = usize::from(playing.stream.channels);
-                        playing.frames = packet
-                            .chunks_exact(channels)
-                            .rev()
-                            .map(|c| {
-                                let l = f32::from(c[0]) / 32768.0;
-                                [l, f32::from(c[channels - 1]) / 32768.0]
-                            })
-                            .collect();
-                    }
-                    Ok(None) => {
-                        ended = true;
-                        break;
-                    }
-                    Err(error) => {
-                        log::warn!("music: {error}");
-                        ended = true;
-                        break;
-                    }
-                }
-            }
-            while let Some(frame) = playing.frames.pop() {
-                if playing.buffer.queue.push(frame).is_err() {
-                    playing.frames.push(frame);
-                    return;
-                }
-            }
-        }
-        if ended {
+        if refill(&playing.buffer, &mut playing.stream, &mut playing.frames) {
             playing.buffer.finished.store(true, Ordering::Release);
             self.music = None;
             let roll = self.rng.next_f32();
             self.scheduler.track_ended(now, roll);
         }
+    }
+
+    pub fn play_record(&mut self, event: &str, at: [i32; 3]) {
+        self.stop_record(at);
+        if self.records.len() >= MAX_RECORDS {
+            return;
+        }
+        if self.volumes.get(Category::Master) <= 0.0 {
+            return;
+        }
+        let Some(picked) = self.catalog.pick(event, self.rng.next_f32()) else {
+            return;
+        };
+        if self.volumes.get(picked.category) <= 0.0 {
+            return;
+        }
+        let path = format!("{SOUND_PREFIX}{}.ogg", picked.file);
+        let Some(bytes) = self.files.read(&path) else {
+            log::warn!("record {}: missing file", picked.file);
+            return;
+        };
+        let stream = match OggStream::open(bytes) {
+            Ok(stream) => stream,
+            Err(error) => {
+                log::warn!("record {}: {error}", picked.file);
+                return;
+            }
+        };
+        let buffer = StreamBuffer::new();
+        let centre = [
+            f64::from(at[0]) + 0.5,
+            f64::from(at[1]) + 0.5,
+            f64::from(at[2]) + 0.5,
+        ];
+        let voice = Voice::stream_at(
+            buffer.clone(),
+            stream.rate,
+            self.out_rate,
+            picked.volume.clamp(0.0, 1.0),
+            picked.category,
+            Some(Spatial::new(centre, RECORD_VOLUME)),
+        );
+        if self.commands.push(voice).is_err() {
+            return;
+        }
+        self.records.push(Record {
+            at,
+            buffer,
+            stream,
+            frames: Vec::new(),
+        });
+    }
+
+    pub fn stop_record(&mut self, at: [i32; 3]) {
+        self.records.retain(|record| {
+            let keep = record.at != at;
+            if !keep {
+                record.buffer.stopped.store(true, Ordering::Release);
+            }
+            keep
+        });
+    }
+
+    pub fn stop_all_records(&mut self) {
+        for record in self.records.drain(..) {
+            record.buffer.stopped.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn records_playing(&self) -> usize {
+        self.records.len()
+    }
+
+    fn pump_records(&mut self) {
+        self.records.retain_mut(|record| {
+            let ended = refill(&record.buffer, &mut record.stream, &mut record.frames);
+            if ended {
+                record.buffer.finished.store(true, Ordering::Release);
+            }
+            !ended
+        });
     }
 }
 
@@ -305,7 +412,8 @@ mod tests {
         "t.quiet": {"category": "player", "sounds": [{"name": "test/mono", "volume": 0.5, "pitch": 4.0}]},
         "t.broken": {"category": "block", "sounds": ["test/broken"]},
         "t.missing": {"category": "block", "sounds": ["test/gone"]},
-        "music.menu": {"category": "music", "sounds": [{"name": "test/tune", "stream": true}]}
+        "music.menu": {"category": "music", "sounds": [{"name": "test/tune", "stream": true}]},
+        "records.t": {"category": "record", "sounds": [{"name": "test/tune", "stream": true}]}
     }"#;
 
     fn core() -> (Core<Files>, Arc<Volumes>, Arc<ArrayQueue<Voice>>) {
@@ -432,6 +540,50 @@ mod tests {
         }
         assert!(heard > 0.05);
         assert_eq!(mixer.active(), 0);
+    }
+
+    #[test]
+    fn a_record_streams_from_its_block_and_stops_on_request() {
+        let (mut core, volumes, queue) = core();
+        let mut mixer = Mixer::new(48_000, volumes);
+        mixer.set_listener(crate::mixer::Listener::default());
+        core.play_record("records.t", [30, 0, 0]);
+        assert_eq!(core.records_playing(), 1);
+        core.play_record("records.t", [30, 0, 0]);
+        assert_eq!(core.records_playing(), 1);
+        core.tick(0.0);
+        drain(&queue, &mut mixer);
+        drain(&queue, &mut mixer);
+        assert!(mixer.active() >= 1);
+        let heard = (0..8).fold(0.0f32, |peak, _| peak.max(loudest(&mut mixer, 1_024)));
+        assert!(heard > 0.001, "{heard}");
+        core.stop_record([30, 0, 0]);
+        assert_eq!(core.records_playing(), 0);
+        for _ in 0..8 {
+            loudest(&mut mixer, 1_024);
+        }
+        assert_eq!(mixer.active(), 0);
+    }
+
+    #[test]
+    fn stopping_all_records_silences_every_jukebox() {
+        let (mut core, _volumes, _queue) = core();
+        core.play_record("records.t", [30, 0, 0]);
+        core.play_record("records.t", [40, 0, 0]);
+        assert_eq!(core.records_playing(), 2);
+        core.stop_all_records();
+        assert_eq!(core.records_playing(), 0);
+    }
+
+    #[test]
+    fn records_are_capped_and_unknown_events_ignored() {
+        let (mut core, _, _) = core();
+        core.play_record("records.nope", [0, 0, 0]);
+        assert_eq!(core.records_playing(), 0);
+        for x in 0..20 {
+            core.play_record("records.t", [x, 0, 0]);
+        }
+        assert_eq!(core.records_playing(), MAX_RECORDS);
     }
 
     #[test]

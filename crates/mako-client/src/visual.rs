@@ -1,0 +1,206 @@
+use mako_mods::{
+    BLOCK_OUTLINE, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM,
+    MOTION_BLUR, ModConfig, OLD_ANIMATIONS, OldAnimations, SettingValue,
+};
+use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
+use mako_render::daylight::VANILLA_HURT_FLASH;
+use mako_render::outline::OutlineStyle;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Visual {
+    pub hurt_scale: f32,
+    pub outline: OutlineStyle,
+    pub hit_colour: [f32; 3],
+    pub hit_strength: f32,
+    pub no_sprint_fov: bool,
+    pub no_effects_fov: bool,
+    pub glint: GlintStyle,
+    pub motion_blur: Option<f32>,
+    pub old: OldAnimations,
+    pub fullbright: f32,
+}
+
+impl Default for Visual {
+    fn default() -> Self {
+        Self {
+            hurt_scale: 1.0,
+            outline: OutlineStyle::default(),
+            hit_colour: [1.0, 0.0, 0.0],
+            hit_strength: VANILLA_HURT_FLASH,
+            no_sprint_fov: false,
+            no_effects_fov: false,
+            glint: GlintStyle::default(),
+            motion_blur: None,
+            old: OldAnimations::default(),
+            fullbright: 0.0,
+        }
+    }
+}
+
+impl Visual {
+    pub fn from_config(config: &ModConfig, active: impl Fn(&str) -> bool) -> Self {
+        let mut visual = Self::default();
+        if active(HURT_CAM) {
+            visual.hurt_scale = number(config, HURT_CAM, "strength", 100.0) / 100.0;
+        }
+        if active(BLOCK_OUTLINE) {
+            visual.outline = OutlineStyle {
+                color: rgba(config.color(BLOCK_OUTLINE, "color")),
+                width: number(config, BLOCK_OUTLINE, "thickness", 2.0),
+                fill: config
+                    .flag(BLOCK_OUTLINE, "fill")
+                    .then(|| rgba(config.color(BLOCK_OUTLINE, "fill_color"))),
+            };
+        }
+        if active(FOV_CHANGER) {
+            visual.no_sprint_fov = config.flag(FOV_CHANGER, "no_sprint");
+            visual.no_effects_fov = config.flag(FOV_CHANGER, "no_effects");
+        }
+        if active(HIT_COLOUR) {
+            let [r, g, b, _] = rgba(config.color(HIT_COLOUR, "color"));
+            visual.hit_colour = [r, g, b];
+            visual.hit_strength = number(config, HIT_COLOUR, "strength", 30.0) / 100.0;
+        }
+        visual.glint = GlintStyle::resolve(config, active(GLINT_COLOR));
+        visual.old = OldAnimations::resolve(config, active(OLD_ANIMATIONS));
+        visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
+        if active(FULLBRIGHT) {
+            visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;
+        }
+        visual
+    }
+
+    pub fn suppresses_fov(&self, uuid: u128) -> bool {
+        (self.no_sprint_fov && uuid == SPRINT_UUID)
+            || (self.no_effects_fov && (uuid == SPEED_POTION_UUID || uuid == SLOWNESS_POTION_UUID))
+    }
+}
+
+fn number(config: &ModConfig, id: &str, key: &str, fallback: f32) -> f32 {
+    match config.value(id, key) {
+        Some(SettingValue::Number(value)) => value,
+        _ => fallback,
+    }
+}
+
+fn rgba(packed: u32) -> [f32; 4] {
+    let channel = |shift: u32| ((packed >> shift) & 0xff) as f32 / 255.0;
+    [channel(24), channel(16), channel(8), channel(0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured(id: &str, settings: &[(&str, SettingValue)]) -> ModConfig {
+        let mut config = ModConfig::default();
+        for (key, value) in settings {
+            assert!(config.set_value(id, key, *value), "{id} {key}");
+        }
+        config
+    }
+
+    #[test]
+    fn disabled_mods_keep_the_vanilla_values() {
+        let config = configured(HURT_CAM, &[("strength", SettingValue::Number(0.0))]);
+        assert_eq!(Visual::from_config(&config, |_| false), Visual::default());
+        assert_eq!(Visual::default().hurt_scale, 1.0);
+        assert_eq!(Visual::default().hit_strength, VANILLA_HURT_FLASH);
+    }
+
+    #[test]
+    fn default_settings_of_enabled_mods_keep_the_look_and_hide_the_fov_changes() {
+        let config = ModConfig::default();
+        let visual = Visual::from_config(&config, |_| true);
+        assert_eq!(visual.hurt_scale, 1.0);
+        assert_eq!(visual.outline, OutlineStyle::default());
+        assert_eq!(visual.hit_colour, [1.0, 0.0, 0.0]);
+        assert!((visual.hit_strength - VANILLA_HURT_FLASH).abs() < 1e-6);
+        assert!(visual.no_sprint_fov && visual.no_effects_fov);
+    }
+
+    #[test]
+    fn hurt_strength_scales_the_tilt_and_zero_turns_it_off() {
+        let half = configured(HURT_CAM, &[("strength", SettingValue::Number(50.0))]);
+        assert_eq!(
+            Visual::from_config(&half, |id| id == HURT_CAM).hurt_scale,
+            0.5
+        );
+        let none = configured(HURT_CAM, &[("strength", SettingValue::Number(0.0))]);
+        assert_eq!(
+            Visual::from_config(&none, |id| id == HURT_CAM).hurt_scale,
+            0.0
+        );
+    }
+
+    #[test]
+    fn outline_colour_and_thickness_map_to_the_render_style() {
+        let config = configured(
+            BLOCK_OUTLINE,
+            &[
+                ("color", SettingValue::Color(0x11_22_33_80)),
+                ("thickness", SettingValue::Number(3.0)),
+            ],
+        );
+        let style = Visual::from_config(&config, |id| id == BLOCK_OUTLINE).outline;
+        assert_eq!(style.width, 3.0);
+        assert!((style.color[0] - 0x11 as f32 / 255.0).abs() < 1e-6);
+        assert!((style.color[1] - 0x22 as f32 / 255.0).abs() < 1e-6);
+        assert!((style.color[2] - 0x33 as f32 / 255.0).abs() < 1e-6);
+        assert!((style.color[3] - 0x80 as f32 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fov_toggles_suppress_only_their_own_modifiers() {
+        let sprint_only = configured(
+            FOV_CHANGER,
+            &[
+                ("no_sprint", SettingValue::Bool(true)),
+                ("no_effects", SettingValue::Bool(false)),
+            ],
+        );
+        let visual = Visual::from_config(&sprint_only, |id| id == FOV_CHANGER);
+        assert!(visual.suppresses_fov(SPRINT_UUID));
+        assert!(!visual.suppresses_fov(SPEED_POTION_UUID));
+        assert!(!visual.suppresses_fov(SLOWNESS_POTION_UUID));
+
+        let effects_only = configured(
+            FOV_CHANGER,
+            &[
+                ("no_sprint", SettingValue::Bool(false)),
+                ("no_effects", SettingValue::Bool(true)),
+            ],
+        );
+        let visual = Visual::from_config(&effects_only, |id| id == FOV_CHANGER);
+        assert!(!visual.suppresses_fov(SPRINT_UUID));
+        assert!(visual.suppresses_fov(SPEED_POTION_UUID));
+        assert!(visual.suppresses_fov(SLOWNESS_POTION_UUID));
+        assert!(!Visual::default().suppresses_fov(SPRINT_UUID));
+    }
+
+    #[test]
+    fn hit_colour_and_strength_map_to_the_flash() {
+        let config = configured(
+            HIT_COLOUR,
+            &[
+                ("color", SettingValue::Color(0x00_ff_00_ff)),
+                ("strength", SettingValue::Number(50.0)),
+            ],
+        );
+        let visual = Visual::from_config(&config, |id| id == HIT_COLOUR);
+        assert_eq!(visual.hit_colour, [0.0, 1.0, 0.0]);
+        assert_eq!(visual.hit_strength, 0.5);
+    }
+
+    #[test]
+    fn fullbright_is_off_until_enabled_and_follows_the_brightness() {
+        let config = configured(FULLBRIGHT, &[("brightness", SettingValue::Number(40.0))]);
+        assert_eq!(Visual::from_config(&config, |_| false).fullbright, 0.0);
+        assert_eq!(
+            Visual::from_config(&config, |id| id == FULLBRIGHT).fullbright,
+            0.4
+        );
+        let full = Visual::from_config(&ModConfig::default(), |id| id == FULLBRIGHT);
+        assert_eq!(full.fullbright, 1.0);
+    }
+}

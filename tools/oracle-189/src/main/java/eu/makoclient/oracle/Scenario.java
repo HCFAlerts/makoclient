@@ -9,7 +9,17 @@ final class Scenario {
 	Start start;
 	int settle = 20;
 	boolean creative;
+	boolean adventure;
+	boolean spectator;
+	boolean wire;
 	boolean sounds;
+	boolean fall;
+	@SerializedName("hit_particles")
+	boolean hitParticles;
+	boolean projectiles;
+	@SerializedName("held_state")
+	boolean heldState;
+	boolean loose;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];
@@ -21,6 +31,7 @@ final class Scenario {
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();
+	Mount mount;
 
 	static final class Start {
 		double x;
@@ -54,11 +65,51 @@ final class Scenario {
 		Integer heldSlot;
 		@SerializedName("client_effect")
 		Effect clientEffect;
+		Effect effect;
+		@SerializedName("raw_effect")
+		Effect rawEffect;
+		@SerializedName("remove_effect")
+		Integer removeEffect;
+		Abilities abilities;
+		Attribute attribute;
+		String gamemode;
+		Boolean mount;
 		Ui ui;
 		Window open;
 		Stack set;
 		@SerializedName("server_close")
 		boolean serverClose;
+		Spawn particle;
+		@SerializedName("hit_animation")
+		Integer hitAnimation;
+		@SerializedName("falling_hit")
+		Boolean fallingHit;
+	}
+
+	static final class Abilities {
+		Boolean allow;
+		Boolean flying;
+		@SerializedName("fly_speed")
+		Float flySpeed;
+		@SerializedName("walk_speed")
+		Float walkSpeed;
+		Boolean invulnerable;
+	}
+
+	static final class Attribute {
+		String name;
+		String uuid;
+		double amount;
+		int operation;
+		boolean remove;
+	}
+
+	static final class Spawn {
+		int id;
+		double[] at;
+		double[] velocity = new double[3];
+		int[] data = new int[0];
+		int repeat = 1;
 	}
 
 	static final class Window {
@@ -79,6 +130,8 @@ final class Scenario {
 		Integer key;
 		String ch;
 		Integer hover;
+		int[] at;
+		Float scroll;
 	}
 
 	static final class Box {
@@ -88,6 +141,17 @@ final class Scenario {
 		int meta;
 	}
 
+	static final class Mount {
+		String type = "object";
+		int id;
+		String name;
+		double x;
+		double y;
+		double z;
+		float yaw;
+		boolean saddled;
+	}
+
 	static final class Target {
 		String type = "player";
 		int id;
@@ -95,6 +159,11 @@ final class Scenario {
 		double x;
 		double y;
 		double z;
+		int facing = -1;
+		String motive;
+		boolean elder;
+		boolean saddled;
+		int[] block;
 	}
 
 	static final class Step {
@@ -140,6 +209,10 @@ final class Scenario {
 			if (event.replace != null && (event.replace.slot < 0 || event.replace.slot > 8)) {
 				throw new IllegalStateException(file + ": event slot needs 0..8");
 			}
+			if (event.particle != null && (event.particle.at == null || event.particle.at.length != 3
+					|| event.particle.velocity.length != 3 || event.particle.repeat < 1)) {
+				throw new IllegalStateException(file + ": particle needs at [x, y, z], velocity [x, y, z] and repeat >= 1");
+			}
 			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
 				throw new IllegalStateException(file + ": event held slot needs 0..8");
 			}
@@ -152,8 +225,8 @@ final class Scenario {
 			}
 		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUV]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUV");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUVM]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUVM");
 			}
 			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
 				throw new IllegalStateException(file + ": step slot needs 0..8");
@@ -188,7 +261,19 @@ final class Scenario {
 		return false;
 	}
 
+	boolean particles() {
+		for (Event event : events) {
+			if (event.particle != null) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	boolean usesItems() {
+		if (heldState) {
+			return true;
+		}
 		for (Step step : steps) {
 			if (step.keys.matches(".*[UV].*")) {
 				return true;

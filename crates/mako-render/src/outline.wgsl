@@ -4,6 +4,7 @@ struct Outline {
     max: vec4<f32>,
     viewport: vec4<f32>,
     color: vec4<f32>,
+    fill: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> outline: Outline;
@@ -65,4 +66,25 @@ fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
     return outline.color;
+}
+
+@vertex
+fn vs_face(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let face = index / 6u;
+    let vertex = index % 6u;
+    let axis = face / 2u;
+    let side = face % 2u;
+    let u = select(0u, 1u, vertex == 1u || vertex == 4u || vertex == 5u);
+    let v = select(0u, 1u, vertex == 2u || vertex == 3u || vertex == 5u);
+    let bits = (side << axis) | (u << ((axis + 1u) % 3u)) | (v << ((axis + 2u) % 3u));
+    let p = corner(bits);
+    if p.w < NEAR_W {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    return p;
+}
+
+@fragment
+fn fs_fill() -> @location(0) vec4<f32> {
+    return outline.fill;
 }

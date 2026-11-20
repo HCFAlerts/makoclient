@@ -36,6 +36,7 @@ pub struct Settings {
     pub vsync: bool,
     pub scene: crate::terrain::Scene,
     pub occlusion: bool,
+    pub far: Option<u32>,
 }
 
 fn camera_at(frame: usize, total: usize, radius: i32, scene: Scene) -> Camera {
@@ -77,18 +78,25 @@ struct Run<'a> {
     queue: MeshQueue,
     cursor: usize,
     first_frame_ms: Option<f64>,
+    presented: (u64, u64),
     setup: Value,
+    lod_drawn: u64,
+    lod_triangles: u64,
+    lod_end: Option<mako_render::LodStats>,
     draw_calls: u64,
     visible: u64,
     occluded: u64,
     drawn_quads: u64,
     stats_frames: u64,
+    steps: [f64; STEP_NAMES.len()],
     end: Option<Instant>,
     peak_rss_kb: Option<u64>,
     error: Option<anyhow::Error>,
     size_at_start: (u32, u32),
     size_at_end: (u32, u32),
 }
+
+const STEP_NAMES: [&str; 6] = ["acquire", "prepare", "encode", "submit", "present", "wait"];
 
 impl Run<'_> {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
@@ -115,6 +123,7 @@ impl Run<'_> {
         for backends in backend_candidates() {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
+                flags: mako_render::instance_flags(),
                 ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
             });
             let surface = instance
@@ -149,8 +158,27 @@ impl Run<'_> {
             renderer.world_mut().update_section(pos, mesh);
         }
         let upload_ms = upload_start.elapsed().as_secs_f64() * 1e3;
+        let mut lod_setup = Value::Null;
+        if let Some(chunks) = self.settings.far {
+            renderer.set_lod_source(Some(Arc::new(crate::terrain::Surface)));
+            renderer.set_far_distance(Some(chunks), (self.settings.radius as f32 * 0.4) as u32);
+            let camera = camera_at(
+                0,
+                WARMUP_FRAMES + self.settings.frames,
+                self.settings.radius,
+                self.settings.scene,
+            );
+            let settle_start = Instant::now();
+            let settled = renderer.settle_lod(&camera, std::time::Duration::from_secs(600));
+            lod_setup = json!({
+                "chunks": chunks,
+                "settled": settled,
+                "settle_wall_ms": settle_start.elapsed().as_secs_f64() * 1e3,
+            });
+        }
         let info = renderer.adapter_info();
         self.setup = json!({
+            "lod": lod_setup,
             "gpu_init_ms": gpu_init_ms,
             "mesh_ms": mesh_ms,
             "mesh_us_per_section": mesh_ms * 1e3 / self.positions.len() as f64,
@@ -206,6 +234,9 @@ impl Run<'_> {
             self.first_frame_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
             self.size_at_start = gfx.renderer.size();
         }
+        if index + 1 == WARMUP_FRAMES {
+            self.presented.0 = gfx.renderer.presented_frames();
+        }
         if index >= WARMUP_FRAMES {
             let stats = gfx.renderer.world().stats();
             self.draw_calls += u64::from(stats.draw_calls);
@@ -213,10 +244,23 @@ impl Run<'_> {
             self.occluded += u64::from(stats.occluded_sections);
             self.drawn_quads += stats.drawn_quads;
             self.stats_frames += 1;
+            let lod = gfx.renderer.lod_stats();
+            self.lod_drawn += u64::from(lod.drawn_tiles);
+            self.lod_triangles += lod.drawn_triangles;
+            self.lod_end = Some(lod);
+            let t = gfx.renderer.last_timings();
+            for (sum, d) in self
+                .steps
+                .iter_mut()
+                .zip([t.acquire, t.prepare, t.encode, t.submit, t.present, t.wait])
+            {
+                *sum += d.as_secs_f64() * 1e6;
+            }
         }
         self.frame_starts.push(start);
         if self.frame_starts.len() == total {
             self.end = Some(Instant::now());
+            self.presented.1 = gfx.renderer.presented_frames();
             self.size_at_end = gfx.renderer.size();
             self.peak_rss_kb = crate::peak_rss_kb();
             event_loop.exit();
@@ -286,12 +330,17 @@ pub fn run(
         queue: MeshQueue::default(),
         cursor: 0,
         first_frame_ms: None,
+        presented: (0, 0),
         setup: Value::Null,
+        lod_drawn: 0,
+        lod_triangles: 0,
+        lod_end: None,
         draw_calls: 0,
         visible: 0,
         occluded: 0,
         drawn_quads: 0,
         stats_frames: 0,
+        steps: [0.0; STEP_NAMES.len()],
         end: None,
         peak_rss_kb: None,
         error: None,
@@ -332,6 +381,7 @@ pub fn run(
         "resolution_start": [app.size_at_start.0, app.size_at_start.1],
         "resolution_end": [app.size_at_end.0, app.size_at_end.1],
         "avg_fps": frames / (total_ms / 1e3),
+        "presented_fps": app.presented.1.saturating_sub(app.presented.0) as f64 / (total_ms / 1e3),
         "low_1pct_fps": low(&sorted, 0.01),
         "low_0_1pct_fps": low(&sorted, 0.001),
         "frame_ms_avg": total_ms / frames,
@@ -344,7 +394,21 @@ pub fn run(
         "avg_visible_sections": app.visible as f64 / stats_frames,
         "avg_occluded_sections": app.occluded as f64 / stats_frames,
         "avg_drawn_quads": app.drawn_quads as f64 / stats_frames,
+        "avg_step_us": STEP_NAMES
+            .iter()
+            .zip(app.steps)
+            .map(|(name, sum)| (name.to_string(), json!(sum / stats_frames)))
+            .collect::<serde_json::Map<_, _>>(),
         "setup": app.setup,
+        "lod": app.lod_end.map(|lod| json!({
+            "resident_tiles": lod.resident_tiles,
+            "gpu_mb": lod.gpu_bytes as f64 / 1048576.0,
+            "vertices": lod.vertices,
+            "avg_drawn_tiles": app.lod_drawn as f64 / stats_frames,
+            "avg_drawn_triangles": app.lod_triangles as f64 / stats_frames,
+            "built_tiles": lod.built_tiles,
+            "build_cpu_ms": lod.build_time.as_secs_f64() * 1e3,
+        })),
     }))
 }
 

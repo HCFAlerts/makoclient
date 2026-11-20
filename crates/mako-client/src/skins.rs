@@ -11,6 +11,8 @@ use mako_render::{Renderer, SKIN_SLOTS};
 use mako_world::{SkinModel, SkinTextures};
 use rustc_hash::FxHashMap;
 
+use crate::heads;
+
 const WORKERS: usize = 3;
 const MAX_KNOWN: usize = 4096;
 const UPLOADS_PER_FRAME: usize = 8;
@@ -253,6 +255,35 @@ impl Skins {
         }
     }
 
+    pub fn embedded_cape(&self, name: &'static str, png: &[u8]) -> Option<u16> {
+        let inner = &mut *self.inner.borrow_mut();
+        let frame = inner.frame;
+        match inner.states.get(Kind::Cape, name) {
+            Some(State::Ready(slot)) => {
+                let slot = *slot;
+                if let Some(Some((_, used))) = inner.slots.get_mut(usize::from(slot)) {
+                    *used = frame;
+                }
+                Some(slot)
+            }
+            Some(_) => None,
+            None => {
+                let key = (Kind::Cape, name.to_string());
+                match player_cape(png) {
+                    Ok(image) => {
+                        inner.decoded.push(key.clone());
+                        inner.states.insert(key, State::Decoded(image));
+                    }
+                    Err(error) => {
+                        log::warn!("cannot read the cape {name}: {error}");
+                        inner.states.insert(key, State::Missing);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     pub fn look(&self, uuid: u128, textures: Option<&SkinTextures>) -> Look {
         let skin = textures
             .and_then(|t| t.skin_url.as_deref())
@@ -330,6 +361,17 @@ impl Skins {
                 continue;
             };
             if renderer.set_skin_slot(slot, &image) {
+                if key.0 == Kind::Skin
+                    && let (Some(face), Some(origin)) =
+                        (heads::face(&image), heads::slot_origin(slot))
+                {
+                    let face = mako_assets::Image {
+                        width: heads::HEAD_SIZE,
+                        height: heads::HEAD_SIZE,
+                        rgba: face.to_vec(),
+                    };
+                    renderer.set_gui_region(origin.0, origin.1, &face);
+                }
                 let frame = inner.frame;
                 inner.slots[usize::from(slot)] = Some((key.clone(), frame));
                 inner.states.insert(key, State::Ready(slot));

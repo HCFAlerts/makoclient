@@ -4,9 +4,38 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
+use crate::nick::{DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text};
+use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind, NICK_HIDER};
+
+fn clean_nick(text: &str) -> String {
+    let cleaned = clean_nick_text(text, MAX_NICK_CHARS);
+    if cleaned.is_empty() {
+        DEFAULT_NICK.to_string()
+    } else {
+        cleaned
+    }
+}
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
+
+pub fn parse_color(text: &str) -> Option<u32> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(value << 8 | 0xff),
+        8 => Some(value),
+        _ => None,
+    }
+}
+
+pub fn format_color(rgba: u32) -> String {
+    format!("#{rgba:08x}")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -25,6 +54,8 @@ pub enum SettingValue {
     Bool(bool),
     Number(f32),
     Choice(usize),
+    Key(KeyBind),
+    Color(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +67,7 @@ pub struct Placement {
 
 impl Placement {
     pub const MIN_SCALE: f32 = 0.5;
-    pub const MAX_SCALE: f32 = 2.0;
+    pub const MAX_SCALE: f32 = 3.0;
 
     pub fn clamped(self) -> Self {
         let unit = |v: f32| {
@@ -62,6 +93,7 @@ impl Placement {
 #[derive(Debug, Clone, PartialEq)]
 struct State {
     enabled: bool,
+    favorite: bool,
     values: Vec<SettingValue>,
     placement: Option<Placement>,
 }
@@ -70,6 +102,7 @@ impl State {
     fn new(info: &ModInfo) -> Self {
         Self {
             enabled: false,
+            favorite: false,
             values: info
                 .settings
                 .iter()
@@ -83,14 +116,146 @@ impl State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModConfig {
     states: Vec<State>,
+    crosshair_pixels: Option<CrosshairPixels>,
+    nick_text: String,
+    pub hud_editor: HudEditorSettings,
+    pub menu_theme: MenuTheme,
+    pub wallpaper: Wallpaper,
+    pub accent: u32,
+    pub panel_opacity: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTheme {
+    #[default]
+    Default,
+    Sakura,
+}
+
+impl MenuTheme {
+    pub const ALL: [Self; 2] = [Self::Default, Self::Sakura];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Sakura => "Sakura",
+        }
+    }
+
+    pub const fn wallpaper(self) -> &'static str {
+        match self {
+            Self::Default => "graphite",
+            Self::Sakura => "sakura",
+        }
+    }
+}
+
+pub const WALLPAPERS: [(&str, &str); 2] = [("graphite", "Graphite"), ("sakura", "Sakura")];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Wallpaper {
+    #[default]
+    Theme,
+    Off,
+    Panorama,
+    Picture(usize),
+}
+
+impl Wallpaper {
+    pub const COUNT: usize = WALLPAPERS.len() + 3;
+
+    pub fn from_index(index: usize) -> Self {
+        match index % Self::COUNT {
+            0 => Self::Theme,
+            1 => Self::Off,
+            2 => Self::Panorama,
+            n => Self::Picture(n - 3),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Theme => 0,
+            Self::Off => 1,
+            Self::Panorama => 2,
+            Self::Picture(n) => n.min(WALLPAPERS.len() - 1) + 3,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Off => "none",
+            Self::Panorama => "panorama",
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "theme" => Some(Self::Theme),
+            "none" => Some(Self::Off),
+            "panorama" => Some(Self::Panorama),
+            _ => WALLPAPERS
+                .iter()
+                .position(|(k, _)| *k == key)
+                .map(Self::Picture),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Match theme",
+            Self::Off => "None",
+            Self::Panorama => "Panorama",
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].1,
+        }
+    }
+
+    pub fn picture(self, theme: MenuTheme) -> Option<&'static str> {
+        let key = match self {
+            Self::Theme => theme.wallpaper(),
+            Self::Off | Self::Panorama => return None,
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
+        };
+        WALLPAPERS.iter().map(|(k, _)| *k).find(|k| *k == key)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudEditorSettings {
+    pub blur: bool,
+    pub guides: bool,
+    pub snap: bool,
+}
+
+impl Default for HudEditorSettings {
+    fn default() -> Self {
+        Self {
+            blur: true,
+            guides: true,
+            snap: true,
+        }
+    }
 }
 
 impl Default for ModConfig {
     fn default() -> Self {
         Self {
             states: BUILTIN.iter().map(State::new).collect(),
+            crosshair_pixels: None,
+            nick_text: DEFAULT_NICK.to_string(),
+            hud_editor: HudEditorSettings::default(),
+            menu_theme: MenuTheme::default(),
+            wallpaper: Wallpaper::default(),
+            accent: DEFAULT_ACCENT,
+            panel_opacity: 0.0,
         }
     }
+}
+
+fn opaque(rgba: u32, alpha: bool) -> u32 {
+    if alpha { rgba } else { rgba | 0xff }
 }
 
 fn default_value(kind: SettingKind) -> SettingValue {
@@ -98,6 +263,8 @@ fn default_value(kind: SettingKind) -> SettingValue {
         SettingKind::Toggle { default } => SettingValue::Bool(default),
         SettingKind::Range { default, .. } => SettingValue::Number(default),
         SettingKind::Choice { default, .. } => SettingValue::Choice(default),
+        SettingKind::Key { default } => SettingValue::Key(default),
+        SettingKind::Color { default, alpha } => SettingValue::Color(opaque(default, alpha)),
     }
 }
 
@@ -115,6 +282,14 @@ fn validate(kind: SettingKind, value: SettingValue) -> Option<SettingValue> {
         (SettingKind::Choice { options, .. }, SettingValue::Choice(i)) if i < options.len() => {
             Some(value)
         }
+        (SettingKind::Key { .. }, SettingValue::Key(bind))
+            if bind.codes().all(crate::keys::valid_code) =>
+        {
+            Some(value)
+        }
+        (SettingKind::Color { alpha, .. }, SettingValue::Color(c)) => {
+            Some(SettingValue::Color(opaque(c, alpha)))
+        }
         _ => None,
     }
 }
@@ -127,12 +302,16 @@ fn from_json_value(kind: SettingKind, value: &Value) -> Option<SettingValue> {
             let name = value.as_str()?;
             SettingValue::Choice(options.iter().position(|o| *o == name)?)
         }
+        SettingKind::Key { .. } => SettingValue::Key(KeyBind::from_json(value)?),
+        SettingKind::Color { .. } => SettingValue::Color(parse_color(value.as_str()?)?),
     };
     validate(kind, raw)
 }
 
 fn to_json_value(kind: SettingKind, value: SettingValue) -> Value {
     match (kind, value) {
+        (_, SettingValue::Key(bind)) => bind.to_json(),
+        (_, SettingValue::Color(c)) => Value::String(format_color(c)),
         (_, SettingValue::Bool(b)) => Value::Bool(b),
         (_, SettingValue::Number(n)) => {
             serde_json::Number::from_f64(f64::from(n)).map_or(Value::Null, Value::Number)
@@ -161,6 +340,39 @@ impl ModConfig {
         let root: Value = serde_json::from_str(text)?;
         let root = root.as_object().ok_or(ConfigError::NotObject)?;
         let mut config = Self::default();
+        if let Some(theme) = root.get("menu_theme").and_then(Value::as_str) {
+            config.menu_theme = MenuTheme::ALL
+                .into_iter()
+                .find(|preset| preset.name() == theme)
+                .unwrap_or_default();
+        }
+        if let Some(key) = root.get("wallpaper").and_then(Value::as_str) {
+            config.wallpaper = Wallpaper::from_key(key).unwrap_or_default();
+        }
+        if let Some(accent) = root
+            .get("accent")
+            .and_then(Value::as_str)
+            .and_then(parse_color)
+        {
+            config.accent = accent >> 8;
+        }
+        if let Some(opacity) = root.get("panel_opacity").and_then(Value::as_f64) {
+            let opacity = opacity as f32;
+            if opacity.is_finite() {
+                config.panel_opacity = opacity.clamp(0.0, 1.0);
+            }
+        }
+        if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
+            let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
+            config.hud_editor = HudEditorSettings {
+                blur: enabled("blur"),
+                guides: editor
+                    .get("guides")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| enabled("grid")),
+                snap: enabled("snap"),
+            };
+        }
         let Some(mods) = root.get("mods").and_then(Value::as_object) else {
             return Ok(config);
         };
@@ -172,6 +384,10 @@ impl ModConfig {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            state.favorite = entry
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(values) = entry.get("settings").and_then(Value::as_object) {
                 for (def, slot) in info.settings.iter().zip(&mut state.values) {
                     if let Some(value) = values
@@ -181,6 +397,19 @@ impl ModConfig {
                         *slot = value;
                     }
                 }
+            }
+            if info.id == NICK_HIDER
+                && let Some(text) = entry.get("text").and_then(Value::as_str)
+            {
+                config.nick_text = clean_nick(text);
+            }
+            if info.id == CUSTOM_CROSSHAIR {
+                config.crosshair_pixels = entry
+                    .get("pixels")
+                    .and_then(|pixels| {
+                        serde_json::from_value::<[u16; CROSSHAIR_GRID]>(pixels.clone()).ok()
+                    })
+                    .and_then(CrosshairPixels::from_rows);
             }
             if info.hud.is_some()
                 && let Some(hud) = entry.get("hud").and_then(Value::as_object)
@@ -198,6 +427,9 @@ impl ModConfig {
         for (info, state) in BUILTIN.iter().zip(&self.states) {
             let mut entry = Map::new();
             entry.insert("enabled".into(), Value::Bool(state.enabled));
+            if state.favorite {
+                entry.insert("favorite".into(), Value::Bool(true));
+            }
             let settings: Map<String, Value> = info
                 .settings
                 .iter()
@@ -205,6 +437,14 @@ impl ModConfig {
                 .map(|(def, value)| (def.key.to_string(), to_json_value(def.kind, *value)))
                 .collect();
             entry.insert("settings".into(), Value::Object(settings));
+            if info.id == CUSTOM_CROSSHAIR
+                && let Some(pixels) = self.crosshair_pixels
+            {
+                entry.insert("pixels".into(), Value::from(pixels.rows().as_slice()));
+            }
+            if info.id == NICK_HIDER {
+                entry.insert("text".into(), Value::from(self.nick_text.as_str()));
+            }
             if let Some(p) = state.placement {
                 let mut hud = Map::new();
                 for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
@@ -218,6 +458,23 @@ impl ModConfig {
         }
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
+        root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
+        root.insert("wallpaper".into(), Value::from(self.wallpaper.key()));
+        root.insert(
+            "accent".into(),
+            Value::from(format!("#{:06x}", self.accent & 0xff_ffff)),
+        );
+        if let Some(n) = serde_json::Number::from_f64(f64::from(self.panel_opacity)) {
+            root.insert("panel_opacity".into(), Value::Number(n));
+        }
+        root.insert(
+            "hud_editor".into(),
+            serde_json::json!({
+                "blur": self.hud_editor.blur,
+                "guides": self.hud_editor.guides,
+                "snap": self.hud_editor.snap,
+            }),
+        );
         root.insert("mods".into(), Value::Object(mods));
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
@@ -260,6 +517,16 @@ impl ModConfig {
         }
     }
 
+    pub fn favorite(&self, id: &str) -> bool {
+        Self::index(id).is_some_and(|i| self.states[i].favorite)
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) {
+        if let Some(i) = Self::index(id) {
+            self.states[i].favorite = favorite;
+        }
+    }
+
     pub fn value(&self, id: &str, key: &str) -> Option<SettingValue> {
         let i = Self::index(id)?;
         let (slot, _) = BUILTIN[i].setting(key)?;
@@ -274,6 +541,20 @@ impl ModConfig {
         match self.value(id, key) {
             Some(SettingValue::Choice(i)) => i,
             _ => 0,
+        }
+    }
+
+    pub fn key(&self, id: &str, key: &str) -> KeyBind {
+        match self.value(id, key) {
+            Some(SettingValue::Key(bind)) => bind,
+            _ => KeyBind::NONE,
+        }
+    }
+
+    pub fn color(&self, id: &str, key: &str) -> u32 {
+        match self.value(id, key) {
+            Some(SettingValue::Color(c)) => c,
+            _ => 0xffffffff,
         }
     }
 
@@ -310,11 +591,36 @@ impl ModConfig {
     }
 
     pub fn reset(&mut self, id: &str) {
+        if id == CUSTOM_CROSSHAIR {
+            self.crosshair_pixels = None;
+        }
+        if id == NICK_HIDER {
+            self.nick_text = DEFAULT_NICK.to_string();
+        }
         if let Some(i) = Self::index(id) {
-            let enabled = self.states[i].enabled;
+            let State {
+                enabled, favorite, ..
+            } = self.states[i];
             self.states[i] = State::new(&BUILTIN[i]);
             self.states[i].enabled = enabled;
+            self.states[i].favorite = favorite;
         }
+    }
+
+    pub fn crosshair_pixels(&self) -> Option<CrosshairPixels> {
+        self.crosshair_pixels
+    }
+
+    pub fn set_crosshair_pixels(&mut self, pixels: Option<CrosshairPixels>) {
+        self.crosshair_pixels = pixels;
+    }
+
+    pub fn nick_text(&self) -> &str {
+        &self.nick_text
+    }
+
+    pub fn set_nick_text(&mut self, text: &str) {
+        self.nick_text = clean_nick(&ampersand_to_codes(text));
     }
 }
 
@@ -324,6 +630,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {
+        let mut config = ModConfig::default();
+        let mut pixels = CrosshairPixels::EMPTY;
+        pixels.set(14, 14, true);
+        config.set_crosshair_pixels(Some(pixels));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+        for data in ["[65535,0,0,0,0,0,0,0,0,0,0,0,0,0,0]", "[0]", "null"] {
+            let json = format!(r#"{{"mods":{{"custom_crosshair":{{"pixels":{data}}}}}}}"#);
+            assert_eq!(
+                ModConfig::from_json(&json).unwrap().crosshair_pixels(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn nick_text_takes_ampersand_codes_and_keeps_the_limit() {
+        let mut config = ModConfig::default();
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+        config.set_nick_text("&cRed &lname");
+        assert_eq!(config.nick_text(), "§cRed §lname");
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded.nick_text(), "§cRed §lname");
+        config.set_nick_text(&"x".repeat(40));
+        assert_eq!(config.nick_text().chars().count(), MAX_NICK_CHARS);
+        config.set_nick_text("   ");
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+    }
+
+    #[test]
+    fn nick_text_from_the_settings_file_is_cleaned() {
+        let json = r#"{"mods":{"nick_hider":{"text":"§zA§cB§r"}}}"#;
+        let config = ModConfig::from_json(json).unwrap();
+        assert_eq!(config.nick_text(), "A§cB§r");
+    }
+
+    #[test]
     fn defaults_are_all_off_with_catalog_settings() {
         let config = ModConfig::default();
         for info in BUILTIN {
@@ -331,7 +674,19 @@ mod tests {
         }
         assert!(config.flag(crate::KEYSTROKES, "mouse"));
         assert!(!config.flag(crate::KEYSTROKES, "mouse_cps"));
-        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(
+            config.key(crate::FREELOOK, "key"),
+            KeyBind::single(crate::keys::LEFT_ALT)
+        );
+        assert_eq!(
+            config.key(crate::ZOOM, "key"),
+            KeyBind::single(crate::keys::KEY_C)
+        );
+        assert_eq!(config.accent, DEFAULT_ACCENT);
+        assert_eq!(config.panel_opacity, 0.0);
+        assert_eq!(config.color(crate::FPS, "text_color"), 0xffffffff);
+        assert!(!config.flag(crate::FPS, "border"));
+        assert!(!config.flag(crate::ARMOR_STATUS, "background"));
         assert_eq!(
             config.placement(crate::FPS),
             Some(Placement {
@@ -344,10 +699,97 @@ mod tests {
     }
 
     #[test]
+    fn wallpapers_follow_the_theme_and_map_to_indices() {
+        assert_eq!(
+            Wallpaper::Theme.picture(MenuTheme::Default),
+            Some("graphite")
+        );
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
+        assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
+        let graphite = Wallpaper::from_key("graphite").unwrap();
+        assert_eq!(graphite.picture(MenuTheme::Sakura), Some("graphite"));
+        assert_eq!(graphite.label(), "Graphite");
+        assert_eq!(
+            Wallpaper::from_index(Wallpaper::COUNT - 1),
+            Wallpaper::Picture(1)
+        );
+        assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
+        assert_eq!(Wallpaper::Picture(1).index(), Wallpaper::COUNT - 1);
+        for removed in ["aurora", "obsidian", "moonless-coast"] {
+            let text = format!("{{\"wallpaper\": \"{removed}\"}}");
+            let config = ModConfig::from_json(&text).unwrap();
+            assert_eq!(config.wallpaper, Wallpaper::Theme, "{removed}");
+        }
+        assert_eq!(Wallpaper::from_key("panorama"), Some(Wallpaper::Panorama));
+        assert_eq!(Wallpaper::Panorama.key(), "panorama");
+        assert_eq!(Wallpaper::Panorama.label(), "Panorama");
+        assert_eq!(Wallpaper::from_index(2), Wallpaper::Panorama);
+        assert_eq!(Wallpaper::Panorama.index(), 2);
+        assert_eq!(Wallpaper::Panorama.picture(MenuTheme::Default), None);
+        for theme in MenuTheme::ALL {
+            assert!(
+                Wallpaper::Theme.picture(theme).is_some(),
+                "{}",
+                theme.name()
+            );
+        }
+        assert_eq!(Wallpaper::from_key("missing"), None);
+    }
+
+    #[test]
+    fn panorama_wallpaper_round_trips_and_old_configs_keep_loading() {
+        let config = ModConfig {
+            wallpaper: Wallpaper::Panorama,
+            ..Default::default()
+        };
+        let text = config.to_json();
+        assert!(text.contains("\"wallpaper\": \"panorama\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), config);
+        let old_picture = ModConfig::from_json(r#"{"version":1,"wallpaper":"graphite"}"#).unwrap();
+        assert_eq!(old_picture.wallpaper, Wallpaper::Picture(0));
+        let old_theme = ModConfig::from_json(r#"{"version":1,"wallpaper":"theme"}"#).unwrap();
+        assert_eq!(old_theme.wallpaper, Wallpaper::Theme);
+        let old_none = ModConfig::from_json(r#"{"version":1,"wallpaper":"none"}"#).unwrap();
+        assert_eq!(old_none.wallpaper, Wallpaper::Off);
+    }
+
+    #[test]
+    fn old_theme_names_fall_back_to_default() {
+        for name in [
+            "Graphite", "Ocean", "Matcha", "Lavender", "Ember", "missing",
+        ] {
+            let text = format!("{{\"menu_theme\": \"{name}\"}}");
+            let config = ModConfig::from_json(&text).unwrap();
+            assert_eq!(config.menu_theme, MenuTheme::Default, "{name}");
+        }
+        let config = ModConfig::from_json("{\"menu_theme\": \"Sakura\"}").unwrap();
+        assert_eq!(config.menu_theme, MenuTheme::Sakura);
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let mut config = ModConfig::default();
+        config.hud_editor.blur = false;
+        config.hud_editor.snap = false;
+        config.hud_editor.guides = false;
+        config.menu_theme = MenuTheme::Sakura;
+        config.wallpaper = Wallpaper::Off;
+        config.accent = 0x3b82f6;
+        config.panel_opacity = 0.5;
+        assert!(config.set_value(crate::FPS, "text_color", SettingValue::Color(0x12345600)));
+        assert_eq!(config.color(crate::FPS, "text_color"), 0x123456ff);
+        assert!(config.set_value(crate::FPS, "border_color", SettingValue::Color(0xabcdef40)));
+        assert!(config.set_value(
+            crate::ZOOM,
+            "key",
+            SettingValue::Key(KeyBind::combo(
+                crate::keys::LEFT_CONTROL,
+                crate::keys::KEY_V
+            ))
+        ));
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
+        config.set_favorite(crate::ZOOM, true);
         assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));
         assert!(config.set_value(crate::FPS, "background", SettingValue::Bool(false)));
         config.set_placement(
@@ -360,7 +802,37 @@ mod tests {
         );
         let text = config.to_json();
         assert!(text.contains("\"mode\": \"Toggle\""));
+        assert!(text.contains("\"border_color\": \"#abcdef40\""));
+        assert!(text.contains("\"accent\": \"#3b82f6\""));
         assert_eq!(ModConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn old_zoom_settings_keep_the_binding_and_get_new_defaults() {
+        let mut config = ModConfig::from_json(
+            r#"{"version":1,"mods":{"zoom":{"enabled":true,"settings":{"key":"Mouse 4"}}}}"#,
+        )
+        .unwrap();
+        let id = crate::ZOOM;
+        assert!(config.enabled(id));
+        assert_eq!(
+            config.key(id, "key"),
+            KeyBind::single(crate::keys::MOUSE_BASE + 3)
+        );
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(35.0))
+        );
+        assert!(config.flag(id, "scroll"));
+        assert!(config.flag(id, "smooth"));
+        assert!(config.set_value(id, "fov_percent", SettingValue::Number(22.0)));
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(20.0))
+        );
+        assert!(config.set_value(id, "scroll", SettingValue::Bool(false)));
+        assert!(config.set_value(id, "smooth", SettingValue::Bool(false)));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
     }
 
     #[test]
@@ -386,7 +858,10 @@ mod tests {
             })
         );
         assert!(config.enabled(crate::FREELOOK));
-        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(
+            config.key(crate::FREELOOK, "key"),
+            KeyBind::single(crate::keys::LEFT_ALT)
+        );
         assert_eq!(config.choice(crate::FREELOOK, "mode"), 1);
         assert_eq!(config.placement(crate::FREELOOK), None);
         assert!(!config.enabled("reach"));
@@ -400,6 +875,11 @@ mod tests {
         let mut config = ModConfig::default();
         assert!(!config.set_value(crate::FPS, "background", SettingValue::Number(1.0)));
         assert!(!config.set_value(crate::FREELOOK, "key", SettingValue::Choice(99)));
+        assert!(!config.set_value(crate::FPS, "text_color", SettingValue::Bool(true)));
+        assert_eq!(parse_color("#12345g"), None);
+        assert_eq!(parse_color("123456"), None);
+        assert_eq!(parse_color("#+1234567"), None);
+        assert_eq!(parse_color("#abcdef"), Some(0xabcdefff));
         assert!(!config.set_value(crate::FPS, "missing", SettingValue::Bool(true)));
         assert!(!config.set_value("reach", "x", SettingValue::Bool(true)));
         config.set_placement(
@@ -430,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_keeps_the_enabled_state() {
+    fn reset_keeps_the_enabled_state_and_favorite() {
         let mut config = ModConfig::default();
         config.set_enabled(crate::CPS, true);
         config.set_value(crate::CPS, "right", SettingValue::Bool(false));
@@ -442,8 +922,10 @@ mod tests {
                 scale: 1.0,
             }),
         );
+        config.set_favorite(crate::CPS, true);
         config.reset(crate::CPS);
         assert!(config.enabled(crate::CPS));
+        assert!(config.favorite(crate::CPS));
         assert!(config.flag(crate::CPS, "right"));
         assert_eq!(config.placement(crate::CPS).map(|p| p.x), Some(0.0));
     }

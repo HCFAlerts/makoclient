@@ -1,7 +1,9 @@
 use std::io::Read;
 
 use base64::Engine;
-use mako_world::{PlayerInfo, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures};
+use mako_world::{
+    MetaValue, PlayerInfo, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
+};
 
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_f32, read_i8, read_i16, read_i32, read_remaining,
@@ -10,6 +12,7 @@ use crate::codec::{
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
+use crate::slot::read_slot;
 
 pub const MAX_LIST_ENTRIES: usize = 1 << 16;
 pub const MAX_PROFILE_PROPERTIES: usize = 64;
@@ -240,6 +243,9 @@ impl Packet for PlayerListItem {
 
 pub const ANIMATION_SWING_ARM: u8 = 0;
 pub const ANIMATION_TAKE_DAMAGE: u8 = 1;
+pub const ANIMATION_LEAVE_BED: u8 = 2;
+pub const ANIMATION_CRITICAL_EFFECT: u8 = 4;
+pub const ANIMATION_MAGIC_CRITICAL_EFFECT: u8 = 5;
 pub const STATUS_HURT: i8 = 2;
 pub const STATUS_ITEM_USE_FINISHED: i8 = 9;
 
@@ -332,6 +338,42 @@ const KIND_BYTE: u8 = 0;
 const KIND_SHORT: u8 = 1;
 const KIND_INT: u8 = 2;
 const KIND_FLOAT: u8 = 3;
+const KIND_STRING: u8 = 4;
+const KIND_POSITION: u8 = 6;
+const KIND_ROTATION: u8 = 7;
+
+pub fn metadata_entries(mut data: &[u8]) -> Result<Vec<(u8, MetaValue)>> {
+    let r = &mut data;
+    let mut out = Vec::new();
+    for _ in 0..MAX_METADATA_ENTRIES {
+        let key = read_u8(r)?;
+        if key == METADATA_END {
+            return Ok(out);
+        }
+        let (kind, index) = (key >> 5, key & 0x1f);
+        let value = match kind {
+            KIND_BYTE => MetaValue::Int(i32::from(read_i8(r)?)),
+            KIND_SHORT => MetaValue::Int(i32::from(read_i16(r)?)),
+            KIND_INT => MetaValue::Int(read_i32(r)?),
+            KIND_FLOAT => MetaValue::Float(read_f32(r)?),
+            KIND_STRING => MetaValue::Text(read_string(r, MAX_STRING_CHARS)?),
+            METADATA_SLOT => MetaValue::Slot(read_slot(r)?),
+            KIND_POSITION => {
+                read_i32(r)?;
+                read_i32(r)?;
+                read_i32(r)?;
+                continue;
+            }
+            KIND_ROTATION => MetaValue::Triple([read_f32(r)?, read_f32(r)?, read_f32(r)?]),
+            _ => return Err(Error::UnexpectedEof),
+        };
+        out.push((index, value));
+    }
+    Err(Error::TooManyEntries {
+        len: MAX_METADATA_ENTRIES + 1,
+        max: MAX_METADATA_ENTRIES,
+    })
+}
 
 pub fn metadata_flags(data: &[u8]) -> Result<Option<u8>> {
     metadata_byte(data, METADATA_FLAGS)
@@ -688,5 +730,44 @@ mod tests {
         assert_eq!(metadata_short(&[0x7f], METADATA_AIR).unwrap(), None);
         assert!(metadata_short(&[0x21, 0x01], METADATA_AIR).is_err());
         assert!(metadata_float(&[0x71, 0, 0], METADATA_ABSORPTION).is_err());
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_entries_read_every_kind_including_slots_and_rotations() {
+        let mut data = vec![0x00, 0x01, 0x21, 0x00, 0x14, 0x66];
+        data.extend_from_slice(&7.5f32.to_be_bytes());
+        data.extend_from_slice(&[0xaa, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00]);
+        data.extend_from_slice(&[0xea]);
+        for v in [10.0f32, 20.0, 30.0] {
+            data.extend_from_slice(&v.to_be_bytes());
+        }
+        data.push(0x7f);
+        let entries = metadata_entries(&data).unwrap();
+        assert_eq!(entries[0], (0, MetaValue::Int(1)));
+        assert_eq!(entries[1], (1, MetaValue::Int(20)));
+        assert_eq!(entries[2], (6, MetaValue::Float(7.5)));
+        assert!(matches!(&entries[3], (10, MetaValue::Slot(Some(s))) if s.item == 1));
+        assert_eq!(entries[4], (10, MetaValue::Triple([10.0, 20.0, 30.0])));
+    }
+
+    #[test]
+    fn metadata_entries_keep_strings() {
+        let data = [0x82, 3, b'B', b'o', b'b', 0x03, 1, 0x7f];
+        let entries = metadata_entries(&data).unwrap();
+        assert_eq!(entries[0], (2, MetaValue::Text("Bob".into())));
+        assert_eq!(entries[1], (3, MetaValue::Int(1)));
+        assert!(metadata_entries(&[0x82, 9, b'B']).is_err());
+    }
+
+    #[test]
+    fn metadata_entries_reject_truncated_data() {
+        assert!(metadata_entries(&[0x00]).is_err());
+        assert!(metadata_entries(&[]).is_err());
+        assert!(metadata_entries(&[0x7f]).unwrap().is_empty());
     }
 }

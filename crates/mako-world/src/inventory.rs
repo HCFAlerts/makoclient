@@ -4,6 +4,7 @@ pub const MAIN_START: usize = 9;
 pub const HOTBAR_SIZE: u8 = 9;
 pub const ARMOR_START: usize = 5;
 pub const ARMOR_SLOTS: usize = 4;
+pub const POP_TICKS: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Enchantment {
@@ -35,6 +36,10 @@ impl ItemStack {
         }
     }
 
+    pub fn glints(&self) -> bool {
+        !self.enchantments.is_empty() || crate::item_data::always_glints(self.item, self.damage)
+    }
+
     pub fn enchantment_level(&self, id: i16) -> i16 {
         self.enchantments
             .iter()
@@ -49,6 +54,7 @@ pub struct Inventory {
     stamps: [u64; PLAYER_WINDOW_SLOTS],
     next_stamp: u64,
     selected: u8,
+    pop: [u8; HOTBAR_SIZE as usize],
 }
 
 impl Default for Inventory {
@@ -57,6 +63,7 @@ impl Default for Inventory {
             slots: std::array::from_fn(|_| None),
             stamps: [0; PLAYER_WINDOW_SLOTS],
             next_stamp: 0,
+            pop: [0; HOTBAR_SIZE as usize],
             selected: 0,
         }
     }
@@ -91,6 +98,25 @@ impl Inventory {
         }
     }
 
+    pub fn start_pop(&mut self, index: usize) {
+        if let Some(pop) = index
+            .checked_sub(HOTBAR_START)
+            .and_then(|slot| self.pop.get_mut(slot))
+        {
+            *pop = POP_TICKS;
+        }
+    }
+
+    pub fn tick_pop(&mut self) {
+        for pop in &mut self.pop {
+            *pop = pop.saturating_sub(1);
+        }
+    }
+
+    pub fn pop(&self, hotbar_slot: usize) -> u8 {
+        self.pop.get(hotbar_slot).copied().unwrap_or(0)
+    }
+
     pub fn held(&self) -> Option<&ItemStack> {
         self.slot(HOTBAR_START + usize::from(self.selected))
     }
@@ -113,6 +139,14 @@ impl Inventory {
     pub fn has_item(&self, item: u16) -> bool {
         self.carried_slots()
             .any(|i| self.slot(i).is_some_and(|s| s.item == item))
+    }
+
+    pub fn count_item(&self, item: u16) -> u16 {
+        self.carried_slots()
+            .filter_map(|i| self.slot(i))
+            .filter(|stack| stack.item == item)
+            .map(|stack| u16::from(stack.count))
+            .sum()
     }
 
     pub fn consume_item(&mut self, item: u16) -> bool {
@@ -163,7 +197,14 @@ pub struct Effects {
 impl Effects {
     pub fn apply(&mut self, effect: Effect) {
         match self.list.iter_mut().find(|e| e.id == effect.id) {
-            Some(existing) => *existing = effect,
+            Some(existing) if effect.amplifier > existing.amplifier => *existing = effect,
+            Some(existing)
+                if effect.amplifier == existing.amplifier
+                    && effect.duration > existing.duration =>
+            {
+                existing.duration = effect.duration;
+            }
+            Some(_) => {}
             None => self.list.push(effect),
         }
     }
@@ -198,6 +239,48 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weaker_effect_packet_does_not_replace_a_stronger_one() {
+        let effect = |amplifier, duration| Effect {
+            id: 8,
+            amplifier,
+            duration,
+        };
+        let mut effects = Effects::default();
+        effects.apply(effect(1, 100));
+        effects.apply(effect(0, 500));
+        assert_eq!(effects.get(8), Some(effect(1, 100)));
+        effects.apply(effect(1, 400));
+        assert_eq!(effects.get(8), Some(effect(1, 400)));
+        effects.apply(effect(1, 200));
+        assert_eq!(effects.get(8), Some(effect(1, 400)));
+        effects.apply(effect(2, 50));
+        assert_eq!(effects.get(8), Some(effect(2, 50)));
+    }
+
+    #[test]
+    fn glints_follow_enchantments_and_special_items() {
+        let mut sword = ItemStack::new(276, 1, 0);
+        assert!(!sword.glints());
+        sword.enchantments.push(Enchantment { id: 16, level: 1 });
+        assert!(sword.glints());
+        assert!(ItemStack::new(322, 1, 1).glints());
+        assert!(ItemStack::new(403, 1, 0).glints());
+    }
+
+    #[test]
+    fn the_pop_counts_down_per_hotbar_slot() {
+        let mut inv = Inventory::default();
+        inv.start_pop(HOTBAR_START + 2);
+        inv.start_pop(3);
+        assert_eq!(inv.pop(2), POP_TICKS);
+        assert_eq!(inv.pop(0), 0);
+        for _ in 0..10 {
+            inv.tick_pop();
+        }
+        assert_eq!(inv.pop(2), 0);
+    }
 
     fn stack(item: u16, ench: &[(i16, i16)]) -> ItemStack {
         ItemStack {

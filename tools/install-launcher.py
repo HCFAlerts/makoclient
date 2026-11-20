@@ -38,9 +38,10 @@ def install_binary(source, destination):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Build and install Mako Client in the current Linux user account.')
+    parser = argparse.ArgumentParser(description='Build and install Mako Launcher in the current Linux user account.')
     parser.add_argument('--release', action='store_true', help='build optimized release binaries instead of the development build')
     parser.add_argument('--dev', action='store_true', help='install the Dev build (plays offline without sign-in, updater off) next to the normal app')
+    parser.add_argument('--minecraft-dir', type=Path, help='use a specific local Minecraft installation for game assets')
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         parser.error('This installer is for Linux desktops.')
@@ -52,10 +53,15 @@ def main():
     if not data.is_absolute():
         parser.error('XDG_DATA_HOME must be an absolute path.')
     app_id = f'{APP_ID}.dev' if args.dev else APP_ID
-    app_name = 'Mako Client Dev' if args.dev else 'Mako Client'
+    app_name = 'Mako Launcher Dev' if args.dev else 'Mako Launcher'
     directory = Path.home() / ('.local/lib/mako-client-dev' if args.dev else '.local/lib/mako-client')
     executable = directory / 'mako-launcher'
     command = exec_value(executable)
+    if args.minecraft_dir:
+        minecraft_dir = args.minecraft_dir.expanduser().resolve()
+        if not (minecraft_dir / 'versions/1.8.9/1.8.9.jar').is_file():
+            parser.error('The Minecraft directory must contain versions/1.8.9/1.8.9.jar.')
+        command = f'env MAKO_MINECRAFT_DIR={exec_value(minecraft_dir)} {command}'
     build = ['cargo', 'build', '-p', 'mako-client', '-p', 'mako-launcher']
     if args.release:
         build.append('--release')
@@ -84,7 +90,7 @@ def main():
         '[Desktop Entry]\n'
         'Type=Application\n'
         f'Name={app_name}\n'
-        'Comment=Launch Mako Client for Minecraft: Java Edition\n'
+        'Comment=Launch Mako Launcher for Minecraft: Java Edition\n'
         f'Exec={command}\n'
         f'TryExec={desktop_value(executable)}\n'
         f'Icon={app_id}\n'

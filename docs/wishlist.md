@@ -100,7 +100,7 @@ Players do ask for these. We will not build them.
 |---|---|---|---|
 | Removing 1.8's miss-click delay ("no hit delay") | 1 | [r/MinecraftPVP, 2024-12-21](https://www.reddit.com/r/MinecraftPVP/comments/1hjbqdq/click_delayinput_lag/) | Changes vanilla combat. The thread itself says it counts as a cheat on 1.8 servers. A visual-only swing animation is fine. |
 | Ghost or blatant cheat clients (Vape, Raven, and similar), or bundling them | 3 | [r/minecraftclients, 2023-12-15](https://www.reddit.com/r/minecraftclients/comments/18j3r3a/whats_the_best_client_for_189_hypixelpvp/), [r/minecraftclients, 2025-03-13](https://www.reddit.com/r/minecraftclients/comments/1ja3nzw/lunar_x_badlion/), [r/minecraftclients, undated](https://www.reddit.com/r/minecraftclients/comments/1w4a1rs/whats_the_best_client_for_cpvpmace_pvp/) | Cheating. Against our fair-play rule. |
-| Fullbright, x-ray-style visuals, ESP, auto-totem, aim help | 0 player posts counted | Lunar's own features page lists Full Bright ([vendor](https://www.lunarclient.com/features)) | Shows players more than vanilla does. Out. |
+| X-ray-style visuals, ESP, auto-totem, aim help | 0 player posts counted | | Shows players more than vanilla does. Out. Fullbright was moved in on 2026-11-15 (see `docs/decisions.md`). |
 | Packet tricks that "lower ping" | 2 | See "Honest network claims" above | We never alter, drop, delay, or reorder packets. |
 | Offline or cracked account support | 2 | [Horizon #3242, 2026-10-28](https://github.com/horizon-rust/horizon/issues/3242), [Horizon #5086, 2026-10-31](https://github.com/horizon-rust/horizon/issues/5086) | Mako needs a licensed Minecraft account to join servers. Offline play for a local test world may be discussed later. |
 

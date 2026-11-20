@@ -1,28 +1,49 @@
-use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
+pub mod banner_look;
+pub mod biome;
 pub mod blocks;
+pub mod border;
 pub mod breaks;
+pub mod dragon;
 pub mod entities;
+pub mod flow;
+pub mod hanging;
 pub mod inventory;
 pub mod item_data;
 pub mod light;
+pub mod maps;
+pub mod model_state;
 pub mod players;
 pub mod scoreboard;
 pub mod sizes;
+pub mod smoothing;
 pub mod sound_type;
+pub mod tiles;
 
+pub use banner_look::{BannerLook, MAX_BANNER_LAYERS};
+pub use border::{Border, BorderMotion};
 pub use breaks::BlockBreaks;
+pub use dragon::{DragonTrail, MOB_ENDER_DRAGON};
 pub use entities::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL,
-    SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS, Worn,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FLAG_BURNING, FixedPos, META_SLOTS, MetaValue,
+    OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PAINTING_TITLES, SKIN_PART_CAPE,
+    SKIN_PARTS_ALL, SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS,
+    STAND_DEFAULT_POSE, STAND_PARTS, Worn, angle_degrees, painting_motive,
 };
+pub use hanging::{HangingBox, OBJECT_LEASH_KNOT};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
+pub use maps::{MAP_PIXELS, MAP_SIZE, MapData, MapIcon, MapPatch, Maps};
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
+pub use smoothing::Smoothed;
+pub use tiles::{ChestSound, Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
@@ -67,7 +88,7 @@ pub struct SectionPos {
 
 #[derive(Debug, Clone)]
 pub struct Section {
-    blocks: Box<[BlockState; SECTION_VOLUME]>,
+    blocks: Arc<[BlockState; SECTION_VOLUME]>,
     non_air: u16,
     block_light: LightData,
     sky_light: LightData,
@@ -80,7 +101,7 @@ impl Section {
 
     pub fn empty_lit(sky_light: u8) -> Self {
         Self {
-            blocks: Box::new([BlockState::AIR; SECTION_VOLUME]),
+            blocks: Arc::new([BlockState::AIR; SECTION_VOLUME]),
             non_air: 0,
             block_light: LightData::Uniform(0),
             sky_light: LightData::Uniform(sky_light),
@@ -90,7 +111,7 @@ impl Section {
     pub fn from_states(blocks: Box<[BlockState; SECTION_VOLUME]>) -> Self {
         let non_air = blocks.iter().filter(|b| !b.is_air()).count() as u16;
         Self {
-            blocks,
+            blocks: Arc::from(blocks),
             non_air,
             block_light: LightData::Uniform(0),
             sky_light: LightData::Uniform(0),
@@ -119,7 +140,12 @@ impl Section {
     }
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, state: BlockState) {
-        let slot = &mut self.blocks[Self::index(x, y, z)];
+        let index = Self::index(x, y, z);
+        let old = self.blocks[index];
+        if old == state {
+            return;
+        }
+        let slot = &mut Arc::make_mut(&mut self.blocks)[index];
         match (slot.is_air(), state.is_air()) {
             (true, false) => self.non_air += 1,
             (false, true) => self.non_air -= 1,
@@ -170,6 +196,11 @@ pub struct World {
     pub scoreboard: Scoreboard,
     skyless: bool,
     pub breaks: BlockBreaks,
+    pub tiles: Tiles,
+    pub maps: Maps,
+    pub border: Border,
+    edited: FxHashSet<ColumnPos>,
+    changes: Option<Vec<[i32; 3]>>,
 }
 
 impl World {
@@ -178,11 +209,43 @@ impl World {
     }
 
     pub fn insert_column(&mut self, pos: ColumnPos, column: Column) {
+        let kept = self.tiles.column_data(pos);
+        self.tiles.remove_column(pos);
+        for (y, section) in column.sections.iter().enumerate() {
+            if let Some(section) = section {
+                self.tiles.add_section(pos.x, y as i32, pos.z, section);
+            }
+        }
+        self.tiles.restore_data(kept);
         self.columns.insert(pos, column);
     }
 
-    pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+    pub fn take_column(&mut self, pos: ColumnPos) -> Option<Column> {
         self.columns.remove(&pos)
+    }
+
+    pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.edited.remove(&pos);
+        self.tiles.remove_column(pos);
+        self.columns.remove(&pos)
+    }
+
+    pub fn is_edited(&self, pos: ColumnPos) -> bool {
+        self.edited.contains(&pos)
+    }
+
+    pub fn take_edited_columns(&mut self) -> Vec<ColumnPos> {
+        self.edited.drain().collect()
+    }
+
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
+    }
+
+    pub fn take_changes(&mut self, out: &mut Vec<[i32; 3]>) {
+        if let Some(changes) = &mut self.changes {
+            out.append(changes);
+        }
     }
 
     pub fn column(&self, pos: ColumnPos) -> Option<&Column> {
@@ -234,6 +297,14 @@ impl World {
             (z & 15) as usize,
             state,
         );
+        self.tiles.set_block([x, y, z], state);
+        if let Some(changes) = &mut self.changes {
+            changes.push([x, y, z]);
+        }
+        self.edited.insert(ColumnPos {
+            x: x >> 4,
+            z: z >> 4,
+        });
         Some(SectionPos {
             x: x >> 4,
             y: y >> 4,
@@ -265,6 +336,74 @@ mod tests {
         assert_eq!(world.block(-5, 71, 40), BlockState::AIR);
         assert_eq!(world.block(0, 70, 0), BlockState::AIR);
         assert_eq!(world.set_block(0, 300, 0, stone), None);
+    }
+
+    #[test]
+    fn edits_are_reported_once_per_column() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.insert_column(ColumnPos { x: 1, z: 0 }, Column::empty());
+        assert!(world.take_edited_columns().is_empty());
+        let stone = BlockState::new(1, 0);
+        world.set_block(1, 70, 1, stone);
+        world.set_block(2, 70, 2, stone);
+        assert_eq!(world.take_edited_columns(), vec![ColumnPos { x: 0, z: 0 }]);
+        assert!(world.take_edited_columns().is_empty());
+        world.set_block(17, 70, 1, stone);
+        world.remove_column(ColumnPos { x: 1, z: 0 });
+        assert!(world.take_edited_columns().is_empty());
+    }
+
+    #[test]
+    fn changes_are_recorded_only_after_tracking_starts() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        let stone = BlockState::new(1, 0);
+        let mut seen = Vec::new();
+        world.set_block(1, 70, 1, stone);
+        world.take_changes(&mut seen);
+        assert!(seen.is_empty());
+        world.track_changes();
+        world.set_block(2, 70, 2, stone);
+        world.set_block(3, 71, 3, BlockState::AIR);
+        world.take_changes(&mut seen);
+        assert_eq!(seen, vec![[2, 70, 2], [3, 71, 3]]);
+        seen.clear();
+        world.take_changes(&mut seen);
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn column_update_keeps_tile_data_for_unchanged_blocks() {
+        let pos = ColumnPos { x: 0, z: 0 };
+        let mut world = World::new();
+        world.insert_column(pos, Column::empty());
+        world.set_block(1, 70, 1, BlockState::new(63, 4));
+        world.set_block(2, 70, 2, BlockState::new(63, 4));
+        let lines = ["a".to_string(), String::new(), String::new(), String::new()];
+        world.tiles.set_data(
+            [1, 70, 1],
+            tiles::TileData::Sign {
+                lines: lines.clone(),
+            },
+        );
+        world.tiles.set_data(
+            [2, 70, 2],
+            tiles::TileData::Sign {
+                lines: lines.clone(),
+            },
+        );
+        let mut column = world.take_column(pos).unwrap();
+        column.sections[4]
+            .as_mut()
+            .unwrap()
+            .set(2, 6, 2, BlockState::new(1, 0));
+        world.insert_column(pos, column);
+        assert_eq!(
+            world.tiles.get([1, 70, 1]).map(|t| &t.data),
+            Some(&tiles::TileData::Sign { lines })
+        );
+        assert!(world.tiles.get([2, 70, 2]).is_none());
     }
 
     #[test]

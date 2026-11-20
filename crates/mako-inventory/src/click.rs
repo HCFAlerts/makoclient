@@ -1,8 +1,10 @@
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::{Inventory, ItemStack};
 
+use crate::crafting;
 use crate::items::{
-    armor_slot, can_merge, has_subtypes, is_stackable, max_stack, same_item, tags_equal,
+    armor_slot, can_merge, container_item, has_subtypes, is_stackable, max_stack, same_item,
+    tags_equal,
 };
 use crate::rules::is_smeltable;
 use crate::window::{Kind, OUTSIDE, Rule, Window};
@@ -20,6 +22,14 @@ fn split(stack: &mut ItemStack, count: u8) -> ItemStack {
 
 fn clamp_count(count: i32) -> u8 {
     count.clamp(0, i32::from(i8::MAX)) as u8
+}
+
+fn result_taken(before: Option<&ItemStack>, after: Option<&ItemStack>) -> bool {
+    match (before, after) {
+        (Some(_), None) => true,
+        (Some(before), Some(after)) => after.count < before.count,
+        _ => false,
+    }
 }
 
 impl Window {
@@ -54,7 +64,11 @@ impl Window {
 
     fn can_merge_slot(&self, index: usize) -> bool {
         let output = self.layout.slots.get(index).map(|s| s.rule) == Some(Rule::Output);
-        !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
+        let allowed = self
+            .merge
+            .as_ref()
+            .is_none_or(|slots| slots.contains(&index));
+        allowed && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
     fn take_from_slot(
@@ -72,16 +86,58 @@ impl Window {
         Some(part)
     }
 
-    fn crafting_matrix(&self, inv: &Inventory) -> Vec<Option<ItemStack>> {
-        if !matches!(self.layout.kind, Kind::Player | Kind::Crafting) {
-            return Vec::new();
+    pub(crate) fn crafting_columns(&self) -> Option<usize> {
+        match self.layout.kind {
+            Kind::Player => Some(2),
+            Kind::Crafting => Some(3),
+            _ => None,
         }
-        let end = if self.layout.kind == Kind::Player {
-            5
-        } else {
-            10
+    }
+
+    fn crafting_matrix(&self, inv: &Inventory) -> Vec<Option<ItemStack>> {
+        let Some(columns) = self.crafting_columns() else {
+            return Vec::new();
         };
-        (1..end).map(|i| self.stack(inv, i).cloned()).collect()
+        (1..=columns * columns)
+            .map(|i| self.stack(inv, i).cloned())
+            .collect()
+    }
+
+    pub(crate) fn predict_crafting(&mut self, inv: &mut Inventory) {
+        if let Some(columns) = self.crafting_columns() {
+            let grid = self.crafting_matrix(inv);
+            let result = crafting::find(&grid, columns);
+            self.set_stack(inv, 0, result);
+        }
+    }
+
+    fn consume_craft(&mut self, inv: &mut Inventory) {
+        let Some(columns) = self.crafting_columns() else {
+            return;
+        };
+        let kept = crafting::kept_cell(&self.crafting_matrix(inv)).map(|cell| cell + 1);
+        for index in 1..=columns * columns {
+            let Some(mut stack) = self.stack(inv, index).cloned() else {
+                continue;
+            };
+            if Some(index) == kept && stack.count == 1 {
+                continue;
+            }
+            if stack.count > 1 {
+                stack.count -= 1;
+                self.set_stack(inv, index, Some(stack));
+            } else {
+                let left = container_item(stack.item).map(|item| ItemStack::new(item, 1, 0));
+                self.set_stack(inv, index, left);
+            }
+        }
+    }
+
+    fn craft_shifted(&mut self, inv: &mut Inventory, index: usize) {
+        if index == 0 && self.crafting_columns().is_some() {
+            self.consume_craft(inv);
+            self.predict_crafting(inv);
+        }
     }
 
     pub fn slot_click(
@@ -93,10 +149,20 @@ impl Window {
         mode: i32,
         creative: bool,
     ) -> Option<ItemStack> {
+        if self.crafting_columns().is_none() {
+            return self.slot_click_inner(inv, cursor, slot, button, mode, creative);
+        }
         let before = self.crafting_matrix(inv);
+        let taking = slot == 0 && matches!(mode, 0 | 2 | 4);
+        let held_before = taking.then(|| self.stack(inv, 0).cloned()).flatten();
         let result = self.slot_click_inner(inv, cursor, slot, button, mode, creative);
+        if let Some(before) = held_before
+            && result_taken(Some(&before), self.stack(inv, 0))
+        {
+            self.consume_craft(inv);
+        }
         if before != self.crafting_matrix(inv) {
-            self.set_stack(inv, 0, None);
+            self.predict_crafting(inv);
         }
         result
     }
@@ -123,9 +189,10 @@ impl Window {
             if slot == OUTSIDE {
                 if let Some(held) = cursor.as_mut() {
                     if button == 0 {
-                        *cursor = None;
+                        self.dropped.extend(cursor.take());
                     } else {
-                        split(held, 1);
+                        let one = split(held, 1);
+                        self.dropped.push(one);
                         if held.count == 0 {
                             *cursor = None;
                         }
@@ -162,7 +229,8 @@ impl Window {
                     Some(held) => held.count,
                     None => return None,
                 };
-                self.take_from_slot(inv, index, count);
+                let part = self.take_from_slot(inv, index, count);
+                self.dropped.extend(part);
             }
             return None;
         }
@@ -250,6 +318,7 @@ impl Window {
     fn shift_click(&mut self, inv: &mut Inventory, index: usize) -> Option<ItemStack> {
         let first = self.transfer(inv, index)?;
         let item = first.item;
+        self.craft_shifted(inv, index);
         for _ in 0..MAX_TRANSFER_RETRIES {
             if self.stack(inv, index).map(|s| s.item) != Some(item) {
                 break;
@@ -257,6 +326,7 @@ impl Window {
             if self.transfer(inv, index).is_none() {
                 break;
             }
+            self.craft_shifted(inv, index);
         }
         Some(first)
     }
@@ -654,4 +724,285 @@ fn add_to_inventory(inv: &mut Inventory, mut stack: ItemStack) -> bool {
         return true;
     }
     stack.count == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::Layout;
+
+    fn player() -> (Window, Inventory) {
+        (Window::player(), Inventory::default())
+    }
+
+    fn table() -> (Window, Inventory) {
+        (Window::open(1, Layout::crafting()), Inventory::default())
+    }
+
+    fn put(window: &mut Window, inv: &mut Inventory, index: usize, item: u16, count: u8) {
+        window.set_stack(inv, index, Some(ItemStack::new(item, count, 0)));
+    }
+
+    fn click(
+        window: &mut Window,
+        inv: &mut Inventory,
+        cursor: &mut Option<ItemStack>,
+        slot: i32,
+        button: i32,
+        mode: i32,
+    ) {
+        window.slot_click(inv, cursor, slot, button, mode, false);
+    }
+
+    fn at(window: &Window, inv: &Inventory, index: usize) -> Option<ItemStack> {
+        window.stack(inv, index).cloned()
+    }
+
+    fn held(inv: &Inventory, index: usize) -> Option<ItemStack> {
+        inv.slot(index).cloned()
+    }
+
+    fn seeded_table(item: u16, count: u8) -> (Window, Inventory, Option<ItemStack>) {
+        let (mut window, mut inv) = table();
+        let mut cursor = Some(ItemStack::new(item, count, 0));
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        (window, inv, cursor)
+    }
+
+    #[test]
+    fn placing_a_log_predicts_planks_before_the_server_answers() {
+        let (mut window, mut inv) = player();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 36, 17, 2);
+        click(&mut window, &mut inv, &mut cursor, 36, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(17, 2, 0)));
+        assert_eq!(at(&window, &inv, 0), None);
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        assert_eq!(cursor, None);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn taking_the_result_consumes_one_item_per_cell() {
+        let (mut window, mut inv) = player();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 36, 17, 2);
+        click(&mut window, &mut inv, &mut cursor, 36, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(5, 4, 0)));
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(5, 8, 0)));
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn emptying_the_grid_clears_the_result() {
+        let (mut window, mut inv, mut cursor) = seeded_table(17, 1);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn a_grid_without_a_recipe_has_no_result() {
+        let (mut window, mut inv) = player();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 36, 3, 1);
+        put(&mut window, &mut inv, 37, 1, 1);
+        click(&mut window, &mut inv, &mut cursor, 36, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 37, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 2, 0, 0);
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn the_result_follows_the_grid_as_it_fills() {
+        let (mut window, mut inv) = player();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 36, 5, 4);
+        click(&mut window, &mut inv, &mut cursor, 36, 0, 0);
+        for slot in [1, 3] {
+            click(&mut window, &mut inv, &mut cursor, slot, 1, 0);
+        }
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(280, 4, 0)));
+        for slot in [2, 4] {
+            click(&mut window, &mut inv, &mut cursor, slot, 1, 0);
+        }
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(58, 1, 0)));
+    }
+
+    #[test]
+    fn dragging_planks_over_the_grid_predicts_a_crafting_table() {
+        let (mut window, mut inv) = player();
+        let mut cursor = Some(ItemStack::new(5, 4, 0));
+        click(&mut window, &mut inv, &mut cursor, OUTSIDE, 0, 5);
+        for slot in 1..=4 {
+            click(&mut window, &mut inv, &mut cursor, slot, 1, 5);
+        }
+        click(&mut window, &mut inv, &mut cursor, OUTSIDE, 2, 5);
+        assert_eq!(cursor, None);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(58, 1, 0)));
+    }
+
+    #[test]
+    fn the_cake_recipe_leaves_empty_buckets_behind() {
+        let (mut window, mut inv) = table();
+        let mut cursor = Some(ItemStack::new(296, 1, 0));
+        for (index, item) in [
+            (1, 335),
+            (2, 335),
+            (3, 335),
+            (4, 353),
+            (5, 344),
+            (6, 353),
+            (7, 296),
+            (8, 296),
+        ] {
+            put(&mut window, &mut inv, index, item, 1);
+        }
+        click(&mut window, &mut inv, &mut cursor, 9, 0, 0);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(354, 1, 0)));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(354, 1, 0)));
+        for index in 1..=3 {
+            assert_eq!(at(&window, &inv, index), Some(ItemStack::new(325, 1, 0)));
+        }
+        for index in 4..=9 {
+            assert_eq!(at(&window, &inv, index), None);
+        }
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn shift_click_crafts_until_the_grid_is_empty() {
+        let (mut window, mut inv, mut cursor) = seeded_table(17, 3);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 1);
+        assert_eq!(cursor, None);
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 0), None);
+        assert_eq!(held(&inv, 44), Some(ItemStack::new(5, 12, 0)));
+    }
+
+    #[test]
+    fn shift_click_stops_when_the_inventory_is_full() {
+        let (mut window, mut inv) = table();
+        for slot in 9..45 {
+            inv.set_slot(slot, Some(ItemStack::new(3, 64, 0)));
+        }
+        let mut cursor = Some(ItemStack::new(17, 3, 0));
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 1);
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 3, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+        assert_eq!(held(&inv, 44), Some(ItemStack::new(3, 64, 0)));
+    }
+
+    #[test]
+    fn shift_click_crafts_a_partial_stack_when_only_some_room_is_left() {
+        let (mut window, mut inv) = table();
+        for slot in 9..44 {
+            inv.set_slot(slot, Some(ItemStack::new(3, 64, 0)));
+        }
+        inv.set_slot(44, Some(ItemStack::new(5, 62, 0)));
+        let mut cursor = Some(ItemStack::new(17, 3, 0));
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 1);
+        assert_eq!(held(&inv, 44), Some(ItemStack::new(5, 64, 0)));
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 2, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn right_click_takes_half_the_result_and_crafts_once() {
+        let (mut window, mut inv, mut cursor) = seeded_table(17, 2);
+        click(&mut window, &mut inv, &mut cursor, 0, 1, 0);
+        assert_eq!(cursor, Some(ItemStack::new(5, 2, 0)));
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn the_drop_key_crafts_once_for_one_and_for_the_whole_result() {
+        let (mut window, mut inv, mut cursor) = seeded_table(17, 2);
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 4);
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+        click(&mut window, &mut inv, &mut cursor, 0, 1, 4);
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn a_number_key_moves_the_result_into_the_hotbar() {
+        let (mut window, mut inv, mut cursor) = seeded_table(17, 1);
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 2);
+        assert_eq!(held(&inv, 36), Some(ItemStack::new(5, 4, 0)));
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn the_cursor_merges_with_the_result_only_when_it_fits() {
+        let (mut window, mut inv) = table();
+        put(&mut window, &mut inv, 1, 17, 1);
+        window.predict_crafting(&mut inv);
+        let mut cursor = Some(ItemStack::new(5, 60, 0));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(5, 64, 0)));
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 0), None);
+
+        let (mut window, mut inv) = table();
+        put(&mut window, &mut inv, 1, 17, 1);
+        window.predict_crafting(&mut inv);
+        let mut cursor = Some(ItemStack::new(5, 62, 0));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(5, 62, 0)));
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn a_different_cursor_item_cannot_take_the_result() {
+        let (mut window, mut inv, _) = seeded_table(17, 1);
+        let mut cursor = Some(ItemStack::new(3, 1, 0));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(3, 1, 0)));
+        assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn two_damaged_pickaxes_repair_in_the_player_grid() {
+        let (mut window, mut inv) = player();
+        let mut cursor = None;
+        inv.set_slot(36, Some(ItemStack::new(257, 1, 200)));
+        inv.set_slot(37, Some(ItemStack::new(257, 1, 200)));
+        for (from, to) in [(36, 1), (37, 2)] {
+            click(&mut window, &mut inv, &mut cursor, from, 0, 0);
+            click(&mut window, &mut inv, &mut cursor, to, 0, 0);
+        }
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(257, 1, 138)));
+        click(&mut window, &mut inv, &mut cursor, 0, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(257, 1, 138)));
+        assert_eq!(at(&window, &inv, 1), None);
+        assert_eq!(at(&window, &inv, 2), None);
+        assert_eq!(at(&window, &inv, 0), None);
+    }
+
+    #[test]
+    fn a_chest_window_keeps_its_first_slot() {
+        let (mut window, mut inv) = (Window::open(2, Layout::chest(3)), Inventory::default());
+        put(&mut window, &mut inv, 0, 17, 1);
+        let mut cursor = None;
+        click(&mut window, &mut inv, &mut cursor, 1, 0, 0);
+        assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(17, 1, 0)));
+    }
 }

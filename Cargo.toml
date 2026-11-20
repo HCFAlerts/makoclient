@@ -13,13 +13,17 @@ publish = false
 mako-assets = { path = "crates/mako-assets" }
 mako-audio = { path = "crates/mako-audio" }
 mako-auth = { path = "crates/mako-auth" }
+mako-integrated-server = { path = "crates/mako-integrated-server" }
 mako-inventory = { path = "crates/mako-inventory" }
 mako-mods = { path = "crates/mako-mods" }
 mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
+mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }
+mako-sysmem = { path = "crates/mako-sysmem" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 cpal = "0.18"
 crossbeam-queue = "0.3"
 base64 = "0.22"
@@ -29,6 +33,8 @@ env_logger = "0.11"
 flate2 = "1"
 fontdue = "0.9.5"
 glam = { version = "0.30", features = ["bytemuck"] }
+image-webp = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 log = "0.4"
 lewton = "0.10"
 mimalloc = { version = "0.1", default-features = false }
@@ -51,7 +57,14 @@ unsafe_code = "forbid"
 unwrap_used = "warn"
 expect_used = "warn"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.mako-integrated-server]
 opt-level = 2
 
 [profile.release]

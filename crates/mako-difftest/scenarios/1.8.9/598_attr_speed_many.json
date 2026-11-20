@@ -1,0 +1,193 @@
+{
+ "name": "attr_speed_many",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": ""
+  },
+  {
+   "ticks": 25,
+   "keys": "W"
+  },
+  {
+   "ticks": 25,
+   "keys": "WR"
+  },
+  {
+   "ticks": 40,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  },
+  {
+   "ticks": 30,
+   "keys": "J"
+  },
+  {
+   "ticks": 10,
+   "keys": "S"
+  },
+  {
+   "ticks": 20,
+   "keys": "WDJ",
+   "yaw": 90
+  },
+  {
+   "ticks": 20,
+   "keys": "WR",
+   "yaw": 0
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "events": [
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "a1b2c3d4-0001-4000-8000-000000000001",
+    "amount": 0.013,
+    "operation": 0,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "5f8e3a77-1c2d-4e5f-9a0b-1c2d3e4f5a6b",
+    "amount": 0.021,
+    "operation": 0,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "d4c3b2a1-9999-4abc-bdef-0123456789ab",
+    "amount": -0.007,
+    "operation": 0,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "00000000-0000-0000-0000-000000000042",
+    "amount": 0.11,
+    "operation": 1,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "ffffffff-ffff-ffff-ffff-fffffffffff0",
+    "amount": 0.07,
+    "operation": 1,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "0badc0de-2222-4333-8444-555566667777",
+    "amount": -0.033,
+    "operation": 1,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "a1b2c3d4-0002-4000-8000-000000000002",
+    "amount": 0.17,
+    "operation": 2,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "5f8e3a77-1c2e-4e5f-9a0b-1c2e3e4f5a6b",
+    "amount": 0.09,
+    "operation": 2,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "d4c3b2a1-9998-4abc-bdef-0123456789ab",
+    "amount": -0.21,
+    "operation": 2,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "00000000-0000-0000-0000-000000000043",
+    "amount": 0.05,
+    "operation": 2,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "ffffffff-ffff-ffff-ffff-ffffffffffe0",
+    "amount": 0.31,
+    "operation": 2,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "speed",
+    "uuid": "0badc0de-2223-4333-8444-555566667777",
+    "amount": -0.04,
+    "operation": 2,
+    "remove": false
+   }
+  }
+ ]
+}

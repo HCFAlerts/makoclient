@@ -1,5 +1,6 @@
+use mako_mods::OldAnimations;
 use mako_physics::UseTicks;
-use mako_render::first_person::{HandPose, HandUse};
+use mako_render::first_person::{Bobbing, HandPose, HandStyle, HandUse};
 use mako_world::Worn;
 use mako_world::item_data::{ITEM_BOW, is_sword, max_damage};
 
@@ -9,6 +10,8 @@ const EQUIP_SWAP: f32 = 0.1;
 const CONTINUOUS_USE_LIMIT: i32 = 1000;
 const BOW_PULL_SMALL: f32 = 13.0;
 const BOW_PULL_LARGE: f32 = 18.0;
+const SWAY_CHASE: f32 = 0.5;
+const ITEM_FISHING_ROD: u16 = 346;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Carried {
@@ -34,14 +37,32 @@ pub struct HandState {
     previous: f32,
     current: f32,
     pending: f32,
+    look: [f32; 2],
+    arm: [[f32; 2]; 2],
+    arm_ready: bool,
+}
+
+fn wrap_degrees(angle: f32) -> f32 {
+    angle - (angle / 360.0).round() * 360.0
 }
 
 impl HandState {
+    pub fn set_look(&mut self, yaw: f32, pitch: f32) {
+        self.look = [yaw, pitch];
+        if !self.arm_ready {
+            self.arm = [self.look; 2];
+            self.arm_ready = true;
+        }
+    }
+
     pub fn advance(&mut self, dt: f32, carried: Option<Carried>) {
         self.pending += dt.clamp(0.0, 1.0);
         while self.pending >= TICK {
             self.pending -= TICK;
             self.previous = self.current;
+            self.arm[0] = self.arm[1];
+            self.arm[1][0] += wrap_degrees(self.look[0] - self.arm[1][0]) * SWAY_CHASE;
+            self.arm[1][1] += (self.look[1] - self.arm[1][1]) * SWAY_CHASE;
             let target = if same_item(&self.shown, &carried) {
                 1.0
             } else {
@@ -60,6 +81,17 @@ impl HandState {
 
     pub fn partial(&self) -> f32 {
         self.pending / TICK
+    }
+
+    pub fn pitch(&self) -> f32 {
+        self.look[1]
+    }
+
+    pub fn sway(&self) -> [f32; 2] {
+        let partial = self.partial();
+        let yaw = self.arm[0][0] + wrap_degrees(self.arm[1][0] - self.arm[0][0]) * partial;
+        let pitch = self.arm[0][1] + (self.arm[1][1] - self.arm[0][1]) * partial;
+        [self.look[1] - pitch, wrap_degrees(self.look[0] - yaw)]
     }
 
     pub fn lowered(&self) -> f32 {
@@ -103,19 +135,31 @@ pub fn hand_use(worn: Option<&Worn>, ticks: Option<UseTicks>, partial: f32) -> H
     }
 }
 
+pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
+    HandStyle {
+        block_swing: old.block_hit,
+        old_block: old.first_person_items,
+        old_bow: old.first_person_items,
+        old_rod: old.first_person_items && held.is_some_and(|worn| worn.item == ITEM_FISHING_ROD),
+        old_eat: old.eating,
+    }
+}
+
 pub fn pose(
     state: &HandState,
     swing: f32,
-    walked: f32,
-    bob: f32,
+    bobbing: Bobbing,
     ticks: Option<UseTicks>,
+    old: OldAnimations,
 ) -> HandPose {
     HandPose {
+        style: hand_style(old, state.shown()),
         lowered: state.lowered(),
         swing,
-        walked,
-        bob,
+        bobbing,
         using: hand_use(state.shown(), ticks, state.partial()),
+        sway: state.sway(),
+        pitch: state.pitch(),
     }
 }
 
@@ -134,6 +178,36 @@ mod tests {
         for _ in 0..ticks {
             state.advance(TICK, carried);
         }
+    }
+
+    #[test]
+    fn options_map_to_the_hand_style_and_the_rod_needs_a_rod() {
+        let rod = Worn::plain(ITEM_FISHING_ROD);
+        let sword = Worn::plain(276);
+        assert_eq!(
+            hand_style(OldAnimations::default(), Some(&rod)),
+            HandStyle::default()
+        );
+        let all = OldAnimations {
+            block_hit: true,
+            first_person_items: true,
+            third_person_item: true,
+            armour_tint: true,
+            eating: true,
+        };
+        let style = hand_style(all, Some(&rod));
+        assert!(style.block_swing && style.old_block && style.old_bow && style.old_eat);
+        assert!(style.old_rod);
+        assert!(!hand_style(all, Some(&sword)).old_rod);
+        assert!(!hand_style(all, None).old_rod);
+        let eating_only = hand_style(
+            OldAnimations {
+                eating: true,
+                ..OldAnimations::default()
+            },
+            Some(&rod),
+        );
+        assert!(eating_only.old_eat && !eating_only.old_block && !eating_only.old_rod);
     }
 
     #[test]
@@ -221,6 +295,33 @@ mod tests {
         assert_eq!(hand_use(Some(&apple), long, 0.0), HandUse::None);
         assert_eq!(hand_use(Some(&sword), None, 0.0), HandUse::None);
         assert_eq!(hand_use(None, short, 0.0), HandUse::None);
+    }
+
+    #[test]
+    fn the_arm_lags_behind_a_turn_and_catches_up() {
+        let mut state = HandState::default();
+        state.set_look(10.0, 0.0);
+        run(&mut state, 3, None);
+        assert_eq!(state.sway(), [0.0, 0.0]);
+        state.set_look(50.0, 20.0);
+        state.advance(TICK, None);
+        let [pitch, yaw] = state.sway();
+        assert!((yaw - 40.0).abs() < 1e-3, "{yaw}");
+        assert!((pitch - 20.0).abs() < 1e-3, "{pitch}");
+        run(&mut state, 20, None);
+        let [pitch, yaw] = state.sway();
+        assert!(pitch.abs() < 1e-3 && yaw.abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_arm_takes_the_short_way_over_the_yaw_wrap() {
+        let mut state = HandState::default();
+        state.set_look(179.0, 0.0);
+        run(&mut state, 2, None);
+        state.set_look(-179.0, 0.0);
+        state.advance(TICK, None);
+        let [_, yaw] = state.sway();
+        assert!((yaw - 2.0).abs() < 1e-3, "{yaw}");
     }
 
     #[test]

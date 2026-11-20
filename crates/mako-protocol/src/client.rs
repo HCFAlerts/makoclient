@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -9,8 +10,8 @@ use std::time::Duration;
 
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
-    BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
-    SKIN_PARTS_ALL, SLOT_HELD, Worn,
+    BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, MetaValue,
+    OBJECT_ARMOR_STAND, PlayerListUpdate, SKIN_PARTS_ALL, SLOT_HELD, Worn, painting_motive,
 };
 
 use crate::chunk::has_sky_light;
@@ -22,13 +23,18 @@ use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
+use crate::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+    EntityProperty,
+};
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
-    metadata_flags, metadata_float, metadata_int, metadata_short,
+    metadata_entries, metadata_flags, metadata_float, metadata_int, metadata_short,
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
-use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
-use crate::play::{ClientPacket, ClientboundPacket, Pose};
+use crate::play::serverbound::{self, ClientSettings};
+use crate::play::{ClientPacket, ClientboundPacket};
+use crate::recording::Recorder;
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,17 +42,21 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LOGIN_PACKETS: usize = 16;
-const BRAND_CHANNEL: &str = "MC|Brand";
-const BRAND: &str = "mako";
+pub const BRAND_CHANNEL: &str = "MC|Brand";
+pub const BRAND: &str = "vanilla";
 const VIEW_DISTANCE: i8 = 8;
 
+const LIGHTNING_KIND: u8 = 1;
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
+const MOB_ARMOR_STAND: u8 = 30;
 const MAX_BOSSES: usize = 64;
 const CHAT_ACTION_BAR: i8 = 2;
 
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
+    ResourcePack(crate::play::clientbound::ResourcePackSend),
+    Statistics(Vec<(String, i32)>),
     Joined {
         entity_id: i32,
         gamemode: u8,
@@ -78,7 +88,7 @@ pub enum ServerEvent {
         position: [i32; 3],
         stage: i8,
     },
-    Chat(String),
+    Chat(String, i8),
     Health {
         health: f32,
         food: i32,
@@ -140,6 +150,34 @@ pub enum ServerEvent {
         reason: u8,
         value: f32,
     },
+    Attributes {
+        id: i32,
+        properties: Vec<EntityProperty>,
+    },
+    ItemCollected {
+        collected: i32,
+        collector: i32,
+    },
+    Difficulty(u8),
+    SignEditor {
+        position: [i32; 3],
+    },
+    Map(crate::play::misc::Map),
+    Bed {
+        entity_id: i32,
+        position: [i32; 3],
+    },
+    Camera(i32),
+    WorldBorder(crate::play::misc::WorldBorder),
+    EntityAttached {
+        id: i32,
+        vehicle: i32,
+        leash: bool,
+    },
+    LightningSpawned {
+        id: i32,
+        pos: FixedPos,
+    },
     PluginMessage {
         channel: String,
         data: Vec<u8>,
@@ -179,6 +217,10 @@ pub enum ServerEvent {
         id: i32,
         flags: u8,
     },
+    EntityMeta {
+        id: i32,
+        entries: Vec<(u8, MetaValue)>,
+    },
     EntitySkinParts {
         id: i32,
         parts: u8,
@@ -211,6 +253,21 @@ pub enum ServerEvent {
         position: [i32; 3],
         data: i32,
     },
+    BlockEntity {
+        position: [i32; 3],
+        action: u8,
+        data: Option<crate::nbt::Nbt>,
+    },
+    SignText {
+        position: [i32; 3],
+        lines: [String; 4],
+    },
+    BlockAction {
+        position: [i32; 3],
+        byte1: u8,
+        byte2: u8,
+        block: i32,
+    },
     EntityAnimation {
         id: i32,
         animation: u8,
@@ -220,12 +277,22 @@ pub enum ServerEvent {
         status: i8,
     },
     PlayerList(PlayerListUpdate),
+    Abilities {
+        invulnerable: bool,
+        flying: bool,
+        allow_flying: bool,
+        creative_mode: bool,
+        fly_speed: f32,
+        walk_speed: f32,
+    },
     Experience {
         bar: f32,
         level: i32,
         total: i32,
     },
+    Particle(crate::play::particle::Particle),
     Explosion {
+        radius: f32,
         center: [f32; 3],
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
@@ -251,6 +318,7 @@ pub enum ServerEvent {
         header: String,
         footer: String,
     },
+    TabComplete(Vec<String>),
     Title(TitleAction),
     ActionBar(String),
     BossData {
@@ -268,39 +336,89 @@ enum Outgoing {
 }
 
 struct Shared {
-    pose: Mutex<Pose>,
     skipped: AtomicU64,
     closing: AtomicBool,
     joined: AtomicBool,
-    view_distance: AtomicI8,
+    settings: Mutex<ClientSettingsConfig>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
     pub view_distance: i8,
+    pub read_timeout: Duration,
+    pub record_to: Option<PathBuf>,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             view_distance: VIEW_DISTANCE,
+            read_timeout: PLAY_READ_TIMEOUT,
+            record_to: None,
         }
     }
 }
 
-fn client_settings(view_distance: i8) -> ClientSettings {
-    ClientSettings {
-        locale: "en_US".into(),
-        view_distance,
-        chat_mode: 0,
-        chat_colors: true,
-        skin_parts: SKIN_PARTS_ALL,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSettingsConfig {
+    pub locale: String,
+    pub view_distance: i8,
+    pub chat_mode: u8,
+    pub chat_colors: bool,
+    pub skin_parts: u8,
+}
+
+impl Default for ClientSettingsConfig {
+    fn default() -> Self {
+        Self {
+            locale: "en_US".into(),
+            view_distance: VIEW_DISTANCE,
+            chat_mode: 0,
+            chat_colors: true,
+            skin_parts: SKIN_PARTS_ALL,
+        }
     }
 }
 
+impl ClientSettingsConfig {
+    fn sanitized(mut self) -> Self {
+        self.locale = truncate_locale(&self.locale);
+        self.chat_mode = self.chat_mode.min(2);
+        self.skin_parts &= 0x7f;
+        self
+    }
+}
+
+impl From<ClientSettingsConfig> for ClientSettings {
+    fn from(settings: ClientSettingsConfig) -> Self {
+        let settings = settings.sanitized();
+        Self {
+            locale: settings.locale,
+            view_distance: settings.view_distance,
+            chat_mode: settings.chat_mode as i8,
+            chat_colors: settings.chat_colors,
+            skin_parts: settings.skin_parts,
+        }
+    }
+}
+
+fn truncate_locale(locale: &str) -> String {
+    let mut units = 0;
+    let mut end = 0;
+    for (index, ch) in locale.char_indices() {
+        let width = ch.len_utf16();
+        if units + width > serverbound::MAX_LOCALE_CHARS {
+            break;
+        }
+        units += width;
+        end = index + ch.len_utf8();
+    }
+    locale[..end].to_owned()
+}
+
 impl Shared {
-    fn pose(&self) -> MutexGuard<'_, Pose> {
-        self.pose.lock().unwrap_or_else(PoisonError::into_inner)
+    fn settings(&self) -> MutexGuard<'_, ClientSettingsConfig> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -313,6 +431,7 @@ pub struct Connection {
     writer: Option<JoinHandle<()>>,
     uuid: String,
     username: String,
+    recording: Option<PathBuf>,
 }
 
 impl Connection {
@@ -333,41 +452,29 @@ impl Connection {
 
     pub fn send(&self, packet: ClientPacket) -> Result<()> {
         let payload = packet.encode()?;
-        {
-            let mut pose = self.shared.pose();
-            match &packet {
-                ClientPacket::Position(p) => {
-                    pose.x = p.x;
-                    pose.y = p.y;
-                    pose.z = p.z;
-                }
-                ClientPacket::Look(p) => {
-                    pose.yaw = p.yaw;
-                    pose.pitch = p.pitch;
-                }
-                ClientPacket::PositionAndLook(p) => {
-                    *pose = Pose {
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                        yaw: p.yaw,
-                        pitch: p.pitch,
-                    };
-                }
-                _ => {}
-            }
-        }
         self.outgoing
             .send(Outgoing::Packet(payload))
             .map_err(|_| Error::ConnectionClosed)
     }
 
     pub fn set_view_distance(&self, chunks: i8) -> Result<()> {
-        self.shared.view_distance.store(chunks, Ordering::SeqCst);
+        let mut settings = self.shared.settings().clone();
+        settings.view_distance = chunks;
+        self.set_client_settings(settings)
+    }
+
+    pub fn set_client_settings(&self, settings: ClientSettingsConfig) -> Result<()> {
+        let settings = settings.sanitized();
+        let mut current = self.shared.settings();
+        if *current == settings {
+            return Ok(());
+        }
+        *current = settings.clone();
+        drop(current);
         if !self.shared.joined.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.send(ClientPacket::ClientSettings(client_settings(chunks)))
+        self.send(ClientPacket::ClientSettings(settings.into()))
     }
 
     pub fn skipped_packets(&self) -> u64 {
@@ -376,6 +483,10 @@ impl Connection {
 
     pub fn uuid(&self) -> &str {
         &self.uuid
+    }
+
+    pub fn recording_path(&self) -> Option<&Path> {
+        self.recording.as_deref()
     }
 
     pub fn username(&self) -> &str {
@@ -550,14 +661,19 @@ fn connect(
     }
     let success = success.ok_or(Error::LoginTooLong)?;
 
-    stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(config.read_timeout))?;
+
+    let recorder = config.record_to.as_deref().and_then(open_recorder);
+    let recording = recorder.as_ref().map(|r| r.path().to_path_buf());
 
     let shared = Arc::new(Shared {
-        pose: Mutex::new(Pose::default()),
         skipped: AtomicU64::new(0),
         closing: AtomicBool::new(false),
         joined: AtomicBool::new(false),
-        view_distance: AtomicI8::new(config.view_distance),
+        settings: Mutex::new(ClientSettingsConfig {
+            view_distance: config.view_distance,
+            ..ClientSettingsConfig::default()
+        }),
     });
     let (event_tx, event_rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
@@ -580,6 +696,7 @@ fn connect(
                 shared: Arc::clone(&shared),
                 dimension: 0,
                 bosses: HashSet::new(),
+                recorder,
             };
             move || ctx.run()
         })?;
@@ -591,9 +708,28 @@ fn connect(
         stream,
         reader: Some(reader_thread),
         writer: Some(writer),
+        recording,
         uuid: success.uuid,
         username: success.name,
     })
+}
+
+fn open_recorder(path: &Path) -> Option<Recorder> {
+    Recorder::create(path).ok()
+}
+
+fn error_reason(error: &Error) -> String {
+    match error {
+        Error::Io(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            "Timed out".into()
+        }
+        other => other.to_string(),
+    }
 }
 
 fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
@@ -624,13 +760,14 @@ struct ReadLoop {
     shared: Arc<Shared>,
     dimension: i32,
     bosses: HashSet<i32>,
+    recorder: Option<Recorder>,
 }
 
 impl ReadLoop {
     fn run(&mut self) {
         let reason = match self.pump() {
             Ok(reason) => reason,
-            Err(e) => Some(e.to_string()),
+            Err(e) => Some(error_reason(&e)),
         };
         if let Some(reason) = reason
             && !self.shared.closing.load(Ordering::Acquire)
@@ -643,6 +780,9 @@ impl ReadLoop {
     fn pump(&mut self) -> Result<Option<String>> {
         loop {
             let payload = self.codec.read_frame(&mut self.reader)?;
+            if let Some(recorder) = &self.recorder {
+                recorder.record(&payload);
+            }
             let packet = ClientboundPacket::decode(&payload)?;
             if let Some(reason) = self.handle(packet)? {
                 return Ok(Some(reason));
@@ -665,10 +805,10 @@ impl ReadLoop {
             ClientboundPacket::KeepAlive(p) => self.queue(&serverbound::KeepAlive { id: p.id })?,
             ClientboundPacket::JoinGame(p) => {
                 self.dimension = i32::from(p.dimension);
-                self.queue(&brand_message()?)?;
                 self.shared.joined.store(true, Ordering::SeqCst);
-                let view_distance = self.shared.view_distance.load(Ordering::SeqCst);
-                self.queue(&client_settings(view_distance))?;
+                let settings = self.shared.settings().clone();
+                self.queue(&ClientSettings::from(settings))?;
+                self.queue(&brand_message()?)?;
                 self.emit(ServerEvent::Joined {
                     entity_id: p.entity_id,
                     gamemode: p.gamemode,
@@ -682,7 +822,7 @@ impl ReadLoop {
             ClientboundPacket::Chat(p) if p.position == CHAT_ACTION_BAR => {
                 self.emit(ServerEvent::ActionBar(p.json))?;
             }
-            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json))?,
+            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json, p.position))?,
             ClientboundPacket::TimeUpdate(p) => self.emit(ServerEvent::TimeUpdate {
                 world_age: p.world_age,
                 time_of_day: p.time_of_day,
@@ -707,26 +847,12 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::PlayerPositionAndLook(p) => {
-                let pose = {
-                    let mut current = self.shared.pose();
-                    let next = current.apply(&p);
-                    *current = next;
-                    next
-                };
-                self.queue(&PlayerPositionAndLook {
-                    x: pose.x,
-                    y: pose.y,
-                    z: pose.z,
-                    yaw: pose.yaw,
-                    pitch: pose.pitch,
-                    on_ground: false,
-                })?;
                 self.emit(ServerEvent::PositionAndLook {
-                    x: pose.x,
-                    y: pose.y,
-                    z: pose.z,
-                    yaw: pose.yaw,
-                    pitch: pose.pitch,
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                    yaw: p.yaw,
+                    pitch: p.pitch,
                     flags: p.flags,
                 })?;
             }
@@ -752,13 +878,11 @@ impl ReadLoop {
                 id: p.entity_id,
                 effect: p.effect_id,
             })?,
-            ClientboundPacket::ConfirmTransaction(p) => {
-                self.emit(ServerEvent::Transaction {
-                    window_id: p.window_id,
-                    action: p.action,
-                    accepted: p.accepted,
-                })?;
-            }
+            ClientboundPacket::ConfirmTransaction(p) => self.emit(ServerEvent::Transaction {
+                window_id: p.window_id,
+                action: p.action,
+                accepted: p.accepted,
+            })?,
             ClientboundPacket::OpenWindow(p) => self.emit(ServerEvent::WindowOpened {
                 window_id: p.window_id,
                 window_type: p.window_type,
@@ -820,6 +944,43 @@ impl ReadLoop {
                 reason: p.reason,
                 value: p.value,
             })?,
+            ClientboundPacket::EntityProperties(p) => self.emit(ServerEvent::Attributes {
+                id: p.entity_id,
+                properties: p.properties,
+            })?,
+            ClientboundPacket::CollectItem(p) => self.emit(ServerEvent::ItemCollected {
+                collected: p.collected_id,
+                collector: p.collector_id,
+            })?,
+            ClientboundPacket::ServerDifficulty(p) => {
+                self.emit(ServerEvent::Difficulty(p.difficulty))?
+            }
+            ClientboundPacket::EntityIdle(_)
+            | ClientboundPacket::CombatEvent(_)
+            | ClientboundPacket::UpdateEntityNbt(_) => {}
+            ClientboundPacket::UseBed(p) => self.emit(ServerEvent::Bed {
+                entity_id: p.entity_id,
+                position: [p.position.x, p.position.y, p.position.z],
+            })?,
+            ClientboundPacket::Map(p) => self.emit(ServerEvent::Map(p))?,
+            ClientboundPacket::SignEditorOpen(p) => self.emit(ServerEvent::SignEditor {
+                position: [p.position.x, p.position.y, p.position.z],
+            })?,
+            ClientboundPacket::Camera(p) => self.emit(ServerEvent::Camera(p.entity_id))?,
+            ClientboundPacket::WorldBorder(p) => self.emit(ServerEvent::WorldBorder(p))?,
+            ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
+                id: p.entity_id,
+                vehicle: p.vehicle_id,
+                leash: p.leash,
+            })?,
+            ClientboundPacket::SpawnGlobalEntity(p) => {
+                if p.kind == LIGHTNING_KIND {
+                    self.emit(ServerEvent::LightningSpawned {
+                        id: p.entity_id,
+                        pos: p.pos,
+                    })?;
+                }
+            }
             ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
                 channel: p.channel,
                 data: p.data,
@@ -848,10 +1009,17 @@ impl ReadLoop {
                     id: p.entity_id,
                     entity,
                 })?;
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
             }
-            ClientboundPacket::SpawnObject(p) => self.emit(ServerEvent::EntitySpawned {
-                id: p.entity_id,
-                entity: Entity::new(
+            ClientboundPacket::SpawnObject(p) => {
+                let mut entity = Entity::new(
                     EntityKind::Object {
                         kind: p.kind,
                         data: p.data,
@@ -859,17 +1027,54 @@ impl ReadLoop {
                     p.pos,
                     p.yaw,
                     p.pitch,
-                ),
+                );
+                entity.velocity = p.velocity.unwrap_or_default();
+                self.emit(ServerEvent::EntitySpawned {
+                    id: p.entity_id,
+                    entity,
+                })?;
+            }
+            ClientboundPacket::SpawnPainting(p) => {
+                if let Some(motive) = painting_motive(&p.title) {
+                    let pos = FixedPos {
+                        x: p.position.x * 32,
+                        y: p.position.y * 32,
+                        z: p.position.z * 32,
+                    };
+                    self.emit(ServerEvent::EntitySpawned {
+                        id: p.entity_id,
+                        entity: Entity::new(
+                            EntityKind::Painting {
+                                motive,
+                                direction: p.direction & 3,
+                            },
+                            pos,
+                            0,
+                            0,
+                        ),
+                    })?;
+                }
+            }
+            ClientboundPacket::SpawnExperienceOrb(p) => self.emit(ServerEvent::EntitySpawned {
+                id: p.entity_id,
+                entity: Entity::new(EntityKind::XpOrb { count: p.count }, p.pos, 0, 0),
             })?,
             ClientboundPacket::SpawnMob(p) => {
-                let mut entity =
-                    Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
+                let mut entity = Entity::new(spawned_mob_kind(p.kind), p.pos, p.yaw, p.pitch);
                 entity.head_yaw = p.head_yaw;
                 entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
                     entity,
                 })?;
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
                 if matches!(p.kind, MOB_ENDER_DRAGON | MOB_WITHER)
                     && (self.bosses.len() < MAX_BOSSES || self.bosses.contains(&p.entity_id))
                 {
@@ -932,7 +1137,9 @@ impl ReadLoop {
                 id: p.entity_id,
                 head_yaw: p.head_yaw,
             })?,
+            ClientboundPacket::Particle(p) => self.emit(ServerEvent::Particle(p))?,
             ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
+                radius: p.radius,
                 center: [p.x, p.y, p.z],
                 blocks: p.affected_blocks().collect(),
                 player_motion: p.player_motion,
@@ -943,6 +1150,14 @@ impl ReadLoop {
                 total: p.total,
             })?,
             ClientboundPacket::PlayerListItem(p) => self.emit(ServerEvent::PlayerList(p.update))?,
+            ClientboundPacket::PlayerAbilities(p) => self.emit(ServerEvent::Abilities {
+                invulnerable: p.flags & ABILITY_INVULNERABLE != 0,
+                flying: p.flags & ABILITY_FLYING != 0,
+                allow_flying: p.flags & ABILITY_ALLOW_FLYING != 0,
+                creative_mode: p.flags & ABILITY_CREATIVE_MODE != 0,
+                fly_speed: p.fly_speed,
+                walk_speed: p.walk_speed,
+            })?,
             ClientboundPacket::Animation(p) => self.emit(ServerEvent::EntityAnimation {
                 id: p.entity_id,
                 animation: p.animation,
@@ -992,6 +1207,14 @@ impl ReadLoop {
                         score,
                     })?;
                 }
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
             }
             ClientboundPacket::SoundEffect(p) => {
                 let position = p.position();
@@ -1007,6 +1230,21 @@ impl ReadLoop {
                 id: p.id,
                 position: [p.position.x, p.position.y, p.position.z],
                 data: p.data,
+            })?,
+            ClientboundPacket::UpdateBlockEntity(p) => self.emit(ServerEvent::BlockEntity {
+                position: [p.position.x, p.position.y, p.position.z],
+                action: p.action,
+                data: p.data,
+            })?,
+            ClientboundPacket::UpdateSign(p) => self.emit(ServerEvent::SignText {
+                position: [p.position.x, p.position.y, p.position.z],
+                lines: p.lines,
+            })?,
+            ClientboundPacket::BlockAction(p) => self.emit(ServerEvent::BlockAction {
+                position: [p.position.x, p.position.y, p.position.z],
+                byte1: p.byte1,
+                byte2: p.byte2,
+                block: p.block,
             })?,
             ClientboundPacket::ScoreboardObjective(p) => self.emit(ServerEvent::Objective {
                 name: p.name,
@@ -1033,7 +1271,10 @@ impl ReadLoop {
                     footer: p.footer,
                 })?;
             }
+            ClientboundPacket::ResourcePackSend(p) => self.emit(ServerEvent::ResourcePack(p))?,
+            ClientboundPacket::TabComplete(p) => self.emit(ServerEvent::TabComplete(p.matches))?,
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
+            ClientboundPacket::Statistics(p) => self.emit(ServerEvent::Statistics(p.entries))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -1042,7 +1283,18 @@ impl ReadLoop {
     }
 }
 
-fn brand_message() -> Result<serverbound::PluginMessage> {
+fn spawned_mob_kind(kind: u8) -> EntityKind {
+    if kind == MOB_ARMOR_STAND {
+        EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            data: 0,
+        }
+    } else {
+        EntityKind::Mob { kind }
+    }
+}
+
+pub fn brand_message() -> Result<serverbound::PluginMessage> {
     let mut data = Vec::new();
     write_string(&mut data, BRAND, 255)?;
     Ok(serverbound::PluginMessage {
@@ -1064,6 +1316,26 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    #[test]
+    fn armor_stands_spawned_as_mobs_become_armor_stand_objects() {
+        assert_eq!(
+            spawned_mob_kind(MOB_ARMOR_STAND),
+            EntityKind::Object {
+                kind: OBJECT_ARMOR_STAND,
+                data: 0
+            }
+        );
+        assert_eq!(spawned_mob_kind(53), EntityKind::Mob { kind: 53 });
+    }
+
+    #[test]
+    fn a_socket_timeout_reads_as_timed_out() {
+        let timeout = Error::Io(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert_eq!(error_reason(&timeout), "Timed out");
+        let reset = Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(error_reason(&reset).starts_with("io error"));
+    }
+
     struct ServerSide {
         stream: CipherWriter<TcpStream>,
         reader: CipherReader<BufReader<TcpStream>>,
@@ -1084,6 +1356,14 @@ mod tests {
 
         fn read(&mut self) -> Vec<u8> {
             self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn expect_silence(&mut self) {
+            std::thread::sleep(Duration::from_millis(200));
+            self.stream.get_ref().set_nonblocking(true).unwrap();
+            let read = self.codec.read_frame(&mut self.reader);
+            self.stream.get_ref().set_nonblocking(false).unwrap();
+            assert!(read.is_err());
         }
 
         fn send<P: Packet>(&mut self, packet: &P) {
@@ -1148,6 +1428,65 @@ mod tests {
         conn.recv_timeout(WAIT).unwrap()
     }
 
+    fn expect_chat(conn: &Connection, text: &str) {
+        let ServerEvent::Chat(message, _) = expect_event(conn) else {
+            panic!("expected Chat");
+        };
+        assert_eq!(message, text);
+    }
+
+    fn client_settings(view_distance: i8) -> ClientSettings {
+        ClientSettingsConfig {
+            view_distance,
+            ..ClientSettingsConfig::default()
+        }
+        .into()
+    }
+
+    fn join_game() -> cb::JoinGame {
+        cb::JoinGame {
+            entity_id: 1,
+            gamemode: 0,
+            dimension: 0,
+            difficulty: 0,
+            max_players: 10,
+            level_type: "default".into(),
+            reduced_debug_info: false,
+        }
+    }
+
+    #[test]
+    fn join_sends_settings_then_the_vanilla_brand_and_nothing_else() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            let settings = s.read();
+            let brand = s.read();
+            s.finish();
+            (settings, brand)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let (settings, brand) = server.join().unwrap();
+        assert_eq!(settings[0], 0x15);
+        assert_eq!(brand, brand_message().unwrap().encode().unwrap());
+        let mut expected = vec![0x17, 8];
+        expected.extend_from_slice(b"MC|Brand");
+        expected.push(7);
+        expected.extend_from_slice(b"vanilla");
+        assert_eq!(brand, expected);
+    }
+
     #[test]
     fn view_distance_is_sent_on_join_and_after_a_change() {
         let (listener, port) = listener();
@@ -1163,8 +1502,8 @@ mod tests {
                 level_type: "default".into(),
                 reduced_debug_info: false,
             });
-            let _brand = s.read();
             let first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
             let second = ClientSettings::decode(&s.read()).unwrap();
             s.finish();
             (first, second)
@@ -1173,7 +1512,10 @@ mod tests {
             "127.0.0.1",
             port,
             "Tester",
-            ClientConfig { view_distance: 5 },
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
         )
         .unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
@@ -1181,6 +1523,282 @@ mod tests {
         let (first, second) = server.join().unwrap();
         assert_eq!(first, client_settings(5));
         assert_eq!(second, client_settings(14));
+    }
+
+    #[test]
+    fn player_abilities_are_received_and_sent() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PlayerAbilities {
+                flags: cb::ABILITY_INVULNERABLE
+                    | cb::ABILITY_ALLOW_FLYING
+                    | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            });
+            let _settings = s.read();
+            let _brand = s.read();
+            let sent = s.read();
+            s.finish();
+            sent
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::Abilities {
+            invulnerable,
+            flying,
+            allow_flying,
+            creative_mode,
+            fly_speed,
+            walk_speed,
+        } = expect_event(&conn)
+        else {
+            panic!("expected Abilities");
+        };
+        assert!(invulnerable && !flying && allow_flying && creative_mode);
+        assert_eq!((fly_speed, walk_speed), (0.1, 0.2));
+        conn.send(ClientPacket::PlayerAbilities(
+            serverbound::PlayerAbilities {
+                flags: cb::ABILITY_FLYING | cb::ABILITY_ALLOW_FLYING | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            vec![0x13, 0x0e, 0x3d, 0xcc, 0xcc, 0xcd, 0x3e, 0x4c, 0xcc, 0xcd]
+        );
+    }
+
+    #[test]
+    fn transactions_and_teleports_are_left_to_the_main_thread_in_arrival_order() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let transaction = |action, accepted| cb::ConfirmTransaction {
+                window_id: 0,
+                action,
+                accepted,
+            };
+            s.send(&transaction(0, false));
+            s.send(&cb::PlayerPositionAndLook {
+                x: 0.5,
+                y: 64.0,
+                z: 0.5,
+                yaw: 90.0,
+                pitch: 0.0,
+                flags: 0,
+            });
+            s.send(&cb::ConfirmTransaction {
+                window_id: 3,
+                action: 7,
+                accepted: false,
+            });
+            let sent: Vec<Vec<u8>> = (0..2).map(|_| s.read()).collect();
+            s.expect_silence();
+            s.finish();
+            sent
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let mut events = Vec::new();
+        while events.len() < 4 {
+            match conn.recv_timeout(WAIT).unwrap() {
+                ServerEvent::Joined { .. } => events.push("joined".to_string()),
+                ServerEvent::Transaction {
+                    window_id, action, ..
+                } => events.push(format!("transaction {window_id} {action}")),
+                ServerEvent::PositionAndLook { yaw, .. } => events.push(format!("teleport {yaw}")),
+                _ => {}
+            }
+        }
+        let sent = server.join().unwrap();
+        drop(conn);
+        assert_eq!(sent[0][0], 0x15);
+        assert_eq!(sent[1][0], 0x17);
+        assert_eq!(
+            events,
+            [
+                "joined",
+                "transaction 0 0",
+                "teleport 90",
+                "transaction 3 7"
+            ]
+        );
+    }
+
+    #[test]
+    fn client_settings_configured_before_join_are_sent_once() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChatMessage {
+                json: "configure".into(),
+                position: 0,
+            });
+            s.expect_silence();
+            s.send(&join_game());
+            let settings = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
+            s.finish();
+            settings
+        });
+        let conn = connect_offline_with(
+            "127.0.0.1",
+            port,
+            "Tester",
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
+        )
+        .unwrap();
+        expect_chat(&conn, "configure");
+        conn.set_view_distance(9).unwrap();
+        conn.set_client_settings(ClientSettingsConfig {
+            locale: "cs_CZ".into(),
+            view_distance: 12,
+            chat_mode: 1,
+            chat_colors: false,
+            skin_parts: 0x05,
+        })
+        .unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert_eq!(
+            server.join().unwrap(),
+            ClientSettings {
+                locale: "cs_CZ".into(),
+                view_distance: 12,
+                chat_mode: 1,
+                chat_colors: false,
+                skin_parts: 0x05,
+            }
+        );
+    }
+
+    #[test]
+    fn client_settings_resend_only_on_change() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step1".into(),
+                position: 0,
+            });
+            let second = ClientSettings::decode(&s.read()).unwrap();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step2".into(),
+                position: 0,
+            });
+            let third = ClientSettings::decode(&s.read()).unwrap();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step3".into(),
+                position: 0,
+            });
+            s.finish();
+            (first, second, third)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.set_client_settings(ClientSettingsConfig::default())
+            .unwrap();
+        expect_chat(&conn, "step1");
+        conn.set_client_settings(ClientSettingsConfig {
+            chat_colors: false,
+            ..ClientSettingsConfig::default()
+        })
+        .unwrap();
+        conn.set_view_distance(8).unwrap();
+        expect_chat(&conn, "step2");
+        conn.set_view_distance(14).unwrap();
+        conn.set_client_settings(ClientSettingsConfig {
+            view_distance: 14,
+            chat_colors: false,
+            ..ClientSettingsConfig::default()
+        })
+        .unwrap();
+        expect_chat(&conn, "step3");
+        let (first, second, third) = server.join().unwrap();
+        assert_eq!(first, client_settings(8));
+        assert_eq!(
+            second,
+            ClientSettings {
+                chat_colors: false,
+                ..client_settings(8)
+            }
+        );
+        assert_eq!(
+            third,
+            ClientSettings {
+                view_distance: 14,
+                chat_colors: false,
+                ..client_settings(8)
+            }
+        );
+    }
+
+    #[test]
+    fn client_settings_are_sanitized_before_sending() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let _first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
+            let second = ClientSettings::decode(&s.read()).unwrap();
+            s.finish();
+            second
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.set_client_settings(ClientSettingsConfig {
+            locale: "cs_CZ_with_a_long_suffix".into(),
+            view_distance: 12,
+            chat_mode: 9,
+            chat_colors: false,
+            skin_parts: 0xff,
+        })
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            ClientSettings {
+                locale: "cs_CZ_w".into(),
+                view_distance: 12,
+                chat_mode: 2,
+                chat_colors: false,
+                skin_parts: 0x7f,
+            }
+        );
+    }
+
+    #[test]
+    fn locale_truncation_counts_utf16_units() {
+        assert_eq!(truncate_locale("en_US"), "en_US");
+        assert_eq!(truncate_locale("cs_CZ_with_a_long_suffix"), "cs_CZ_w");
+        assert_eq!(truncate_locale("aaaaa\u{1F4A1}"), "aaaaa\u{1F4A1}");
+        assert_eq!(truncate_locale("aaaaaa\u{1F4A1}b"), "aaaaaa");
     }
 
     #[test]
@@ -1224,7 +1842,7 @@ mod tests {
                     .unwrap(),
                 );
                 s.codec
-                    .write_frame(&mut s.stream, &[0x49, 9, 9, 9])
+                    .write_frame(&mut s.stream, &[0x4a, 9, 9, 9])
                     .unwrap();
                 s.send(&cb::BlockChange {
                     position: Position {
@@ -1349,6 +1967,11 @@ mod tests {
             message: "hello".into(),
         }))
         .unwrap();
+        conn.send(ClientPacket::TabComplete(serverbound::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+        }))
+        .unwrap();
 
         let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
             panic!("expected Disconnected");
@@ -1356,10 +1979,10 @@ mod tests {
         assert_eq!(reason, "{\"text\":\"done\"}");
 
         let received = server.join().unwrap();
-        let brand = serverbound::PluginMessage::decode(&received[0]).unwrap();
+        let brand = serverbound::PluginMessage::decode(&received[1]).unwrap();
         assert_eq!(brand.channel, "MC|Brand");
-        assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), "mako");
-        let settings = ClientSettings::decode(&received[1]).unwrap();
+        assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), BRAND);
+        let settings = ClientSettings::decode(&received[0]).unwrap();
         assert_eq!(
             settings,
             ClientSettings {
@@ -1374,66 +1997,57 @@ mod tests {
             serverbound::KeepAlive::decode(&received[2]).unwrap().id,
             123_456
         );
-        let reply = PlayerPositionAndLook::decode(&received[3]).unwrap();
         assert_eq!(
-            (reply.x, reply.y, reply.z, reply.yaw, reply.pitch),
-            (1.5, 70.0, -8.0, 45.0, 10.0)
-        );
-        assert!(!reply.on_ground);
-        assert_eq!(
-            serverbound::Chat::decode(&received[4]).unwrap().message,
+            serverbound::Chat::decode(&received[3]).unwrap().message,
             "hello"
+        );
+        assert_eq!(
+            serverbound::TabComplete::decode(&received[4]).unwrap(),
+            serverbound::TabComplete {
+                text: "/give Not".into(),
+                looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+            }
         );
     }
 
     #[test]
-    fn relative_position_uses_tracked_pose() {
+    fn teleports_reach_the_main_thread_unresolved() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
             let mut s = ServerSide::accept(&listener);
             s.login_with_compression();
-            s.send(&cb::JoinGame {
-                entity_id: 1,
-                gamemode: 1,
-                dimension: -1,
-                difficulty: 0,
-                max_players: 10,
-                level_type: "default".into(),
-                reduced_debug_info: false,
-            });
+            s.send(&join_game());
             s.read();
             s.read();
-            let moved = serverbound::PlayerPosition::decode(&s.read()).unwrap();
-            assert_eq!((moved.x, moved.y, moved.z), (100.0, 64.0, 50.0));
             s.send(&cb::PlayerPositionAndLook {
                 x: 0.5,
                 y: 1.0,
                 z: -0.5,
-                yaw: 0.0,
+                yaw: 10.0,
                 pitch: 0.0,
-                flags: cb::REL_X | cb::REL_Y | cb::REL_Z,
+                flags: cb::REL_X | cb::REL_Y | cb::REL_Z | cb::REL_YAW,
             });
-            let reply = PlayerPositionAndLook::decode(&s.read()).unwrap();
+            s.expect_silence();
             s.send(&cb::Disconnect { reason: "x".into() });
             s.finish();
-            reply
         });
 
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
-        conn.send(ClientPacket::Position(serverbound::PlayerPosition {
-            x: 100.0,
-            y: 64.0,
-            z: 50.0,
-            on_ground: true,
-        }))
-        .unwrap();
-        let ServerEvent::PositionAndLook { x, y, z, .. } = expect_event(&conn) else {
+        let ServerEvent::PositionAndLook {
+            x,
+            y,
+            z,
+            yaw,
+            flags,
+            ..
+        } = expect_event(&conn)
+        else {
             panic!("expected PositionAndLook");
         };
-        assert_eq!((x, y, z), (100.5, 65.0, 49.5));
-        let reply = server.join().unwrap();
-        assert_eq!((reply.x, reply.y, reply.z), (100.5, 65.0, 49.5));
+        assert_eq!((x, y, z, yaw), (0.5, 1.0, -0.5, 10.0));
+        assert_eq!(flags, cb::REL_X | cb::REL_Y | cb::REL_Z | cb::REL_YAW);
+        server.join().unwrap();
     }
 
     #[test]
@@ -1537,7 +2151,15 @@ mod tests {
         assert!(entity.is_sneaking());
         assert!(matches!(
             expect_event(&conn),
+            ServerEvent::EntityMeta { id: 2, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
             ServerEvent::EntityFlags { id: 2, flags: 0 }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 2, .. }
         ));
         assert!(matches!(
             expect_event(&conn),
@@ -1585,6 +2207,7 @@ mod tests {
         ));
         let ServerEvent::Explosion {
             center,
+            radius,
             blocks,
             player_motion,
         } = expect_event(&conn)
@@ -1592,12 +2215,57 @@ mod tests {
             panic!("expected Explosion");
         };
         assert_eq!(center, [0.5, 64.5, 0.5]);
+        assert_eq!(radius, 2.0);
         assert_eq!(blocks, vec![(0, 63, 0)]);
         assert_eq!(player_motion, [0.25, 0.0, 0.0]);
         let ServerEvent::EntitiesDestroyed(ids) = expect_event(&conn) else {
             panic!("expected EntitiesDestroyed");
         };
         assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn lightning_and_weather_packets_become_events() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChangeGameState {
+                reason: 7,
+                value: 0.5,
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 9,
+                kind: 2,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 10,
+                kind: 1,
+                pos: FixedPos {
+                    x: 64,
+                    y: 70 * 32,
+                    z: -32,
+                },
+            });
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::GameState {
+                reason: 7,
+                value: 0.5
+            }
+        ));
+        let ServerEvent::LightningSpawned { id: 10, pos } = expect_event(&conn) else {
+            panic!("expected LightningSpawned");
+        };
+        assert_eq!(pos.to_blocks(), (2.0, 70.0, -1.0));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }
@@ -1637,6 +2305,9 @@ mod tests {
             s.send(&ui::PlayerListHeaderFooter {
                 header: "h".into(),
                 footer: "f".into(),
+            });
+            s.send(&cb::TabComplete {
+                matches: vec!["/gamemode".into(), "/give".into()],
             });
             s.send(&ui::Title {
                 action: TitleAction::Reset,
@@ -1682,10 +2353,11 @@ mod tests {
             panic!("expected ActionBar");
         };
         assert_eq!(bar, "{\"text\":\"bar\"}");
-        let ServerEvent::Chat(system) = expect_event(&conn) else {
+        let ServerEvent::Chat(system, position) = expect_event(&conn) else {
             panic!("expected Chat");
         };
         assert_eq!(system, "{\"text\":\"system\"}");
+        assert_eq!(position, 1);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Objective {
@@ -1715,6 +2387,10 @@ mod tests {
             expect_event(&conn),
             ServerEvent::TabHeaderFooter { .. }
         ));
+        let ServerEvent::TabComplete(matches) = expect_event(&conn) else {
+            panic!("expected TabComplete");
+        };
+        assert_eq!(matches, vec!["/gamemode", "/give"]);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Title(TitleAction::Reset)
@@ -1722,6 +2398,10 @@ mod tests {
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::EntitySpawned { id: 9, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 9, .. }
         ));
         let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
             panic!("expected BossData");
@@ -1731,10 +2411,81 @@ mod tests {
             expect_event(&conn),
             ServerEvent::EntitySpawned { id: 10, .. }
         ));
+        for _ in 0..2 {
+            assert!(matches!(
+                expect_event(&conn),
+                ServerEvent::EntityMeta { id: 10, .. }
+            ));
+        }
         let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
             panic!("expected BossData");
         };
         assert_eq!((id, name.as_deref(), health), (9, Some("Hi"), None));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 9, .. }
+        ));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn spawned_objects_keep_their_velocity() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::SpawnObject {
+                entity_id: 20,
+                kind: 60,
+                pos: FixedPos {
+                    x: 32,
+                    y: 2080,
+                    z: -16,
+                },
+                pitch: -10,
+                yaw: 64,
+                data: 8,
+                velocity: Some([12000, 1600, -400]),
+            });
+            s.send(&cb::SpawnObject {
+                entity_id: 21,
+                kind: 61,
+                pos: FixedPos {
+                    x: 0,
+                    y: 2080,
+                    z: 0,
+                },
+                pitch: 0,
+                yaw: 0,
+                data: 0,
+                velocity: None,
+            });
+            s.send(&cb::EntityVelocity {
+                entity_id: 21,
+                velocity: [4000, 800, 0],
+            });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let ServerEvent::EntitySpawned { id: 20, entity } = expect_event(&conn) else {
+            panic!("expected the arrow");
+        };
+        assert_eq!(entity.kind, EntityKind::Object { kind: 60, data: 8 });
+        assert_eq!(entity.velocity, [12000, 1600, -400]);
+        assert_eq!((entity.yaw, entity.pitch), (64, -10));
+        let ServerEvent::EntitySpawned { id: 21, entity } = expect_event(&conn) else {
+            panic!("expected the snowball");
+        };
+        assert_eq!(entity.velocity, [0; 3]);
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityVelocity {
+                id: 21,
+                velocity: [4000, 800, 0]
+            }
+        ));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }
@@ -1907,8 +2658,8 @@ mod tests {
                     reduced_debug_info: false,
                 });
                 s.send(&cb::KeepAlive { id: 77 });
-                let brand = s.read();
                 let _settings = s.read();
+                let brand = s.read();
                 let keep_alive = serverbound::KeepAlive::decode(&s.read()).unwrap();
                 s.send(&cb::Disconnect { reason: "x".into() });
                 s.finish();
@@ -2097,6 +2848,131 @@ mod tests {
     }
 
     #[test]
+    fn bed_map_sign_editor_camera_and_border_packets_become_events() {
+        use crate::play::misc::{
+            Camera, Map, MapIcon, MapPatch, SignEditorOpen, UseBed, WorldBorder,
+        };
+
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&UseBed {
+                entity_id: 7,
+                position: Position { x: 1, y: 64, z: -2 },
+            });
+            s.send(&Map {
+                item_damage: 3,
+                scale: 1,
+                icons: vec![MapIcon {
+                    direction_and_type: 0x31,
+                    x: -4,
+                    z: 5,
+                }],
+                patch: Some(MapPatch {
+                    columns: 2,
+                    rows: 1,
+                    x: 10,
+                    z: 20,
+                    data: vec![4, 5],
+                }),
+            });
+            s.send(&SignEditorOpen {
+                position: Position { x: 3, y: 65, z: 4 },
+            });
+            s.send(&Camera { entity_id: 9 });
+            s.send(&WorldBorder::SetSize { diameter: 40.0 });
+            s.finish();
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Bed {
+                entity_id: 7,
+                position: [1, 64, -2]
+            }
+        ));
+        let ServerEvent::Map(map) = expect_event(&conn) else {
+            panic!("expected Map");
+        };
+        assert_eq!((map.item_damage, map.scale, map.icons.len()), (3, 1, 1));
+        assert_eq!(map.patch.unwrap().data, vec![4, 5]);
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::SignEditor {
+                position: [3, 65, 4]
+            }
+        ));
+        assert!(matches!(expect_event(&conn), ServerEvent::Camera(9)));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::WorldBorder(WorldBorder::SetSize { diameter }) if diameter == 40.0
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn resource_pack_request_and_status_cross_a_play_connection() {
+        use serverbound::{ResourcePackResult, ResourcePackStatus};
+
+        let (listener, port) = listener();
+        let request = cb::ResourcePackSend {
+            url: "http://127.0.0.1/pack.zip".into(),
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        };
+        let sent = request.clone();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&sent);
+            let _settings = s.read();
+            let _brand = s.read();
+            let first = ResourcePackStatus::decode(&s.read()).unwrap();
+            let second = ResourcePackStatus::decode(&s.read()).unwrap();
+            (first, second)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::ResourcePack(received) = expect_event(&conn) else {
+            panic!("expected resource pack request");
+        };
+        assert_eq!(received, request);
+        let expected = [
+            ResourcePackResult::Accepted,
+            ResourcePackResult::SuccessfullyLoaded,
+        ]
+        .map(|status| ResourcePackStatus {
+            hash: received.hash.clone(),
+            status,
+        });
+        for status in &expected {
+            conn.send(ClientPacket::ResourcePackStatus(status.clone()))
+                .unwrap();
+        }
+        let (first, second) = server.join().unwrap();
+        assert_eq!([first, second], expected);
+    }
+
+    #[test]
     fn sound_packets_become_events() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
@@ -2130,6 +3006,24 @@ mod tests {
                 position: crate::codec::Position { x: 3, y: 64, z: -4 },
                 stage: 6,
             });
+            s.send(&crate::play::tiles::BlockAction {
+                position: crate::codec::Position { x: 3, y: 64, z: -4 },
+                byte1: 1,
+                byte2: 2,
+                block: 54,
+            });
+            s.send(&crate::play::tiles::UpdateSign {
+                position: crate::codec::Position { x: 1, y: 2, z: 3 },
+                lines: ["\"a\"".into(), String::new(), String::new(), String::new()],
+            });
+            s.send(&crate::play::tiles::UpdateBlockEntity {
+                position: crate::codec::Position { x: 1, y: 2, z: 3 },
+                action: 4,
+                data: Some(crate::nbt::Nbt::Compound(vec![(
+                    "Rot".into(),
+                    crate::nbt::Nbt::Byte(3),
+                )])),
+            });
             s.finish();
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
@@ -2159,6 +3053,30 @@ mod tests {
             panic!("expected BlockBreakStage");
         };
         assert_eq!((id, position, stage), (9, [3, 64, -4], 6));
+        let ServerEvent::BlockAction {
+            position,
+            byte1,
+            byte2,
+            block,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockAction");
+        };
+        assert_eq!((position, byte1, byte2, block), ([3, 64, -4], 1, 2, 54));
+        let ServerEvent::SignText { position, lines } = expect_event(&conn) else {
+            panic!("expected SignText");
+        };
+        assert_eq!((position, lines[0].as_str()), ([1, 2, 3], "\"a\""));
+        let ServerEvent::BlockEntity {
+            position,
+            action,
+            data,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockEntity");
+        };
+        assert_eq!((position, action), ([1, 2, 3], 4));
+        assert_eq!(data.and_then(|d| d.int("Rot")), Some(3));
         server.join().unwrap();
     }
 }

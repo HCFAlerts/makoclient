@@ -1,0 +1,607 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use mako_integrated_server::{GameMode, Saves};
+use serde_json::json;
+
+use crate::framestats::Summary;
+use crate::screenshot;
+use crate::world_start::{Report, ms};
+use mako_render::Screenshot;
+
+pub const SEED: i64 = 1_808_009;
+pub const WORLD_NAME: &str = "Benchmark";
+const DEFAULT_SECONDS: u64 = 60;
+const DEFAULT_WARMUP: u64 = 10;
+const DEFAULT_SIZE: (u32, u32) = (1280, 720);
+const CREATED_MS: i64 = 0;
+const MAX_FAR_CHUNKS: u16 = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub seconds: u64,
+    pub warmup: u64,
+    pub size: (u32, u32),
+    pub fullscreen: bool,
+    pub backend: Option<String>,
+    pub mobs: bool,
+    pub far: Option<u16>,
+}
+
+impl Settings {
+    pub fn parse(
+        value: impl Fn(&str) -> Option<String>,
+        has: impl Fn(&str) -> bool,
+    ) -> Result<Self> {
+        let number = |flag: &str, default: u64| -> Result<u64> {
+            value(flag).map_or(Ok(default), |v| {
+                v.parse()
+                    .with_context(|| format!("{flag} must be a whole number of seconds"))
+            })
+        };
+        let seconds = number("--seconds", DEFAULT_SECONDS)?;
+        if seconds == 0 {
+            bail!("--seconds must be at least 1");
+        }
+        let size = match value("--size") {
+            Some(size) => parse_size(&size).context("--size must look like 1280x720")?,
+            None => DEFAULT_SIZE,
+        };
+        let far = value("--far")
+            .map(|v| {
+                v.parse::<u16>()
+                    .ok()
+                    .filter(|chunks| *chunks <= MAX_FAR_CHUNKS)
+                    .with_context(|| {
+                        format!("--far must be a number of chunks from 0 to {MAX_FAR_CHUNKS}")
+                    })
+            })
+            .transpose()?;
+        Ok(Self {
+            seconds,
+            warmup: number("--warmup", DEFAULT_WARMUP)?,
+            size,
+            fullscreen: has("--fullscreen"),
+            backend: value("--backend"),
+            mobs: !has("--no-mobs"),
+            far,
+        })
+    }
+}
+
+fn parse_size(size: &str) -> Option<(u32, u32)> {
+    let (w, h) = size.split_once('x')?;
+    let size = (w.parse().ok()?, h.parse().ok()?);
+    let valid = |n: u32| (320..=8192).contains(&n);
+    (valid(size.0) && valid(size.1)).then_some(size)
+}
+
+pub fn saves_dir() -> Option<PathBuf> {
+    crate::menu::config_dir().map(|dir| dir.join("benchmark").join("worlds"))
+}
+
+pub fn results_dir() -> Option<PathBuf> {
+    crate::menu::config_dir().map(|dir| dir.join("benchmark").join("results"))
+}
+
+pub fn fresh_world() -> Result<(Saves, String)> {
+    let root = saves_dir().context("no config folder for the benchmark world")?;
+    fresh_world_in(&root)
+}
+
+fn fresh_world_in(root: &Path) -> Result<(Saves, String)> {
+    let run = root.join(run_folder_name());
+    let saves = Saves::new(Some(run.clone()));
+    let (folder, _) = saves
+        .create(WORLD_NAME, SEED, GameMode::Creative, CREATED_MS)
+        .context("cannot create the benchmark world")?;
+    remove_old_runs(root, &run);
+    Ok((saves, folder))
+}
+
+fn run_folder_name() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("run-{millis}-{}", std::process::id())
+}
+
+fn remove_old_runs(root: &Path, keep: &Path) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!(
+                "cannot list old benchmark worlds in {}: {error}",
+                root.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(error) = removed {
+            log::warn!(
+                "cannot remove old benchmark world {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+const RESULT_URL: &str = "https://bench.makoclient.com/v1/result";
+const GIB: f64 = 1_073_741_824.0;
+
+pub struct Run<'a> {
+    pub settings: &'a Settings,
+    pub adapter: &'a wgpu::AdapterInfo,
+    pub present_mode: wgpu::PresentMode,
+    pub size: (u32, u32),
+    pub fullscreen: bool,
+    pub refresh_millihertz: Option<u32>,
+    pub render_distance: u8,
+    pub far_distance: u16,
+    pub summary: &'a Summary,
+    pub world: mako_render::world_renderer::WorldStats,
+    pub far: mako_render::LodStats,
+    pub start: Option<Report>,
+}
+
+pub fn report(run: &Run<'_>) -> serde_json::Value {
+    json!({
+        "tool": "mako-client --benchmark",
+        "version": env!("CARGO_PKG_VERSION"),
+        "build": option_env!("MAKO_BUILD_HASH").unwrap_or("unknown"),
+        "unix_time": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        "scene": {
+            "world_seed": SEED,
+            "generator": 2,
+            "position": "world spawn, looking south, level",
+            "render_distance": run.render_distance,
+            "far_distance": run.far_distance,
+            "mobs": run.settings.mobs,
+            "warmup_seconds": run.settings.warmup,
+            "measured_seconds": run.settings.seconds,
+        },
+        "gpu": {
+            "name": run.adapter.name,
+            "vendor_id": format!("{:#06x}", run.adapter.vendor),
+            "device_type": format!("{:?}", run.adapter.device_type),
+            "driver": format!("{} {}", run.adapter.driver, run.adapter.driver_info).trim().to_string(),
+            "backend": format!("{:?}", run.adapter.backend),
+        },
+        "cpu": cpu_name(),
+        "logical_cpus": std::thread::available_parallelism().map_or(0, |n| n.get()),
+        "os": std::env::consts::OS,
+        "present_mode": format!("{:?}", run.present_mode),
+        "resolution": format!("{}x{}", run.size.0, run.size.1),
+        "window": if run.fullscreen { "borderless fullscreen" } else { "window" },
+        "world": {
+            "sections": run.world.sections,
+            "visible_sections": run.world.visible_sections,
+            "culled_sections": run.world.culled_sections,
+            "occluded_sections": run.world.occluded_sections,
+            "draw_calls": run.world.draw_calls,
+            "drawn_quads": run.world.drawn_quads,
+        },
+        "far_terrain": {
+            "resident_tiles": run.far.resident_tiles,
+            "drawn_tiles": run.far.drawn_tiles,
+            "drawn_triangles": run.far.drawn_triangles,
+            "draw_calls": run.far.draw_calls,
+            "gpu_bytes": run.far.gpu_bytes,
+        },
+        "world_start": start_json(run.start),
+        "result": run.summary,
+    })
+}
+
+fn start_json(start: Option<Report>) -> serde_json::Value {
+    let Some(start) = start else {
+        return serde_json::Value::Null;
+    };
+    let mut out = serde_json::Map::new();
+    for (radius, at) in start.near {
+        out.insert(format!("radius_{radius}_ms"), json!(at.map(ms)));
+    }
+    out.insert("front_ms".into(), json!(start.front.map(ms)));
+    out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
+    out.insert(
+        "load_frames".into(),
+        start.load.map_or(serde_json::Value::Null, |load| {
+            json!({
+                "frames": load.frames,
+                "median_ms": ms(load.median),
+                "p99_ms": ms(load.p99),
+                "worst_ms": ms(load.worst),
+            })
+        }),
+    );
+    serde_json::Value::Object(out)
+}
+
+fn start_line(start: &Report) -> String {
+    let mut parts: Vec<String> = start
+        .near
+        .iter()
+        .map(|&(radius, at)| match at {
+            Some(at) => format!("radius {radius} ready after {:.0} ms", ms(at)),
+            None => format!("radius {radius} not reached"),
+        })
+        .collect();
+    parts.push(match start.front {
+        Some(at) => format!("front view ready after {:.0} ms", ms(at)),
+        None => "front view not ready".into(),
+    });
+    parts.push(match start.terrain {
+        Some(at) => format!("full view ready after {:.0} ms", ms(at)),
+        None => "full view not ready".into(),
+    });
+    if let Some(load) = start.load {
+        parts.push(format!(
+            "{} load frames: median {:.1} ms, 99th percentile {:.1} ms, worst {:.1} ms",
+            load.frames,
+            ms(load.median),
+            ms(load.p99),
+            ms(load.worst)
+        ));
+    }
+    format!("world start: {}", parts.join(", "))
+}
+
+pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
+    let dir = results_dir().context("no config folder for the benchmark results")?;
+    std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
+    let mut report = report(run);
+    let stamp = report["unix_time"].as_u64().unwrap_or(0);
+    if let Some(shot) = shot {
+        let png = dir.join(format!("benchmark-{stamp}.png"));
+        match screenshot::write_png(&png, shot) {
+            Ok(()) => {
+                report["screenshot"] = json!(png.display().to_string());
+                report["screenshot_varied_percent"] = json!(varied_percent(shot));
+            }
+            Err(error) => log::warn!("cannot save the benchmark screenshot: {error:#}"),
+        }
+    }
+    let path = dir.join(format!("benchmark-{stamp}.json"));
+    write_json(&path, &report)?;
+    Ok(path)
+}
+
+pub fn varied_percent(shot: &Screenshot) -> f64 {
+    let (pixels, _) = shot.rgba.as_chunks::<4>();
+    let Some(first) = pixels.first() else {
+        return 0.0;
+    };
+    let (mut sampled, mut differing) = (0u64, 0u64);
+    for pixel in pixels.iter().step_by(7) {
+        sampled += 1;
+        if pixel[..3] != first[..3] {
+            differing += 1;
+        }
+    }
+    differing as f64 * 100.0 / sampled as f64
+}
+
+pub fn save_error(message: &str) -> Result<PathBuf> {
+    let dir = results_dir().context("no config folder for the benchmark results")?;
+    std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = dir.join(format!("benchmark-{stamp}.json"));
+    let report = json!({
+        "tool": "mako-client --benchmark",
+        "unix_time": stamp,
+        "error": message,
+    });
+    write_json(&path, &report)?;
+    Ok(path)
+}
+
+pub fn upload(run: &Run<'_>) {
+    if !crate::telemetry::analytics_allowed() {
+        return;
+    }
+    let Some(body) = upload_body(run) else {
+        log::warn!(
+            "benchmark result not sent: the run has no GPU timing, full view time, RAM size or refresh rate"
+        );
+        return;
+    };
+    if crate::telemetry::post_json(RESULT_URL, body.to_string().into_bytes()) {
+        println!("benchmark result sent");
+    } else {
+        log::warn!("benchmark result not sent: the server did not accept it");
+    }
+}
+
+fn upload_body(run: &Run<'_>) -> Option<serde_json::Value> {
+    let gpu_ms = run.summary.gpu.as_ref()?.avg_frame_ms;
+    let load_s = ms(run.start.as_ref()?.terrain?) / 1000.0;
+    let ram_gb = gib(ram_bytes()?);
+    let refresh_hz = hz_from_millihertz(run.refresh_millihertz?);
+    Some(json!({
+        "client_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "cpu_name": crate::telemetry::cap(&cpu_name(), 128),
+        "cpu_cores": std::thread::available_parallelism().map_or(0, |n| n.get()),
+        "ram_gb": ram_gb,
+        "gpu_name": crate::telemetry::cap(&run.adapter.name, 128),
+        "gpu_driver": crate::telemetry::cap(
+            format!("{} {}", run.adapter.driver, run.adapter.driver_info).trim(),
+            64,
+        ),
+        "resolution": format!("{}x{}", run.size.0, run.size.1),
+        "refresh_hz": refresh_hz,
+        "runs": [{
+            "label": "benchmark",
+            "render_distance": run.render_distance,
+            "fps_avg": run.summary.fps,
+            "fps_1low": run.summary.low_1_percent_fps,
+            "fps_01low": run.summary.low_01_percent_fps,
+            "p99_ms": run.summary.p99_ms,
+            "worst_ms": run.summary.worst_ms,
+            "gpu_ms": gpu_ms,
+            "load_s": load_s,
+        }],
+    }))
+}
+
+fn ram_bytes() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kib: u64 = info
+            .lines()
+            .find_map(|line| line.strip_prefix("MemTotal:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        return Some(kib * 1024);
+    }
+    mako_sysmem::total_memory()
+}
+
+fn gib(bytes: u64) -> f64 {
+    (bytes as f64 / GIB * 10.0).round() / 10.0
+}
+
+fn hz_from_millihertz(millihertz: u32) -> u32 {
+    (millihertz + 500) / 1000
+}
+
+fn write_json(path: &Path, report: &serde_json::Value) -> Result<()> {
+    let text =
+        serde_json::to_string_pretty(report).context("cannot encode the benchmark result")?;
+    std::fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
+pub fn print(run: &Run<'_>, path: Option<&Path>) {
+    let s = run.summary;
+    println!(
+        "Mako Client benchmark ({} s after {} s warm-up)",
+        run.settings.seconds, run.settings.warmup
+    );
+    println!(
+        "GPU: {} ({:?}, driver {} {})",
+        run.adapter.name, run.adapter.backend, run.adapter.driver, run.adapter.driver_info
+    );
+    println!("CPU: {}", cpu_name());
+    println!(
+        "{}x{} {}, present mode {:?}, render distance {}",
+        run.size.0,
+        run.size.1,
+        if run.fullscreen {
+            "borderless fullscreen"
+        } else {
+            "window"
+        },
+        run.present_mode,
+        run.render_distance
+    );
+    println!(
+        "terrain: {} sections, {} visible, {} occluded, {} quads in {} draw calls",
+        run.world.sections,
+        run.world.visible_sections,
+        run.world.occluded_sections,
+        run.world.drawn_quads,
+        run.world.draw_calls
+    );
+    if run.far_distance > 0 {
+        println!(
+            "far terrain {} chunks: {} of {} tiles, {} triangles in {} draw calls, {} KiB on the GPU",
+            run.far_distance,
+            run.far.drawn_tiles,
+            run.far.resident_tiles,
+            run.far.drawn_triangles,
+            run.far.draw_calls,
+            run.far.gpu_bytes / 1024
+        );
+    }
+    if let Some(start) = &run.start {
+        println!("{}", start_line(start));
+    }
+    println!(
+        "average {:.0} FPS, 1 % low {:.0} FPS, 0.1 % low {:.0} FPS, p99 frame {:.3} ms, {:.0} presents per second",
+        s.fps, s.low_1_percent_fps, s.low_01_percent_fps, s.p99_ms, s.presented_per_second
+    );
+    if let Some(gpu) = s.gpu.as_ref().filter(|gpu| gpu.frames > 0) {
+        println!(
+            "GPU time per frame ({}): avg {:.4} ms, worst {:.4} ms",
+            gpu.mode, gpu.avg_frame_ms, gpu.max_frame_ms
+        );
+        for section in &gpu.sections {
+            println!(
+                "  {:<16} {:>8.4} ms {:>5.1} %",
+                section.name, section.avg_ms, section.share_percent
+            );
+        }
+    }
+    match path {
+        Some(path) => println!("result saved to {}", path.display()),
+        None => println!("the result file could not be written"),
+    }
+}
+
+fn cpu_name() -> String {
+    if cfg!(target_os = "linux")
+        && let Ok(info) = std::fs::read_to_string("/proc/cpuinfo")
+        && let Some(name) = info
+            .lines()
+            .find_map(|line| line.strip_prefix("model name"))
+            .and_then(|rest| rest.split_once(':'))
+    {
+        return name.1.trim().to_string();
+    }
+    std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shot(rgba: Vec<u8>) -> Screenshot {
+        Screenshot {
+            width: (rgba.len() / 4) as u32,
+            height: 1,
+            rgba,
+        }
+    }
+
+    #[test]
+    fn upload_units_match_the_worker() {
+        assert_eq!(gib(3 * 1024 * 1024 * 1024), 3.0);
+        assert_eq!(hz_from_millihertz(143_880), 144);
+        assert_eq!(hz_from_millihertz(59_940), 60);
+    }
+
+    #[test]
+    fn a_flat_frame_has_no_varied_pixels() {
+        assert_eq!(varied_percent(&shot([9, 9, 9, 255].repeat(100))), 0.0);
+    }
+
+    #[test]
+    fn a_frame_with_two_colours_reports_the_share_that_differs() {
+        let mut rgba = [9, 9, 9, 255].repeat(70);
+        rgba.extend([200, 0, 0, 255].repeat(70));
+        let share = varied_percent(&shot(rgba));
+        assert!((share - 50.0).abs() < 1.0, "{share}");
+    }
+
+    fn settings(args: &[&str]) -> Result<Settings> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        Settings::parse(
+            |flag| {
+                args.iter()
+                    .position(|a| a == flag)
+                    .and_then(|i| args.get(i + 1))
+                    .cloned()
+            },
+            |flag| args.iter().any(|a| a == flag),
+        )
+    }
+
+    #[test]
+    fn defaults_are_a_minute_at_720p_in_a_window() {
+        let s = settings(&[]).unwrap();
+        assert_eq!(s.seconds, 60);
+        assert_eq!(s.warmup, 10);
+        assert_eq!(s.size, (1280, 720));
+        assert!(!s.fullscreen);
+        assert_eq!(s.backend, None);
+        assert!(s.mobs);
+        assert_eq!(s.far, None);
+    }
+
+    #[test]
+    fn world_start_times_name_each_radius() {
+        let start = Report {
+            near: [(8, Some(std::time::Duration::from_millis(500))), (12, None)],
+            front: Some(std::time::Duration::from_millis(900)),
+            terrain: None,
+            load: None,
+        };
+        assert_eq!(
+            start_line(&start),
+            "world start: radius 8 ready after 500 ms, radius 12 not reached, front view ready after 900 ms, full view not ready"
+        );
+        let json = start_json(Some(start));
+        assert_eq!(json["radius_8_ms"], json!(500.0));
+        assert!(json["radius_12_ms"].is_null());
+        assert_eq!(json["front_ms"], json!(900.0));
+        assert!(json["load_frames"].is_null());
+    }
+
+    #[test]
+    fn far_terrain_distance_can_be_set_for_a_run() {
+        assert_eq!(settings(&["--far", "1024"]).unwrap().far, Some(1024));
+        assert_eq!(settings(&["--far", "0"]).unwrap().far, Some(0));
+        assert!(settings(&["--far", "10001"]).is_err());
+        assert!(settings(&["--far", "far"]).is_err());
+    }
+
+    #[test]
+    fn flags_override_the_defaults() {
+        let s = settings(&[
+            "--seconds",
+            "90",
+            "--warmup",
+            "5",
+            "--size",
+            "1920x1080",
+            "--fullscreen",
+            "--backend",
+            "vulkan",
+            "--no-mobs",
+        ])
+        .unwrap();
+        assert_eq!(s.seconds, 90);
+        assert_eq!(s.warmup, 5);
+        assert_eq!(s.size, (1920, 1080));
+        assert!(s.fullscreen);
+        assert_eq!(s.backend.as_deref(), Some("vulkan"));
+        assert!(!s.mobs);
+    }
+
+    #[test]
+    fn tiny_or_broken_sizes_and_zero_seconds_are_refused() {
+        assert!(settings(&["--size", "1x1"]).is_err());
+        assert!(settings(&["--size", "wide"]).is_err());
+        assert!(settings(&["--seconds", "0"]).is_err());
+        assert!(settings(&["--seconds", "soon"]).is_err());
+    }
+
+    #[test]
+    fn each_run_gets_its_own_world_and_the_old_one_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, first_folder) = fresh_world_in(root.path()).unwrap();
+        let first_dir = first.dir(&first_folder).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let (second, second_folder) = fresh_world_in(root.path()).unwrap();
+        let second_dir = second.dir(&second_folder).unwrap();
+        assert_ne!(first_dir, second_dir);
+        assert!(second_dir.exists());
+        assert!(!first_dir.exists());
+    }
+
+    #[test]
+    fn a_cleanup_failure_is_only_logged() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        remove_old_runs(&root.path().join("missing"), &root.path().join("run-keep"));
+        remove_old_runs(&file, &root.path().join("run-keep"));
+        assert!(file.exists());
+    }
+}

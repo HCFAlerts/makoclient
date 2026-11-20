@@ -1,21 +1,36 @@
 use anyhow::Result;
 use glam::Vec3;
-use mako_physics::{Input, Player, TickOutput};
+use mako_physics::{Aabb, Boat, Input, Player, TickOutput};
 use mako_render::Camera;
 use mako_world::{ColumnPos, World};
 
 use crate::net::{PlayerUpdate, Teleport};
 
 pub const TICK_SECONDS: f64 = 0.05;
-const MAX_CATCH_UP: f64 = 0.5;
+const MAX_FRAME_SECONDS: f64 = 1.0;
+const MAX_TICKS_PER_FRAME: u32 = 10;
 
 pub enum Phase<'a> {
+    Tick,
     Before(&'a mut Player, &'a mut World, &'a mut Input),
     After(&'a TickOutput, &'a Player, &'a World),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mount {
+    pub vehicle: i32,
+    pub offset: f64,
+    pub horse: bool,
+    pub boat: bool,
+}
+
 pub struct Sim {
     pub player: Player,
+    pub ride: Option<Mount>,
+    pub cleared: Vec<[i32; 3]>,
+    boat: Option<(i32, Boat)>,
+    paddle: f32,
+    boat_boxes: Vec<Aabb>,
     accumulator: f64,
     active: bool,
 }
@@ -32,6 +47,11 @@ impl Sim {
     pub fn new() -> Self {
         Self {
             player: Player::new(0.0, 0.0, 0.0, 0.0, 0.0),
+            ride: None,
+            cleared: Vec::new(),
+            boat: None,
+            paddle: 0.0,
+            boat_boxes: Vec::new(),
             accumulator: 0.0,
             active: false,
         }
@@ -66,6 +86,7 @@ impl Sim {
                 self.player.motion_y += *y;
                 self.player.motion_z += *z;
             }
+            PlayerUpdate::Abilities(abilities) => self.player.abilities = *abilities,
         }
     }
 
@@ -74,10 +95,16 @@ impl Sim {
         self.accumulator = 0.0;
     }
 
+    pub fn respawn(&mut self) {
+        let sensitivity = self.player.sensitivity;
+        self.player = Player::new(0.0, 0.0, 0.0, 0.0, 0.0);
+        self.player.sensitivity = sensitivity;
+        self.ride = None;
+        self.deactivate();
+    }
+
     pub fn set_gamemode(&mut self, gamemode: u8) {
-        let mode = gamemode & 7;
-        self.player.abilities.allow_flying = mode == 1 || mode == 3;
-        self.player.abilities.flying = mode == 3;
+        self.player.set_gamemode(gamemode);
     }
 
     pub fn place_feet_at(&mut self, position: Vec3) {
@@ -91,7 +118,7 @@ impl Sim {
         );
     }
 
-    fn ready(&self, world: &World) -> bool {
+    pub fn ready(&self, world: &World) -> bool {
         let chunk = ColumnPos {
             x: mako_physics::floor_double(self.player.x) >> 4,
             z: mako_physics::floor_double(self.player.z) >> 4,
@@ -110,17 +137,74 @@ impl Sim {
         input: &Input,
         mut each: impl FnMut(Phase) -> Result<()>,
     ) -> Result<()> {
-        self.accumulator = (self.accumulator + f64::from(dt)).min(MAX_CATCH_UP);
+        self.accumulator += f64::from(dt).clamp(0.0, MAX_FRAME_SECONDS);
+        let mut due = 0;
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
+            due += 1;
+        }
+        for _ in 0..due.min(MAX_TICKS_PER_FRAME) {
+            each(Phase::Tick)?;
             if self.ready(world) {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;
-                let output = self.player.tick(world, &tick_input);
+                let anchor = match self.ride {
+                    Some(mount) if mount.boat => self
+                        .drive_boat(world, mount.vehicle)
+                        .map(|anchor| (anchor, mount.offset, false)),
+                    Some(mount) => world.entities.get(mount.vehicle).map(|e| {
+                        let (x, y, z) = e.smoothed_position();
+                        ([x, y, z], mount.offset, mount.horse)
+                    }),
+                    None => None,
+                };
+                if !self.ride.is_some_and(|mount| mount.boat) {
+                    self.boat = None;
+                }
+                let output = match anchor {
+                    Some((anchor, offset, horse)) => {
+                        self.player.ride(world, &tick_input, anchor, offset, horse)
+                    }
+                    None => self.player.tick(world, &tick_input),
+                };
+                self.paddle = output.steer.map_or(0.0, |steer| steer.forward);
                 each(Phase::After(&output, &self.player, world))?;
             }
         }
         Ok(())
+    }
+
+    fn drive_boat(&mut self, world: &mut World, vehicle: i32) -> Option<[f64; 3]> {
+        let entity = world.entities.get(vehicle)?;
+        let (smooth, on_ground) = (entity.smooth, entity.on_ground);
+        let boat = match &mut self.boat {
+            Some((id, boat)) if *id == vehicle => boat,
+            slot => {
+                let (_, boat) = slot.insert((
+                    vehicle,
+                    Boat::new(smooth.pos, smooth.yaw, smooth.motion, on_ground),
+                ));
+                boat
+            }
+        };
+        if boat.pos != smooth.pos {
+            boat.set_position(smooth.pos);
+        }
+        boat.motion = smooth.motion;
+        boat.yaw = smooth.yaw;
+        boat.tick(
+            world,
+            self.paddle,
+            self.player.yaw,
+            &mut self.boat_boxes,
+            &mut self.cleared,
+        );
+        if let Some(smooth) = world.entities.smoothed_mut(vehicle) {
+            smooth.pos = boat.pos;
+            smooth.motion = boat.motion;
+            smooth.yaw = boat.yaw;
+        }
+        Some(boat.rider_anchor())
     }
 
     pub fn alpha(&self) -> f64 {
@@ -145,6 +229,8 @@ impl Sim {
 
 #[cfg(test)]
 mod tests {
+    use mako_physics::Abilities;
+
     use super::*;
 
     #[test]
@@ -181,7 +267,26 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!((11..=12).contains(&ticks), "{ticks}");
+        assert_eq!(ticks, 12);
+        assert!((sim.alpha() - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn slow_frames_still_run_twenty_ticks_per_second() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, mako_world::Column::empty());
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 100.0, 0.5, 0.0, 0.0);
+        let input = Input::default();
+        let mut ticks = 0;
+        for _ in 0..5 {
+            sim.advance(&mut world, 0.2, &input, |phase| {
+                ticks += u32::from(matches!(phase, Phase::After(..)));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!((19..=20).contains(&ticks), "{ticks}");
     }
 
     #[test]
@@ -208,9 +313,87 @@ mod tests {
     }
 
     #[test]
+    fn respawn_starts_a_fresh_player_and_keeps_the_settings() {
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
+        sim.player.sensitivity = 0.9;
+        sim.player.motion_x = 0.4;
+        sim.player.fall_distance = 3.0;
+        sim.player.food_level = 4;
+        sim.player.movement_speed.base = 0.3;
+        sim.player.set_sprinting(true);
+        sim.ride = Some(Mount {
+            vehicle: 7,
+            offset: 1.0,
+            horse: false,
+            boat: false,
+        });
+        sim.respawn();
+        assert!(!sim.is_active());
+        assert!(sim.ride.is_none());
+        let p = &sim.player;
+        assert_eq!(p.sensitivity, 0.9);
+        assert_eq!((p.motion_x, p.fall_distance, p.food_level), (0.0, 0.0, 20));
+        assert!(!p.sprinting);
+        assert_eq!(p.movement_speed, mako_physics::Attribute::movement_speed());
+    }
+
+    #[test]
     fn inactive_sim_does_not_tick() {
         let world = World::new();
         let mut sim = Sim::new();
         assert!(sim.tick(&world, &Input::default()).is_none());
+    }
+
+    #[test]
+    fn gamemode_derives_flying_until_abilities_arrive() {
+        let mut sim = Sim::new();
+        sim.set_gamemode(1);
+        assert!(sim.player.abilities.allow_flying);
+        assert!(!sim.player.abilities.flying);
+        assert!(!sim.player.spectator);
+        sim.set_gamemode(3);
+        assert!(sim.player.abilities.flying);
+        assert!(sim.player.spectator);
+        sim.set_gamemode(0);
+        assert!(!sim.player.abilities.allow_flying);
+        assert!(!sim.player.abilities.flying);
+        assert!(!sim.player.spectator);
+        assert_eq!(sim.player.abilities.fly_speed, 0.05);
+        assert_eq!(sim.player.abilities.walk_speed, 0.1);
+    }
+
+    #[test]
+    fn server_abilities_keep_the_spectator_flag() {
+        let mut sim = Sim::new();
+        sim.set_gamemode(3);
+        sim.apply(&PlayerUpdate::Abilities(Abilities {
+            invulnerable: true,
+            flying: true,
+            allow_flying: true,
+            creative_mode: false,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        }));
+        assert!(sim.player.spectator);
+    }
+
+    #[test]
+    fn server_abilities_replace_the_gamemode_defaults() {
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
+        sim.set_gamemode(0);
+        sim.apply(&PlayerUpdate::Abilities(Abilities {
+            invulnerable: true,
+            flying: true,
+            allow_flying: true,
+            creative_mode: false,
+            fly_speed: 0.1,
+            walk_speed: 0.2,
+        }));
+        let abilities = sim.player.abilities;
+        assert!(abilities.invulnerable && abilities.flying && abilities.allow_flying);
+        assert!(!abilities.creative_mode);
+        assert_eq!((abilities.fly_speed, abilities.walk_speed), (0.1, 0.2));
     }
 }

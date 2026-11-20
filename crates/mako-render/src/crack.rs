@@ -2,6 +2,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::BlockAtlas;
 
+use crate::block_models::{self, Model, ModelSet};
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::queue_gate::GatedQueue;
+use crate::vertex::{MODEL_BIAS, MODEL_FRACTION_BITS, POS_SCALE};
+
 pub const STAGES: usize = 10;
 pub const MAX_CRACKS: usize = 256;
 const GROW: f32 = 0.001;
@@ -14,6 +20,7 @@ pub struct Crack {
     pub min: Vec3,
     pub max: Vec3,
     pub stage: u8,
+    pub model: Option<Model>,
 }
 
 #[repr(C)]
@@ -33,8 +40,7 @@ struct CrackUniform {
 pub struct CrackRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
-    vertices: wgpu::Buffer,
+    vertices: Option<ArenaSlice>,
     scratch: Vec<CrackVertex>,
     count: u32,
 }
@@ -182,6 +188,31 @@ fn push_box(out: &mut Vec<CrackVertex>, crack: &Crack) {
     );
 }
 
+fn push_model(out: &mut Vec<CrackVertex>, crack: &Crack, (set, model): (&ModelSet, &Model)) {
+    let origin = Vec3::new(
+        crack.block[0] as f32,
+        crack.block[1] as f32,
+        crack.block[2] as f32,
+    );
+    let layer = u32::from(crack.stage);
+    let bias = MODEL_BIAS as f32;
+    let scale = (POS_SCALE << MODEL_FRACTION_BITS) as f32;
+    for quad in set.quads(model) {
+        let corners = quad.corners.map(|c| {
+            Vec3::new(
+                (f32::from(c[0]) - bias) / scale,
+                (f32::from(c[1]) - bias) / scale,
+                (f32::from(c[2]) - bias) / scale,
+            ) + origin
+        });
+        match quad.normal {
+            0 | 1 => face(out, corners, origin, layer, |l| [l.x, l.z]),
+            2 | 3 => face(out, corners, origin, layer, |l| [l.x, 1.0 - l.y]),
+            _ => face(out, corners, origin, layer, |l| [l.z, 1.0 - l.y]),
+        }
+    }
+}
+
 fn usable(crack: &Crack) -> bool {
     usize::from(crack.stage) < STAGES
         && crack.min.is_finite()
@@ -192,7 +223,8 @@ fn usable(crack: &Crack) -> bool {
 impl CrackRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
+        queue: &GatedQueue,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
@@ -238,18 +270,6 @@ impl CrackRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crack frame"),
-            size: std::mem::size_of::<CrackUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crack vertices"),
-            size: VERTEX_SIZE * (MAX_CRACKS * VERTICES_PER_CRACK) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("crack"),
             entries: &[
@@ -287,7 +307,8 @@ impl CrackRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniforms
+                        .binding(Slot::Cracks, std::mem::size_of::<CrackUniform>() as u64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -362,39 +383,52 @@ impl CrackRenderer {
         Some(Self {
             pipeline,
             bind_group,
-            uniform,
-            vertices,
+            vertices: None,
             scratch: Vec::with_capacity(MAX_CRACKS * VERTICES_PER_CRACK),
             count: 0,
         })
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, view_proj: &Mat4, cracks: &[Crack]) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        view_proj: &Mat4,
+        cracks: &[Crack],
+    ) {
         self.scratch.clear();
+        self.vertices = None;
         for crack in cracks.iter().filter(|crack| usable(crack)).take(MAX_CRACKS) {
-            push_box(&mut self.scratch, crack);
+            match (&crack.model, block_models::installed()) {
+                (Some(model), Some(set)) => push_model(&mut self.scratch, crack, (set, model)),
+                _ => push_box(&mut self.scratch, crack),
+            }
         }
         self.count = self.scratch.len() as u32;
         if self.scratch.is_empty() {
             return;
         }
+        self.vertices = arena.upload(bytemuck::cast_slice(&self.scratch));
+        if self.vertices.is_none() {
+            self.count = 0;
+            return;
+        }
         let uniform = CrackUniform {
             view_proj: view_proj.to_cols_array_2d(),
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&self.scratch));
+        uniforms.set(Slot::Cracks, bytemuck::bytes_of(&uniform));
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(vertices) = &self.vertices else {
+            return;
+        };
         if self.count == 0 {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(
-            0,
-            self.vertices.slice(..u64::from(self.count) * VERTEX_SIZE),
-        );
+        pass.set_vertex_buffer(0, vertices.slice());
         pass.draw(0..self.count, 0..1);
     }
 }
@@ -446,6 +480,7 @@ mod tests {
             min: Vec3::new(3.0, 64.0, -2.0),
             max: Vec3::new(4.0, 65.0, -1.0),
             stage,
+            model: None,
         }
     }
 
@@ -465,6 +500,46 @@ mod tests {
     fn missing_stage_textures_disable_the_cracks() {
         assert!(stage_layers(&atlas(STAGES - 1, 16)).is_none());
         assert!(stage_layers(&atlas(0, 16)).is_none());
+    }
+
+    #[test]
+    fn a_model_block_gets_its_own_quads_instead_of_the_box() {
+        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+        files.insert(
+            "assets/minecraft/blockstates/torch.json".into(),
+            br#"{"variants": {"facing=up": {"model": "torch_up"}}}"#.to_vec(),
+        );
+        files.insert(
+            "assets/minecraft/models/block/torch_up.json".into(),
+            br##"{"textures": {"t": "blocks/torch_on"}, "elements": [{
+                "from": [7, 0, 7], "to": [9, 10, 9],
+                "faces": {"up": {"texture": "#t"}, "east": {"texture": "#t"}}}]}"##
+                .to_vec(),
+        );
+        let set = ModelSet::build(&mut |path| files.get(path).cloned());
+        let model = set
+            .model(mako_world::BlockState::new(50, 5), 0)
+            .copied()
+            .unwrap();
+        let mut out = Vec::new();
+        push_model(&mut out, &crack(3), (&set, &model));
+        assert_eq!(out.len(), 12);
+        assert!(out.iter().all(|v| v.layer == 3));
+        for v in &out {
+            let [x, y, z] = v.position;
+            assert!((3.0 + 7.0 / 16.0..=3.0 + 9.0 / 16.0).contains(&x));
+            assert!((64.0..=64.0 + 10.0 / 16.0).contains(&y));
+            assert!((-2.0 + 7.0 / 16.0..=-2.0 + 9.0 / 16.0).contains(&z));
+        }
+        let top = out
+            .iter()
+            .take(6)
+            .all(|v| v.position[1] == 64.0 + 10.0 / 16.0);
+        let up = if top { &out[..6] } else { &out[6..] };
+        assert!(
+            up.iter()
+                .all(|v| (0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1]))
+        );
     }
 
     #[test]

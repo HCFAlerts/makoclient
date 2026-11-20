@@ -6,15 +6,17 @@ mc_override=""
 background=0
 update=0
 stop=0
+ops="Bot,Target"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --ops) ops="$2"; shift 2 ;;
     --port) port="$2"; shift 2 ;;
     --mc-version) mc_override="$2"; shift 2 ;;
     --background) background=1; shift ;;
     --update) update=1; shift ;;
     --stop) stop=1; shift ;;
-    *) echo "usage: grim-server.sh [--port N] [--mc-version V] [--background] [--update] [--stop]" >&2; exit 2 ;;
+    *) echo "usage: grim-server.sh [--port N] [--mc-version V|latest] [--background] [--update] [--stop] [--ops A,B]" >&2; exit 2 ;;
   esac
 done
 
@@ -64,16 +66,17 @@ cd "$dir"
 
 fetch() { curl -fsSL -A "$ua" "$@"; }
 
-if [[ -f "$lock_file" && "$update" == 0 && -z "$mc_override" ]]; then
+wanted_mc="${mc_override:-1.8.8}"
+if [[ -f "$lock_file" && "$update" == 0 && "$(jq -r '.minecraft' "$lock_file")" == "$wanted_mc" ]]; then
   lock="$(cat "$lock_file")"
 else
   echo "resolving versions"
   grim_all="$(fetch 'https://api.modrinth.com/v2/project/grimac/version?loaders=%5B%22paper%22%5D')"
   grim_games="$(printf '%s' "$grim_all" | jq -c '[.[] | select(.version_type == "release")][0].game_versions // empty')"
   [[ -n "$grim_games" ]] || { echo "no GrimAC release found on Modrinth" >&2; exit 1; }
-  if [[ -n "$mc_override" ]]; then
-    printf '%s' "$grim_games" | jq -e --arg v "$mc_override" 'index($v)' >/dev/null || { echo "GrimAC release does not list Minecraft $mc_override" >&2; exit 1; }
-    mc="$mc_override"
+  if [[ "$wanted_mc" != latest ]]; then
+    printf '%s' "$grim_games" | jq -e --arg v "$wanted_mc" 'index($v)' >/dev/null || { echo "GrimAC release does not list Minecraft $wanted_mc" >&2; exit 1; }
+    mc="$wanted_mc"
   else
     paper_versions="$(fetch https://fill.papermc.io/v3/projects/paper | jq -r '.versions | to_entries[] | .value[] | select(contains("-") | not)')"
     mc=""
@@ -86,7 +89,9 @@ else
   channel="$(printf '%s' "$build" | jq -r '.channel')"
   [[ "$channel" == "STABLE" ]] || { echo "latest Paper $mc build is $channel, not STABLE" >&2; exit 1; }
   lock="$(printf '%s' "$build" | jq --arg mc "$mc" '{minecraft: $mc, paper: {build: .id, filename: .downloads["server:default"].name, url: .downloads["server:default"].url, sha256: .downloads["server:default"].checksums.sha256}, plugins: []}')"
-  for slug in grimac viaversion viabackwards viarewind; do
+  slugs=(grimac viaversion viabackwards viarewind)
+  [[ "$mc" == 1.8.* ]] && slugs=(grimac)
+  for slug in "${slugs[@]}"; do
     versions="$(fetch "https://api.modrinth.com/v2/project/$slug/version?loaders=%5B%22paper%22%5D&game_versions=%5B%22$mc%22%5D")"
     pick="$(printf '%s' "$versions" | jq -c '([.[] | select(.version_type == "release")][0]) // ([.[] | select(.version_type == "beta")][0]) // empty')"
     [[ -n "$pick" ]] || { echo "no release or beta of $slug for paper $mc on Modrinth" >&2; exit 1; }
@@ -129,6 +134,10 @@ while read -r entry; do
     [[ -e "$other" && "$other" != "plugins/$name" ]] && rm -f "$other"
   done
 done < <(printf '%s' "$lock" | jq -c '.plugins[]')
+for jar in plugins/*.jar; do
+  [[ -e "$jar" ]] || continue
+  printf '%s' "$lock" | jq -e --arg f "${jar#plugins/}" '.plugins | map(.filename) | index($f)' >/dev/null || rm -f "$jar"
+done
 printf '%s\n' "$lock" > "$lock_file"
 
 if ! grep -q "eula=true" eula.txt 2>/dev/null; then
@@ -154,7 +163,6 @@ set_property server-port "$port"
 set_property online-mode false
 set_property allow-flight false
 set_property spawn-protection 0
-set_property level-type minecraft:flat
 set_property generate-structures false
 set_property view-distance 6
 set_property simulation-distance 6
@@ -168,14 +176,43 @@ set_property enforce-secure-profile false
 set_property white-list false
 set_property enforce-whitelist false
 set_property motd "Mako Grim test server"
-flat_settings='{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+set_property server-ip 127.0.0.1
+
+offline_uuid() {
+  local h v6 v8
+  h="$(printf 'OfflinePlayer:%s' "$1" | md5sum | cut -c1-32)"
+  v6=$(( (0x${h:12:2} & 0x0f) | 0x30 ))
+  v8=$(( (0x${h:16:2} & 0x3f) | 0x80 ))
+  printf '%s-%s-%02x%s-%02x%s-%s' "${h:0:8}" "${h:8:4}" "$v6" "${h:14:2}" "$v8" "${h:18:2}" "${h:20:12}"
+}
+
+ops_json="["
+ops_sep=""
+IFS=',' read -r -a op_names <<< "$ops"
+for op_name in "${op_names[@]}"; do
+  ops_json+="${ops_sep}{\"uuid\":\"$(offline_uuid "$op_name")\",\"name\":\"${op_name}\",\"level\":4,\"bypassesPlayerLimit\":false}"
+  ops_sep=","
+done
+printf '%s]\n' "$ops_json" > ops.json
+if [[ "$mc" == 1.8.* ]]; then
+  set_property level-type FLAT
+  flat_settings='3;minecraft:bedrock,127*minecraft:stone,2*minecraft:dirt,minecraft:grass;1;'
+else
+  set_property level-type minecraft:flat
+  flat_settings='{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+fi
 set_property generator-settings "$flat_settings"
 if [[ "$(cat world.profile 2>/dev/null || true)" != "$flat_settings" ]]; then
   rm -rf world world_nether world_the_end
   printf '%s\n' "$flat_settings" > world.profile
 fi
 
-java_args=(-Xms512M -Xmx1G -jar server.jar nogui)
+java_args=(-Xms512M -Xmx1G)
+if [[ "$mc" == 1.8.* ]]; then
+  set_property use-native-transport false
+  java_args+=(--add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED)
+fi
+java_args+=(-jar server.jar nogui)
 
 wait_for_log() {
   local pattern="$1" pid="$2" seconds="$3" i
@@ -245,6 +282,10 @@ set_yaml "$grim_config" Simulation max-advantage -1
 
 punish="$dir/plugins/GrimAC/punishments.yml"
 sed -i -E '/^[[:space:]]*-[[:space:]]*"[0-9]+:[0-9]+[[:space:]]+(kick|ban|tempban|ipban)([[:space:]]|")/d; s/^([[:space:]]*-[[:space:]]*")[0-9]+:[0-9]+([[:space:]]+\[alert\]")/\11:1\2/' "$punish"
+
+if [[ -f spigot.yml ]]; then
+  sed -i -E 's/^([[:space:]]+)enable-spam-exclusions:.*/\1enable-spam-exclusions: true/; s/^([[:space:]]+)-[[:space:]]*\/skill[[:space:]]*$/\1- \//' spigot.yml
+fi
 
 if [[ "$background" == 1 ]]; then
   rm -f "$log"

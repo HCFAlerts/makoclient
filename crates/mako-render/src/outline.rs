@@ -1,10 +1,30 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use crate::frame_uniforms::{FrameUniforms, Slot};
+
 pub const OUTLINE_GROW: f32 = 0.002;
 const LINE_WIDTH: f32 = 2.0;
 const COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
 const EDGE_VERTICES: u32 = 12 * 6;
+const FACE_VERTICES: u32 = 6 * 6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineStyle {
+    pub color: [f32; 4],
+    pub width: f32,
+    pub fill: Option<[f32; 4]>,
+}
+
+impl Default for OutlineStyle {
+    fn default() -> Self {
+        Self {
+            color: COLOR,
+            width: LINE_WIDTH,
+            fill: None,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -14,27 +34,24 @@ struct OutlineUniform {
     max: [f32; 4],
     viewport: [f32; 4],
     color: [f32; 4],
+    fill: [f32; 4],
 }
 
 pub struct OutlineRenderer {
     pipeline: wgpu::RenderPipeline,
+    faces: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
     visible: bool,
+    style: OutlineStyle,
 }
 
 impl OutlineRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("outline"),
-            size: std::mem::size_of::<OutlineUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("outline"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -53,7 +70,8 @@ impl OutlineRenderer {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: uniforms
+                    .binding(Slot::Outline, std::mem::size_of::<OutlineUniform>() as u64),
             }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -62,12 +80,45 @@ impl OutlineRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("outline.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = Self::pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            ("vs_main", "fs_main"),
+            color_format,
+            depth_format,
+        );
+        let faces = Self::pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            ("vs_face", "fs_fill"),
+            color_format,
+            depth_format,
+        );
+        Self {
+            pipeline,
+            faces,
+            bind_group,
+            visible: false,
+            style: OutlineStyle::default(),
+        }
+    }
+
+    fn pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        (vertex, fragment): (&str, &str),
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("outline"),
-            layout: Some(&pipeline_layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
+                module: shader,
+                entry_point: Some(vertex),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -81,8 +132,8 @@ impl OutlineRenderer {
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
+                module: shader,
+                entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: color_format,
@@ -92,18 +143,16 @@ impl OutlineRenderer {
             }),
             multiview_mask: None,
             cache: None,
-        });
-        Self {
-            pipeline,
-            bind_group,
-            uniform,
-            visible: false,
-        }
+        })
+    }
+
+    pub fn set_style(&mut self, style: OutlineStyle) {
+        self.style = style;
     }
 
     pub fn prepare(
         &mut self,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
         view_proj: &Mat4,
         viewport: (u32, u32),
         target: Option<(Vec3, Vec3)>,
@@ -122,12 +171,13 @@ impl OutlineRenderer {
             viewport: [
                 viewport.0.max(1) as f32,
                 viewport.1.max(1) as f32,
-                LINE_WIDTH,
+                self.style.width,
                 0.0,
             ],
-            color: COLOR,
+            color: self.style.color,
+            fill: self.style.fill.unwrap_or([0.0; 4]),
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Outline, bytemuck::bytes_of(&uniform));
         self.visible = true;
     }
 
@@ -135,8 +185,12 @@ impl OutlineRenderer {
         if !self.visible {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        if self.style.fill.is_some() {
+            pass.set_pipeline(&self.faces);
+            pass.draw(0..FACE_VERTICES, 0..1);
+        }
+        pass.set_pipeline(&self.pipeline);
         pass.draw(0..EDGE_VERTICES, 0..1);
     }
 }

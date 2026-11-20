@@ -1,58 +1,487 @@
 use std::f32::consts::{PI, TAU};
+use std::time::Instant;
 
-use mako_mods::{BUILTIN, Category, ModInfo, Placement, SettingKind, SettingValue};
+use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
+use mako_mods::{
+    BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
+    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
+    SettingValue, Wallpaper, codes_to_ampersand,
+};
 use mako_render::{Color, Ui, Weight, rgb, rgba};
-use winit::event::MouseButton;
+use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
+use crate::brand;
+use crate::crosshair::Crosshair;
+use crate::game_options::{GameOptions, Slider};
 use crate::hud_mods::{self, HudFrame};
+use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
+use crate::menu_theme::Palette;
+use crate::mod_preview::{self, HealthPreview};
 use crate::mods::Mods;
-use crate::widgets::Rect;
+use crate::smooth_scroll::{SmoothScroll, wheel_lines};
+use crate::widgets::{Field, Rect};
 
-const MENU_HEIGHT: f32 = 360.0;
-const BG: u32 = 0x07090d;
-const PANEL: u32 = 0x0f1217;
-const PANEL_2: u32 = 0x151a21;
-const CARD_HOVER: u32 = 0x1a2029;
-const WELL: u32 = 0x0b0e12;
-const NEUTRAL: u32 = 0x232a35;
-const NEUTRAL_HOVER: u32 = 0x2b3340;
-const TEXT: u32 = 0xeef4fa;
-const MUTED: u32 = 0x8a97a8;
-const ACCENT: u32 = 0x0772fe;
-const ACCENT_HOVER: u32 = 0x2b88ff;
-const LIGHT_BLUE: u32 = 0x6fb2ff;
+const MENU_HEIGHT: f32 = 405.0;
+const TEXT: u32 = 0xffffff;
 const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
-const CARD_MIN_W: f32 = 128.0;
-const CARD_H: f32 = 108.0;
-const GAP: f32 = 8.0;
+const CARD_H: f32 = 92.0;
+const CARD_MIN_W: f32 = 110.0;
+const RAIL_W: f32 = 36.0;
+const DRAWER_W: f32 = 122.0;
+const DRAWER_SECONDS: f32 = 0.16;
+const HEADER_H: f32 = 44.0;
+const TAB_H: f32 = 28.0;
+const TAB_PAD: f32 = 12.0;
+const TAB_SECONDS: f32 = 0.18;
+const HELP_DELAY: f32 = 0.35;
+const HELP_W: f32 = 176.0;
+const HELP_TEXT: f32 = 5.4;
+const SIDE_ROW_H: f32 = 26.0;
+const SEARCH_H: f32 = 24.0;
+const GEAR_BUTTON: f32 = 18.0;
+const SWITCH_W: f32 = 22.0;
+const SWITCH_H: f32 = 11.0;
+const SLIDER_W: f32 = 84.0;
+const SLIDER_H: f32 = 12.0;
+const PAD: f32 = 14.0;
+const LINE_STEP: f32 = 36.0;
+const BRAND_SIZE: f32 = 9.0;
+const RAIL_BRAND: f32 = 9.5;
+const EDITOR_BRAND: f32 = 30.0;
+const HUB_WHILE_DRAGGING: f32 = 0.4;
+const HUB_FADE_SECONDS: f32 = 0.16;
+const SNAP_GAP: f32 = 2.0;
+const CARD_RADIUS: f32 = 6.0;
+const CARD_FOCUS: isize = 3;
+const GAP: f32 = 10.0;
+const STORE_CARD_H: f32 = 68.0;
+const STORE_CARD_MIN_W: f32 = 150.0;
+const STORE_CARD_MAX_H: f32 = 200.0;
+const STORE_BUTTON_W: f32 = 56.0;
+const STORE_BUTTON_H: f32 = 20.0;
+const HANDLE: f32 = 4.0;
+const PANEL_RADIUS: f32 = 10.0;
+const ROW_H: f32 = 26.0;
+const ROW_GAP: f32 = 6.0;
+const SECTION_H: f32 = 20.0;
+const EDITOR_GEAR: f32 = 7.5;
+const PICKER_W: f32 = 128.0;
+const ACCENTS: [u32; 8] = [
+    mako_mods::DEFAULT_ACCENT,
+    0x3b82f6,
+    0x14b8a6,
+    0x22c55e,
+    0xf59e0b,
+    0xef4444,
+    0xa78bfa,
+    0xe5e7eb,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    Hub,
     Mods,
     Settings,
     Mod(usize),
     HudEditor,
+    Store,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorTarget {
+    Accent,
+    Mod(usize, usize),
+}
+
+impl ColorTarget {
+    fn alpha(self) -> bool {
+        match self {
+            Self::Accent => false,
+            Self::Mod(i, slot) => matches!(
+                BUILTIN[i].settings[slot].kind,
+                SettingKind::Color { alpha: true, .. }
+            ),
+        }
+    }
+
+    fn get(self, mods: &Mods) -> u32 {
+        match self {
+            Self::Accent => (mods.config.accent & 0xff_ffff) << 8 | 0xff,
+            Self::Mod(i, slot) => {
+                let info = &BUILTIN[i];
+                mods.config.color(info.id, info.settings[slot].key)
+            }
+        }
+    }
+
+    fn set(self, rgba: u32, mods: &mut Mods) {
+        match self {
+            Self::Accent => mods.config.accent = rgba >> 8,
+            Self::Mod(i, slot) => {
+                let info = &BUILTIN[i];
+                mods.config
+                    .set_value(info.id, info.settings[slot].key, SettingValue::Color(rgba));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliderTarget {
+    PanelOpacity,
+    Game(Slider),
+    Range(usize, usize),
+    Scale(usize),
+    Hue,
+    Saturation,
+    Brightness,
+    Alpha,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Picker {
+    target: ColorTarget,
+    anchor: Rect,
+    hsv: [f32; 3],
+    alpha: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Item {
+    Section(&'static str),
+    Setting(usize),
+    Scale,
+    NickText,
+}
+
+fn rgb_to_hsv(rgb: u32) -> [f32; 3] {
+    let [r, g, b, _] = mako_render::rgb(rgb);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let hue = if delta <= 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / delta).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) / 6.0
+    } else {
+        ((r - g) / delta + 4.0) / 6.0
+    };
+    let saturation = if max <= 0.0 { 0.0 } else { delta / max };
+    [hue, saturation, max]
+}
+
+fn hsv_to_rgb([h, s, v]: [f32; 3]) -> u32 {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    let byte = |value: f32| ((value + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(r) << 16 | byte(g) << 8 | byte(b)
+}
+
+fn rgba_color(rgba: u32) -> Color {
+    mako_render::rgba(rgba >> 8, (rgba & 0xff) as f32 / 255.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filter {
     All,
-    New,
+    Favorites,
+    Enabled,
     Category(Category),
     Server,
 }
 
-const FILTERS: [(Filter, &str); 6] = [
-    (Filter::All, "All"),
-    (Filter::New, "New"),
-    (Filter::Category(Category::PvpHud), "PvP HUD"),
-    (Filter::Category(Category::Visual), "Visual"),
-    (Filter::Category(Category::Performance), "Performance"),
-    (Filter::Server, "Server"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glyph {
+    All,
+    Heart,
+    Check,
+    Hud,
+    Eye,
+    Server,
+    Sliders,
+    Gauge,
+    Chat,
+    Shield,
+    Gear,
+}
+
+const FILTERS: [(Filter, &str, Glyph); 6] = [
+    (Filter::All, "All", Glyph::All),
+    (Filter::Favorites, "Favorites", Glyph::Heart),
+    (Filter::Enabled, "Enabled", Glyph::Check),
+    (Filter::Category(Category::PvpHud), "HUD", Glyph::Hud),
+    (Filter::Category(Category::Visual), "Visual", Glyph::Eye),
+    (Filter::Server, "Server", Glyph::Server),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Performance,
+    Cosmetics,
+    Hud,
+    Chat,
+    Privacy,
+    Developer,
+}
+
+const SECTIONS: [(Section, &str, &str, Glyph); 7] = [
+    (
+        Section::General,
+        "General",
+        "How the Mako menus look",
+        Glyph::Sliders,
+    ),
+    (
+        Section::Performance,
+        "Performance",
+        "Mako's own speed options",
+        Glyph::Gauge,
+    ),
+    (
+        Section::Cosmetics,
+        "Cosmetics",
+        "Capes and skins",
+        Glyph::Heart,
+    ),
+    (
+        Section::Hud,
+        "HUD",
+        "The HUD editor and the layout",
+        Glyph::Hud,
+    ),
+    (Section::Chat, "Chat", "How the chat looks", Glyph::Chat),
+    (
+        Section::Privacy,
+        "Privacy",
+        "Links and debug information",
+        Glyph::Shield,
+    ),
+    (
+        Section::Developer,
+        "Developer",
+        "Tools for finding bugs",
+        Glyph::Gear,
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flag {
+    ChatColors,
+    ChatLinks,
+    ChatLinksPrompt,
+    ReducedDebug,
+    RecordPackets,
+}
+
+impl Flag {
+    fn get(self, options: &GameOptions) -> bool {
+        match self {
+            Self::RecordPackets => options.record_packets,
+            Self::ChatColors => options.chat_colors,
+            Self::ChatLinks => options.chat_links,
+            Self::ChatLinksPrompt => options.chat_links_prompt,
+            Self::ReducedDebug => options.reduced_debug_info,
+        }
+    }
+
+    fn flip(self, options: &mut GameOptions) {
+        let value = match self {
+            Self::RecordPackets => &mut options.record_packets,
+            Self::ChatColors => &mut options.chat_colors,
+            Self::ChatLinks => &mut options.chat_links,
+            Self::ChatLinksPrompt => &mut options.chat_links_prompt,
+            Self::ReducedDebug => &mut options.reduced_debug_info,
+        };
+        *value = !*value;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cycle {
+    FarDistance,
+    ChatVisibility,
+}
+
+impl Cycle {
+    fn next(self, options: &mut GameOptions) {
+        match self {
+            Self::FarDistance => options.cycle_far_distance(),
+            Self::ChatVisibility => options.cycle_chat_visibility(),
+        }
+    }
+
+    fn previous(self, options: &mut GameOptions) {
+        let start = options.clone();
+        let mut previous = options.clone();
+        for _ in 0..16 {
+            self.next(options);
+            if *options == start {
+                *options = previous;
+                return;
+            }
+            previous = options.clone();
+        }
+    }
+
+    fn value(self, options: &GameOptions) -> String {
+        let label = match self {
+            Self::FarDistance => options.far_distance_label(),
+            Self::ChatVisibility => options.chat_visibility_label(),
+        };
+        label_value(label)
+    }
+}
+
+fn label_value(label: String) -> String {
+    match label.split_once(": ") {
+        Some((_, value)) => value.to_string(),
+        None => label,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Row {
+    Theme,
+    Wallpaper,
+    Accent,
+    PanelOpacity,
+    Blur,
+    Guides,
+    Snap,
+    ResetLayout,
+    Slider(Slider),
+    Flag(Flag),
+    Cycle(Cycle),
+}
+
+impl Row {
+    fn help(self) -> &'static str {
+        match self {
+            Self::Theme => "Picks the picture behind the Mako menus and the title screen.",
+            Self::Wallpaper => {
+                "Shows the theme picture, the spinning title panorama or no picture."
+            }
+            Self::Accent => "The color of switches, sliders and highlights in the Mako menus.",
+            Self::PanelOpacity => "How dark the menu window is. Lower shows more of the picture.",
+            Self::Blur => "Softens the game behind open menus so the text is easier to read.",
+            Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
+            Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
+            Self::ResetLayout => "Moves every HUD mod back to where it started.",
+            Self::Slider(slider) => match slider {
+                Slider::Fov => "How much of the world you see. 70 is normal.",
+                Slider::Gamma => "Makes dark places lighter. It does not change the sky.",
+                Slider::RenderDistance => "How many chunks are drawn. Lower gives more frames.",
+                Slider::MaxFps => {
+                    "Frame limit when VSync is off. Unlimited draws as fast as it can."
+                }
+                Slider::Mipmap => "Smooths far textures. 0 keeps them sharp.",
+                Slider::Sensitivity => "How far the camera turns when you move the mouse.",
+                Slider::ChatOpacity => "How strong the chat text and its background are.",
+                Slider::ChatScale => "Size of the chat text.",
+                Slider::ChatWidth => "How wide the chat box is.",
+                Slider::ChatHeightFocused => "How many lines show while you type.",
+                Slider::ChatHeightUnfocused => "How many lines show while you play.",
+            },
+            Self::Flag(flag) => match flag {
+                Flag::ChatColors => "Shows the colors that servers use in chat.",
+                Flag::ChatLinks => "Lets you click web links in chat.",
+                Flag::ChatLinksPrompt => "Asks before a clicked link opens in your browser.",
+                Flag::ReducedDebug => "Hides your position and other details on the F3 screen.",
+                Flag::RecordPackets => {
+                    "Saves what the server sends to a file, from your next join. For bug reports."
+                }
+            },
+            Self::Cycle(cycle) => match cycle {
+                Cycle::FarDistance => "Draws simple land past the normal render distance.",
+                Cycle::ChatVisibility => "Shows all chat, only commands, or nothing.",
+            },
+        }
+    }
+
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Theme => ("Theme", "Picks the menu picture"),
+            Self::Wallpaper => ("Wallpaper", "Blurred picture, or the title panorama"),
+            Self::Accent => ("Accent color", "Color of switches and highlights"),
+            Self::PanelOpacity => ("Panel opacity", "0 % shows only the picture"),
+            Self::Blur => ("Blur behind menus", "Blur the game while a menu is open"),
+            Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
+            Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
+            Self::ResetLayout => ("Reset HUD layout", "Every HUD mod back to its place"),
+            Self::Slider(slider) => match slider {
+                Slider::Fov => ("Field of view", "How wide the camera sees"),
+                Slider::Gamma => ("Brightness", "Lighter dark areas"),
+                Slider::RenderDistance => ("Render distance", "Chunks drawn around you"),
+                Slider::MaxFps => ("Max framerate", "Frame limit when VSync is off"),
+                Slider::Mipmap => ("Mipmap levels", "Smoother far textures"),
+                Slider::Sensitivity => ("Mouse sensitivity", "How fast the camera turns"),
+                Slider::ChatOpacity => ("Chat opacity", "Text and background strength"),
+                Slider::ChatScale => ("Chat scale", "Size of the chat text"),
+                Slider::ChatWidth => ("Chat width", "Width of the chat box"),
+                Slider::ChatHeightFocused => ("Height while open", "Chat height while typing"),
+                Slider::ChatHeightUnfocused => ("Height while closed", "Chat height in game"),
+            },
+            Self::Flag(flag) => match flag {
+                Flag::ChatColors => ("Chat colors", "Show colored chat text"),
+                Flag::ChatLinks => ("Web links", "Links in chat can be clicked"),
+                Flag::ChatLinksPrompt => ("Ask before links", "Confirm before a link opens"),
+                Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
+                Flag::RecordPackets => ("Record server packets", "Saves a file on your next join"),
+            },
+            Self::Cycle(cycle) => match cycle {
+                Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
+                Cycle::ChatVisibility => ("Chat", "Which messages are shown"),
+            },
+        }
+    }
+}
+
+const GENERAL_ROWS: [Row; 5] = [
+    Row::Theme,
+    Row::Wallpaper,
+    Row::Accent,
+    Row::PanelOpacity,
+    Row::Blur,
+];
+const APPEARANCE_ROWS: usize = 4;
+
+fn section_rows(section: Section) -> &'static [Row] {
+    match section {
+        Section::General => &GENERAL_ROWS,
+        Section::Performance => &[Row::Cycle(Cycle::FarDistance)],
+        Section::Cosmetics => &[],
+        Section::Chat => &[
+            Row::Cycle(Cycle::ChatVisibility),
+            Row::Flag(Flag::ChatColors),
+            Row::Slider(Slider::ChatOpacity),
+            Row::Slider(Slider::ChatScale),
+            Row::Slider(Slider::ChatWidth),
+            Row::Slider(Slider::ChatHeightFocused),
+            Row::Slider(Slider::ChatHeightUnfocused),
+        ],
+        Section::Hud => &[Row::Guides, Row::Snap, Row::ResetLayout],
+        Section::Privacy => &[
+            Row::Flag(Flag::ChatLinks),
+            Row::Flag(Flag::ChatLinksPrompt),
+            Row::Flag(Flag::ReducedDebug),
+        ],
+        Section::Developer => &[Row::Flag(Flag::RecordPackets)],
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
@@ -60,21 +489,110 @@ enum Hit {
     Close,
     TabMods,
     TabSettings,
+    Theme(MenuTheme),
+    WallpaperMode(Wallpaper),
+    Preset(ColorTarget, usize),
+    Swatch(ColorTarget),
+    Slider(SliderTarget),
+    KeyChip(usize, usize),
+    Picker,
     EditHud,
     Filter(usize),
     Search,
     Toggle(usize),
     Gear(usize),
+    Favorite(usize),
     Card(usize),
-    HubMods,
-    HubCosmetics,
-    HubSettings,
     Back,
     Setting(usize, usize, i8),
     ResetMod(usize),
-    Options,
     ResetLayout,
-    EditorDone,
+    EditorMods,
+    Shop,
+    Cosmetics,
+    StoreBuy(usize),
+    EditorBlur,
+    EditorGuides,
+    EditorSnap,
+    ClearCrosshair,
+    ResetCrosshair,
+    NickField,
+    Flag(Flag),
+    Cycle(Cycle, i8),
+    Section(usize),
+    SidebarPin,
+    Drawer,
+    Help(Help),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Help {
+    Mod(usize),
+    Setting(usize, usize),
+    Row(Row),
+}
+
+fn help_target(hit: Hit) -> Option<Help> {
+    match hit {
+        Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i) if i != usize::MAX => {
+            Some(Help::Mod(i))
+        }
+        Hit::Help(help) => Some(help),
+        Hit::Setting(i, slot, _)
+        | Hit::KeyChip(i, slot)
+        | Hit::Slider(SliderTarget::Range(i, slot))
+        | Hit::Swatch(ColorTarget::Mod(i, slot)) => Some(Help::Setting(i, slot)),
+        Hit::Flag(flag) => Some(Help::Row(Row::Flag(flag))),
+        Hit::Cycle(cycle, _) => Some(Help::Row(Row::Cycle(cycle))),
+        Hit::Slider(SliderTarget::Game(slider)) => Some(Help::Row(Row::Slider(slider))),
+        Hit::Slider(SliderTarget::PanelOpacity) => Some(Help::Row(Row::PanelOpacity)),
+        Hit::Theme(_) => Some(Help::Row(Row::Theme)),
+        Hit::WallpaperMode(_) => Some(Help::Row(Row::Wallpaper)),
+        Hit::Preset(ColorTarget::Accent, _) | Hit::Swatch(ColorTarget::Accent) => {
+            Some(Help::Row(Row::Accent))
+        }
+        Hit::EditorBlur => Some(Help::Row(Row::Blur)),
+        Hit::EditorGuides => Some(Help::Row(Row::Guides)),
+        Hit::EditorSnap => Some(Help::Row(Row::Snap)),
+        Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
+        _ => None,
+    }
+}
+
+fn place_beside(anchor: Rect, (w, h): (f32, f32), bounds: Rect) -> Rect {
+    let gap = 6.0;
+    let right = anchor.x + anchor.w + gap;
+    let left = anchor.x - gap - w;
+    let (x, y) = if right + w <= bounds.x + bounds.w {
+        (right, anchor.y)
+    } else if left >= bounds.x {
+        (left, anchor.y)
+    } else if anchor.y + anchor.h + gap + h <= bounds.y + bounds.h {
+        (anchor.x + 8.0, anchor.y + anchor.h + gap)
+    } else {
+        (anchor.x + 8.0, anchor.y - gap - h)
+    };
+    Rect::new(
+        x.clamp(bounds.x, (bounds.x + bounds.w - w).max(bounds.x)),
+        y.clamp(bounds.y, (bounds.y + bounds.h - h).max(bounds.y)),
+        w,
+        h,
+    )
+}
+
+fn split_line<'a>(ui: &mut Ui, text: &'a str, size: f32, max: f32) -> (&'a str, &'a str) {
+    let text = text.trim_start();
+    let mut end = 0;
+    for (at, _) in text.match_indices(' ').chain([(text.len(), "")]) {
+        if end > 0 && ui.text_width(&text[..at], size, Weight::Regular) > max {
+            break;
+        }
+        end = at;
+        if at == text.len() {
+            break;
+        }
+    }
+    (&text[..end], &text[end..])
 }
 
 impl Hit {
@@ -83,20 +601,31 @@ impl Hit {
             self,
             Self::Toggle(_)
                 | Self::Gear(_)
-                | Self::HubMods
+                | Self::Favorite(_)
+                | Self::StoreBuy(_)
                 | Self::EditHud
-                | Self::HubSettings
+                | Self::WallpaperMode(_)
+                | Self::Preset(..)
+                | Self::Swatch(_)
+                | Self::KeyChip(..)
                 | Self::Back
                 | Self::Setting(..)
                 | Self::ResetMod(_)
-                | Self::Options
                 | Self::ResetLayout
-                | Self::EditorDone
+                | Self::EditorMods
+                | Self::EditorBlur
+                | Self::EditorGuides
+                | Self::Theme(_)
+                | Self::EditorSnap
+                | Self::ClearCrosshair
+                | Self::ResetCrosshair
+                | Self::NickField
+                | Self::Flag(_)
+                | Self::Cycle(..)
+                | Self::Section(_)
         )
     }
 }
-
-type SettingsRow<'a> = (&'a str, &'a str, Option<(Hit, &'a str)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Viewport {
@@ -134,47 +663,242 @@ impl Viewport {
 pub struct Outcome {
     pub click: bool,
     pub closed: bool,
-    pub options: bool,
+    pub store: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    fn left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    fn point(self, rect: Rect) -> (f32, f32) {
+        let x = if self.left() {
+            rect.x - 1.0
+        } else {
+            rect.x + rect.w + 1.0
+        };
+        let y = if self.top() {
+            rect.y - 1.0
+        } else {
+            rect.y + rect.h + 1.0
+        };
+        (x, y)
+    }
+
+    fn handle(self, rect: Rect) -> Rect {
+        let (x, y) = self.point(rect);
+        Rect::new(x - HANDLE / 2.0, y - HANDLE / 2.0, HANDLE, HANDLE)
+    }
+
+    fn opposite(self, rect: Rect) -> (f32, f32) {
+        let x = if self.left() { rect.x + rect.w } else { rect.x };
+        let y = if self.top() { rect.y + rect.h } else { rect.y };
+        (x, y)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DragKind {
+    Move {
+        grab: (f32, f32),
+    },
+    Resize {
+        corner: Corner,
+        anchor: (f32, f32),
+        unit: (f32, f32),
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     id: &'static str,
-    grab: (f32, f32),
+    kind: DragKind,
+    guides: (Option<f32>, Option<f32>),
+    before: Option<Placement>,
+}
+
+const UNDO_STEPS: usize = 64;
+
+fn scale_bounds(_base: f32) -> (f32, f32) {
+    (Placement::MIN_SCALE, Placement::MAX_SCALE)
+}
+
+fn snap_to_others(
+    origin: f32,
+    extent: f32,
+    others: impl Iterator<Item = (f32, f32)>,
+    radius: f32,
+) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32, f32)> = None;
+    for (start, size) in others {
+        let end = start + size;
+        let candidates = [
+            (start, start),
+            (end - extent, end),
+            (start + (size - extent) / 2.0, start + size / 2.0),
+            (end + SNAP_GAP, end),
+            (start - SNAP_GAP - extent, start),
+        ];
+        for (position, guide) in candidates {
+            let distance = (origin - position).abs();
+            if distance <= radius && best.is_none_or(|(.., d)| distance < d) {
+                best = Some((position, guide, distance));
+            }
+        }
+    }
+    best.map(|(position, guide, _)| (position, guide))
+}
+
+struct Stroke {
+    button: MouseButton,
+    previous: Option<(usize, usize)>,
+}
+
+fn snap_axis(origin: f32, extent: f32, screen: f32, radius: f32) -> Option<(f32, f32)> {
+    let margin = hud_mods::MARGIN;
+    if extent + 2.0 * margin >= screen {
+        return None;
+    }
+    let room = screen - extent - 2.0 * margin;
+    [(0.5, screen * 0.5), (0.0, margin), (1.0, screen - margin)]
+        .into_iter()
+        .map(|(anchor, guide)| (anchor, guide, (origin - (margin + anchor * room)).abs()))
+        .filter(|&(_, _, distance)| distance <= radius)
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(anchor, guide, _)| (anchor, guide))
 }
 
 pub struct ModMenu {
     open: bool,
+    themes_only: bool,
+    wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
-    search: String,
-    first_row: usize,
+    section: usize,
+    search: TextEdit,
+    search_text: String,
+    query: String,
+    grid_scroll: SmoothScroll,
+    grid_view: f32,
+    list_scroll: SmoothScroll,
+    wheel_rest: f32,
+    anim_tick: Option<Instant>,
+    drawer: f32,
+    tab_anim: f32,
+    drawer_pinned: bool,
+    drawer_hover: bool,
+    rail: Rect,
+    clip: Option<Rect>,
+    center_cursor: bool,
+    game: GameOptions,
+    help: Option<Help>,
+    help_time: f32,
+    help_now: bool,
+    frame_rect: Rect,
+    game_changed: bool,
+    pending_save: bool,
     columns: usize,
-    rows: usize,
     visible: Vec<usize>,
     cursor: (f32, f32),
     focus: Option<usize>,
     hits: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
+    palette: Palette,
     drag: Option<Drag>,
+    hub_opacity: f32,
+    hub_tick: Option<Instant>,
+    paint_grid: Option<Rect>,
+    stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
+    editor_screen: (f32, f32),
+    editor_hover: Option<&'static str>,
+    undo: Vec<(&'static str, Option<Placement>)>,
+    wheeled: Option<&'static str>,
+    picker: Option<Picker>,
+    slider: Option<(SliderTarget, Rect)>,
+    capture: Option<(usize, usize, KeyCapture)>,
+    nick_edit: Option<Field>,
+    from_editor: bool,
 }
 
-fn matches(info: &ModInfo, filter: Filter, search: &str, mods: &Mods) -> bool {
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn tab_width(label_w: f32, open: f32) -> f32 {
+    TAB_H + (label_w + TAB_PAD) * open.clamp(0.0, 1.0)
+}
+
+fn count_text(count: usize, buf: &mut [u8; 4]) -> &str {
+    let mut rest = count.min(9999);
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[start..]).unwrap_or("")
+}
+
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
+}
+
+fn search_query(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn contains_query(text: &str, query: &str) -> bool {
+    let query = query.as_bytes();
+    query.is_empty()
+        || text
+            .as_bytes()
+            .windows(query.len())
+            .any(|window| window.eq_ignore_ascii_case(query))
+}
+
+fn matches(info: &ModInfo, filter: Filter, query: &str, mods: &Mods) -> bool {
     let wanted = match filter {
         Filter::All => true,
-        Filter::New => info.new,
         Filter::Category(category) => info.category == category,
+        Filter::Favorites => mods.config.favorite(info.id),
+        Filter::Enabled => mods.config.enabled(info.id),
         Filter::Server => mods.reason(info.id).is_some(),
     };
-    if !wanted {
-        return false;
-    }
-    let needle = search.trim().to_lowercase();
-    needle.is_empty()
-        || info.name.to_lowercase().contains(&needle)
-        || info.description.to_lowercase().contains(&needle)
-        || info.category.name().to_lowercase().contains(&needle)
+    wanted
+        && (contains_query(info.name, query)
+            || contains_query(info.description, query)
+            || contains_query(info.category.name(), query))
 }
 
 fn fit(ui: &mut Ui, text: &str, size: f32, weight: Weight, max: f32) -> String {
@@ -214,6 +938,206 @@ fn wrap(ui: &mut Ui, text: &str, size: f32, max: f32) -> Vec<String> {
     lines
 }
 
+#[derive(Clone, Copy)]
+struct Caps {
+    size: f32,
+    weight: Weight,
+    tracking: f32,
+}
+
+const TAB: Caps = Caps {
+    size: 6.8,
+    weight: Weight::SemiBold,
+    tracking: 1.0,
+};
+const LABEL: Caps = Caps {
+    size: 4.8,
+    weight: Weight::SemiBold,
+    tracking: 0.7,
+};
+const SECTION: Caps = Caps {
+    size: 4.6,
+    weight: Weight::SemiBold,
+    tracking: 0.9,
+};
+
+impl Caps {
+    fn width(self, ui: &mut Ui, text: &str) -> f32 {
+        let mut buf = [0u8; 4];
+        let mut width = 0.0;
+        let mut count = 0usize;
+        for c in text.chars().flat_map(char::to_uppercase) {
+            width += ui.text_width(c.encode_utf8(&mut buf), self.size, self.weight);
+            count += 1;
+        }
+        width + self.tracking * count.saturating_sub(1) as f32
+    }
+
+    fn draw(self, ui: &mut Ui, (x, y): (f32, f32), text: &str, color: Color) -> f32 {
+        let mut buf = [0u8; 4];
+        let mut cursor = x;
+        for c in text.chars().flat_map(char::to_uppercase) {
+            let advance = ui.text(
+                cursor,
+                y,
+                c.encode_utf8(&mut buf),
+                self.size,
+                self.weight,
+                color,
+            );
+            cursor += advance + self.tracking;
+        }
+        (cursor - x - self.tracking).max(0.0)
+    }
+
+    fn centered(self, ui: &mut Ui, rect: Rect, text: &str, color: Color) {
+        let width = self.width(ui, text);
+        let line = ui.line_height(self.size);
+        self.draw(
+            ui,
+            (
+                rect.x + (rect.w - width) / 2.0,
+                rect.y + (rect.h - line) / 2.0,
+            ),
+            text,
+            color,
+        );
+    }
+}
+
+fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: Palette) {
+    if on {
+        let mut fill = palette.accent;
+        fill[3] = if hovered { 0.36 } else { 0.24 };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        LABEL.centered(ui, rect, label, palette.accent_text);
+    } else {
+        let fill = if hovered {
+            palette.control
+        } else {
+            palette.well
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, 3.0, 0.6);
+        let color = if hovered { rgb(TEXT) } else { palette.muted };
+        LABEL.centered(ui, rect, label, color);
+    }
+}
+
+fn switch(ui: &mut Ui, rect: Rect, on: bool, hovered: bool, palette: Palette) {
+    let radius = rect.h / 2.0;
+    let track = if on {
+        alpha(palette.accent, if hovered { 1.0 } else { 0.9 })
+    } else if hovered {
+        palette.control_hover
+    } else {
+        palette.control
+    };
+    ui.rect(rect.x, rect.y, rect.w, rect.h, track, radius);
+    if !on {
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, radius, 0.6);
+    }
+    let knob = rect.h - 3.0;
+    let x = if on {
+        rect.x + rect.w - knob - 1.5
+    } else {
+        rect.x + 1.5
+    };
+    let color = if on { rgb(TEXT) } else { rgba(TEXT, 0.75) };
+    ui.rect(x, rect.y + 1.5, knob, knob, color, knob / 2.0);
+}
+fn gear_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.2).max(0.8);
+    ring(ui, (cx, cy), r * 0.56, w, 0.0, TAU, color);
+    ring(ui, (cx, cy), r * 0.2, w, 0.0, TAU, color);
+    for tooth in 0..8 {
+        let (s, c) = (tooth as f32 * TAU / 8.0 + TAU / 16.0).sin_cos();
+        ui.line(
+            (cx + c * r * 0.6, cy + s * r * 0.6),
+            (cx + c * r * 0.84, cy + s * r * 0.84),
+            r * 0.3,
+            color,
+        );
+    }
+}
+fn heart_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color, filled: bool) {
+    let lobe = r * 0.5;
+    let (lx, rx, ly) = (cx - r * 0.5, cx + r * 0.5, cy - r * 0.3);
+    let tip = (cx, cy + r * 0.95);
+    let (ox, oy) = (r * 0.933, cy - r * 0.05);
+    if filled {
+        for x in [lx, rx] {
+            ui.rect(x - lobe, ly - lobe, lobe * 2.0, lobe * 2.0, color, lobe);
+        }
+        const ROWS: usize = 10;
+        let step = (tip.1 - oy) / ROWS as f32;
+        for i in 0..ROWS {
+            let t = i as f32 / ROWS as f32;
+            let half = ox * (1.0 - t);
+            ui.rect(
+                cx - half,
+                oy + step * i as f32,
+                half * 2.0,
+                step + 0.4,
+                color,
+                0.0,
+            );
+        }
+        return;
+    }
+    let w = (r * 0.2).max(0.8);
+    ring(ui, (lx, ly), lobe, w, PI * 5.0 / 6.0, TAU, color);
+    ring(ui, (rx, ly), lobe, w, PI, PI * 13.0 / 6.0, color);
+    ui.line((cx - ox, oy), tip, w, color);
+    ui.line((cx + ox, oy), tip, w, color);
+}
+
+fn alpha(color: Color, amount: f32) -> Color {
+    [color[0], color[1], color[2], color[3] * amount]
+}
+
+fn shop_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.2).max(0.9);
+    let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
+    let body = [
+        p(-1.0, -0.8),
+        p(-0.68, -0.8),
+        p(-0.45, 0.3),
+        p(0.72, 0.3),
+        p(0.95, -0.42),
+        p(-0.6, -0.42),
+    ];
+    for pair in body.windows(2) {
+        ui.line(pair[0], pair[1], w, color);
+    }
+    for x in [-0.32, 0.6] {
+        let (wx, wy) = p(x, 0.72);
+        let d = r * 0.17;
+        ui.rect(wx - d, wy - d, d * 2.0, d * 2.0, color, d);
+    }
+}
+
+fn cosmetics_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.22).max(0.9);
+    let k = r * 0.9;
+    let shirt = [
+        (-1.0, -0.55),
+        (-0.45, -0.85),
+        (-0.2, -0.6),
+        (0.2, -0.6),
+        (0.45, -0.85),
+        (1.0, -0.55),
+        (0.7, -0.1),
+        (0.5, -0.2),
+        (0.5, 0.85),
+        (-0.5, 0.85),
+        (-0.5, -0.2),
+        (-0.7, -0.1),
+    ]
+    .map(|(x, y)| (cx + x * k, cy + y * k));
+    poly(ui, &shirt, w, color);
+}
+
 fn centered_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, weight: Weight, color: Color) {
     let width = ui.text_width(text, size, weight);
     let line = ui.line_height(size);
@@ -227,26 +1151,15 @@ fn centered_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, weight: Weight,
     );
 }
 
-fn panel(ui: &mut Ui, rect: Rect, fill: Color, radius: f32) {
-    ui.rect(
-        rect.x - 1.0,
-        rect.y - 1.0,
-        rect.w + 2.0,
-        rect.h + 2.0,
-        rgba(0xffffff, 0.07),
-        radius + 1.0,
-    );
-    ui.rect(rect.x, rect.y, rect.w, rect.h, fill, radius);
-}
-
 fn outline(ui: &mut Ui, rect: Rect, color: Color, radius: f32) {
-    ui.rect(
+    ui.stroke(
         rect.x - 1.5,
         rect.y - 1.5,
         rect.w + 3.0,
         rect.h + 3.0,
         color,
         radius + 1.5,
+        1.0,
     );
 }
 
@@ -263,19 +1176,6 @@ fn ring(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, width: f32, from: f32, to: f3
             color,
         );
     }
-}
-
-fn gear_icon(ui: &mut Ui, center: (f32, f32), r: f32, color: Color) {
-    for i in 0..8 {
-        let a = i as f32 * TAU / 8.0;
-        ui.line(
-            (center.0 + a.cos() * r * 0.5, center.1 + a.sin() * r * 0.5),
-            (center.0 + a.cos() * r, center.1 + a.sin() * r),
-            r * 0.42,
-            color,
-        );
-    }
-    ring(ui, center, r * 0.5, r * 0.36, 0.0, TAU, color);
 }
 
 fn search_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
@@ -316,94 +1216,308 @@ fn lock_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     );
 }
 
-fn layout_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    let k = r * 0.45;
-    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        let corner = (cx + sx * r, cy + sy * r);
-        ui.line(corner, (corner.0 - sx * k, corner.1), 1.3, color);
-        ui.line(corner, (corner.0, corner.1 - sy * k), 1.3, color);
-    }
-    ui.rect(cx - r * 0.45, cy - r * 0.3, r * 0.9, r * 0.6, color, 1.0);
-}
-
-fn grid_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    let s = r * 0.85;
-    for (dx, dy) in [(-1.0, -1.0), (0.15, -1.0), (-1.0, 0.15), (0.15, 0.15)] {
-        ui.rect(cx + dx * r, cy + dy * r, s, s, color, 1.2);
-    }
-}
-
-fn sparkle_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    let points = [
-        (cx, cy - r),
-        (cx + r * 0.7, cy),
-        (cx, cy + r),
-        (cx - r * 0.7, cy),
-    ];
-    for i in 0..4 {
-        ui.line(points[i], points[(i + 1) % 4], 1.2, color);
-    }
-    ui.rect(cx - 1.0, cy - 1.0, 2.0, 2.0, color, 1.0);
-}
-
-fn eye_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    let span = 0.9f32;
-    ring(
-        ui,
-        (cx, cy + r * 0.95),
-        r * 1.35,
-        1.3,
-        -PI / 2.0 - span,
-        -PI / 2.0 + span,
-        color,
-    );
-    ring(
-        ui,
-        (cx, cy - r * 0.95),
-        r * 1.35,
-        1.3,
-        PI / 2.0 - span,
-        PI / 2.0 + span,
-        color,
-    );
-    ui.rect(
-        cx - r * 0.38,
-        cy - r * 0.38,
-        r * 0.76,
-        r * 0.76,
-        color,
-        r * 0.38,
-    );
-}
-
-fn wordmark(ui: &mut Ui, x: f32, y: f32, size: f32) -> f32 {
-    let spacing = size * 0.12;
-    let mut pen = x;
-    for (word, color, weight) in [
-        ("MAKO", TEXT, Weight::SemiBold),
-        ("CLIENT", LIGHT_BLUE, Weight::Regular),
-    ] {
-        for c in word.chars() {
-            let mut buf = [0u8; 4];
-            let s = c.encode_utf8(&mut buf);
-            pen += ui.text(pen, y, s, size, weight, rgb(color)) + spacing;
+fn mods_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.24).max(0.9);
+    let tile = r * 0.78;
+    let gap = r * 0.22;
+    for (col, row) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let x = cx - tile - gap / 2.0 + col * (tile + gap);
+        let y = cy - tile - gap / 2.0 + row * (tile + gap);
+        if col == 1.0 && row == 0.0 {
+            ring(
+                ui,
+                (x + tile / 2.0, y + tile / 2.0),
+                tile / 2.0,
+                w,
+                0.0,
+                TAU,
+                color,
+            );
+        } else {
+            ui.stroke(x, y, tile, tile, color, tile * 0.3, w);
         }
-        pen += size * 0.35;
     }
-    pen - x
 }
 
-fn wordmark_width(ui: &mut Ui, size: f32) -> f32 {
-    let spacing = size * 0.12;
-    let mut width = 0.0;
-    for (word, weight) in [("MAKO", Weight::SemiBold), ("CLIENT", Weight::Regular)] {
-        for c in word.chars() {
-            let mut buf = [0u8; 4];
-            width += ui.text_width(c.encode_utf8(&mut buf), size, weight) + spacing;
+fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.2).max(0.9);
+    let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
+    let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
+        ui.rect(x - size, y - size, size * 2.0, size * 2.0, color, size);
+    };
+    match glyph {
+        Glyph::All => mods_icon(ui, (cx, cy), r * 0.9, color),
+        Glyph::Gear => gear_icon(ui, (cx, cy), r * 1.05, color),
+        Glyph::Heart => heart_icon(ui, (cx, cy + r * 0.05), r * 0.9, color, false),
+        Glyph::Check => {
+            ui.line(p(-0.8, 0.05), p(-0.25, 0.6), w * 1.2, color);
+            ui.line(p(-0.25, 0.6), p(0.85, -0.6), w * 1.2, color);
         }
-        width += size * 0.35;
+        Glyph::Hud => {
+            let (x, y) = p(-1.0, -0.75);
+            ui.stroke(x, y, 2.0 * r, 1.5 * r, color, r * 0.25, w);
+            let (x, y) = p(-0.7, -0.45);
+            ui.rect(x, y, 0.6 * r, 0.3 * r, color, 0.0);
+            let (x, y) = p(0.2, 0.2);
+            ui.rect(x, y, 0.5 * r, 0.3 * r, color, 0.0);
+        }
+        Glyph::Eye => {
+            let k: f32 = 0.75;
+            let corner = k.atan();
+            ring(ui, p(0.0, k), r * 1.25, w, -PI + corner, -corner, color);
+            ring(ui, p(0.0, -k), r * 1.25, w, corner, PI - corner, color);
+            dot(ui, (cx, cy), r * 0.3);
+        }
+        Glyph::Server => {
+            for top in [-0.85, 0.1] {
+                let (x, y) = p(-0.95, top);
+                ui.stroke(x, y, 1.9 * r, 0.75 * r, color, r * 0.15, w);
+                dot(ui, p(-0.55, top + 0.375), r * 0.12);
+            }
+        }
+        Glyph::Sliders => {
+            for (y, knob) in [(-0.6, 0.35), (0.0, -0.4), (0.6, 0.15)] {
+                ui.line(p(-0.95, y), p(0.95, y), w, color);
+                dot(ui, p(knob, y), r * 0.22);
+            }
+        }
+        Glyph::Gauge => {
+            ring(ui, (cx, cy + r * 0.15), r, w, PI * 0.8, PI * 2.2, color);
+            ui.line((cx, cy + r * 0.15), p(0.5, -0.45), w, color);
+            dot(ui, (cx, cy + r * 0.15), r * 0.15);
+        }
+        Glyph::Chat => {
+            let (x, y) = p(-1.0, -0.8);
+            ui.stroke(x, y, 2.0 * r, 1.3 * r, color, r * 0.3, w);
+            ui.line(p(-0.45, 0.5), p(-0.6, 0.95), w, color);
+            ui.line(p(-0.6, 0.95), p(0.05, 0.5), w, color);
+        }
+        Glyph::Shield => {
+            let shape = [
+                (0.0, -0.95),
+                (0.8, -0.6),
+                (0.7, 0.25),
+                (0.0, 0.95),
+                (-0.7, 0.25),
+                (-0.8, -0.6),
+            ]
+            .map(|(x, y)| p(x, y));
+            poly(ui, &shape, w, color);
+        }
     }
-    width
+}
+
+fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
+    for (i, &from) in points.iter().enumerate() {
+        ui.line(from, points[(i + 1) % points.len()], width, color);
+    }
+}
+
+fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.14).max(0.9);
+    let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
+    let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
+        ui.rect(x - size, y - size, size * 2.0, size * 2.0, color, size);
+    };
+    match id {
+        mako_mods::KEYSTROKES => {
+            let key = 0.56;
+            for (x, y) in [(0.0, -0.36), (-0.62, 0.3), (0.0, 0.3), (0.62, 0.3)] {
+                let (kx, ky) = p(x - key / 2.0, y - key / 2.0);
+                ui.stroke(kx, ky, key * r, key * r, color, r * 0.12, w);
+            }
+        }
+        mako_mods::CPS => {
+            let (x, y) = p(-0.5, -0.82);
+            ui.stroke(x, y, r, 1.64 * r, color, 0.5 * r, w);
+            ui.line(p(0.0, -0.82), p(0.0, -0.22), w, color);
+            ui.line(p(-0.5, -0.22), p(0.5, -0.22), w, color);
+        }
+        mako_mods::FPS => {
+            ring(ui, p(0.0, 0.25), 0.88 * r, w, PI, TAU, color);
+            for angle in [PI * 1.2, PI * 1.5, PI * 1.8] {
+                let (s, c) = angle.sin_cos();
+                ui.line(
+                    p(0.62 * c, 0.25 + 0.62 * s),
+                    p(0.78 * c, 0.25 + 0.78 * s),
+                    w,
+                    color,
+                );
+            }
+            ui.line(p(0.0, 0.25), p(0.42, -0.3), w, color);
+            dot(ui, p(0.0, 0.25), 0.13 * r);
+        }
+        mako_mods::ARMOR_STATUS => poly(
+            ui,
+            &[
+                p(0.0, -0.86),
+                p(0.72, -0.6),
+                p(0.66, 0.08),
+                p(0.0, 0.86),
+                p(-0.66, 0.08),
+                p(-0.72, -0.6),
+            ],
+            w,
+            color,
+        ),
+        mako_mods::POTION_STATUS => {
+            ring(ui, p(0.0, 0.3), 0.55 * r, w, -1.2, 4.34, color);
+            ui.line(p(-0.2, -0.68), p(-0.2, -0.2), w, color);
+            ui.line(p(0.2, -0.68), p(0.2, -0.2), w, color);
+            ui.line(p(-0.32, -0.68), p(0.32, -0.68), w, color);
+            ui.line(p(-0.42, 0.34), p(0.42, 0.34), w, color);
+        }
+        mako_mods::COORDINATES => {
+            let head = p(0.0, -0.25);
+            ring(ui, head, 0.55 * r, w, PI * 0.82, PI * 2.18, color);
+            let tip = p(0.0, 0.9);
+            for angle in [PI * 0.18, PI * 0.82] {
+                let (s, c) = angle.sin_cos();
+                ui.line(p(0.55 * c, -0.25 + 0.55 * s), tip, w, color);
+            }
+            ring(ui, head, 0.18 * r, w, 0.0, TAU, color);
+        }
+        mako_mods::TOGGLE_SNEAK => {
+            ui.line(p(-0.62, -0.5), p(0.0, -0.05), w, color);
+            ui.line(p(0.62, -0.5), p(0.0, -0.05), w, color);
+            ui.line(p(-0.62, 0.15), p(0.0, 0.6), w, color);
+            ui.line(p(0.62, 0.15), p(0.0, 0.6), w, color);
+        }
+        mako_mods::TOGGLE_SPRINT => poly(
+            ui,
+            &[
+                p(0.18, -0.9),
+                p(-0.42, 0.1),
+                p(0.02, 0.1),
+                p(-0.18, 0.9),
+                p(0.42, -0.12),
+                p(-0.02, -0.12),
+            ],
+            w,
+            color,
+        ),
+        mako_mods::FREELOOK => {
+            ring(ui, p(0.0, 0.75), 1.15 * r, w, -2.43, -0.71, color);
+            ring(ui, p(0.0, -0.75), 1.15 * r, w, 0.71, 2.43, color);
+            ring(ui, (cx, cy), 0.3 * r, w, 0.0, TAU, color);
+            dot(ui, (cx, cy), 0.1 * r);
+        }
+        mako_mods::PING => {
+            for (i, height) in [0.35, 0.65, 0.95, 1.3].into_iter().enumerate() {
+                let (x, y) = p(-0.86 + i as f32 * 0.5, 0.65 - height);
+                ui.rect(x, y, 0.22 * r, height * r, color, 0.06 * r);
+            }
+        }
+        mako_mods::DIRECTION => {
+            ring(ui, (cx, cy), 0.88 * r, w, 0.0, TAU, color);
+            poly(
+                ui,
+                &[p(0.0, -0.58), p(0.22, 0.0), p(0.0, 0.58), p(-0.22, 0.0)],
+                w,
+                color,
+            );
+            ui.line(p(0.0, -0.58), (cx, cy), w * 1.6, color);
+        }
+        mako_mods::CUSTOM_CROSSHAIR => {
+            ring(ui, (cx, cy), 0.55 * r, w, 0.0, TAU, color);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                ui.line(p(dx * 0.3, dy * 0.3), p(dx * 0.92, dy * 0.92), w, color);
+            }
+        }
+        mako_mods::ZOOM => {
+            ring(ui, p(-0.15, -0.15), 0.58 * r, w, 0.0, TAU, color);
+            ui.line(p(0.28, 0.28), p(0.86, 0.86), w * 1.4, color);
+            ui.line(p(-0.42, -0.15), p(0.12, -0.15), w, color);
+            ui.line(p(-0.15, -0.42), p(-0.15, 0.12), w, color);
+        }
+        mako_mods::ITEM_COUNTER => {
+            poly(
+                ui,
+                &[
+                    p(0.0, -0.86),
+                    p(0.76, -0.46),
+                    p(0.0, -0.06),
+                    p(-0.76, -0.46),
+                ],
+                w,
+                color,
+            );
+            ui.line(p(-0.76, -0.46), p(-0.76, 0.42), w, color);
+            ui.line(p(0.76, -0.46), p(0.76, 0.42), w, color);
+            ui.line(p(0.0, -0.06), p(0.0, 0.86), w, color);
+            ui.line(p(-0.76, 0.42), p(0.0, 0.86), w, color);
+            ui.line(p(0.76, 0.42), p(0.0, 0.86), w, color);
+        }
+        mako_mods::PLAYTIME => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            ui.line((cx, cy), p(0.0, -0.56), w, color);
+            ui.line((cx, cy), p(0.4, 0.2), w, color);
+        }
+        mako_mods::STOPWATCH => {
+            ring(ui, (cx, cy + 0.1 * r), 0.74 * r, w, 0.0, TAU, color);
+            ui.line(p(0.0, 0.1), p(0.0, -0.36), w, color);
+            ui.line(p(0.0, -0.64), p(0.0, -0.9), w, color);
+            ui.line(p(-0.24, -0.9), p(0.24, -0.9), w, color);
+        }
+        mako_mods::DAY_COUNTER => {
+            ring(ui, (cx, cy), 0.42 * r, w, 0.0, TAU, color);
+            for i in 0..8 {
+                let (dy, dx) = (i as f32 * TAU / 8.0).sin_cos();
+                ui.line(p(dx * 0.62, dy * 0.62), p(dx * 0.9, dy * 0.9), w, color);
+            }
+        }
+        mako_mods::COOLDOWNS => {
+            ui.line(p(-0.6, -0.8), p(0.6, -0.8), w, color);
+            ui.line(p(-0.6, 0.8), p(0.6, 0.8), w, color);
+            ui.line(p(-0.5, -0.8), p(0.0, 0.0), w, color);
+            ui.line(p(0.5, -0.8), p(0.0, 0.0), w, color);
+            ui.line(p(-0.5, 0.8), p(0.0, 0.0), w, color);
+            ui.line(p(0.5, 0.8), p(0.0, 0.0), w, color);
+        }
+        mako_mods::HEALTH_INDICATOR => {
+            ui.line(p(0.0, 0.8), p(-0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.8), p(0.75, -0.05), w, color);
+            ui.line(p(-0.75, -0.05), p(-0.4, -0.6), w, color);
+            ui.line(p(-0.4, -0.6), p(0.0, -0.1), w, color);
+            ui.line(p(0.0, -0.1), p(0.4, -0.6), w, color);
+            ui.line(p(0.4, -0.6), p(0.75, -0.05), w, color);
+        }
+        mako_mods::COMBO => {
+            ui.line(p(-0.8, 0.5), p(0.0, -0.1), w * 1.4, color);
+            ui.line(p(0.0, -0.1), p(0.8, 0.5), w * 1.4, color);
+            ui.line(p(-0.8, -0.2), p(0.0, -0.8), w * 1.4, color);
+            ui.line(p(0.0, -0.8), p(0.8, -0.2), w * 1.4, color);
+        }
+        mako_mods::CLOCK => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            for (x, y) in [(0.0, -0.66), (0.66, 0.0), (0.0, 0.66), (-0.66, 0.0)] {
+                dot(ui, p(x, y), 0.07 * r);
+            }
+            ui.line((cx, cy), p(0.0, -0.42), w, color);
+            ui.line((cx, cy), p(0.3, 0.1), w, color);
+        }
+        mako_mods::SERVER_ADDRESS => {
+            for row in [-0.78, 0.02] {
+                let (x, y) = p(-0.86, row);
+                ui.stroke(x, y, 1.72 * r, 0.76 * r, color, 0.12 * r, w);
+                dot(ui, p(0.5, row + 0.38), 0.07 * r);
+            }
+        }
+        mako_mods::MEMORY => {
+            let (x, y) = p(-0.6, -0.6);
+            ui.stroke(x, y, 1.2 * r, 1.2 * r, color, 0.12 * r, w);
+            for t in [-0.3, 0.0, 0.3] {
+                ui.line(p(t, -0.6), p(t, -0.86), w, color);
+                ui.line(p(t, 0.6), p(t, 0.86), w, color);
+            }
+        }
+        _ => {
+            for (x, y) in [(-0.42, -0.42), (0.42, -0.42), (-0.42, 0.42), (0.42, 0.42)] {
+                let (sx, sy) = p(x - 0.28, y - 0.28);
+                ui.stroke(sx, sy, 0.56 * r, 0.56 * r, color, 0.12 * r, w);
+            }
+        }
+    }
 }
 
 fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
@@ -415,7 +1529,13 @@ fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
         (SettingKind::Choice { options, .. }, Some(SettingValue::Choice(i))) => {
             options.get(i).copied().unwrap_or("").to_string()
         }
-        (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => format!("{v:.1}"),
+        (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => {
+            if info.id == mako_mods::ZOOM && def.key == "fov_percent" {
+                format!("{v:.0}%")
+            } else {
+                format!("{v:.1}")
+            }
+        }
         _ => String::new(),
     }
 }
@@ -430,39 +1550,500 @@ impl ModMenu {
     pub fn new() -> Self {
         Self {
             open: false,
-            page: Page::Hub,
+            themes_only: false,
+            wallpaper: None,
+            page: Page::Mods,
             filter: 0,
-            search: String::new(),
-            first_row: 0,
+            section: 0,
+            search: TextEdit::new(MAX_SEARCH_CHARS),
+            search_text: String::new(),
+            query: String::new(),
+            grid_scroll: SmoothScroll::default(),
+            grid_view: 0.0,
+            list_scroll: SmoothScroll::default(),
+            wheel_rest: 0.0,
+            anim_tick: None,
+            drawer: 0.0,
+            tab_anim: 0.0,
+            drawer_pinned: false,
+            drawer_hover: false,
+            rail: Rect::new(0.0, 0.0, 0.0, 0.0),
+            clip: None,
+            center_cursor: false,
+            game: GameOptions::default(),
+            help: None,
+            help_time: 0.0,
+            help_now: false,
+            frame_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            game_changed: false,
+            pending_save: false,
             columns: 4,
-            rows: 2,
             visible: Vec::new(),
             cursor: (-1.0, -1.0),
             focus: None,
             hits: Vec::new(),
             hovered: None,
+            palette: Palette::new(mako_mods::DEFAULT_ACCENT),
             drag: None,
+            hub_opacity: 1.0,
+            hub_tick: None,
+            paint_grid: None,
+            stroke: None,
             elements: Vec::new(),
+            editor_screen: (0.0, 0.0),
+            editor_hover: None,
+            undo: Vec::new(),
+            wheeled: None,
+            picker: None,
+            slider: None,
+            capture: None,
+            nick_edit: None,
+            from_editor: false,
         }
+    }
+
+    pub fn set_options(&mut self, game: &GameOptions) {
+        if !self.game_changed && self.game != *game {
+            self.game.clone_from(game);
+        }
+    }
+
+    pub fn take_options(&mut self) -> Option<GameOptions> {
+        std::mem::take(&mut self.game_changed).then(|| self.game.clone())
+    }
+
+    pub fn take_save(&mut self) -> bool {
+        self.slider.is_none() && std::mem::take(&mut self.pending_save)
+    }
+
+    pub fn take_cursor_request(&mut self, view: Viewport) -> Option<(f32, f32)> {
+        if !std::mem::take(&mut self.center_cursor) || !self.open {
+            return None;
+        }
+        let center = ((view.width / 2) as f32, (view.height / 2) as f32);
+        self.cursor = center;
+        Some(center)
+    }
+
+    fn refresh_search(&mut self) {
+        self.search_text = self.search.text();
+        self.query = search_query(&self.search_text);
+        self.grid_scroll.reset();
+        self.focus = None;
+    }
+
+    pub fn show_section(&mut self, label: &str) {
+        if let Some(section) = SECTIONS
+            .iter()
+            .position(|(_, name, ..)| name.eq_ignore_ascii_case(label))
+        {
+            self.select_section(section);
+        }
+    }
+
+    fn select_section(&mut self, section: usize) {
+        self.section = section.min(SECTIONS.len() - 1);
+        self.list_scroll.reset();
+    }
+
+    pub fn pin_sidebar(&mut self, pinned: bool) {
+        self.drawer_pinned = pinned;
+    }
+
+    fn remember(&mut self, id: &'static str, before: Option<Placement>) {
+        self.wheeled = None;
+        if self.undo.len() == UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push((id, before));
+    }
+
+    pub fn undo(&mut self, mods: &mut Mods) -> bool {
+        if self.page != Page::HudEditor {
+            return false;
+        }
+        self.end_drag(mods);
+        let Some((id, before)) = self.undo.pop() else {
+            return false;
+        };
+        mods.config.set_placement(id, before);
+        mods.save();
+        true
+    }
+
+    fn end_drag(&mut self, mods: &Mods) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        if mods.config.placement(drag.id) != drag.before {
+            self.remember(drag.id, drag.before);
+        }
+        true
+    }
+
+    fn nudge(&mut self, (dx, dy): (f32, f32), mods: &mut Mods) -> bool {
+        let Some(id) = self.editor_hover.filter(|_| self.drag.is_none()) else {
+            return false;
+        };
+        let Some(&(_, rect, scale)) = self.elements.iter().find(|(e, ..)| *e == id) else {
+            return false;
+        };
+        let before = mods.config.placement(id);
+        let screen = self.editor_screen;
+        let placement = Placement {
+            scale: before.map_or(scale, |p| p.scale),
+            ..hud_mods::placement_at((rect.x + dx, rect.y + dy), rect, screen, scale)
+        };
+        if before == Some(placement) {
+            return true;
+        }
+        self.remember(id, before);
+        mods.config.set_placement(id, Some(placement));
+        mods.save();
+        let size = (rect.w / scale, rect.h / scale);
+        let moved = hud_mods::element_rect(Placement { scale, ..placement }, size, screen);
+        if let Some(entry) = self.elements.iter_mut().find(|(e, ..)| *e == id) {
+            entry.1 = moved;
+        }
+        true
+    }
+
+    fn commit_nick(&mut self, mods: &mut Mods) {
+        let Some(field) = self.nick_edit.take() else {
+            return;
+        };
+        mods.config.set_nick_text(&field.text);
+        mods.changed();
+    }
+
+    pub fn start_capture(&mut self, index: usize, key: &str) {
+        if let Some((slot, _)) = BUILTIN.get(index).and_then(|info| info.setting(key)) {
+            self.capture = Some((index, slot, KeyCapture::default()));
+        }
+    }
+
+    pub fn open_style_picker(&mut self, index: usize, key: &str, mods: &Mods) {
+        if let Some((slot, _)) = BUILTIN.get(index).and_then(|info| info.setting(key)) {
+            self.open_picker(ColorTarget::Mod(index, slot), mods);
+        }
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.open && self.capture.is_some()
+    }
+
+    pub fn cancel_capture(&mut self) {
+        self.capture = None;
+    }
+
+    pub fn capture(&mut self, code: Option<i32>, pressed: bool, mods: &mut Mods) -> Outcome {
+        let Some((index, slot, mut keys)) = self.capture else {
+            return Outcome::default();
+        };
+        let Some(code) = code.filter(|&code| code != RESERVED_CODE) else {
+            return Outcome::default();
+        };
+        let result = if pressed {
+            keys.press(code)
+        } else {
+            keys.release(code)
+        };
+        let info = &BUILTIN[index];
+        let key = info.settings[slot].key;
+        let bind = match result {
+            Capture::Waiting => {
+                self.capture = Some((index, slot, keys));
+                return Outcome::default();
+            }
+            Capture::Cancel => {
+                self.capture = None;
+                return Outcome::default();
+            }
+            Capture::Clear => KeyBind::NONE,
+            Capture::Set(bind) => bind,
+        };
+        self.capture = None;
+        mods.config.set_value(info.id, key, SettingValue::Key(bind));
+        mods.changed();
+        Outcome {
+            click: true,
+            ..Outcome::default()
+        }
+    }
+
+    fn slider_value(&self, target: SliderTarget, mods: &Mods) -> f32 {
+        let fraction = |v: f32, min: f32, max: f32| ((v - min) / (max - min)).clamp(0.0, 1.0);
+        match target {
+            SliderTarget::PanelOpacity => mods.config.panel_opacity,
+            SliderTarget::Game(slider) => slider.normalize(self.game.get(slider)),
+            SliderTarget::Range(i, slot) => {
+                let info = &BUILTIN[i];
+                let def = &info.settings[slot];
+                match (def.kind, mods.config.value(info.id, def.key)) {
+                    (SettingKind::Range { min, max, .. }, Some(SettingValue::Number(v))) => {
+                        fraction(v, min, max)
+                    }
+                    _ => 0.0,
+                }
+            }
+            SliderTarget::Scale(i) => mods.config.placement(BUILTIN[i].id).map_or(0.0, |p| {
+                fraction(p.scale, Placement::MIN_SCALE, Placement::MAX_SCALE)
+            }),
+            SliderTarget::Hue => self.picker.map_or(0.0, |p| p.hsv[0]),
+            SliderTarget::Saturation => self.picker.map_or(0.0, |p| p.hsv[1]),
+            SliderTarget::Brightness => self.picker.map_or(0.0, |p| p.hsv[2]),
+            SliderTarget::Alpha => self.picker.map_or(1.0, |p| p.alpha),
+        }
+    }
+
+    fn set_slider(&mut self, target: SliderTarget, t: f32, mods: &mut Mods) {
+        let t = t.clamp(0.0, 1.0);
+        match target {
+            SliderTarget::PanelOpacity => mods.config.panel_opacity = (t * 20.0).round() / 20.0,
+            SliderTarget::Game(slider) => {
+                let value = slider.denormalize(t);
+                if self.game.get(slider) != value {
+                    self.game.set(slider, value);
+                    self.game_changed = true;
+                    self.pending_save = true;
+                }
+                return;
+            }
+            SliderTarget::Range(i, slot) => {
+                let info = &BUILTIN[i];
+                let def = &info.settings[slot];
+                if let SettingKind::Range { min, max, .. } = def.kind {
+                    mods.config.set_value(
+                        info.id,
+                        def.key,
+                        SettingValue::Number(min + (max - min) * t),
+                    );
+                }
+            }
+            SliderTarget::Scale(i) => {
+                let id = BUILTIN[i].id;
+                if let Some(placement) = mods.config.placement(id) {
+                    let range = Placement::MAX_SCALE - Placement::MIN_SCALE;
+                    let scale = ((Placement::MIN_SCALE + range * t) * 20.0).round() / 20.0;
+                    mods.config
+                        .set_placement(id, Some(Placement { scale, ..placement }));
+                }
+            }
+            SliderTarget::Hue | SliderTarget::Saturation | SliderTarget::Brightness => {
+                let Some(picker) = &mut self.picker else {
+                    return;
+                };
+                let channel = match target {
+                    SliderTarget::Hue => 0,
+                    SliderTarget::Saturation => 1,
+                    _ => 2,
+                };
+                picker.hsv[channel] = t;
+                let picker = *picker;
+                self.write_picker(picker, mods);
+            }
+            SliderTarget::Alpha => {
+                let Some(picker) = &mut self.picker else {
+                    return;
+                };
+                picker.alpha = t;
+                let picker = *picker;
+                self.write_picker(picker, mods);
+            }
+        }
+        mods.sync();
+    }
+
+    fn write_picker(&self, picker: Picker, mods: &mut Mods) {
+        let alpha = if picker.target.alpha() {
+            (picker.alpha * 255.0).round() as u32
+        } else {
+            0xff
+        };
+        picker.target.set(hsv_to_rgb(picker.hsv) << 8 | alpha, mods);
+    }
+
+    fn drag_slider(&mut self, view: Viewport, mods: &mut Mods) {
+        let Some((target, track)) = self.slider else {
+            return;
+        };
+        let (x, _) = self.menu_point(view);
+        let t = if track.w > 0.0 {
+            (x - track.x) / track.w
+        } else {
+            0.0
+        };
+        self.set_slider(target, t, mods);
+    }
+
+    fn open_picker(&mut self, target: ColorTarget, mods: &Mods) {
+        let anchor = self
+            .hits
+            .iter()
+            .find(|(_, hit)| *hit == Hit::Swatch(target))
+            .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |(rect, _)| *rect);
+        let rgba = target.get(mods);
+        self.picker = Some(Picker {
+            target,
+            anchor,
+            hsv: rgb_to_hsv(rgba >> 8),
+            alpha: (rgba & 0xff) as f32 / 255.0,
+        });
+    }
+
+    fn gear_rect(rect: Rect) -> Rect {
+        Rect::new(
+            rect.x + rect.w - EDITOR_GEAR - 1.0,
+            rect.y + rect.h - EDITOR_GEAR - 1.0,
+            EDITOR_GEAR,
+            EDITOR_GEAR,
+        )
+    }
+
+    fn gear_at(&self, point: (f32, f32)) -> Option<&'static str> {
+        self.elements
+            .iter()
+            .rev()
+            .find(|(_, rect, _)| rect.contains(point))
+            .filter(|(_, rect, _)| Self::gear_rect(*rect).contains(point))
+            .map(|(id, ..)| *id)
     }
 
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn editing_hud(&self) -> bool {
-        self.open && self.page == Page::HudEditor
+    pub fn shows_hud(&self) -> bool {
+        self.open && self.page != Page::HudEditor
     }
 
-    pub fn open(&mut self) {
+    pub fn blur_background(&self, mods: &Mods) -> bool {
+        self.open && mods.config.hud_editor.blur
+    }
+
+    pub fn open(&mut self, page: Page) {
         self.open = true;
-        self.show(Page::Hub);
+        self.themes_only = false;
+        self.search.clear();
+        self.refresh_search();
+        self.filter = 0;
+        self.section = 0;
+        self.drawer = 0.0;
+        self.drawer_hover = false;
+        self.anim_tick = None;
+        self.center_cursor = true;
+        self.show(page);
+    }
+
+    pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
+        self.wallpaper = view;
+    }
+
+    pub fn open_themes(&mut self) {
+        self.open(Page::Settings);
+        self.themes_only = true;
+        self.center_cursor = false;
+    }
+
+    pub fn skip_animation(&mut self) {
+        self.hub_tick = None;
+        self.anim_tick = None;
+    }
+
+    fn animate(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .anim_tick
+            .map(|last| now.saturating_duration_since(last).as_secs_f32());
+        self.anim_tick = Some(now);
+        self.advance(dt);
+    }
+
+    pub fn show_help_now(&mut self) {
+        self.help_now = true;
+    }
+
+    fn help_visible(&self) -> bool {
+        self.help.is_some() && self.help_time >= HELP_DELAY
+    }
+
+    fn advance(&mut self, dt: Option<f32>) {
+        let target = self.hovered.and_then(help_target);
+        if target != self.help {
+            self.help = target;
+            self.help_time = if self.help_now { HELP_DELAY } else { 0.0 };
+        } else if let Some(dt) = dt.filter(|_| target.is_some()) {
+            self.help_time += dt;
+        }
+        let target = if self.drawer_pinned || self.drawer_hover {
+            1.0
+        } else {
+            0.0
+        };
+        let tab = if self.page == Page::Settings {
+            1.0
+        } else {
+            0.0
+        };
+        match dt {
+            Some(dt) => {
+                self.grid_scroll.step(dt);
+                self.list_scroll.step(dt);
+                self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
+                self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
+            }
+            None => {
+                self.grid_scroll.finish();
+                self.list_scroll.finish();
+                self.drawer = target;
+                self.tab_anim = tab;
+            }
+        }
+    }
+
+    fn has_sidebar(&self) -> bool {
+        self.open && !self.themes_only && self.page != Page::HudEditor
+    }
+
+    fn drawer_amount(&self) -> f32 {
+        smoothstep(self.drawer)
+    }
+
+    fn hub_fade(&mut self) -> f32 {
+        let target = if self.drag.is_some() {
+            HUB_WHILE_DRAGGING
+        } else {
+            1.0
+        };
+        let now = Instant::now();
+        let step = self.hub_tick.map_or(1.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32() / HUB_FADE_SECONDS
+                * (1.0 - HUB_WHILE_DRAGGING)
+        });
+        self.hub_tick = Some(now);
+        self.hub_opacity = if self.hub_opacity > target {
+            (self.hub_opacity - step).max(target)
+        } else {
+            (self.hub_opacity + step).min(target)
+        };
+        self.hub_opacity
     }
 
     pub fn show(&mut self, page: Page) {
+        if !matches!(page, Page::Mod(_)) {
+            self.from_editor = false;
+        }
         self.page = page;
         self.focus = None;
         self.drag = None;
+        self.hub_opacity = 1.0;
+        self.hub_tick = None;
+        self.paint_grid = None;
+        self.stroke = None;
+        self.picker = None;
+        self.slider = None;
+        self.capture = None;
+        self.list_scroll.reset();
         self.hits.clear();
         self.hovered = None;
     }
@@ -470,6 +2051,14 @@ impl ModMenu {
     pub fn close(&mut self) {
         self.open = false;
         self.drag = None;
+        self.paint_grid = None;
+        self.stroke = None;
+        self.picker = None;
+        self.slider = None;
+        self.capture = None;
+        self.nick_edit = None;
+        self.from_editor = false;
+        self.center_cursor = false;
         self.hits.clear();
     }
 
@@ -493,6 +2082,12 @@ impl ModMenu {
 
     pub fn cursor(&mut self, x: f32, y: f32, view: Viewport, mods: &mut Mods, frame: &HudFrame) {
         self.cursor = (x, y);
+        self.drawer_hover = self.has_sidebar() && self.rail.contains(self.menu_point(view));
+        self.paint(view, mods);
+        if self.slider.is_some() {
+            self.drag_slider(view, mods);
+            return;
+        }
         let Some(drag) = self.drag else {
             return;
         };
@@ -502,9 +2097,120 @@ impl ModMenu {
             return;
         };
         let (gx, gy) = self.gui_point(view);
-        let top_left = (gx - drag.grab.0, gy - drag.grab.1);
-        let placement = hud_mods::placement_at(top_left, rect, screen, scale);
+        let grab = match drag.kind {
+            DragKind::Move { grab } => grab,
+            DragKind::Resize {
+                corner,
+                anchor,
+                unit,
+            } => {
+                let base = view.gui();
+                let (min, max) = scale_bounds(base);
+                let wanted = ((gx - anchor.0).abs() / unit.0).max((gy - anchor.1).abs() / unit.1);
+                let next = hud_mods::snapped_scale(wanted.clamp(min, max), base).clamp(min, max);
+                let (w, h) = (unit.0 * next, unit.1 * next);
+                let x = if corner.left() {
+                    anchor.0 - w
+                } else {
+                    anchor.0
+                };
+                let y = if corner.top() { anchor.1 - h } else { anchor.1 };
+                let placement = hud_mods::placement_at((x, y), Rect::new(x, y, w, h), screen, next);
+                mods.config.set_placement(drag.id, Some(placement));
+                return;
+            }
+        };
+        let top_left = (gx - grab.0, gy - grab.1);
+        let mut placement = hud_mods::placement_at(top_left, rect, screen, scale);
+        let mut guides = (None, None);
+        let settings = mods.config.hud_editor;
+        if settings.snap || settings.guides {
+            let radius = 8.0 / view.gui();
+            let others = self
+                .elements
+                .iter()
+                .filter(|(id, ..)| *id != drag.id)
+                .map(|&(_, r, _)| r)
+                .collect::<Vec<_>>();
+            let mut pixel = top_left;
+            let mut by_mod = (false, false);
+            if let Some((anchor, line)) = snap_axis(top_left.0, rect.w, screen.0, radius) {
+                if settings.snap {
+                    placement.x = anchor;
+                }
+                guides.0 = Some(line);
+            } else if let Some((x, line)) = snap_to_others(
+                top_left.0,
+                rect.w,
+                others.iter().map(|r| (r.x, r.w)),
+                radius,
+            ) {
+                pixel.0 = x;
+                by_mod.0 = true;
+                guides.0 = Some(line);
+            }
+            if let Some((anchor, line)) = snap_axis(top_left.1, rect.h, screen.1, radius) {
+                if settings.snap {
+                    placement.y = anchor;
+                }
+                guides.1 = Some(line);
+            } else if let Some((y, line)) = snap_to_others(
+                top_left.1,
+                rect.h,
+                others.iter().map(|r| (r.y, r.h)),
+                radius,
+            ) {
+                pixel.1 = y;
+                by_mod.1 = true;
+                guides.1 = Some(line);
+            }
+            if settings.snap && (by_mod.0 || by_mod.1) {
+                let snapped = hud_mods::placement_at(pixel, rect, screen, scale);
+                if by_mod.0 {
+                    placement.x = snapped.x;
+                }
+                if by_mod.1 {
+                    placement.y = snapped.y;
+                }
+            }
+        }
+        self.drag = Some(Drag { guides, ..drag });
         mods.config.set_placement(drag.id, Some(placement));
+    }
+
+    fn paint_cell(&self, view: Viewport) -> Option<(usize, usize)> {
+        let grid = self.paint_grid?;
+        let point = self.menu_point(view);
+        if !grid.contains(point) {
+            return None;
+        }
+        let cell = grid.w / CROSSHAIR_GRID as f32;
+        Some((
+            ((point.0 - grid.x) / cell) as usize,
+            ((point.1 - grid.y) / cell) as usize,
+        ))
+    }
+
+    fn paint(&mut self, view: Viewport, mods: &mut Mods) {
+        let cell = self.paint_cell(view);
+        let Some(stroke) = &mut self.stroke else {
+            return;
+        };
+        let previous = std::mem::replace(&mut stroke.previous, cell);
+        let Some((x, y)) = cell else { return };
+        let (from_x, from_y) = previous.unwrap_or((x, y));
+        let (dx, dy) = (x as i32 - from_x as i32, y as i32 - from_y as i32);
+        let steps = dx.abs().max(dy.abs()).max(1);
+        let mut pixels = Crosshair::from_config(&mods.config).pixels();
+        for step in 0..=steps {
+            let px = (from_x as f32 + dx as f32 * step as f32 / steps as f32).round();
+            let py = (from_y as f32 + dy as f32 * step as f32 / steps as f32).round();
+            pixels.set(px as usize, py as usize, stroke.button == MouseButton::Left);
+        }
+        if mods.config.crosshair_pixels() != Some(pixels) {
+            mods.config.set_crosshair_pixels(Some(pixels));
+            mods.sync();
+        }
     }
 
     fn editor_layout(&mut self, view: Viewport, mods: &Mods, frame: &HudFrame) {
@@ -512,11 +2218,12 @@ impl ModMenu {
             sample: true,
             ..*frame
         };
+        self.editor_screen = view.gui_size();
         hud_mods::layout(
             &mods.config,
             |id| mods.active(id),
             &editing,
-            (view.gui_size(), view.gui()),
+            (self.editor_screen, view.gui()),
             &mut self.elements,
         );
     }
@@ -536,6 +2243,15 @@ impl ModMenu {
             .copied()
     }
 
+    fn handle_at(&self, point: (f32, f32)) -> Option<(&'static str, Rect, Corner)> {
+        self.elements.iter().rev().find_map(|&(id, rect, _)| {
+            Corner::ALL
+                .into_iter()
+                .find(|corner| corner.handle(rect).contains(point))
+                .map(|corner| (id, rect, corner))
+        })
+    }
+
     pub fn press(
         &mut self,
         button: MouseButton,
@@ -543,21 +2259,105 @@ impl ModMenu {
         mods: &mut Mods,
         frame: &HudFrame,
     ) -> Outcome {
+        self.finish_edit(mods);
+        self.commit_nick(mods);
+        if self.paint_cell(view).is_some()
+            && matches!(button, MouseButton::Left | MouseButton::Right)
+        {
+            self.stroke = Some(Stroke {
+                button,
+                previous: None,
+            });
+            self.paint(view, mods);
+            return Outcome::default();
+        }
         let hit = self.hit_at(self.menu_point(view));
-        if self.page == Page::HudEditor && hit.is_none() {
+        if self.page == Page::HudEditor && button == MouseButton::Left {
+            self.editor_layout(view, mods, frame);
+            if let Some(index) = self
+                .gear_at(self.gui_point(view))
+                .and_then(|id| BUILTIN.iter().position(|info| info.id == id))
+            {
+                self.show(Page::Mod(index));
+                self.from_editor = true;
+                return Outcome {
+                    click: true,
+                    ..Outcome::default()
+                };
+            }
+        }
+        if self.picker.is_some() && self.page != Page::HudEditor {
+            let inside = match hit {
+                Some(Hit::Picker) => true,
+                Some(Hit::Slider(target)) => matches!(
+                    target,
+                    SliderTarget::Hue
+                        | SliderTarget::Saturation
+                        | SliderTarget::Brightness
+                        | SliderTarget::Alpha
+                ),
+                Some(Hit::Preset(target, _)) => self.picker.is_some_and(|p| p.target == target),
+                _ => false,
+            };
+            if !inside {
+                self.picker = None;
+                return Outcome::default();
+            }
+        }
+        if button == MouseButton::Left
+            && let Some(Hit::Slider(target)) = hit
+            && let Some(&(track, _)) = self
+                .hits
+                .iter()
+                .rev()
+                .find(|(_, h)| *h == Hit::Slider(target))
+        {
+            self.slider = Some((target, track));
+            self.drag_slider(view, mods);
+            return Outcome::default();
+        }
+        let on_mod = self.page == Page::HudEditor && {
+            let point = self.gui_point(view);
+            self.handle_at(point).is_some() || self.element_at(view, mods, frame).is_some()
+        };
+        if self.page == Page::HudEditor && (hit.is_none() || on_mod) {
+            let point = self.gui_point(view);
+            if button == MouseButton::Left
+                && let Some((id, rect, corner)) = self.handle_at(point)
+                && let Some(&(.., scale)) = self.elements.iter().find(|(e, ..)| *e == id)
+            {
+                self.drag = Some(Drag {
+                    id,
+                    kind: DragKind::Resize {
+                        corner,
+                        anchor: corner.opposite(rect),
+                        unit: (rect.w / scale, rect.h / scale),
+                    },
+                    guides: (None, None),
+                    before: mods.config.placement(id),
+                });
+                return Outcome::default();
+            }
             let Some((id, rect, _)) = self.element_at(view, mods, frame) else {
                 return Outcome::default();
             };
             match button {
                 MouseButton::Left => {
-                    let (gx, gy) = self.gui_point(view);
                     self.drag = Some(Drag {
                         id,
-                        grab: (gx - rect.x, gy - rect.y),
+                        kind: DragKind::Move {
+                            grab: (point.0 - rect.x, point.1 - rect.y),
+                        },
+                        guides: (None, None),
+                        before: mods.config.placement(id),
                     });
                 }
                 MouseButton::Right => {
+                    let before = mods.config.placement(id);
                     mods.config.set_placement(id, None);
+                    if mods.config.placement(id) != before {
+                        self.remember(id, before);
+                    }
                     mods.save();
                     return Outcome {
                         click: true,
@@ -567,6 +2367,17 @@ impl ModMenu {
                 _ => {}
             }
             return Outcome::default();
+        }
+        if button == MouseButton::Right
+            && let Some(Help::Mod(index)) = hit.and_then(help_target)
+            && self.page == Page::Mods
+        {
+            self.focus = None;
+            self.show(Page::Mod(index));
+            return Outcome {
+                click: true,
+                ..Outcome::default()
+            };
         }
         if button != MouseButton::Left {
             return Outcome::default();
@@ -579,63 +2390,113 @@ impl ModMenu {
     }
 
     pub fn release(&mut self, button: MouseButton, mods: &mut Mods) {
-        if button == MouseButton::Left && self.drag.take().is_some() {
+        if self
+            .stroke
+            .as_ref()
+            .is_some_and(|stroke| stroke.button == button)
+        {
+            self.finish_edit(mods);
+        }
+        if button == MouseButton::Left && (self.end_drag(mods) | self.slider.take().is_some()) {
             mods.save();
         }
     }
 
-    pub fn wheel(&mut self, notches: i32, view: Viewport, mods: &mut Mods, frame: &HudFrame) {
-        match self.page {
-            Page::Mods => {
-                let total_rows = self.visible.len().div_ceil(self.columns.max(1));
-                let max = total_rows.saturating_sub(self.rows);
-                self.first_row = if notches > 0 {
-                    self.first_row.saturating_sub(1)
-                } else if notches < 0 {
-                    (self.first_row + 1).min(max)
-                } else {
-                    self.first_row
-                };
+    pub fn finish_edit(&mut self, mods: &Mods) {
+        let moved = self.end_drag(mods);
+        let painted = self.stroke.take().is_some();
+        let slid = self.slider.take().is_some();
+        if moved || painted || slid {
+            mods.save();
+        }
+    }
+
+    pub fn scroll(
+        &mut self,
+        delta: MouseScrollDelta,
+        fast: bool,
+        view: Viewport,
+        mods: &mut Mods,
+        frame: &HudFrame,
+    ) {
+        let (amount, direct) = match delta {
+            MouseScrollDelta::LineDelta(_, y) => (y * LINE_STEP, false),
+            MouseScrollDelta::PixelDelta(p) => (p.y as f32 / view.menu_scale(), true),
+        };
+        let wheel = |scroll: &mut SmoothScroll| {
+            scroll.by(-amount);
+            if direct {
+                scroll.finish();
             }
+        };
+        match self.page {
+            Page::Mods => wheel(&mut self.grid_scroll),
             Page::HudEditor => {
-                let Some((id, rect, scale)) = self.element_at(view, mods, frame) else {
+                self.wheel_rest += wheel_lines(delta);
+                let notches = self.wheel_rest.trunc();
+                if notches == 0.0 {
+                    return;
+                }
+                self.wheel_rest -= notches;
+                let Some((id, _, scale)) = self.element_at(view, mods, frame) else {
                     return;
                 };
-                let base = view.gui();
-                let pixels = (scale * base).round() + notches.signum() as f32;
-                let next = (pixels / base).clamp(
-                    (Placement::MIN_SCALE * base).ceil() / base,
-                    (Placement::MAX_SCALE * base).floor() / base,
-                );
+                let step = if fast { 0.10 } else { 0.01 };
+                let (min, max) = scale_bounds(view.gui());
+                let wanted = scale + step * notches.signum();
+                let next = hud_mods::snapped_scale(wanted, view.gui()).clamp(min, max);
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
-                let resized =
-                    Rect::new(rect.x, rect.y, rect.w / scale * next, rect.h / scale * next);
-                let placement =
-                    hud_mods::placement_at((rect.x, rect.y), resized, view.gui_size(), next);
-                mods.config.set_placement(id, Some(placement));
+                if let Some(placement) = mods.config.placement(id) {
+                    if self.wheeled != Some(id) {
+                        self.remember(id, Some(placement));
+                        self.wheeled = Some(id);
+                    }
+                    mods.config.set_placement(
+                        id,
+                        Some(Placement {
+                            scale: next,
+                            ..placement
+                        }),
+                    );
+                }
                 mods.save();
             }
-            _ => {}
+            Page::Mod(_) | Page::Settings => {
+                wheel(&mut self.list_scroll);
+                self.picker = None;
+            }
+            Page::Store => {}
         }
     }
 
     fn back(&mut self) -> Outcome {
+        if self.picker.take().is_some() {
+            return Outcome::default();
+        }
+        if self.themes_only {
+            self.close();
+            return Outcome {
+                closed: true,
+                ..Outcome::default()
+            };
+        }
         match self.page {
-            Page::Hub => {
+            Page::Mods if !self.search.is_empty() => {
+                self.search.clear();
+                self.refresh_search();
+            }
+            Page::HudEditor | Page::Mods => {
                 self.close();
                 return Outcome {
                     closed: true,
                     ..Outcome::default()
                 };
             }
-            Page::Mod(_) => self.show(Page::Mods),
-            Page::Mods if !self.search.is_empty() => {
-                self.search.clear();
-                self.first_row = 0;
-            }
-            Page::Mods | Page::Settings | Page::HudEditor => self.show(Page::Hub),
+            Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
+            Page::Store => self.show(Page::HudEditor),
+            Page::Mod(_) | Page::Settings => self.show(Page::Mods),
         }
         Outcome::default()
     }
@@ -647,6 +2508,24 @@ impl ModMenu {
         shift: bool,
         mods: &mut Mods,
     ) -> Outcome {
+        if let Some(field) = self.nick_edit.as_mut() {
+            match (code, text) {
+                (KeyCode::Backspace, _) => {
+                    field.backspace();
+                    return Outcome::default();
+                }
+                (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape, _) => {
+                    self.commit_nick(mods);
+                    return Outcome::default();
+                }
+                (_, Some(typed)) => {
+                    field.type_text(typed);
+                    return Outcome::default();
+                }
+                _ => self.commit_nick(mods),
+            }
+        }
+        self.finish_edit(mods);
         let focusable: Vec<Hit> = self
             .hits
             .iter()
@@ -662,10 +2541,23 @@ impl ModMenu {
             Some((current + delta).rem_euclid(len) as usize)
         };
         let wide = if self.page == Page::Mods {
-            2 * self.columns.max(1) as isize
+            CARD_FOCUS * self.columns.max(1) as isize
         } else {
             1
         };
+        if self.page == Page::HudEditor {
+            let step = if shift { 10.0 } else { 1.0 };
+            let delta = match code {
+                KeyCode::ArrowLeft => Some((-step, 0.0)),
+                KeyCode::ArrowRight => Some((step, 0.0)),
+                KeyCode::ArrowUp => Some((0.0, -step)),
+                KeyCode::ArrowDown => Some((0.0, step)),
+                _ => None,
+            };
+            if delta.is_some_and(|delta| self.nudge(delta, mods)) {
+                return Outcome::default();
+            }
+        }
         match code {
             KeyCode::ShiftRight => {
                 self.close();
@@ -696,37 +2588,48 @@ impl ModMenu {
                 return outcome;
             }
             KeyCode::Backspace if self.page == Page::Mods => {
-                self.search.pop();
-                self.first_row = 0;
+                if self.search.backspace(false) {
+                    self.refresh_search();
+                }
                 self.focus = None;
             }
             KeyCode::Backspace if matches!(self.page, Page::Mod(_)) => return self.back(),
             _ => {
                 if self.page == Page::Mods
                     && let Some(text) = text
+                    && self.search.insert(text)
                 {
-                    for c in text.chars().filter(|c| !c.is_control()) {
-                        if self.search.chars().count() < MAX_SEARCH_CHARS {
-                            self.search.push(c);
-                        }
-                    }
-                    self.first_row = 0;
-                    self.focus = None;
+                    self.refresh_search();
                 }
             }
         }
-        if let Some(Hit::Toggle(i) | Hit::Gear(i)) =
+        if let Some(Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i)) =
             self.focus.and_then(|f| focusable.get(f).copied())
             && let Some(position) = self.visible.iter().position(|&v| v == i)
         {
-            let row = position / self.columns.max(1);
-            if row < self.first_row {
-                self.first_row = row;
-            } else if row >= self.first_row + self.rows {
-                self.first_row = row + 1 - self.rows;
-            }
+            let top = (position / self.columns.max(1)) as f32 * (CARD_H + GAP);
+            self.grid_scroll.reveal(top, top + CARD_H, self.grid_view);
         }
         Outcome::default()
+    }
+
+    pub fn edit_search(
+        &mut self,
+        key: EditKey,
+        word: bool,
+        select: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        if self.page != Page::Mods || self.nick_edit.is_some() || self.capture.is_some() {
+            return false;
+        }
+        if matches!(key, EditKey::Left | EditKey::Right) && !word && !select {
+            return false;
+        }
+        if self.search.apply(key, word, select, clipboard) {
+            self.refresh_search();
+        }
+        true
     }
 
     fn activate(&mut self, hit: Hit, delta: i8, mods: &mut Mods) -> Outcome {
@@ -735,25 +2638,110 @@ impl ModMenu {
             ..Outcome::default()
         };
         match hit {
-            Hit::Backdrop | Hit::Search | Hit::Card(_) => outcome.click = false,
+            Hit::Backdrop
+            | Hit::Search
+            | Hit::Card(usize::MAX)
+            | Hit::Picker
+            | Hit::Drawer
+            | Hit::Help(_)
+            | Hit::Slider(_) => outcome.click = false,
+            Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
+            Hit::Shop => self.show(Page::Store),
+            Hit::Cosmetics => {
+                self.show(Page::Settings);
+                if let Some(n) = SECTIONS.iter().position(|s| s.0 == Section::Cosmetics) {
+                    self.select_section(n);
+                }
+            }
+            Hit::StoreBuy(i) => outcome.store = crate::store::ITEMS.get(i).map(|item| item.page),
+            Hit::Section(n) => {
+                if self.page != Page::Settings {
+                    self.show(Page::Settings);
+                }
+                self.select_section(n);
+            }
+            Hit::Flag(flag) => {
+                flag.flip(&mut self.game);
+                self.game_changed = true;
+                self.pending_save = true;
+            }
+            Hit::Cycle(cycle, direction) => {
+                if direction * delta < 0 {
+                    cycle.previous(&mut self.game);
+                } else {
+                    cycle.next(&mut self.game);
+                }
+                self.game_changed = true;
+                self.pending_save = true;
+            }
+            Hit::WallpaperMode(mode) => {
+                mods.config.wallpaper = mode;
+                mods.save();
+            }
+            Hit::Preset(target, n) => {
+                let color = ACCENTS[n.min(ACCENTS.len() - 1)];
+                let alpha = target.get(mods) & 0xff;
+                target.set(color << 8 | alpha, mods);
+                if let Some(picker) = &mut self.picker {
+                    picker.hsv = rgb_to_hsv(color);
+                }
+                mods.changed();
+            }
+            Hit::Swatch(target) => {
+                if self.picker.is_some_and(|p| p.target == target) {
+                    self.picker = None;
+                } else {
+                    self.open_picker(target, mods);
+                }
+            }
+            Hit::KeyChip(i, slot) => {
+                self.capture = Some((i, slot, KeyCapture::default()));
+            }
+            Hit::NickField => {
+                let text = codes_to_ampersand(mods.config.nick_text());
+                self.nick_edit = Some(Field::new(&text, MAX_NICK_CHARS));
+            }
             Hit::Close => {
                 self.close();
                 outcome.closed = true;
             }
-            Hit::HubMods | Hit::TabMods => self.show(Page::Mods),
-            Hit::HubSettings | Hit::TabSettings => self.show(Page::Settings),
-            Hit::HubCosmetics => outcome.click = false,
+            Hit::TabMods | Hit::EditorMods => self.show(Page::Mods),
+            Hit::EditorBlur | Hit::EditorGuides | Hit::EditorSnap => {
+                let settings = &mut mods.config.hud_editor;
+                let option = match hit {
+                    Hit::EditorBlur => &mut settings.blur,
+                    Hit::EditorGuides => &mut settings.guides,
+                    _ => &mut settings.snap,
+                };
+                *option = !*option;
+                mods.save();
+            }
+            Hit::TabSettings => self.show(Page::Settings),
+            Hit::Theme(theme) => {
+                mods.config.menu_theme = theme;
+                mods.save();
+            }
             Hit::EditHud => self.show(Page::HudEditor),
-            Hit::EditorDone => self.show(Page::Hub),
-            Hit::Back => self.show(Page::Mods),
+            Hit::Back => {
+                let back = self.back();
+                outcome.closed = back.closed;
+            }
             Hit::Filter(i) => {
                 self.filter = i;
-                self.first_row = 0;
+                self.grid_scroll.reset();
+                if self.page != Page::Mods {
+                    self.show(Page::Mods);
+                }
             }
             Hit::Toggle(i) => {
                 outcome.click = mods.toggle(BUILTIN[i].id);
             }
-            Hit::Gear(i) => self.show(Page::Mod(i)),
+            Hit::Card(i) | Hit::Gear(i) => self.show(Page::Mod(i)),
+            Hit::Favorite(i) => {
+                let id = BUILTIN[i].id;
+                mods.config.set_favorite(id, !mods.config.favorite(id));
+                mods.save();
+            }
             Hit::Setting(i, slot, direction) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
@@ -775,13 +2763,12 @@ impl ModMenu {
                 mods.changed();
             }
             Hit::ResetMod(i) => {
-                mods.config.reset(BUILTIN[i].id);
+                let id = BUILTIN[i].id;
+                mods.config.reset(id);
+                if id == mako_mods::ZOOM {
+                    mods.zoom.reset();
+                }
                 mods.changed();
-            }
-            Hit::Options => {
-                self.close();
-                outcome.closed = true;
-                outcome.options = true;
             }
             Hit::ResetLayout => {
                 for id in hud_mods::hud_ids() {
@@ -789,12 +2776,41 @@ impl ModMenu {
                 }
                 mods.changed();
             }
+            Hit::ClearCrosshair => {
+                mods.config
+                    .set_crosshair_pixels(Some(CrosshairPixels::EMPTY));
+                mods.changed();
+            }
+            Hit::ResetCrosshair => {
+                mods.config.reset(CUSTOM_CROSSHAIR);
+                mods.config
+                    .set_crosshair_pixels(Some(CrosshairPixels::default()));
+                mods.changed();
+            }
         }
         outcome
     }
 
     fn push(&mut self, rect: Rect, hit: Hit) {
+        let rect = match self.clip {
+            Some(clip) => {
+                let x = rect.x.max(clip.x);
+                let y = rect.y.max(clip.y);
+                let w = (rect.x + rect.w).min(clip.x + clip.w) - x;
+                let h = (rect.y + rect.h).min(clip.y + clip.h) - y;
+                if w <= 0.0 || h <= 0.0 {
+                    return;
+                }
+                Rect::new(x, y, w, h)
+            }
+            None => rect,
+        };
         self.hits.push((rect, hit));
+    }
+
+    fn set_clip(&mut self, ui: &mut Ui, clip: Option<Rect>) {
+        self.clip = clip;
+        ui.set_clip(clip.map(|r| (r.x, r.y, r.w, r.h)));
     }
 
     fn is_hovered(&self, hit: Hit) -> bool {
@@ -816,45 +2832,86 @@ impl ModMenu {
     fn button(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, label: &str, primary: bool) {
         let hovered = self.is_hovered(hit);
         if self.is_focused(hit) {
-            outline(ui, rect, rgb(ACCENT_HOVER), 4.0);
+            outline(ui, rect, self.palette.accent, 4.0);
         }
         let fill = match (primary, hovered) {
-            (true, false) => ACCENT,
-            (true, true) => ACCENT_HOVER,
-            (false, false) => NEUTRAL,
-            (false, true) => NEUTRAL_HOVER,
+            (true, _) => self.palette.accent_soft,
+            (false, false) => self.palette.control,
+            (false, true) => self.palette.control_hover,
         };
-        ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(fill), 4.0);
-        centered_text(ui, rect, label, 5.5, Weight::SemiBold, rgb(TEXT));
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
+        let mut color = rgb(TEXT);
+        if primary {
+            let mut edge = self.palette.accent;
+            edge[3] = if hovered { 0.9 } else { 0.55 };
+            ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.7);
+            color = self.palette.accent_text;
+        }
+        LABEL.centered(ui, rect, label, color);
         self.push(rect, hit);
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
-        if !self.open {
-            return;
+    fn toggle(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, on: bool) {
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
         }
+        switch(ui, rect, on, self.is_hovered(hit), self.palette);
+        self.push(rect, hit);
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        view: Viewport,
+        mods: &Mods,
+        frame: &HudFrame,
+    ) -> Option<HealthPreview> {
+        if !self.open {
+            return None;
+        }
+        self.palette = Palette::new(mods.config.accent);
         let base = ui.scale();
         let menu = view.menu_scale();
-        self.hovered = if self.drag.is_some() {
+        let over_mod = self.page == Page::HudEditor && {
+            let point = self.gui_point(view);
+            self.handle_at(point).is_some()
+                || self.gear_at(point).is_some()
+                || self
+                    .elements
+                    .iter()
+                    .any(|(_, rect, _)| rect.contains(point))
+        };
+        self.hovered = if self.drag.is_some() || over_mod {
             None
         } else {
             self.hit_at(self.menu_point(view))
         };
         let previous_focus = self.focus_hit();
         self.hits.clear();
-        if self.page == Page::HudEditor {
-            ui.set_scale(view.gui());
-            self.draw_editor(ui, view, mods, frame);
-        }
+        self.paint_grid = None;
         ui.set_scale(menu);
         let size = ui.size();
-        match self.page {
-            Page::Hub => self.draw_hub(ui, size),
-            Page::HudEditor => self.draw_editor_bar(ui, size),
-            Page::Mods | Page::Settings | Page::Mod(_) => self.draw_panel(ui, size, mods, frame),
-        }
+        let preview = match self.page {
+            Page::HudEditor => {
+                let opacity = self.hub_fade();
+                let start = ui.vertex_count();
+                self.editor_layout(view, mods, frame);
+                self.draw_editor_hub(ui, size);
+                ui.fade_since(start, opacity);
+                ui.set_scale(view.gui());
+                self.draw_editor(ui, view, mods, frame);
+                None
+            }
+            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store => {
+                self.animate();
+                let preview = self.draw_panel(ui, size, mods, frame, base);
+                self.set_clip(ui, None);
+                preview
+            }
+        };
         self.restore_focus(previous_focus);
         ui.set_scale(base);
+        preview
     }
 
     fn focus_hit(&self) -> Option<Hit> {
@@ -881,727 +2938,1798 @@ impl ModMenu {
         }
     }
 
-    fn draw_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
-        ui.rect(0.0, 0.0, w, h, rgba(BG, 0.55), 0.0);
+    fn draw_panel(
+        &mut self,
+        ui: &mut Ui,
+        (w, h): (f32, f32),
+        mods: &Mods,
+        frame: &HudFrame,
+        gui_scale: f32,
+    ) -> Option<HealthPreview> {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let (cx, cy) = (w / 2.0, h / 2.0);
-        let size = 18.0;
-        let mark = wordmark_width(ui, size);
-        wordmark(ui, cx - mark / 2.0, cy - 78.0, size);
-
-        let mods = Rect::new(cx - 90.0, cy - 30.0, 180.0, 34.0);
-        let hovered = self.is_hovered(Hit::HubMods);
-        if self.is_focused(Hit::HubMods) {
-            outline(ui, mods, rgb(ACCENT_HOVER), 6.0);
-        }
-        ui.rect(
-            mods.x,
-            mods.y,
-            mods.w,
-            mods.h,
-            rgb(if hovered { ACCENT_HOVER } else { ACCENT }),
-            6.0,
-        );
-        let label_w = ui.text_width("Mods", 9.0, Weight::SemiBold);
-        let start = cx - (label_w + 14.0) / 2.0;
-        grid_icon(ui, (start + 4.0, mods.y + mods.h / 2.0), 4.0, rgb(TEXT));
-        ui.text(
-            start + 14.0,
-            mods.y + (mods.h - ui.line_height(9.0)) / 2.0,
-            "Mods",
-            9.0,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        self.push(mods, Hit::HubMods);
-
-        let quick = [
-            (Hit::EditHud, "HUD editor", true),
-            (Hit::HubCosmetics, "Cosmetics", false),
-            (Hit::HubSettings, "Settings", true),
-        ];
-        for (i, (hit, label, enabled)) in quick.into_iter().enumerate() {
-            let rect = Rect::new(cx - 90.0 + i as f32 * 62.0, cy + 12.0, 56.0, 46.0);
-            let hovered = enabled && self.is_hovered(hit);
-            if self.is_focused(hit) {
-                outline(ui, rect, rgb(ACCENT_HOVER), 6.0);
-            }
-            panel(
-                ui,
-                rect,
-                rgba(if hovered { CARD_HOVER } else { PANEL }, 0.94),
-                6.0,
-            );
-            let color = if enabled { rgb(TEXT) } else { rgba(MUTED, 0.6) };
-            let icon = (rect.x + rect.w / 2.0, rect.y + 17.0);
-            match hit {
-                Hit::EditHud => layout_icon(ui, icon, 6.0, color),
-                Hit::HubCosmetics => sparkle_icon(ui, icon, 6.5, color),
-                _ => gear_icon(ui, icon, 6.5, color),
-            }
-            let text = if enabled { label } else { "Soon" };
-            centered_text(
-                ui,
-                Rect::new(rect.x, rect.y + 28.0, rect.w, 14.0),
-                text,
-                5.0,
-                Weight::Regular,
-                if enabled {
-                    rgb(MUTED)
-                } else {
-                    rgba(MUTED, 0.6)
-                },
-            );
-            self.push(rect, hit);
-        }
-        centered_text(
-            ui,
-            Rect::new(0.0, cy + 70.0, w, 10.0),
-            "Right Shift closes this menu",
-            5.0,
-            Weight::Regular,
-            rgba(MUTED, 0.8),
-        );
-    }
-
-    fn draw_panel(&mut self, ui: &mut Ui, (w, h): (f32, f32), mods: &Mods, frame: &HudFrame) {
-        ui.rect(0.0, 0.0, w, h, rgba(BG, 0.6), 0.0);
-        self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let pw = (w - 40.0).clamp(200.0, 620.0);
-        let ph = (h - 40.0).clamp(160.0, 320.0);
+        let pw = (w - 48.0).clamp(300.0, 600.0);
+        let ph = (h - 44.0).clamp(200.0, 340.0);
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
-        panel(ui, p, rgba(PANEL, 0.97), 8.0);
+        if self.themes_only {
+            self.palette.backdrop(ui);
+            if let Some((aspect, alpha)) = self.wallpaper {
+                ui.image(0.0, 0.0, w, h, aspect, rgba(TEXT, alpha));
+            }
+            ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.62), PANEL_RADIUS);
+        } else if let Some((aspect, shown)) = self.wallpaper {
+            let dark = rgba(0x08090c, 0.6 * (1.0 - shown));
+            ui.rect(p.x, p.y, p.w, p.h, dark, PANEL_RADIUS);
+            let tint = rgba(TEXT, shown);
+            ui.rounded_image(p.x, p.y, p.w, p.h, aspect, tint, PANEL_RADIUS);
+            let shade = rgba(0x05070a, 0.5 * shown);
+            ui.rect(p.x, p.y, p.w, p.h, shade, PANEL_RADIUS);
+        } else {
+            ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.6), PANEL_RADIUS);
+        }
+        let glass = alpha(self.palette.panel, mods.config.panel_opacity / 0.72);
+        ui.rect(p.x, p.y, p.w, p.h, glass, PANEL_RADIUS);
+        ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
         self.push(p, Hit::Card(usize::MAX));
 
-        let top = p.y + 12.0;
-        let brand = wordmark(ui, p.x + 16.0, top + 2.0, 7.0);
-        let mut x = p.x + 16.0 + brand + 14.0;
-        for (hit, label, active) in [
+        let sidebar = !self.themes_only;
+        let left = if sidebar {
+            p.x + RAIL_W + (DRAWER_W - RAIL_W) * self.drawer_amount()
+        } else {
+            p.x
+        };
+        let mut x = left + PAD;
+        if !sidebar {
+            let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
+            x += brand::lockup(
+                ui,
+                (x, p.y + (HEADER_H - brand_h) / 2.0),
+                BRAND_SIZE,
+                true,
+                self.palette.brand,
+            ) + 16.0;
+        }
+        let settings = smoothstep(self.tab_anim);
+        for (hit, label, glyph, active, open) in [
             (
                 Hit::TabMods,
                 "Mods",
+                Glyph::All,
                 matches!(self.page, Page::Mods | Page::Mod(_)),
+                1.0 - settings,
             ),
-            (Hit::TabSettings, "Settings", self.page == Page::Settings),
+            (
+                Hit::TabSettings,
+                "Settings",
+                Glyph::Gear,
+                self.page == Page::Settings,
+                settings,
+            ),
         ] {
-            let width = ui.text_width(label, 7.0, Weight::SemiBold);
-            let rect = Rect::new(x - 4.0, top, width + 8.0, 16.0);
-            let color = if active || self.is_hovered(hit) {
+            if self.themes_only && hit != Hit::TabSettings {
+                continue;
+            }
+            let open = if self.themes_only {
+                1.0
+            } else if self.page == Page::Store {
+                0.0
+            } else {
+                open
+            };
+            let label_w = TAB.width(ui, label);
+            let rect = Rect::new(
+                x,
+                p.y + (HEADER_H - TAB_H) / 2.0,
+                tab_width(label_w, open),
+                TAB_H,
+            );
+            let hovered = self.is_hovered(hit);
+            if open > 0.0 {
+                let fill = alpha(self.palette.control, open);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+            }
+            if hovered && !active {
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 5.0);
+            }
+            if self.is_focused(hit) {
+                outline(ui, rect, self.palette.accent, 5.0);
+            }
+            let color = if active || hovered {
                 rgb(TEXT)
             } else {
-                rgb(MUTED)
+                self.palette.muted
             };
-            if active {
-                for (dx, dy) in [(-0.6, 0.0), (0.6, 0.0), (0.0, -0.6), (0.0, 0.6)] {
-                    ui.text(
-                        x + dx,
-                        top + 1.0 + dy,
-                        label,
-                        7.0,
-                        Weight::SemiBold,
-                        rgba(ACCENT_HOVER, 0.3),
-                    );
-                }
+            let center = (rect.x + TAB_H / 2.0, rect.y + TAB_H / 2.0);
+            glyph_icon(ui, glyph, center, 5.4, color);
+            if open > 0.0 {
+                self.set_clip(ui, Some(rect));
+                let start = ui.vertex_count();
+                let top = rect.y + (TAB_H - ui.line_height(TAB.size)) / 2.0;
+                TAB.draw(ui, (rect.x + TAB_H - 2.0, top), label, rgb(TEXT));
+                ui.fade_since(start, open);
+                self.set_clip(ui, None);
             }
-            ui.text(x, top + 1.0, label, 7.0, Weight::SemiBold, color);
             self.push(rect, hit);
-            x += width + 18.0;
+            x += rect.w + 8.0;
         }
 
-        let close = Rect::new(p.x + p.w - 32.0, top - 2.0, 20.0, 20.0);
-        if self.is_hovered(Hit::Close) {
-            ui.rect(close.x, close.y, close.w, close.h, rgba(DANGER, 0.18), 4.0);
-        }
+        let close = Rect::new(
+            p.x + p.w - PAD - 22.0,
+            p.y + (HEADER_H - 22.0) / 2.0,
+            22.0,
+            22.0,
+        );
         let color = if self.is_hovered(Hit::Close) {
-            rgb(DANGER)
+            ui.rect(close.x, close.y, close.w, close.h, rgb(DANGER), 5.0);
+            rgb(TEXT)
         } else {
-            rgb(MUTED)
+            self.palette.muted
         };
-        close_icon(ui, (close.x + 10.0, close.y + 10.0), 3.5, color);
+        close_icon(ui, (close.x + 11.0, close.y + 11.0), 3.4, color);
         self.push(close, Hit::Close);
-
-        let body = Rect::new(p.x + 16.0, p.y + 44.0, p.w - 32.0, p.h - 56.0);
-        match self.page {
-            Page::Mods => self.draw_mods(ui, body, mods, frame),
-            Page::Settings => self.draw_settings(ui, body, mods),
-            Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
-            _ => {}
-        }
-        let label = "Edit HUD";
-        let width = ui.text_width(label, 5.5, Weight::SemiBold) + 22.0;
-        let edit = Rect::new(close.x - width - 8.0, top - 1.0, width, 18.0);
-        let hovered = self.is_hovered(Hit::EditHud);
-        if self.is_focused(Hit::EditHud) {
-            outline(ui, edit, rgb(ACCENT_HOVER), 4.0);
-        }
         ui.rect(
-            edit.x,
-            edit.y,
-            edit.w,
-            edit.h,
-            rgb(if hovered { NEUTRAL_HOVER } else { NEUTRAL }),
-            4.0,
+            left + 1.0,
+            p.y + HEADER_H,
+            p.x + p.w - left - 2.0,
+            0.6,
+            self.palette.divider,
+            0.0,
         );
-        layout_icon(ui, (edit.x + 9.0, edit.y + 9.0), 3.2, rgb(TEXT));
-        ui.text(
-            edit.x + 16.0,
-            edit.y + (edit.h - ui.line_height(5.5)) / 2.0,
-            label,
-            5.5,
-            Weight::SemiBold,
-            rgb(TEXT),
+
+        let top = p.y + HEADER_H + 14.0;
+        let body = Rect::new(
+            left + PAD,
+            top,
+            p.x + p.w - PAD - (left + PAD),
+            p.y + p.h - PAD - top,
         );
-        self.push(edit, Hit::EditHud);
+        let mut preview = None;
+        match self.page {
+            Page::Mods => self.draw_mods(ui, body, mods),
+            Page::Settings => self.draw_settings(ui, body, mods),
+            Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
+            Page::Store => self.draw_store(ui, body),
+            Page::HudEditor => {}
+        }
+        self.set_clip(ui, None);
+        if sidebar {
+            self.draw_sidebar(ui, p, mods);
+        }
+        self.frame_rect = p;
+        match self.picker {
+            Some(picker) => self.draw_picker(ui, picker, (w, h)),
+            None if self.help_visible() => self.draw_help(ui, mods, frame),
+            None => {}
+        }
+        preview
     }
 
-    fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods, frame: &HudFrame) {
-        let mut x = body.x;
-        for (i, (_, label)) in FILTERS.iter().enumerate() {
-            let active = self.filter == i;
-            let weight = if active {
-                Weight::SemiBold
-            } else {
-                Weight::Regular
-            };
-            let width = ui.text_width(label, 6.0, weight);
-            let rect = Rect::new(x - 3.0, body.y, width + 6.0, 18.0);
-            let color = if active {
-                rgb(TEXT)
-            } else if self.is_hovered(Hit::Filter(i)) {
-                rgb(0xc4ccd6)
-            } else {
-                rgb(MUTED)
-            };
-            ui.text(x, body.y + 3.0, label, 6.0, weight, color);
-            self.push(rect, Hit::Filter(i));
-            x += width + 14.0;
-        }
+    fn help_anchor(&self, help: Help) -> Option<Rect> {
+        let wanted = match help {
+            Help::Mod(i) => Hit::Card(i),
+            other => Hit::Help(other),
+        };
+        self.hits
+            .iter()
+            .find(|(_, hit)| *hit == wanted)
+            .map(|(rect, _)| *rect)
+    }
 
-        let search = Rect::new(body.x + body.w - 150.0, body.y - 1.0, 150.0, 20.0);
-        ui.rect(search.x, search.y, search.w, search.h, rgb(PANEL_2), 5.0);
-        search_icon(ui, (search.x + 10.0, search.y + 9.0), 3.0, rgb(MUTED));
-        let ty = search.y + (search.h - ui.line_height(5.5)) / 2.0;
-        if self.search.is_empty() {
-            ui.text(
-                search.x + 20.0,
-                ty,
-                "Search mods",
-                5.5,
-                Weight::Regular,
-                rgb(MUTED),
-            );
-        } else {
-            let shown = fit(ui, &self.search, 5.5, Weight::Regular, search.w - 28.0);
-            let tw = ui.text(search.x + 20.0, ty, &shown, 5.5, Weight::Regular, rgb(TEXT));
-            ui.rect(
-                search.x + 21.0 + tw,
-                search.y + 5.0,
-                0.8,
-                10.0,
-                rgb(ACCENT_HOVER),
-                0.0,
-            );
-        }
-        self.push(search, Hit::Search);
-
-        let grid = Rect::new(body.x, body.y + 30.0, body.w, body.h - 30.0);
-        self.visible.clear();
-        let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;
-        for (i, info) in BUILTIN.iter().enumerate() {
-            if matches(info, filter, &self.search, mods) {
-                self.visible.push(i);
-            }
-        }
-        self.columns = (((grid.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).max(1);
-        self.rows = (((grid.h + GAP) / (CARD_H + GAP)).floor() as usize).max(1);
-        let total_rows = self.visible.len().div_ceil(self.columns);
-        self.first_row = self.first_row.min(total_rows.saturating_sub(self.rows));
-        let card_w = ((grid.w - GAP * (self.columns as f32 - 1.0)) / self.columns as f32).floor();
-        if self.visible.is_empty() {
-            let text = match filter {
-                Filter::Server => "No mod is limited by this server.",
-                Filter::Category(Category::Performance) => "Performance mods are coming soon.",
-                _ => "No mods match your search.",
-            };
-            centered_text(ui, grid, text, 6.0, Weight::Regular, rgb(MUTED));
+    fn draw_help(&mut self, ui: &mut Ui, mods: &Mods, frame: &HudFrame) {
+        let Some(help) = self.help else {
             return;
-        }
-        let first = self.first_row * self.columns;
-        let shown = (self.rows * self.columns).min(self.visible.len() - first);
-        let mut tooltip = None;
-        for slot in 0..shown {
-            let index = self.visible[first + slot];
-            let (col, row) = (slot % self.columns, slot / self.columns);
-            let card = Rect::new(
-                grid.x + col as f32 * (card_w + GAP),
-                grid.y + row as f32 * (CARD_H + GAP),
-                card_w,
-                CARD_H,
-            );
-            if let Some(reason) = self.draw_card(ui, card, index, mods, frame) {
-                tooltip = Some(reason);
+        };
+        let Some(anchor) = self.help_anchor(help) else {
+            return;
+        };
+        let (title, text, preview) = match help {
+            Help::Mod(i) => {
+                let info = &BUILTIN[i];
+                let text = mods.reason(info.id).unwrap_or(info.description);
+                let preview = info.hud.is_some().then_some(info.id);
+                (info.name, text, preview)
             }
+            Help::Setting(i, slot) => {
+                let info = &BUILTIN[i];
+                let def = &info.settings[slot];
+                let looks = info.hud.is_some() && !matches!(def.kind, SettingKind::Key { .. });
+                (def.label, def.help, looks.then_some(info.id))
+            }
+            Help::Row(row) => (row.text().0, row.help(), None),
+        };
+        let sample = HudFrame {
+            sample: true,
+            ..*frame
+        };
+        let size = preview.and_then(|id| hud_mods::element_size(id, &mods.config, &sample));
+        let inner = HELP_W - 16.0;
+        let text_line = ui.line_height(HELP_TEXT);
+        let title_h = ui.line_height(6.4);
+        let mut lines = 0;
+        let mut rest = text;
+        while !rest.trim().is_empty() {
+            rest = split_line(ui, rest, HELP_TEXT, inner).1;
+            lines += 1;
         }
-        if total_rows > self.rows {
-            let track = Rect::new(grid.x + grid.w + 5.0, grid.y, 2.0, grid.h - GAP);
-            ui.rect(
+        let well_h = size.map_or(0.0, |(w, h)| (inner * h / w).clamp(28.0, 110.0) + 6.0);
+        let height = 8.0 + title_h + 2.0 + lines as f32 * text_line + well_h + 8.0;
+        let panel = place_beside(anchor, (HELP_W, height), self.frame_rect);
+        ui.rect(
+            panel.x + 1.0,
+            panel.y + 2.0,
+            panel.w,
+            panel.h,
+            rgba(0, 0.35),
+            6.0,
+        );
+        ui.rect(panel.x, panel.y, panel.w, panel.h, rgb(0x0c0d10), 6.0);
+        self.palette.panel(ui, panel, 6.0);
+        let x = panel.x + 8.0;
+        let mut y = panel.y + 8.0;
+        ui.text(x, y, title, 6.4, Weight::SemiBold, rgb(TEXT));
+        y += title_h + 2.0;
+        let mut rest = text;
+        while !rest.trim().is_empty() {
+            let (line, next) = split_line(ui, rest, HELP_TEXT, inner);
+            ui.text(x, y, line, HELP_TEXT, Weight::Regular, self.palette.muted);
+            y += text_line;
+            rest = next;
+        }
+        if let (Some(id), Some(size)) = (preview, size) {
+            let well = Rect::new(x, y + 6.0, inner, well_h - 6.0);
+            ui.rect(well.x, well.y, well.w, well.h, self.palette.well, 4.0);
+            fitted(ui, well, size, 2.5, |ui, origin| {
+                hud_mods::paint(ui, id, &mods.config, &sample, origin, size);
+            });
+        }
+    }
+
+    fn draw_picker(&mut self, ui: &mut Ui, picker: Picker, (w, h): (f32, f32)) {
+        let with_alpha = picker.target.alpha();
+        let rows = if with_alpha { 4.0 } else { 3.0 };
+        let height = 24.0 + rows * 14.0 + 6.0;
+        let anchor = picker.anchor;
+        let x = (anchor.x + anchor.w - PICKER_W).clamp(4.0, w - PICKER_W - 4.0);
+        let y = if anchor.y + anchor.h + 4.0 + height < h - 4.0 {
+            anchor.y + anchor.h + 4.0
+        } else {
+            (anchor.y - height - 4.0).max(4.0)
+        };
+        let panel = Rect::new(x, y, PICKER_W, height);
+        ui.rect(
+            panel.x + 1.0,
+            panel.y + 2.0,
+            panel.w,
+            panel.h,
+            rgba(0, 0.35),
+            6.0,
+        );
+        ui.rect(
+            panel.x,
+            panel.y,
+            panel.w,
+            panel.h,
+            rgba(0x15171b, 0.97),
+            6.0,
+        );
+        ui.stroke(
+            panel.x,
+            panel.y,
+            panel.w,
+            panel.h,
+            self.palette.border,
+            6.0,
+            0.7,
+        );
+        self.push(panel, Hit::Picker);
+        let dot = 10.0;
+        let spacing = (panel.w - 16.0 - dot) / (ACCENTS.len() - 1) as f32;
+        let current = hsv_to_rgb(picker.hsv);
+        for (n, color) in ACCENTS.into_iter().enumerate() {
+            let rect = Rect::new(panel.x + 8.0 + n as f32 * spacing, panel.y + 8.0, dot, dot);
+            let hit = Hit::Preset(picker.target, n);
+            ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(color), dot / 2.0);
+            if color == current || self.is_hovered(hit) {
+                outline(ui, rect, rgba(TEXT, 0.9), dot / 2.0);
+            }
+            self.push(rect, hit);
+        }
+        let mut row = panel.y + 24.0;
+        let mut sliders = vec![
+            (SliderTarget::Hue, "Hue"),
+            (SliderTarget::Saturation, "Saturation"),
+            (SliderTarget::Brightness, "Brightness"),
+        ];
+        if with_alpha {
+            sliders.push((SliderTarget::Alpha, "Opacity"));
+        }
+        for (target, label) in sliders {
+            ui.text(
+                panel.x + 8.0,
+                row + 1.0,
+                label,
+                4.6,
+                Weight::Regular,
+                self.palette.muted,
+            );
+            let track = Rect::new(panel.x + 46.0, row + 2.5, panel.w - 54.0, 5.0);
+            const STEPS: usize = 24;
+            let step = track.w / STEPS as f32;
+            for i in 0..STEPS {
+                let t = (i as f32 + 0.5) / STEPS as f32;
+                let [hue, sat, val] = picker.hsv;
+                let color = match target {
+                    SliderTarget::Hue => rgb(hsv_to_rgb([t, 1.0, 1.0])),
+                    SliderTarget::Saturation => rgb(hsv_to_rgb([hue, t, val.max(0.2)])),
+                    SliderTarget::Brightness => rgb(hsv_to_rgb([hue, sat, t])),
+                    _ => rgba(current, t),
+                };
+                let radius = if i == 0 || i == STEPS - 1 { 2.5 } else { 0.0 };
+                ui.rect(
+                    track.x + i as f32 * step,
+                    track.y,
+                    step + 0.3,
+                    track.h,
+                    color,
+                    radius,
+                );
+            }
+            ui.stroke(
                 track.x,
                 track.y,
                 track.w,
                 track.h,
-                rgba(0xffffff, 0.05),
-                1.0,
+                self.palette.divider,
+                2.5,
+                0.5,
             );
-            let span = track.h * self.rows as f32 / total_rows as f32;
-            let offset = track.h * self.first_row as f32 / total_rows as f32;
+            let value = match target {
+                SliderTarget::Hue => picker.hsv[0],
+                SliderTarget::Saturation => picker.hsv[1],
+                SliderTarget::Brightness => picker.hsv[2],
+                _ => picker.alpha,
+            };
+            let knob = track.x + track.w * value;
             ui.rect(
-                track.x,
-                track.y + offset,
-                track.w,
-                span,
-                rgba(0xffffff, 0.25),
-                1.0,
+                knob - 2.0,
+                track.y - 1.5,
+                4.0,
+                track.h + 3.0,
+                rgb(TEXT),
+                1.5,
             );
-        }
-        if let Some(reason) = tooltip {
-            self.tooltip(ui, &reason);
+            ui.stroke(
+                knob - 2.0,
+                track.y - 1.5,
+                4.0,
+                track.h + 3.0,
+                rgba(0, 0.5),
+                1.5,
+                0.5,
+            );
+            let hit_rect = Rect::new(track.x - 3.0, row, track.w + 6.0, 12.0);
+            self.push(
+                Rect {
+                    x: track.x,
+                    w: track.w,
+                    ..hit_rect
+                },
+                Hit::Slider(target),
+            );
+            row += 14.0;
         }
     }
 
-    fn draw_card(
-        &mut self,
-        ui: &mut Ui,
-        card: Rect,
-        index: usize,
-        mods: &Mods,
-        frame: &HudFrame,
-    ) -> Option<String> {
-        let info = &BUILTIN[index];
-        let locked = mods.reason(info.id);
-        let enabled = mods.config.enabled(info.id);
-        let card_hovered = self.hovered.is_some_and(
-            |h| matches!(h, Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) if i == index),
-        );
-        panel(
-            ui,
-            card,
-            rgb(if card_hovered { CARD_HOVER } else { PANEL_2 }),
-            8.0,
-        );
-        self.push(card, Hit::Card(index));
-
-        let well = Rect::new(card.x + 6.0, card.y + 6.0, card.w - 12.0, 46.0);
-        ui.rect(well.x, well.y, well.w, well.h, rgb(WELL), 6.0);
-        preview(ui, well, info, mods, frame);
-        if locked.is_some() {
-            ui.rect(well.x, well.y, well.w, well.h, rgba(WELL, 0.55), 6.0);
-            lock_icon(ui, (well.x + well.w - 9.0, well.y + 9.0), 3.0, rgb(MUTED));
-        }
-        if info.new {
-            ui.text(
-                well.x + 6.0,
-                well.y + 3.0,
-                "NEW",
-                4.5,
-                Weight::SemiBold,
-                rgb(LIGHT_BLUE),
-            );
-        }
-
-        let name = fit(ui, info.name, 7.0, Weight::SemiBold, card.w - 20.0);
-        ui.text(
-            card.x + 10.0,
-            card.y + 55.0,
-            &name,
-            7.0,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        let sub = match locked {
-            Some(reason) => fit(ui, reason, 5.0, Weight::Regular, card.w - 20.0),
-            None => info.category.name().to_string(),
-        };
-        let sub_color = if locked.is_some() {
-            rgb(DANGER)
-        } else {
-            rgb(MUTED)
-        };
-        ui.text(
-            card.x + 10.0,
-            card.y + 66.5,
-            &sub,
-            5.0,
-            Weight::Regular,
-            sub_color,
-        );
-
-        let state = Rect::new(card.x + 6.0, card.y + card.h - 26.0, card.w - 40.0, 20.0);
-        let hovered = self.is_hovered(Hit::Toggle(index));
-        if self.is_focused(Hit::Toggle(index)) {
-            outline(ui, state, rgb(ACCENT_HOVER), 4.0);
-        }
-        let (fill, label, text) = match (locked, enabled) {
-            (Some(_), _) => (rgb(PANEL), "Disabled by server", rgb(MUTED)),
-            (None, true) => (
-                rgb(if hovered { ACCENT_HOVER } else { ACCENT }),
-                "Enabled",
-                rgb(TEXT),
-            ),
-            (None, false) => (
-                rgb(if hovered { NEUTRAL_HOVER } else { NEUTRAL }),
-                "Disabled",
-                rgb(0xc4ccd6),
-            ),
-        };
-        ui.rect(state.x, state.y, state.w, state.h, fill, 4.0);
-        if locked.is_some() {
-            let tw = ui.text_width(label, 5.0, Weight::SemiBold);
-            let start = state.x + (state.w - tw - 10.0) / 2.0;
-            lock_icon(ui, (start + 3.0, state.y + 10.0), 2.4, text);
-            ui.text(
-                start + 10.0,
-                state.y + (state.h - ui.line_height(5.0)) / 2.0,
-                label,
-                5.0,
-                Weight::SemiBold,
-                text,
-            );
-        } else {
-            centered_text(ui, state, label, 6.0, Weight::SemiBold, text);
-        }
-        self.push(state, Hit::Toggle(index));
-
-        let gear = Rect::new(card.x + card.w - 30.0, card.y + card.h - 26.0, 24.0, 20.0);
-        let hovered = self.is_hovered(Hit::Gear(index));
-        if self.is_focused(Hit::Gear(index)) {
-            outline(ui, gear, rgb(ACCENT_HOVER), 4.0);
+    fn draw_sidebar(&mut self, ui: &mut Ui, p: Rect, mods: &Mods) {
+        let open = self.drawer_amount();
+        let side = Rect::new(p.x, p.y, RAIL_W + (DRAWER_W - RAIL_W) * open, p.h);
+        self.rail = side;
+        if open > 0.0 && !self.drawer_pinned {
+            let shadow = rgba(0, 0.3 * open);
+            ui.rect(side.x + 2.0, side.y, side.w, side.h, shadow, PANEL_RADIUS);
+            let fill = alpha(rgba(0x101216, 0.97), open);
+            ui.rect(side.x, side.y, side.w, side.h, fill, PANEL_RADIUS);
         }
         ui.rect(
-            gear.x,
-            gear.y,
-            gear.w,
-            gear.h,
-            rgb(if hovered { NEUTRAL_HOVER } else { PANEL }),
-            4.0,
+            side.x,
+            side.y,
+            side.w,
+            side.h,
+            self.palette.card,
+            PANEL_RADIUS,
         );
-        gear_icon(
-            ui,
-            (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0),
-            4.2,
-            rgb(if hovered { TEXT } else { 0xc4ccd6 }),
+        ui.rect(
+            side.x + side.w - 0.6,
+            side.y + 8.0,
+            0.6,
+            side.h - 16.0,
+            self.palette.divider,
+            0.0,
         );
-        self.push(gear, Hit::Gear(index));
+        self.push(side, Hit::Drawer);
 
-        locked
-            .filter(|_| card_hovered)
-            .map(|reason| format!("{}: {reason}", info.name))
+        self.set_clip(ui, Some(side));
+        let (mark_w, logo_h) = brand::lockup_size(ui, RAIL_BRAND, false);
+        brand::lockup(
+            ui,
+            (
+                p.x + ((RAIL_W - mark_w) / 2.0).round(),
+                p.y + (HEADER_H - logo_h) / 2.0,
+            ),
+            RAIL_BRAND,
+            true,
+            self.palette.brand,
+        );
+
+        let mut y = p.y + HEADER_H + 8.0;
+        let items = if self.page == Page::Settings {
+            SECTIONS.len()
+        } else {
+            FILTERS.len()
+        };
+        for i in 0..items {
+            let (hit, label, glyph, active, count) = if self.page == Page::Settings {
+                let (_, label, _, glyph) = SECTIONS[i];
+                (Hit::Section(i), label, glyph, self.section == i, None)
+            } else {
+                let (filter, label, glyph) = FILTERS[i];
+                let count = BUILTIN
+                    .iter()
+                    .filter(|info| matches(info, filter, "", mods))
+                    .count();
+                (Hit::Filter(i), label, glyph, self.filter == i, Some(count))
+            };
+            let rect = Rect::new(side.x + 5.0, y, side.w - 10.0, SIDE_ROW_H);
+            let hovered = self.is_hovered(hit);
+            if active {
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 5.0);
+                ui.rect(
+                    rect.x,
+                    rect.y + 6.0,
+                    1.8,
+                    rect.h - 12.0,
+                    self.palette.accent,
+                    0.9,
+                );
+            } else if hovered {
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 5.0);
+            }
+            if self.is_focused(hit) {
+                outline(ui, rect, self.palette.accent, 5.0);
+            }
+            let color = if active || hovered {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            let center = (p.x + RAIL_W / 2.0, rect.y + rect.h / 2.0);
+            glyph_icon(ui, glyph, center, 5.2, color);
+            if open > 0.0 {
+                let start = ui.vertex_count();
+                ui.text(
+                    p.x + RAIL_W + 1.0,
+                    rect.y + (rect.h - ui.line_height(6.0)) / 2.0,
+                    label,
+                    6.0,
+                    Weight::SemiBold,
+                    color,
+                );
+                if let Some(count) = count {
+                    let mut digits = [0u8; 4];
+                    let text = count_text(count, &mut digits);
+                    let width = ui.text_width(text, 5.2, Weight::Regular);
+                    ui.text(
+                        p.x + DRAWER_W - width - 13.0,
+                        rect.y + (rect.h - ui.line_height(5.2)) / 2.0,
+                        text,
+                        5.2,
+                        Weight::Regular,
+                        self.palette.muted,
+                    );
+                }
+                ui.fade_since(start, open);
+            }
+            self.push(rect, hit);
+            y += SIDE_ROW_H + 4.0;
+        }
+
+        let pin = Rect::new(
+            side.x + (RAIL_W - 22.0) / 2.0,
+            side.y + side.h - 22.0 - 8.0,
+            22.0,
+            22.0,
+        );
+        let hovered = self.is_hovered(Hit::SidebarPin);
+        let fill = if self.drawer_pinned {
+            self.palette.control
+        } else if hovered {
+            self.palette.card_hover
+        } else {
+            [0.0; 4]
+        };
+        ui.rect(pin.x, pin.y, pin.w, pin.h, fill, 5.0);
+        let color = if hovered || self.drawer_pinned {
+            rgb(TEXT)
+        } else {
+            self.palette.muted
+        };
+        let center = (pin.x + pin.w / 2.0, pin.y + pin.h / 2.0);
+        if self.drawer_pinned {
+            chevron_left(ui, center, 3.2, color);
+        } else {
+            chevron_right(ui, center, 3.2, color);
+        }
+        self.push(pin, Hit::SidebarPin);
+        self.set_clip(ui, None);
     }
 
-    fn tooltip(&mut self, ui: &mut Ui, text: &str) {
-        let (w, h) = ui.size();
-        let lines = wrap(ui, text, 5.5, 150.0);
-        let width = lines
-            .iter()
-            .map(|l| ui.text_width(l, 5.5, Weight::Regular))
-            .fold(0.0, f32::max)
-            + 12.0;
-        let line = ui.line_height(5.5);
-        let height = lines.len() as f32 * line + 8.0;
-        let s = ui.scale();
-        let (cx, cy) = (self.cursor.0 / s, self.cursor.1 / s);
-        let x = (cx + 8.0).min(w - width - 4.0);
-        let y = (cy + 10.0).min(h - height - 4.0);
-        panel(ui, Rect::new(x, y, width, height), rgb(0x0b0e12), 5.0);
-        for (i, l) in lines.iter().enumerate() {
+    fn draw_search(&mut self, ui: &mut Ui, search: Rect) {
+        ui.rect(
+            search.x,
+            search.y,
+            search.w,
+            search.h,
+            self.palette.well,
+            5.0,
+        );
+        let edge = if self.search.is_empty() && !self.is_hovered(Hit::Search) {
+            self.palette.divider
+        } else {
+            self.palette.accent
+        };
+        ui.stroke(search.x, search.y, search.w, search.h, edge, 5.0, 0.6);
+        search_icon(
+            ui,
+            (search.x + 11.0, search.y + search.h / 2.0 - 0.5),
+            3.0,
+            self.palette.muted,
+        );
+        let size = 6.0;
+        let line = ui.line_height(size);
+        let ty = search.y + (search.h - line) / 2.0;
+        let x = search.x + 22.0;
+        if self.search.is_empty() {
             ui.text(
-                x + 6.0,
-                y + 4.0 + i as f32 * line,
-                l,
-                5.5,
+                x + 3.0,
+                ty,
+                "Search mods",
+                size,
                 Weight::Regular,
-                rgb(TEXT),
+                self.palette.muted,
             );
         }
+        let prefix = |ui: &mut Ui, text: &str, count: usize| {
+            let mut buf = [0u8; 4];
+            text.chars()
+                .take(count)
+                .map(|c| ui.text_width(c.encode_utf8(&mut buf), size, Weight::Regular))
+                .sum::<f32>()
+        };
+        if let Some((from, to)) = self.search.selection() {
+            let start = prefix(ui, &self.search_text, from);
+            let end = prefix(ui, &self.search_text, to);
+            let fill = alpha(self.palette.accent, 0.4);
+            ui.rect(x + start, ty, end - start, line, fill, 1.0);
+        }
+        ui.text(x, ty, &self.search_text, size, Weight::Regular, rgb(TEXT));
+        let caret = x + prefix(ui, &self.search_text, self.search.cursor());
+        ui.rect(caret, ty, 0.8, line, self.palette.accent, 0.0);
+        self.push(search, Hit::Search);
     }
 
-    fn row(&mut self, ui: &mut Ui, rect: Rect, title: &str, detail: &str) {
-        ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(PANEL_2), 6.0);
+    fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
+        let search = Rect::new(body.x, body.y, body.w, SEARCH_H);
+        self.set_clip(ui, Some(search));
+        self.draw_search(ui, search);
+        self.set_clip(ui, None);
+
+        let top = body.y + SEARCH_H + GAP;
+        let grid = Rect::new(body.x, top, body.w - 8.0, body.y + body.h - top);
+        self.visible.clear();
+        let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;
+        for (i, info) in BUILTIN.iter().enumerate() {
+            if matches(info, filter, &self.query, mods) {
+                self.visible.push(i);
+            }
+        }
+        self.visible
+            .sort_by_key(|&i| !mods.config.favorite(BUILTIN[i].id));
+        self.columns = (((grid.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).max(1);
+        let total_rows = self.visible.len().div_ceil(self.columns);
+        let step = CARD_H + GAP;
+        let content = (total_rows as f32 * step - GAP).max(0.0);
+        self.grid_view = grid.h;
+        self.grid_scroll.set_max(content - grid.h);
+        let card_w = ((grid.w - GAP * (self.columns as f32 - 1.0)) / self.columns as f32).floor();
+        if self.visible.is_empty() {
+            let text = match filter {
+                Filter::Server => "No mod is limited by this server.",
+                Filter::Favorites => "Click the heart on a mod to add it here.",
+                Filter::Enabled => "Turn a mod on to see it here.",
+                _ => "No mods match your search.",
+            };
+            centered_text(ui, grid, text, 6.5, Weight::Regular, self.palette.muted);
+            return;
+        }
+        let offset = self.grid_scroll.offset();
+        let first_row = (offset / step).floor() as usize;
+        let last_row = (((offset + grid.h) / step).ceil() as usize).min(total_rows);
+        self.set_clip(ui, Some(grid));
+        for row in first_row..last_row {
+            for col in 0..self.columns {
+                let Some(&index) = self.visible.get(row * self.columns + col) else {
+                    break;
+                };
+                let card = Rect::new(
+                    grid.x + col as f32 * (card_w + GAP),
+                    grid.y + row as f32 * step - offset,
+                    card_w,
+                    CARD_H,
+                );
+                self.draw_card(ui, card, index, mods);
+            }
+        }
+        self.set_clip(ui, None);
+        self.scrollbar(
+            ui,
+            Rect::new(body.x + body.w - 2.5, grid.y, 2.5, grid.h),
+            self.grid_scroll,
+            content,
+        );
+    }
+
+    fn scrollbar(&self, ui: &mut Ui, track: Rect, scroll: SmoothScroll, content: f32) {
+        if scroll.max() <= 0.0 || content <= 0.0 {
+            return;
+        }
+        ui.rect(track.x, track.y, track.w, track.h, self.palette.card, 1.25);
+        let span = (track.h * (content - scroll.max()) / content).max(12.0);
+        let offset = (track.h - span) * (scroll.offset() / scroll.max()).clamp(0.0, 1.0);
+        ui.rect(
+            track.x,
+            track.y + offset,
+            track.w,
+            span,
+            self.palette.accent,
+            1.25,
+        );
+    }
+
+    fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
+        let items = &crate::store::ITEMS;
         ui.text(
-            rect.x + 10.0,
-            rect.y + 4.0,
-            title,
-            6.5,
+            body.x + 1.0,
+            body.y,
+            "Store",
+            8.0,
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let detail = fit(ui, detail, 5.0, Weight::Regular, rect.w - 120.0);
+        let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
         ui.text(
-            rect.x + 10.0,
-            rect.y + 15.0,
-            &detail,
+            body.x + 1.0,
+            subtitle_y,
+            "Beta access and extras for Mako Client.",
+            5.2,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        let top = subtitle_y + ui.line_height(5.2) + GAP + 2.0;
+        let note_h = ui.line_height(5.0);
+        let available = (body.y + body.h - note_h - GAP - top).max(STORE_CARD_H);
+        let columns =
+            (((body.w + GAP) / (STORE_CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
+        let rows = items.len().div_ceil(columns);
+        let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32).floor();
+        let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
+            .min(STORE_CARD_MAX_H)
+            .floor();
+        for (i, item) in items.iter().enumerate() {
+            let card = Rect::new(
+                body.x + (i % columns) as f32 * (card_w + GAP),
+                top + (i / columns) as f32 * (card_h + GAP),
+                card_w,
+                card_h,
+            );
+            let hovered = self.is_hovered(Hit::StoreBuy(i));
+            let Rect { x, y, w, h } = card;
+            ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
+            if hovered {
+                ui.stroke(
+                    x,
+                    y,
+                    w,
+                    h,
+                    alpha(self.palette.accent, 0.9),
+                    CARD_RADIUS,
+                    0.8,
+                );
+            } else {
+                ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+            }
+            let pad = 8.0;
+            let name_size = 6.8;
+            let detail_size = 5.2;
+            let info_h = ui.line_height(name_size)
+                + 2.0
+                + ui.line_height(detail_size)
+                + 8.0
+                + STORE_BUTTON_H;
+            let well = Rect::new(
+                x + pad,
+                y + pad,
+                w - 2.0 * pad,
+                (h - 3.0 * pad - info_h).max(24.0),
+            );
+            ui.rect(
+                well.x,
+                well.y,
+                well.w,
+                well.h,
+                self.palette.well,
+                CARD_RADIUS - 2.0,
+            );
+            self.draw_store_preview(ui, well, item.preview);
+            let text_y = well.y + well.h + pad;
+            let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
+            ui.text(
+                x + pad,
+                text_y,
+                &name,
+                name_size,
+                Weight::SemiBold,
+                rgb(TEXT),
+            );
+            let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
+            ui.text(
+                x + pad,
+                text_y + ui.line_height(name_size) + 2.0,
+                &detail,
+                detail_size,
+                Weight::Regular,
+                self.palette.muted,
+            );
+            let row_y = y + h - pad - STORE_BUTTON_H;
+            let price_y = row_y + (STORE_BUTTON_H - ui.line_height(7.0)) / 2.0;
+            ui.text(
+                x + pad,
+                price_y,
+                item.price,
+                7.0,
+                Weight::SemiBold,
+                rgb(TEXT),
+            );
+            let buy = Rect::new(
+                x + w - pad - STORE_BUTTON_W,
+                row_y,
+                STORE_BUTTON_W,
+                STORE_BUTTON_H,
+            );
+            self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
+        }
+        let note = Rect::new(
+            body.x,
+            body.y + body.h - ui.line_height(5.0),
+            body.w,
+            ui.line_height(5.0),
+        );
+        centered_text(
+            ui,
+            note,
+            "Buying opens makoclient.com in your browser. The game never sees payment details.",
             5.0,
             Weight::Regular,
-            rgb(MUTED),
+            self.palette.muted,
         );
+    }
+
+    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, preview: crate::store::Preview) {
+        let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
+        match preview {
+            crate::store::Preview::Beta => {
+                let height = (well.h * 0.5).min(44.0);
+                let width = height * brand::MARK_ASPECT;
+                brand::mark(
+                    ui,
+                    (center.0 - width / 2.0, center.1 - height / 2.0),
+                    height,
+                    self.palette.brand,
+                );
+                let chip = "BETA";
+                let chip_w = ui.text_width(chip, 4.6, Weight::SemiBold) + 8.0;
+                let chip_h = ui.line_height(4.6) + 3.0;
+                ui.rect(
+                    well.x + 6.0,
+                    well.y + 6.0,
+                    chip_w,
+                    chip_h,
+                    self.palette.accent_soft,
+                    chip_h / 2.0,
+                );
+                ui.text(
+                    well.x + 10.0,
+                    well.y + 7.5,
+                    chip,
+                    4.6,
+                    Weight::SemiBold,
+                    self.palette.accent_text,
+                );
+            }
+            crate::store::Preview::Cape => {
+                let scale = ui.scale().max(1.0);
+                let unit = (((well.h - 14.0) * scale / crate::store::CAPE_H as f32).floor()
+                    / scale)
+                    .max(1.0 / scale);
+                let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
+                let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
+                let snap = |v: f32| (v * scale).round() / scale;
+                for &(px, py, color) in crate::store::cape_back() {
+                    ui.rect(
+                        snap(left + f32::from(px) * unit),
+                        snap(top + f32::from(py) * unit),
+                        unit,
+                        unit,
+                        rgb(color),
+                        0.0,
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
+        let info = &BUILTIN[index];
+        let locked = mods.reason(info.id);
+        let hovered = self.hovered.is_some_and(|h| {
+            matches!(
+                h,
+                Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i) if i == index
+            )
+        });
+        let enabled = locked.is_none() && mods.config.enabled(info.id);
+        if hovered {
+            let Rect { x, y, w, h } = card;
+            ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
+            let edge = if enabled {
+                alpha(self.palette.accent, 0.9)
+            } else {
+                rgba(TEXT, 0.35)
+            };
+            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
+        } else {
+            let Rect { x, y, w, h } = card;
+            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        }
+        self.push(card, Hit::Card(index));
+
+        let pad = 7.0;
+        let name_size = 6.6;
+        let name = fit(
+            ui,
+            info.name,
+            name_size,
+            Weight::SemiBold,
+            card.w - 2.0 * pad - GEAR_BUTTON - 2.0,
+        );
+        let name_color = if enabled { rgb(TEXT) } else { rgba(TEXT, 0.82) };
+        ui.text(
+            card.x + pad + 1.0,
+            card.y + pad + 1.0,
+            &name,
+            name_size,
+            Weight::SemiBold,
+            name_color,
+        );
+
+        let row_y = card.y + card.h - pad - GEAR_BUTTON;
+        let top = card.y + pad + ui.line_height(name_size);
+        let icon_color = if enabled {
+            rgb(TEXT)
+        } else {
+            self.palette.muted
+        };
+        mod_icon(
+            ui,
+            info.id,
+            (card.x + card.w / 2.0, (top + row_y) / 2.0),
+            ((row_y - top) * 0.3).clamp(5.0, 14.0),
+            icon_color,
+        );
+
+        let state = Rect::new(
+            card.x + pad,
+            row_y,
+            card.w - 2.0 * pad - GEAR_BUTTON - 4.0,
+            GEAR_BUTTON,
+        );
+        self.state_button(ui, state, index, locked.is_some(), enabled);
+        let gear = Rect::new(
+            card.x + card.w - pad - GEAR_BUTTON,
+            row_y,
+            GEAR_BUTTON,
+            GEAR_BUTTON,
+        );
+        self.gear_button(ui, gear, Hit::Gear(index));
+        let heart = Rect::new(
+            card.x + card.w - pad - GEAR_BUTTON,
+            card.y + pad - 1.0,
+            GEAR_BUTTON,
+            GEAR_BUTTON,
+        );
+        let favorite = mods.config.favorite(info.id);
+        let accent = rgb(DANGER);
+        self.icon_button(ui, heart, Hit::Favorite(index), |ui, center, color| {
+            if favorite {
+                heart_icon(ui, center, 4.6, accent, true);
+            } else {
+                heart_icon(ui, center, 4.6, color, false);
+            }
+        });
+    }
+
+    fn icon_button(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        hit: Hit,
+        icon: impl FnOnce(&mut Ui, (f32, f32), Color),
+    ) {
+        let hovered = self.is_hovered(hit);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        if hovered {
+            let fill = self.palette.control_hover;
+            ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        }
+        let color = if hovered {
+            rgb(TEXT)
+        } else {
+            self.palette.muted
+        };
+        icon(ui, (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), color);
+        self.push(rect, hit);
+    }
+
+    fn gear_button(&mut self, ui: &mut Ui, rect: Rect, hit: Hit) {
+        let hovered = self.is_hovered(hit);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 4.0);
+        }
+        let fill = if hovered {
+            alpha(self.palette.accent, 0.9)
+        } else {
+            self.palette.control
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
+        let edge = if hovered {
+            self.palette.accent
+        } else {
+            self.palette.border
+        };
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.6);
+        let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        gear_icon(ui, center, rect.w * 0.37, rgb(TEXT));
+        self.push(rect, hit);
+    }
+
+    fn state_button(&mut self, ui: &mut Ui, rect: Rect, index: usize, locked: bool, enabled: bool) {
+        let hit = Hit::Toggle(index);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        if locked {
+            ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.well, 3.0);
+            ui.stroke(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                self.palette.divider,
+                3.0,
+                0.6,
+            );
+            let width = LABEL.width(ui, "Locked") + 9.0;
+            let x = rect.x + (rect.w - width) / 2.0;
+            lock_icon(
+                ui,
+                (x + 2.6, rect.y + rect.h / 2.0),
+                2.3,
+                self.palette.muted,
+            );
+            LABEL.draw(
+                ui,
+                (
+                    x + 9.0,
+                    rect.y + (rect.h - ui.line_height(LABEL.size)) / 2.0,
+                ),
+                "Locked",
+                self.palette.muted,
+            );
+        } else {
+            let label = if enabled { "Enabled" } else { "Disabled" };
+            chip(ui, rect, label, enabled, self.is_hovered(hit), self.palette);
+        }
+        self.push(rect, hit);
+    }
+
+    fn section(&mut self, ui: &mut Ui, (x, y): (f32, f32), w: f32, title: &str) {
+        let width = SECTION.draw(ui, (x + 2.0, y + 2.0), title, self.palette.muted);
+        let line_x = x + width + 8.0;
+        let line_w = (x + w - line_x).max(0.0);
+        ui.rect(line_x, y + 6.0, line_w, 0.5, self.palette.divider, 0.0);
+    }
+
+    fn setting_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        label: &str,
+        hint: Option<&str>,
+    ) -> (f32, f32) {
+        let Rect { x, y, w, h } = rect;
+        ui.rect(x, y, w, h, self.palette.card, 5.0);
+        let size = 6.0;
+        let small = 5.0;
+        match hint {
+            None => {
+                let ty = y + (h - ui.line_height(size)) / 2.0;
+                let end = ui.text(x + 10.0, ty, label, size, Weight::Regular, rgb(TEXT));
+                (x + 10.0 + end, ty + ui.line_height(size) / 2.0)
+            }
+            Some(hint) => {
+                let top = y + (h - ui.line_height(size) - ui.line_height(small) + 1.0) / 2.0;
+                let end = ui.text(x + 10.0, top, label, size, Weight::Regular, rgb(TEXT));
+                let hint = fit(ui, hint, small, Weight::Regular, w * 0.55);
+                let below = top + ui.line_height(size) - 1.0;
+                ui.text(
+                    x + 10.0,
+                    below,
+                    &hint,
+                    small,
+                    Weight::Regular,
+                    self.palette.muted,
+                );
+                (x + 10.0 + end, top + ui.line_height(size) / 2.0)
+            }
+        }
+    }
+
+    fn help_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        (label, hint): (&str, Option<&str>),
+        target: Help,
+    ) {
+        self.setting_row(ui, rect, label, hint);
+        self.push(rect, Hit::Help(target));
+    }
+
+    fn right_control(row: Rect, width: f32, height: f32) -> Rect {
+        Rect::new(
+            row.x + row.w - width - 8.0,
+            row.y + (row.h - height) / 2.0,
+            width,
+            height,
+        )
+    }
+
+    fn slider(&mut self, ui: &mut Ui, track: Rect, target: SliderTarget, value: f32, text: &str) {
+        let hit = Hit::Slider(target);
+        let active = self.slider.is_some_and(|(t, _)| t == target) || self.is_hovered(hit);
+        let t = value.clamp(0.0, 1.0);
+        let bar = Rect::new(track.x, track.y + track.h / 2.0 - 1.25, track.w, 2.5);
+        ui.rect(bar.x, bar.y, bar.w, bar.h, self.palette.control_hover, 1.25);
+        ui.rect(bar.x, bar.y, bar.w * t, bar.h, self.palette.accent, 1.25);
+        let knob = if active { 7.0 } else { 6.0 };
+        let kx = bar.x + bar.w * t - knob / 2.0;
+        let ky = bar.y + bar.h / 2.0 - knob / 2.0;
+        ui.rect(kx, ky, knob, knob, rgb(TEXT), knob / 2.0);
+        if self.is_focused(hit) {
+            outline(ui, track, self.palette.accent, 3.0);
+        }
+        let tw = ui.text_width(text, 5.0, Weight::SemiBold);
+        let ty = track.y + (track.h - ui.line_height(5.0)) / 2.0;
+        ui.text(
+            track.x - tw - 6.0,
+            ty,
+            text,
+            5.0,
+            Weight::SemiBold,
+            self.palette.muted,
+        );
+        self.push(track, hit);
+    }
+
+    fn swatch(&mut self, ui: &mut Ui, rect: Rect, target: ColorTarget, color: u32) {
+        let hit = Hit::Swatch(target);
+        let Rect { x, y, w, h } = rect;
+        ui.rect(x, y, w, h, rgb(0x2b2e34), 3.0);
+        ui.rect(x, y, w / 2.0, h / 2.0, rgb(0x4a4e56), 0.0);
+        ui.rect(
+            x + w / 2.0,
+            y + h / 2.0,
+            w / 2.0,
+            h / 2.0,
+            rgb(0x4a4e56),
+            0.0,
+        );
+        ui.rect(x, y, w, h, rgba_color(color), 3.0);
+        let open = self.picker.is_some_and(|p| p.target == target);
+        let edge = if open || self.is_hovered(hit) {
+            rgba(TEXT, 0.9)
+        } else {
+            rgba(TEXT, 0.3)
+        };
+        ui.stroke(x, y, w, h, edge, 3.0, 0.7);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        self.push(rect, hit);
+    }
+
+    fn key_chip(&mut self, ui: &mut Ui, rect: Rect, index: usize, slot: usize, mods: &Mods) {
+        let hit = Hit::KeyChip(index, slot);
+        let info = &BUILTIN[index];
+        let capture = self
+            .capture
+            .filter(|(i, s, _)| *i == index && *s == slot)
+            .map(|(.., keys)| keys);
+        let Rect { x, y, w, h } = rect;
+        let (label, color) = match capture {
+            Some(keys) => match keys.pending() {
+                Some(code) => (
+                    format!("{} + ...", code_label(code)),
+                    self.palette.accent_text,
+                ),
+                None => ("Press a key...".to_string(), self.palette.accent_text),
+            },
+            None => (
+                bind_label(mods.config.key(info.id, info.settings[slot].key)),
+                rgb(TEXT),
+            ),
+        };
+        let fill = if capture.is_some() {
+            self.palette.accent_soft
+        } else if self.is_hovered(hit) {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(x, y, w, h, fill, 3.0);
+        let edge = if capture.is_some() {
+            self.palette.accent
+        } else {
+            self.palette.divider
+        };
+        ui.stroke(x, y, w, h, edge, 3.0, 0.7);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        let label = fit(ui, &label, 5.0, Weight::SemiBold, w - 6.0);
+        centered_text(ui, rect, &label, 5.0, Weight::SemiBold, color);
+        self.push(rect, hit);
+    }
+
+    fn choice_control(
+        &mut self,
+        ui: &mut Ui,
+        control: Rect,
+        (back, next): (Hit, Hit),
+        value: &str,
+    ) {
+        let Rect { x, y, w, h } = control;
+        ui.rect(x, y, w, h, self.palette.control, 3.0);
+        let left = Rect::new(x, y, 15.0, h);
+        let right = Rect::new(x + w - 15.0, y, 15.0, h);
+        let draw_left: fn(&mut Ui, (f32, f32), f32, Color) = chevron_left;
+        for (part, hit, draw) in [(left, back, draw_left), (right, next, chevron_right)] {
+            if self.is_focused(hit) {
+                outline(ui, part, self.palette.accent, 3.0);
+            }
+            if self.is_hovered(hit) {
+                let fill = self.palette.control_hover;
+                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
+            }
+            let center = (part.x + part.w / 2.0, part.y + part.h / 2.0);
+            draw(ui, center, 2.2, rgb(TEXT));
+            self.push(part, hit);
+        }
+        let value = fit(ui, value, 5.0, Weight::SemiBold, w - 28.0);
+        centered_text(ui, control, &value, 5.0, Weight::SemiBold, rgb(TEXT));
+    }
+
+    fn segmented(&mut self, ui: &mut Ui, seg: Rect, parts: &[(Hit, &str, bool)]) {
+        ui.rect(seg.x, seg.y, seg.w, seg.h, self.palette.well, 3.0);
+        let width = seg.w / parts.len().max(1) as f32;
+        for (n, &(hit, label, current)) in parts.iter().enumerate() {
+            let part = Rect::new(seg.x + n as f32 * width, seg.y, width, seg.h);
+            if current {
+                let fill = alpha(self.palette.accent, 0.85);
+                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
+            } else if self.is_hovered(hit) {
+                let fill = self.palette.control_hover;
+                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
+            }
+            if self.is_focused(hit) {
+                outline(ui, part, self.palette.accent, 3.0);
+            }
+            let color = if current {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            centered_text(ui, part, label, 5.0, Weight::SemiBold, color);
+            self.push(part, hit);
+        }
     }
 
     fn draw_settings(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
+        let (section, title, about, _) = SECTIONS[self.section.min(SECTIONS.len() - 1)];
+        let (rows, column) = if self.themes_only {
+            let w = body.w.min(300.0);
+            let x = body.x + ((body.w - w) / 2.0).round();
+            (
+                &GENERAL_ROWS[..APPEARANCE_ROWS],
+                Rect::new(x, body.y, w, body.h),
+            )
+        } else {
+            (section_rows(section), body)
+        };
         ui.text(
-            body.x,
-            body.y + 1.0,
-            "Settings",
-            8.0,
+            column.x,
+            column.y - 1.0,
+            title,
+            8.4,
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let limited = BUILTIN
-            .iter()
-            .filter(|m| mods.reason(m.id).is_some())
-            .count();
-        let server = match limited {
-            0 => "This server does not limit any mod.".to_string(),
-            1 => "This server turned off 1 mod.".to_string(),
-            n => format!("This server turned off {n} mods."),
-        };
-        let rows: [SettingsRow; 5] = [
-            (
-                "HUD layout",
-                "Move and resize your HUD mods.",
-                Some((Hit::EditHud, "Edit")),
-            ),
-            (
-                "Minecraft options",
-                "Video, controls, sound and more.",
-                Some((Hit::Options, "Open")),
-            ),
-            (
-                "Reset HUD layout",
-                "Put every HUD mod back in its first place.",
-                Some((Hit::ResetLayout, "Reset")),
-            ),
-            ("Server rules", &server, None),
-            ("Mod menu key", "Right Shift opens this menu in game.", None),
-        ];
-        let mut y = body.y + 22.0;
-        for (title, detail, action) in rows {
-            let rect = Rect::new(body.x, y, body.w, 28.0);
-            self.row(ui, rect, title, detail);
-            if let Some((hit, label)) = action {
-                let button = Rect::new(rect.x + rect.w - 74.0, rect.y + 5.0, 66.0, 18.0);
-                self.button(ui, button, hit, label, false);
+        let about_y = column.y + ui.line_height(8.4) - 1.0;
+        ui.text(
+            column.x,
+            about_y,
+            about,
+            5.4,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        let top = about_y + ui.line_height(5.4) + 8.0;
+        let list = Rect::new(column.x, top, column.w, column.y + column.h - top);
+        let step = ROW_H + ROW_GAP;
+        let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
+        self.list_scroll.set_max(content - list.h);
+        let offset = self.list_scroll.offset();
+        if rows.is_empty() {
+            crate::cosmetics::draw(ui, list, &self.palette);
+        }
+        let width = list.w - 8.0;
+        self.set_clip(ui, Some(list));
+        for (n, &row) in rows.iter().enumerate() {
+            let y = list.y + n as f32 * step - offset;
+            if y + ROW_H < list.y || y > list.y + list.h {
+                continue;
             }
-            y += 33.0;
+            self.draw_row(ui, Rect::new(list.x, y, width, ROW_H), row, mods);
+        }
+        self.set_clip(ui, None);
+        self.scrollbar(
+            ui,
+            Rect::new(list.x + list.w - 2.5, list.y, 2.5, list.h),
+            self.list_scroll,
+            content,
+        );
+    }
+
+    fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
+        let (label, hint) = row.text();
+        let text = (label, (!hint.is_empty()).then_some(hint));
+        self.help_row(ui, rect, text, Help::Row(row));
+        let editor = mods.config.hud_editor;
+        match row {
+            Row::Theme => {
+                let seg = Self::right_control(rect, 96.0, 14.0);
+                let themes = MenuTheme::ALL.map(|theme| {
+                    let label = match theme {
+                        MenuTheme::Default => "Dark",
+                        MenuTheme::Sakura => "Sakura",
+                    };
+                    (Hit::Theme(theme), label, mods.config.menu_theme == theme)
+                });
+                self.segmented(ui, seg, &themes);
+            }
+            Row::Wallpaper => {
+                let seg = Self::right_control(rect, 132.0, 14.0);
+                let current = mods.config.wallpaper;
+                let modes = [
+                    (Wallpaper::Theme, "Picture"),
+                    (Wallpaper::Panorama, "Panorama"),
+                    (Wallpaper::Off, "Off"),
+                ]
+                .map(|(mode, label)| {
+                    let on = match mode {
+                        Wallpaper::Theme => {
+                            matches!(current, Wallpaper::Theme | Wallpaper::Picture(_))
+                        }
+                        other => current == other,
+                    };
+                    (Hit::WallpaperMode(mode), label, on)
+                });
+                self.segmented(ui, seg, &modes);
+            }
+            Row::Accent => {
+                let swatch = Self::right_control(rect, 22.0, 12.0);
+                let accent = (mods.config.accent & 0xff_ffff) << 8 | 0xff;
+                self.swatch(ui, swatch, ColorTarget::Accent, accent);
+                let dot = 9.0;
+                let gap = 3.5;
+                let mut dx = swatch.x - 8.0 - ACCENTS.len() as f32 * (dot + gap);
+                for (n, color) in ACCENTS.into_iter().enumerate() {
+                    let at = Rect::new(dx, rect.y + (rect.h - dot) / 2.0, dot, dot);
+                    let hit = Hit::Preset(ColorTarget::Accent, n);
+                    ui.rect(at.x, at.y, at.w, at.h, rgb(color), dot / 2.0);
+                    if color == mods.config.accent & 0xff_ffff || self.is_hovered(hit) {
+                        outline(ui, at, rgba(TEXT, 0.85), dot / 2.0);
+                    }
+                    self.push(at, hit);
+                    dx += dot + gap;
+                }
+            }
+            Row::PanelOpacity => {
+                let track = Self::right_control(rect, SLIDER_W, SLIDER_H);
+                let text = format!("{:.0}%", mods.config.panel_opacity * 100.0);
+                let value = self.slider_value(SliderTarget::PanelOpacity, mods);
+                self.slider(ui, track, SliderTarget::PanelOpacity, value, &text);
+            }
+            Row::Blur | Row::Guides | Row::Snap => {
+                let (hit, on) = match row {
+                    Row::Blur => (Hit::EditorBlur, editor.blur),
+                    Row::Guides => (Hit::EditorGuides, editor.guides),
+                    _ => (Hit::EditorSnap, editor.snap),
+                };
+                let switch = Self::right_control(rect, SWITCH_W, SWITCH_H);
+                self.toggle(ui, switch, hit, on);
+            }
+            Row::ResetLayout => {
+                let button = Self::right_control(rect, 52.0, 15.0);
+                self.button(ui, button, Hit::ResetLayout, "Reset", false);
+            }
+            Row::Slider(slider) => {
+                let track = Self::right_control(rect, SLIDER_W, SLIDER_H);
+                let target = SliderTarget::Game(slider);
+                let text = label_value(self.game.label(slider));
+                let value = self.slider_value(target, mods);
+                self.slider(ui, track, target, value, &text);
+            }
+            Row::Flag(flag) => {
+                let switch = Self::right_control(rect, SWITCH_W, SWITCH_H);
+                self.toggle(ui, switch, Hit::Flag(flag), flag.get(&self.game));
+            }
+            Row::Cycle(cycle) => {
+                let control = Self::right_control(rect, 96.0, 14.0);
+                let value = cycle.value(&self.game);
+                let hits = (Hit::Cycle(cycle, -1), Hit::Cycle(cycle, 1));
+                self.choice_control(ui, control, hits, &value);
+            }
         }
     }
 
-    fn draw_mod(&mut self, ui: &mut Ui, body: Rect, index: usize, mods: &Mods, frame: &HudFrame) {
+    fn mod_items(info: &ModInfo) -> Vec<Item> {
+        let style = |slot: &usize| STYLE_KEYS.contains(&info.settings[*slot].key);
+        let slots: Vec<usize> = (0..info.settings.len()).collect();
+        let general: Vec<usize> = slots.iter().copied().filter(|s| !style(s)).collect();
+        let styled: Vec<usize> = slots.iter().copied().filter(style).collect();
+        let mut items = Vec::new();
+        if !general.is_empty() {
+            items.push(Item::Section("Options"));
+            items.extend(general.into_iter().map(Item::Setting));
+            if info.id == NICK_HIDER {
+                items.push(Item::NickText);
+            }
+        }
+        if !styled.is_empty() || info.hud.is_some() {
+            items.push(Item::Section("Style"));
+            items.extend(styled.into_iter().map(Item::Setting));
+            if info.hud.is_some() {
+                items.push(Item::Scale);
+            }
+        }
+        items
+    }
+
+    fn item_height(item: Item) -> f32 {
+        match item {
+            Item::Section(_) => SECTION_H,
+            Item::Setting(_) | Item::Scale | Item::NickText => ROW_H + ROW_GAP,
+        }
+    }
+
+    fn draw_mod(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        index: usize,
+        mods: &Mods,
+        frame: &HudFrame,
+        gui_scale: f32,
+    ) -> Option<HealthPreview> {
         let info = &BUILTIN[index];
-        let back = Rect::new(body.x - 4.0, body.y - 1.0, 44.0, 20.0);
-        let hovered = self.is_hovered(Hit::Back);
+        let back = Rect::new(body.x, body.y, 20.0, 20.0);
         if self.is_focused(Hit::Back) {
-            outline(ui, back, rgb(ACCENT_HOVER), 4.0);
+            outline(ui, back, self.palette.accent, 5.0);
         }
-        if hovered {
-            ui.rect(back.x, back.y, back.w, back.h, rgb(NEUTRAL), 4.0);
-        }
-        chevron_left(ui, (back.x + 9.0, back.y + 10.0), 3.0, rgb(TEXT));
-        ui.text(
-            back.x + 16.0,
-            back.y + 4.0,
-            "Mods",
-            6.0,
-            Weight::Regular,
-            rgb(MUTED),
-        );
+        let fill = if self.is_hovered(Hit::Back) {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(back.x, back.y, back.w, back.h, fill, 5.0);
+        chevron_left(ui, (back.x + 9.5, back.y + 10.0), 3.2, rgb(TEXT));
         self.push(back, Hit::Back);
+        let locked = mods.reason(info.id);
+        let enabled = locked.is_none() && mods.config.enabled(info.id);
+        let icon_color = if locked.is_some() {
+            self.palette.muted
+        } else {
+            rgb(TEXT)
+        };
+        mod_icon(ui, info.id, (body.x + 35.0, body.y + 10.0), 7.0, icon_color);
         ui.text(
-            body.x + 52.0,
-            body.y,
+            body.x + 49.0,
+            body.y - 1.5,
             info.name,
-            8.0,
+            8.4,
             Weight::SemiBold,
             rgb(TEXT),
         );
-
-        let locked = mods.reason(info.id);
-        let enabled = mods.config.enabled(info.id);
-        let state = Rect::new(body.x + body.w - 110.0, body.y - 1.0, 110.0, 20.0);
-        let hovered = self.is_hovered(Hit::Toggle(index));
-        if self.is_focused(Hit::Toggle(index)) {
-            outline(ui, state, rgb(ACCENT_HOVER), 4.0);
-        }
-        let (fill, label) = match (locked, enabled) {
-            (Some(_), _) => (PANEL_2, "Disabled by server"),
-            (None, true) => (if hovered { ACCENT_HOVER } else { ACCENT }, "Enabled"),
-            (None, false) => (if hovered { NEUTRAL_HOVER } else { NEUTRAL }, "Disabled"),
+        let (detail, color) = if self.capture.is_some() {
+            (
+                "Press a key, a mouse button or two keys together. Esc cancels, Backspace clears.",
+                self.palette.accent_text,
+            )
+        } else {
+            (info.description, self.palette.muted)
         };
-        ui.rect(state.x, state.y, state.w, state.h, rgb(fill), 4.0);
-        centered_text(ui, state, label, 6.0, Weight::SemiBold, rgb(TEXT));
-        self.push(state, Hit::Toggle(index));
-
-        let mut y = body.y + 26.0;
+        let detail = fit(ui, detail, 5.2, Weight::Regular, body.w - 140.0);
         ui.text(
-            body.x,
-            y,
-            info.description,
-            5.5,
+            body.x + 49.0,
+            body.y + 11.0,
+            &detail,
+            5.2,
             Weight::Regular,
-            rgb(MUTED),
+            color,
         );
-        y += 14.0;
+        let state = Rect::new(body.x + body.w - 70.0, body.y + 2.0, 70.0, GEAR_BUTTON);
+        self.state_button(ui, state, index, locked.is_some(), enabled);
+
+        let mut y = body.y + 32.0;
         if let Some(reason) = locked {
-            let rect = Rect::new(body.x, y, body.w * 0.56, 22.0);
-            ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(DANGER, 0.12), 6.0);
-            lock_icon(ui, (rect.x + 10.0, rect.y + 11.0), 3.0, rgb(DANGER));
-            let text = fit(ui, reason, 5.5, Weight::Regular, rect.w - 26.0);
-            ui.text(
-                rect.x + 20.0,
-                rect.y + 6.0,
-                &text,
-                5.5,
-                Weight::Regular,
-                rgb(TEXT),
+            let rect = Rect::new(body.x, y, body.w * 0.56, 18.0);
+            ui.rect(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                self.palette.accent_soft,
+                5.0,
             );
-            y += 28.0;
+            lock_icon(ui, (rect.x + 9.0, rect.y + 9.0), 2.8, self.palette.accent);
+            let text = fit(ui, reason, 5.2, Weight::Regular, rect.w - 24.0);
+            let ty = rect.y + (rect.h - ui.line_height(5.2)) / 2.0;
+            ui.text(rect.x + 18.0, ty, &text, 5.2, Weight::Regular, rgb(TEXT));
+            y += 18.0 + GAP;
         }
 
-        let column = (body.w * 0.56).floor();
-        for slot in 0..info.settings.len() {
-            let def = &info.settings[slot];
-            let rect = Rect::new(body.x, y, column, 24.0);
-            ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(PANEL_2), 6.0);
-            ui.text(
-                rect.x + 10.0,
-                rect.y + 7.0,
-                def.label,
-                6.0,
-                Weight::Regular,
-                rgb(TEXT),
-            );
-            let value = setting_text(info, slot, mods);
-            let control = Rect::new(rect.x + rect.w - 86.0, rect.y + 4.0, 80.0, 16.0);
-            match def.kind {
-                SettingKind::Toggle { .. } => {
-                    let on = mods.config.flag(info.id, def.key);
-                    self.button(ui, control, Hit::Setting(index, slot, 1), &value, on);
-                }
-                SettingKind::Choice { .. } | SettingKind::Range { .. } => {
-                    let left = Rect::new(control.x, control.y, 18.0, control.h);
-                    let right = Rect::new(control.x + control.w - 18.0, control.y, 18.0, control.h);
-                    ui.rect(
-                        control.x,
-                        control.y,
-                        control.w,
-                        control.h,
-                        rgb(NEUTRAL),
-                        4.0,
-                    );
-                    for (part, hit, draw) in [
-                        (
-                            left,
-                            Hit::Setting(index, slot, -1),
-                            chevron_left as fn(&mut Ui, (f32, f32), f32, Color),
-                        ),
-                        (right, Hit::Setting(index, slot, 1), chevron_right),
-                    ] {
-                        if self.is_focused(hit) {
-                            outline(ui, part, rgb(ACCENT_HOVER), 4.0);
-                        }
-                        if self.is_hovered(hit) {
-                            ui.rect(part.x, part.y, part.w, part.h, rgb(NEUTRAL_HOVER), 4.0);
-                        }
-                        draw(
-                            ui,
-                            (part.x + part.w / 2.0, part.y + part.h / 2.0),
-                            2.6,
-                            rgb(TEXT),
-                        );
-                        self.push(part, hit);
-                    }
-                    centered_text(ui, control, &value, 5.5, Weight::SemiBold, rgb(TEXT));
+        if info.id == CUSTOM_CROSSHAIR {
+            self.draw_crosshair(ui, Rect::new(body.x, y, body.w, body.y + body.h - y), mods);
+            return None;
+        }
+        let column = (body.w * 0.58).floor();
+        let list = Rect::new(body.x, y, column, body.y + body.h - y);
+        let items = Self::mod_items(info);
+        let content = items
+            .iter()
+            .map(|&item| Self::item_height(item))
+            .sum::<f32>()
+            - ROW_GAP;
+        self.list_scroll.set_max(content - list.h);
+        let offset = self.list_scroll.offset();
+        let mut row_y = list.y - offset;
+        self.set_clip(ui, Some(list));
+        for &item in &items {
+            let height = Self::item_height(item);
+            if row_y + height < list.y || row_y > list.y + list.h {
+                row_y += height;
+                continue;
+            }
+            let row = Rect::new(list.x, row_y, list.w - 8.0, ROW_H);
+            match item {
+                Item::Section(title) => self.section(ui, (row.x, row_y), row.w, title),
+                Item::Setting(slot) => self.draw_setting(ui, row, index, slot, mods),
+                Item::NickText => self.nick_row(ui, row, mods),
+                Item::Scale => {
+                    self.setting_row(ui, row, "Scale", None);
+                    let track = Self::right_control(row, SLIDER_W, SLIDER_H);
+                    let scale = mods.config.placement(info.id).map_or(1.0, |p| p.scale);
+                    let text = format!("{:.0}%", scale * 100.0);
+                    let target = SliderTarget::Scale(index);
+                    let value = self.slider_value(target, mods);
+                    self.slider(ui, track, target, value, &text);
                 }
             }
-            y += 28.0;
+            row_y += height;
         }
-        let actions = Rect::new(body.x, y + 2.0, column, 18.0);
-        let reset = Rect::new(actions.x, actions.y, 92.0, 18.0);
-        self.button(ui, reset, Hit::ResetMod(index), "Reset settings", false);
+        self.set_clip(ui, None);
+        self.scrollbar(
+            ui,
+            Rect::new(list.x + list.w - 2.5, list.y, 2.5, list.h),
+            self.list_scroll,
+            content,
+        );
+
+        let right = Rect::new(
+            body.x + column + 12.0,
+            y,
+            body.w - column - 12.0,
+            body.y + body.h - y,
+        );
+        let well = Rect::new(right.x, right.y, right.w, (right.h - 24.0).max(60.0));
+        ui.rect(well.x, well.y, well.w, well.h, self.palette.well, 7.0);
+        ui.stroke(
+            well.x,
+            well.y,
+            well.w,
+            well.h,
+            self.palette.divider,
+            7.0,
+            0.6,
+        );
+        let buttons_y = well.y + well.h + 6.0;
+        let half = ((right.w - 6.0) / 2.0).floor();
+        let reset = if info.hud.is_some() {
+            Rect::new(right.x, buttons_y, half, 18.0)
+        } else {
+            Rect::new(right.x, buttons_y, right.w, 18.0)
+        };
+        self.button(ui, reset, Hit::ResetMod(index), "Reset", false);
         if info.hud.is_some() {
-            let edit = Rect::new(reset.x + reset.w + 8.0, actions.y, 92.0, 18.0);
+            let edit = Rect::new(right.x + half + 6.0, buttons_y, half, 18.0);
             self.button(ui, edit, Hit::EditHud, "Edit position", false);
         }
-
-        let well = Rect::new(
-            body.x + column + 12.0,
-            body.y + 40.0,
-            body.w - column - 12.0,
-            120.0,
-        );
-        ui.rect(well.x, well.y, well.w, well.h, rgb(WELL), 8.0);
-        preview(ui, well, info, mods, frame);
+        if info.id == mako_mods::ZOOM {
+            zoom_controls(ui, well, mods, self.palette);
+            return None;
+        }
+        let health = if info.id == mako_mods::HEALTH_INDICATOR {
+            ui.split_for_models();
+            Some(fitted(ui, well, HealthPreview::SIZE, 4.0, |ui, origin| {
+                HealthPreview::new(ui, origin, self.cursor, gui_scale)
+            }))
+        } else {
+            preview(ui, well, info, mods, frame, self.palette.muted);
+            None
+        };
         ui.text(
-            well.x + 8.0,
-            well.y + 5.0,
+            well.x + 7.0,
+            well.y + 4.0,
+            "Preview",
+            4.6,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        health
+    }
+
+    fn draw_setting(&mut self, ui: &mut Ui, row: Rect, index: usize, slot: usize, mods: &Mods) {
+        let info = &BUILTIN[index];
+        let def = &info.settings[slot];
+        self.help_row(ui, row, (def.label, None), Help::Setting(index, slot));
+        match def.kind {
+            SettingKind::Toggle { .. } => {
+                let on = mods.config.flag(info.id, def.key);
+                let rect = Self::right_control(row, SWITCH_W, SWITCH_H);
+                self.toggle(ui, rect, Hit::Setting(index, slot, 1), on);
+            }
+            SettingKind::Choice { .. } => {
+                let value = setting_text(info, slot, mods);
+                let control = Self::right_control(row, 84.0, 14.0);
+                let hits = (Hit::Setting(index, slot, -1), Hit::Setting(index, slot, 1));
+                self.choice_control(ui, control, hits, &value);
+            }
+            SettingKind::Range { .. } => {
+                let text = setting_text(info, slot, mods);
+                let track = Self::right_control(row, SLIDER_W, SLIDER_H);
+                let target = SliderTarget::Range(index, slot);
+                let value = self.slider_value(target, mods);
+                self.slider(ui, track, target, value, &text);
+            }
+            SettingKind::Key { .. } => {
+                let chip = Self::right_control(row, 84.0, 14.0);
+                self.key_chip(ui, chip, index, slot, mods);
+            }
+            SettingKind::Color { .. } => {
+                let color = mods.config.color(info.id, def.key);
+                let rect = Self::right_control(row, 22.0, 12.0);
+                self.swatch(ui, rect, ColorTarget::Mod(index, slot), color);
+                let hex = format!("#{:06X}", color >> 8);
+                let tw = ui.text_width(&hex, 4.6, Weight::Regular);
+                let ty = row.y + (row.h - ui.line_height(4.6)) / 2.0;
+                let muted = self.palette.muted;
+                ui.text(rect.x - tw - 5.0, ty, &hex, 4.6, Weight::Regular, muted);
+            }
+        }
+    }
+
+    fn nick_row(&mut self, ui: &mut Ui, row: Rect, mods: &Mods) {
+        self.setting_row(
+            ui,
+            row,
+            "Name text",
+            Some("Shown instead of your name. Type & and a code for a colour."),
+        );
+        let hit = Hit::NickField;
+        let rect = Self::right_control(row, 84.0, 12.0);
+        let editing = self.nick_edit.is_some();
+        let text = match &self.nick_edit {
+            Some(field) => format!("{}|", field.text),
+            None => codes_to_ampersand(mods.config.nick_text()),
+        };
+        let fill = if editing {
+            self.palette.accent_soft
+        } else if self.is_hovered(hit) {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        let edge = if editing {
+            self.palette.accent
+        } else {
+            self.palette.divider
+        };
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 3.0, 0.7);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        let text = fit(ui, &text, 5.0, Weight::SemiBold, rect.w - 6.0);
+        centered_text(ui, rect, &text, 5.0, Weight::SemiBold, rgb(TEXT));
+        self.push(rect, hit);
+    }
+
+    fn draw_crosshair(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
+        let crosshair = Crosshair::from_config(&mods.config);
+        let pixels = crosshair.pixels();
+        let (pad, side) = (8.0, 112.0);
+        let room = (body.h - 2.0 * pad).min(body.w - side - 12.0 - 2.0 * pad);
+        let cell = (room / CROSSHAIR_GRID as f32).floor().clamp(2.0, 13.0);
+        let extent = CROSSHAIR_GRID as f32 * cell;
+        let frame = Rect::new(
+            (body.x + (body.w - extent - 2.0 * pad - 12.0 - side) / 2.0).round(),
+            body.y,
+            extent + 2.0 * pad,
+            extent + 2.0 * pad,
+        );
+        ui.rect(frame.x, frame.y, frame.w, frame.h, self.palette.well, 8.0);
+        ui.stroke(
+            frame.x,
+            frame.y,
+            frame.w,
+            frame.h,
+            self.palette.divider,
+            8.0,
+            0.6,
+        );
+        let grid = Rect::new(frame.x + pad, frame.y + pad, extent, extent);
+        self.paint_grid = Some(grid);
+        let line = (1.0 / ui.scale()).min(0.5);
+        for i in 0..=CROSSHAIR_GRID {
+            let edge = i as f32 * cell;
+            ui.rect(
+                grid.x + edge,
+                grid.y,
+                line,
+                extent,
+                self.palette.divider,
+                0.0,
+            );
+            ui.rect(
+                grid.x,
+                grid.y + edge,
+                extent,
+                line,
+                self.palette.divider,
+                0.0,
+            );
+        }
+        let center = CROSSHAIR_GRID as f32 / 2.0 * cell;
+        ui.rect(
+            grid.x + center - 1.0,
+            grid.y + center - 1.0,
+            2.0,
+            2.0,
+            self.palette.accent,
+            1.0,
+        );
+        crate::crosshair::draw_pixels(ui, pixels, (grid.x, grid.y), cell);
+
+        let x = frame.x + frame.w + 12.0;
+        let preview = Rect::new(x, frame.y, side, 64.0);
+        ui.rect(
+            preview.x,
+            preview.y,
+            preview.w,
+            preview.h,
+            self.palette.well,
+            8.0,
+        );
+        ui.stroke(
+            preview.x,
+            preview.y,
+            preview.w,
+            preview.h,
+            self.palette.divider,
+            8.0,
+            0.6,
+        );
+        ui.text(
+            preview.x + 8.0,
+            preview.y + 5.0,
             "Preview",
             5.0,
             Weight::Regular,
-            rgb(MUTED),
+            self.palette.muted,
         );
+        crosshair.draw(
+            ui,
+            (
+                preview.x + preview.w / 2.0,
+                preview.y + preview.h / 2.0 + 4.0,
+            ),
+        );
+        let mut y = preview.y + preview.h + 10.0;
+        for text in ["Left click paints.", "Right click erases."] {
+            ui.text(x, y, text, 5.5, Weight::Regular, self.palette.muted);
+            y += 9.0;
+        }
+        let mut y = (y + 7.0).max(frame.y + frame.h - 36.0 - GAP);
+        for (hit, label) in [
+            (Hit::ClearCrosshair, "Clear"),
+            (Hit::ResetCrosshair, "Reset"),
+        ] {
+            self.button(ui, Rect::new(x, y, side, 18.0), hit, label, false);
+            y += 18.0 + GAP;
+        }
     }
 
     fn draw_editor(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
-        let (w, h) = ui.size();
-        ui.rect(0.0, 0.0, w, h, rgba(BG, 0.28), 0.0);
-        ui.rect(
-            (w / 2.0).floor(),
-            0.0,
-            1.0 / view.gui(),
-            h,
-            rgba(0xffffff, 0.08),
-            0.0,
-        );
-        ui.rect(
-            0.0,
-            (h / 2.0).floor(),
-            w,
-            1.0 / view.gui(),
-            rgba(0xffffff, 0.08),
-            0.0,
-        );
+        let thin = 1.0 / view.gui();
         let editing = HudFrame {
             sample: true,
             ..*frame
         };
-        self.editor_layout(view, mods, frame);
+        if mods.config.hud_editor.guides
+            && let Some(drag) = self.drag
+            && let Some(&(_, rect, _)) = self.elements.iter().find(|(id, ..)| *id == drag.id)
+        {
+            alignment_guides(ui, rect, drag.guides, thin, self.palette.accent);
+        }
         let point = self.gui_point(view);
         let hovered = self.drag.map(|d| d.id).or_else(|| {
-            self.elements
-                .iter()
-                .rev()
-                .find(|(_, rect, _)| rect.contains(point))
-                .map(|(id, ..)| *id)
+            self.handle_at(point).map(|(id, ..)| id).or_else(|| {
+                self.elements
+                    .iter()
+                    .rev()
+                    .find(|(_, rect, _)| rect.contains(point))
+                    .map(|(id, ..)| *id)
+            })
         });
-        let thin = 1.0 / view.gui();
+        self.editor_hover = hovered;
         for &(id, rect, scale) in &self.elements {
             let active = hovered == Some(id);
-            let fill = if active {
-                rgba(ACCENT, 0.18)
-            } else {
-                rgba(0xffffff, 0.06)
-            };
-            ui.rect(
-                rect.x - 1.0,
-                rect.y - 1.0,
-                rect.w + 2.0,
-                rect.h + 2.0,
-                fill,
-                2.0,
-            );
             hud_mods::draw_scaled(ui, id, &mods.config, &editing, rect, scale);
             let edge = if active {
-                rgb(ACCENT_HOVER)
+                self.palette.accent
             } else {
-                rgba(0xffffff, 0.35)
+                self.palette.border
             };
             let (x0, y0, x1, y1) = (
                 rect.x - 1.0,
@@ -1613,6 +4741,23 @@ impl ModMenu {
             ui.rect(x0, y1 - thin, x1 - x0, thin, edge, 0.0);
             ui.rect(x0, y0, thin, y1 - y0, edge, 0.0);
             ui.rect(x1 - thin, y0, thin, y1 - y0, edge, 0.0);
+            for corner in Corner::ALL {
+                let handle = corner.handle(rect);
+                ui.rect(handle.x, handle.y, handle.w, handle.h, edge, 0.5);
+            }
+            if active && self.drag.is_none() {
+                let gear = Self::gear_rect(rect);
+                let on_gear = gear.contains(point);
+                let (fill, edge) = if on_gear {
+                    (self.palette.accent, rgb(TEXT))
+                } else {
+                    (rgb(0x15171b), alpha(self.palette.accent, 0.9))
+                };
+                ui.rect(gear.x, gear.y, gear.w, gear.h, fill, 2.0);
+                ui.stroke(gear.x, gear.y, gear.w, gear.h, edge, 2.0, thin);
+                let center = (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0);
+                gear_icon(ui, center, gear.w * 0.42, rgb(TEXT));
+            }
             if active && let Some(info) = mako_mods::find(id) {
                 let label = format!("{}  {}%", info.name, (scale * 100.0).round());
                 let width = ui.text_width(&label, 5.0, Weight::SemiBold) + 8.0;
@@ -1621,7 +4766,7 @@ impl ModMenu {
                 } else {
                     rect.y + rect.h + 2.0
                 };
-                ui.rect(rect.x - 1.0, above, width, 9.0, rgb(ACCENT), 2.0);
+                ui.rect(rect.x - 1.0, above, width, 9.0, self.palette.selected, 2.0);
                 ui.text(
                     rect.x + 3.0,
                     above + 0.75,
@@ -1632,66 +4777,215 @@ impl ModMenu {
                 );
             }
         }
-        if self.elements.is_empty() {
-            centered_text(
-                ui,
-                Rect::new(0.0, h / 2.0 + 10.0, w, 12.0),
-                "Turn on a HUD mod in the mod menu to place it here.",
-                6.0,
-                Weight::Regular,
-                rgb(TEXT),
-            );
-        }
     }
 
-    fn draw_editor_bar(&mut self, ui: &mut Ui, (w, _): (f32, f32)) {
-        let text = "Drag to move. Scroll to resize. Right click to reset.";
-        let tw = ui.text_width(text, 5.5, Weight::Regular);
-        let bar = Rect::new(((w - tw - 90.0) / 2.0).round(), 10.0, tw + 90.0, 26.0);
-        panel(ui, bar, rgba(PANEL, 0.95), 6.0);
-        layout_icon(ui, (bar.x + 13.0, bar.y + 13.0), 4.0, rgb(LIGHT_BLUE));
-        ui.text(
-            bar.x + 24.0,
-            bar.y + (bar.h - ui.line_height(5.5)) / 2.0,
-            text,
-            5.5,
-            Weight::Regular,
+    fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
+        const EMPTY: &str = "Turn on a HUD mod in the mod menu to place it here.";
+        const BUTTON: f32 = 24.0;
+        const MAIN_W: f32 = 88.0;
+        let glass = |amount: f32| rgba(0x0c0d10, amount);
+        let (brand_w, brand_h) = brand::lockup_size(ui, EDITOR_BRAND, false);
+        let total = brand_h + 12.0 + BUTTON + 9.0 + 8.0;
+        let top = ((h - total) / 2.0).round();
+        let at = ((w - brand_w) / 2.0, top);
+        let shadow = brand::Colors::flat(rgba(0, 0.4));
+        brand::lockup(ui, (at.0 + 0.7, at.1 + 0.7), EDITOR_BRAND, false, shadow);
+        brand::lockup(ui, at, EDITOR_BRAND, false, self.palette.brand);
+        let row = top + brand_h + 12.0;
+        let main = Rect::new(((w - MAIN_W) / 2.0).round(), row, MAIN_W, BUTTON);
+        let round = BUTTON / 2.0;
+        if self.is_focused(Hit::EditorMods) {
+            outline(ui, main, self.palette.accent, round);
+        }
+        let hovered = self.is_hovered(Hit::EditorMods);
+        let fill = glass(if hovered { 0.62 } else { 0.42 });
+        ui.rect(main.x, main.y, main.w, main.h, fill, round);
+        if hovered {
+            let edge = alpha(self.palette.accent, 0.7);
+            ui.stroke(main.x, main.y, main.w, main.h, edge, round, 0.6);
+        }
+        let label = "Mods";
+        let start = main.x + (main.w - LABEL.width(ui, label) - 13.0) / 2.0;
+        mods_icon(ui, (start + 4.0, main.y + main.h / 2.0), 3.8, rgb(TEXT));
+        LABEL.draw(
+            ui,
+            (
+                start + 13.0,
+                main.y + (main.h - ui.line_height(LABEL.size)) / 2.0,
+            ),
+            label,
             rgb(TEXT),
         );
-        let done = Rect::new(bar.x + bar.w - 56.0, bar.y + 4.0, 50.0, 18.0);
-        self.button(ui, done, Hit::EditorDone, "Done", true);
+        self.push(main, Hit::EditorMods);
+        let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
+        for (hit, x, draw) in [
+            (Hit::Shop, main.x - BUTTON - 5.0, draw_shop),
+            (Hit::Cosmetics, main.x + main.w + 5.0, cosmetics_icon),
+        ] {
+            let side = Rect::new(x, row, BUTTON, BUTTON);
+            let hovered = self.is_hovered(hit);
+            if hovered {
+                ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
+            }
+            let color = rgba(TEXT, if hovered { 0.95 } else { 0.7 });
+            let middle = (side.x + BUTTON / 2.0, side.y + BUTTON / 2.0);
+            draw(ui, (middle.0 + 0.5, middle.1 + 0.5), 5.8, rgba(0, 0.45));
+            draw(ui, middle, 5.8, color);
+            self.push(side, hit);
+        }
+        let hint = if self.is_hovered(Hit::Shop) {
+            "Store"
+        } else if self.is_hovered(Hit::Cosmetics) {
+            "Cosmetics"
+        } else if self.elements.is_empty() {
+            EMPTY
+        } else {
+            return;
+        };
+        let line = Rect::new(0.0, row + BUTTON + 9.0, w, 8.0);
+        centered_text(
+            ui,
+            Rect::new(line.x + 0.4, line.y + 0.4, line.w, line.h),
+            hint,
+            4.6,
+            Weight::Regular,
+            rgba(0, 0.55),
+        );
+        centered_text(ui, line, hint, 4.6, Weight::Regular, rgba(TEXT, 0.8));
     }
 }
 
-fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFrame) {
-    let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
-    if info.id == mako_mods::FREELOOK {
-        eye_icon(ui, center, (well.h * 0.2).min(14.0), rgb(LIGHT_BLUE));
-        return;
+fn alignment_guides(
+    ui: &mut Ui,
+    rect: Rect,
+    (x, y): (Option<f32>, Option<f32>),
+    pixel: f32,
+    mut color: Color,
+) {
+    let (w, h) = ui.size();
+    let gap = 4.0 * pixel;
+    let tick = 6.0 * pixel;
+    let bounds = 9.0 * pixel;
+    color[3] = 0.9;
+    if let Some(x) = x {
+        let (start, end) = (rect.y - gap, rect.y + rect.h + gap);
+        if start > bounds {
+            ui.line((x, bounds), (x, start), pixel, color);
+        }
+        if end < h - bounds {
+            ui.line((x, end), (x, h - bounds), pixel, color);
+        }
+        for y in [bounds, h - bounds] {
+            ui.line((x - tick, y), (x + tick, y), pixel, color);
+        }
     }
+    if let Some(y) = y {
+        let (start, end) = (rect.x - gap, rect.x + rect.w + gap);
+        if start > bounds {
+            ui.line((bounds, y), (start, y), pixel, color);
+        }
+        if end < w - bounds {
+            ui.line((end, y), (w - bounds, y), pixel, color);
+        }
+        for x in [bounds, w - bounds] {
+            ui.line((x, y - tick), (x, y + tick), pixel, color);
+        }
+    }
+}
+
+fn zoom_controls(ui: &mut Ui, well: Rect, mods: &Mods, palette: Palette) {
+    let id = mako_mods::ZOOM;
+    let key = mods.config.key(id, "key");
+    let key_name = bind_label(key);
+    let (x, width) = (well.x + 12.0, well.w - 24.0);
+    search_icon(ui, (x + 8.0, well.y + 19.0), 7.0, rgb(TEXT));
+    ui.text(
+        x + 22.0,
+        well.y + 13.0,
+        "Zoom controls",
+        6.5,
+        Weight::SemiBold,
+        rgb(TEXT),
+    );
+    let scroll = if mods.config.flag(id, "scroll") {
+        "Scroll up to zoom in or down to zoom out."
+    } else {
+        "Scrolling selects hotbar slots."
+    };
+    let hold = format!("Hold {key_name} to zoom.");
+    let conflict = mods.active(mako_mods::FREELOOK)
+        && mods.config.key(mako_mods::FREELOOK, "key").same_as(key);
+    let lines = [
+        (
+            if conflict {
+                "This key is used by Freelook."
+            } else {
+                &hold
+            },
+            if conflict {
+                palette.accent_text
+            } else {
+                rgb(TEXT)
+            },
+        ),
+        (scroll, palette.muted),
+        ("Gameplay bindings take priority.", palette.muted),
+    ];
+    let mut y = well.y + 38.0;
+    for (text, color) in lines {
+        for line in wrap(ui, text, 5.5, width) {
+            ui.text(x, y, &line, 5.5, Weight::Regular, color);
+            y += 9.0;
+        }
+        y += 5.0;
+    }
+}
+
+fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFrame, muted: Color) {
     let sample = HudFrame {
         sample: true,
         ..*frame
     };
-    let Some((w, h)) = hud_mods::element_size(info.id, &mods.config, &sample) else {
-        return;
-    };
+    if let Some(size) = hud_mods::element_size(info.id, &mods.config, &sample) {
+        fitted(ui, well, size, 2.5, |ui, origin| {
+            hud_mods::paint(ui, info.id, &mods.config, &sample, origin, size);
+        });
+    } else if let Some(size) = mod_preview::size(info.id) {
+        fitted(ui, well, size, 4.0, |ui, origin| {
+            mod_preview::paint(ui, info.id, mods, frame, origin);
+        });
+    } else {
+        let r = (well.w.min(well.h) * 0.16).min(22.0);
+        let center = (well.x + well.w / 2.0, well.y + well.h / 2.0 - r);
+        mod_icon(ui, info.id, center, r, muted);
+        let mut y = center.1 + r + 10.0;
+        for line in wrap(ui, info.description, 5.5, well.w - 24.0) {
+            let w = ui.text_width(&line, 5.5, Weight::Regular);
+            let x = well.x + (well.w - w) / 2.0;
+            ui.text(x, y, &line, 5.5, Weight::Regular, muted);
+            y += ui.line_height(5.5);
+        }
+    }
+}
+
+fn fitted<R>(
+    ui: &mut Ui,
+    well: Rect,
+    (w, h): (f32, f32),
+    most: f32,
+    paint: impl FnOnce(&mut Ui, (f32, f32)) -> R,
+) -> R {
+    let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
     let base = ui.scale();
-    let raw = ((well.w - 12.0) / w).min((well.h - 10.0) / h).min(2.5);
+    let raw = ((well.w - 12.0) / w).min((well.h - 10.0) / h).min(most);
     let fit = ((base * raw).floor().max(1.0)) / base;
     let (dw, dh) = (w * fit, h * fit);
     let x = (center.0 - dw / 2.0) * base;
     let y = (center.1 - dh / 2.0) * base;
     ui.set_scale(base * fit);
-    hud_mods::paint(
-        ui,
-        info.id,
-        &mods.config,
-        &sample,
-        (x.round() / (base * fit), y.round() / (base * fit)),
-        (w, h),
-    );
+    let painted = paint(ui, (x.round() / (base * fit), y.round() / (base * fit)));
     ui.set_scale(base);
+    painted
 }
 
 #[cfg(test)]
@@ -1728,11 +5022,22 @@ mod tests {
                 inventory: &self.inventory,
                 lang: &self.lang,
                 fps: 120,
+                ping: None,
+                item_count: None,
+                playtime: 0,
+                day: None,
+                stopwatch: std::time::Duration::ZERO,
+                combo: 0,
+                ender_pearl: None,
+                golden_apple: None,
+                server: None,
+                memory: None,
                 cps: (0, 0),
                 keys: Keys::default(),
                 position: Some((1.0, 2.0, 3.0)),
                 yaw: 0.0,
                 sprint: SprintState::Idle,
+                sneak_toggled: false,
                 potions: &[],
                 sample: false,
             }
@@ -1748,7 +5053,8 @@ mod tests {
     fn draw(menu: &mut ModMenu, mods: &Mods, fixture: &Fixture) {
         let mut ui = Ui::new();
         ui.begin(VIEW.width, VIEW.height, 3.0);
-        menu.draw(&mut ui, VIEW, mods, &fixture.frame());
+        menu.anim_tick = Some(Instant::now());
+        let _ = menu.draw(&mut ui, VIEW, mods, &fixture.frame());
         assert_eq!(ui.scale(), 3.0);
     }
 
@@ -1763,6 +5069,24 @@ mod tests {
         ((rect.x + rect.w / 2.0) * s, (rect.y + rect.h / 2.0) * s)
     }
 
+    fn settle(menu: &mut ModMenu) {
+        for _ in 0..20 {
+            menu.advance(Some(0.25));
+        }
+    }
+
+    fn lines(y: f32) -> MouseScrollDelta {
+        MouseScrollDelta::LineDelta(0.0, y)
+    }
+
+    fn section_hit(section: Section) -> Hit {
+        Hit::Section(SECTIONS.iter().position(|(s, ..)| *s == section).unwrap())
+    }
+
+    fn filter_hit(filter: Filter) -> Hit {
+        Hit::Filter(FILTERS.iter().position(|(f, ..)| *f == filter).unwrap())
+    }
+
     fn click(menu: &mut ModMenu, mods: &mut Mods, fixture: &Fixture, hit: Hit) -> Outcome {
         let (x, y) = center_of(menu, hit);
         menu.cursor(x, y, VIEW, mods, &fixture.frame());
@@ -1772,14 +5096,36 @@ mod tests {
         outcome
     }
 
+    fn drag_slider_to(
+        menu: &mut ModMenu,
+        mods: &mut Mods,
+        fixture: &Fixture,
+        target: SliderTarget,
+        t: f32,
+    ) {
+        let rect = menu
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, h)| *h == Hit::Slider(target))
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("{target:?} is not on screen"));
+        let s = VIEW.menu_scale();
+        let x = (rect.x + rect.w * t.min(0.999)) * s;
+        let y = (rect.y + rect.h / 2.0) * s;
+        menu.cursor(x, y, VIEW, mods, &fixture.frame());
+        menu.press(MouseButton::Left, VIEW, mods, &fixture.frame());
+        menu.release(MouseButton::Left, mods);
+        draw(menu, mods, fixture);
+    }
+
     #[test]
-    fn hub_opens_the_mod_grid_and_cards_toggle() {
+    fn menu_opens_the_mod_grid_and_rows_toggle() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         draw(&mut menu, &mods, &fixture);
-        assert!(click(&mut menu, &mut mods, &fixture, Hit::HubMods).click);
         assert_eq!(menu.page, Page::Mods);
         assert_eq!(menu.visible.len(), BUILTIN.len());
         let fps = BUILTIN
@@ -1788,7 +5134,7 @@ mod tests {
             .unwrap_or(0);
         click(&mut menu, &mut mods, &fixture, Hit::Toggle(fps));
         assert!(mods.active(mako_mods::FPS));
-        click(&mut menu, &mut mods, &fixture, Hit::Gear(fps));
+        click(&mut menu, &mut mods, &fixture, Hit::Card(fps));
         assert_eq!(menu.page, Page::Mod(fps));
         click(&mut menu, &mut mods, &fixture, Hit::Setting(fps, 0, 1));
         assert!(!mods.config.flag(mako_mods::FPS, "background"));
@@ -1798,11 +5144,53 @@ mod tests {
     }
 
     #[test]
+    fn crosshair_paints_continuous_strokes_erases_and_resets() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let index = BUILTIN
+            .iter()
+            .position(|info| info.id == CUSTOM_CROSSHAIR)
+            .unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::ClearCrosshair);
+        let grid = menu.paint_grid.unwrap();
+        let cell = grid.w / CROSSHAIR_GRID as f32;
+        let point = |x: usize, y: usize| {
+            (
+                (grid.x + (x as f32 + 0.5) * cell) * VIEW.menu_scale(),
+                (grid.y + (y as f32 + 0.5) * cell) * VIEW.menu_scale(),
+            )
+        };
+        let (x, y) = point(3, 5);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        let (x, y) = point(9, 5);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let pixels = mods.config.crosshair_pixels().unwrap();
+        assert!((3..=9).all(|x| pixels.is_set(x, 5)));
+        assert!(!pixels.is_set(2, 5));
+
+        menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Right, &mut mods);
+        assert!(!mods.config.crosshair_pixels().unwrap().is_set(9, 5));
+        click(&mut menu, &mut mods, &fixture, Hit::ResetCrosshair);
+        assert_eq!(
+            mods.config.crosshair_pixels(),
+            Some(CrosshairPixels::default())
+        );
+    }
+
+    #[test]
     fn search_and_filters_narrow_the_grid() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mods);
         for c in ["f", "r", "e", "e"] {
             menu.key(KeyCode::KeyA, Some(c), false, &mut mods);
@@ -1812,13 +5200,18 @@ mod tests {
         menu.key(KeyCode::Escape, None, false, &mut mods);
         assert!(menu.search.is_empty() && menu.page == Page::Mods);
         draw(&mut menu, &mods, &fixture);
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(3));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            filter_hit(Filter::Category(Category::Visual)),
+        );
         assert!(
             menu.visible
                 .iter()
                 .all(|&i| BUILTIN[i].category == Category::Visual)
         );
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(4));
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
         assert!(menu.visible.is_empty());
     }
 
@@ -1831,7 +5224,7 @@ mod tests {
             br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Not on this server."}]}"#,
         );
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mods);
         draw(&mut menu, &mods, &fixture);
         let freelook = BUILTIN
@@ -1842,8 +5235,62 @@ mod tests {
         let outcome = click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook));
         assert!(!outcome.click);
         assert!(!mods.config.enabled(mako_mods::FREELOOK));
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(5));
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
         assert_eq!(menu.visible, vec![freelook]);
+    }
+
+    #[test]
+    fn favorites_come_first_and_have_their_own_filter() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let armor = BUILTIN
+            .iter()
+            .position(|m| m.id == mako_mods::ARMOR_STATUS)
+            .unwrap();
+        click(&mut menu, &mut mods, &fixture, Hit::Favorite(armor));
+        assert!(mods.config.favorite(mako_mods::ARMOR_STATUS));
+        assert_eq!(menu.visible.first(), Some(&armor));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            filter_hit(Filter::Favorites),
+        );
+        assert_eq!(menu.visible, vec![armor]);
+    }
+
+    #[test]
+    fn enabled_filter_lists_only_the_mods_that_are_on() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let enabled = filter_hit(Filter::Enabled);
+        click(&mut menu, &mut mods, &fixture, enabled);
+        draw(&mut menu, &mods, &fixture);
+        let on: Vec<usize> = BUILTIN
+            .iter()
+            .enumerate()
+            .filter(|(_, info)| mods.config.enabled(info.id))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(menu.visible, on);
+
+        mods.toggle(mako_mods::ZOOM);
+        mods.toggle(mako_mods::FPS);
+        draw(&mut menu, &mods, &fixture);
+        let position = |id: &str| BUILTIN.iter().position(|m| m.id == id).unwrap();
+        assert!(menu.visible.contains(&position(mako_mods::ZOOM)));
+        assert!(menu.visible.contains(&position(mako_mods::FPS)));
+        let fps = position(mako_mods::FPS);
+        click(&mut menu, &mut mods, &fixture, Hit::Toggle(fps));
+        draw(&mut menu, &mods, &fixture);
+        assert!(!menu.visible.contains(&fps));
+        assert!(menu.visible.contains(&position(mako_mods::ZOOM)));
     }
 
     #[test]
@@ -1851,11 +5298,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
-        draw(&mut menu, &mods, &fixture);
-        menu.key(KeyCode::ArrowRight, None, false, &mut mods);
-        menu.key(KeyCode::Enter, None, false, &mut mods);
-        assert_eq!(menu.page, Page::Mods);
+        menu.open(Page::Mods);
         draw(&mut menu, &mods, &fixture);
         menu.key(KeyCode::ArrowRight, None, false, &mut mods);
         draw(&mut menu, &mods, &fixture);
@@ -1865,20 +5308,60 @@ mod tests {
         menu.key(KeyCode::Enter, None, true, &mut mods);
         assert_eq!(menu.page, Page::Mod(0));
         menu.key(KeyCode::Escape, None, false, &mut mods);
-        menu.key(KeyCode::Escape, None, false, &mut mods);
-        assert_eq!(menu.page, Page::Hub);
-        let outcome = menu.key(KeyCode::ShiftRight, None, false, &mut mods);
+        assert_eq!(menu.page, Page::Mods);
+        let outcome = menu.key(KeyCode::Escape, None, false, &mut mods);
         assert!(outcome.closed);
+    }
+
+    #[test]
+    fn zoom_menu_updates_and_resets_the_camera_settings() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let index = BUILTIN
+            .iter()
+            .position(|info| info.id == mako_mods::ZOOM)
+            .unwrap();
+        let info = &BUILTIN[index];
+        let (fov, _) = info.setting("fov_percent").unwrap();
+        let (smooth, _) = info.setting("smooth").unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::Toggle(index)).click);
+        drag_slider_to(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            SliderTarget::Range(index, fov),
+            (30.0 - 10.0) / 65.0,
+        );
+        assert_eq!(setting_text(info, fov, &mods), "30%");
+        assert!(
+            click(
+                &mut menu,
+                &mut mods,
+                &fixture,
+                Hit::Setting(index, smooth, 1)
+            )
+            .click
+        );
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 0.3);
+
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::ResetMod(index)).click);
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert_eq!(setting_text(info, fov, &mods), "35%");
     }
 
     #[test]
     fn hud_editor_drags_scales_and_resets() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
-        mods.toggle(mako_mods::FPS);
+        mods.toggle(mako_mods::ITEM_COUNTER);
         let mut menu = ModMenu::new();
-        menu.open();
-        menu.show(Page::HudEditor);
+        menu.open(Page::HudEditor);
         draw(&mut menu, &mods, &fixture);
         let frame = fixture.frame();
         let (_, rect, _) = menu.elements[0];
@@ -1886,24 +5369,994 @@ mod tests {
         let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
         menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
         menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
-        menu.cursor(start.0 + 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
+        menu.cursor(start.0 - 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
         menu.release(MouseButton::Left, &mut mods);
-        let moved = mods.config.placement(mako_mods::FPS).unwrap_or(Placement {
-            x: 0.0,
-            y: 0.0,
-            scale: 1.0,
-        });
-        assert!(moved.x > 0.2 && moved.y > 0.2, "{moved:?}");
-        menu.wheel(1, VIEW, &mut mods, &frame);
-        let bigger = mods.config.placement(mako_mods::FPS).map(|p| p.scale);
+        let moved = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .unwrap_or(Placement {
+                x: 0.0,
+                y: 0.0,
+                scale: 1.0,
+            });
+        assert!(moved.x < 0.9 && moved.y > 0.2, "{moved:?}");
+        menu.scroll(lines(1.0), true, VIEW, &mut mods, &frame);
+        let bigger = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .map(|p| p.scale);
         assert!(bigger.is_some_and(|s| s > 1.0), "{bigger:?}");
         menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
         assert_eq!(
-            mods.config.placement(mako_mods::FPS).map(|p| p.x),
-            Some(0.0)
+            mods.config.placement(mako_mods::ITEM_COUNTER).map(|p| p.x),
+            Some(1.0)
         );
         draw(&mut menu, &mods, &fixture);
-        click(&mut menu, &mut mods, &fixture, Hit::EditorDone);
-        assert_eq!(menu.page, Page::Hub);
+        click(&mut menu, &mut mods, &fixture, Hit::EditorMods);
+        assert_eq!(menu.page, Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.shows_hud());
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
+        assert!(menu.back().closed);
+    }
+
+    #[test]
+    fn arrows_nudge_the_hovered_widget_and_undo_steps_back() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let frame = fixture.frame();
+        let id = mako_mods::ITEM_COUNTER;
+        let (_, start, _) = menu.elements[0];
+        let g = VIEW.gui();
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        assert_eq!(menu.elements[0].1, start, "nothing hovered, nothing moves");
+
+        let grab = ((start.x + 2.0) * g, (start.y + 2.0) * g);
+        menu.cursor(grab.0, grab.1, VIEW, &mut mods, &frame);
+        draw(&mut menu, &mods, &fixture);
+        let original = mods.config.placement(id);
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        menu.key(KeyCode::ArrowUp, None, true, &mut mods);
+        menu.key(KeyCode::ArrowDown, None, false, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, nudged, _) = menu.elements[0];
+        assert_eq!((nudged.x, nudged.y), (start.x - 1.0, start.y - 9.0));
+        assert_eq!(menu.page, Page::HudEditor);
+
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        assert_eq!(menu.undo.len(), 3, "a click without a move is no step");
+        menu.scroll(lines(1.0), false, VIEW, &mut mods, &frame);
+        menu.scroll(lines(1.0), false, VIEW, &mut mods, &frame);
+        assert_eq!(menu.undo.len(), 4, "one scroll is one step");
+        menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+
+        let mut config = mods.config.clone();
+        while menu.undo(&mut mods) {
+            assert_ne!(mods.config, config);
+            config = mods.config.clone();
+        }
+        assert_eq!(mods.config.placement(id), original);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.elements[0].1, start);
+        menu.show(Page::Mods);
+        assert!(!menu.undo(&mut mods));
+    }
+
+    #[test]
+    fn settings_tab_has_no_editor_or_options_shortcuts() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.shows_hud());
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
+        click(&mut menu, &mut mods, &fixture, section_hit(Section::Hud));
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::ResetLayout));
+        menu.show(Page::Mod(0));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::EditHud);
+        assert_eq!(menu.page, Page::HudEditor);
+        assert!(!menu.shows_hud());
+    }
+
+    #[test]
+    fn hub_stays_visible_and_fades_while_dragging() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, 1.0);
+        let frame = fixture.frame();
+        let (_, rect, _) = menu.elements[0];
+        let g = VIEW.gui();
+        menu.cursor(
+            (rect.x + 2.0) * g,
+            (rect.y + 2.0) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.skip_animation();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, HUB_WHILE_DRAGGING);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::EditorMods));
+        for side in [Hit::Shop, Hit::Cosmetics] {
+            assert!(menu.hits.iter().any(|&(_, hit)| hit == side));
+        }
+        menu.release(MouseButton::Left, &mut mods);
+        menu.skip_animation();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, 1.0);
+    }
+
+    #[test]
+    fn snapping_lines_up_with_other_mods() {
+        let others = [(10.0, 30.0)];
+        assert_eq!(
+            snap_to_others(11.5, 20.0, others.into_iter(), 2.0),
+            Some((10.0, 10.0))
+        );
+        assert_eq!(
+            snap_to_others(21.0, 20.0, others.into_iter(), 2.0),
+            Some((20.0, 40.0))
+        );
+        assert_eq!(
+            snap_to_others(43.0, 20.0, others.into_iter(), 2.0),
+            Some((42.0, 40.0))
+        );
+        assert_eq!(snap_to_others(60.0, 20.0, others.into_iter(), 2.0), None);
+    }
+
+    #[test]
+    fn scroll_changes_scale_by_one_percent() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let (_, rect, _) = menu.elements[0];
+        let gui = VIEW.gui();
+        menu.cursor(
+            (rect.x + 2.0) * gui,
+            (rect.y + 2.0) * gui,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.scroll(lines(1.0), false, VIEW, &mut mods, &frame);
+        let scale = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .unwrap()
+            .scale;
+        assert!((scale - 1.01).abs() < 0.001, "{scale}");
+        menu.scroll(lines(-1.0), true, VIEW, &mut mods, &frame);
+        let scale = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .unwrap()
+            .scale;
+        assert!((scale - 0.91).abs() < 0.001, "{scale}");
+    }
+
+    #[test]
+    fn hud_editor_snaps_to_center_until_turned_off() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let (_, rect, _) = menu.elements[0];
+        let gui = VIEW.gui();
+        let center = (VIEW.width as f32 / 2.0, VIEW.height as f32 / 2.0);
+        menu.cursor(
+            (rect.x + rect.w / 2.0) * gui,
+            (rect.y + rect.h / 2.0) * gui,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(center.0 + 5.0, center.1 - 5.0, VIEW, &mut mods, &frame);
+        assert_eq!(
+            menu.drag.unwrap().guides,
+            (Some(center.0 / gui), Some(center.1 / gui))
+        );
+        menu.release(MouseButton::Left, &mut mods);
+        menu.scroll(lines(1.0), true, VIEW, &mut mods, &frame);
+        let id = mako_mods::ITEM_COUNTER;
+        let placement = mods.config.placement(id).unwrap();
+        assert_eq!((placement.x, placement.y), (0.5, 0.5));
+        assert!(placement.scale > 1.0);
+        let resized = hud_mods::element_rect(placement, (39.0, 16.0), (501.0, 303.0));
+        assert!((resized.x + resized.w / 2.0 - 250.5).abs() < 0.001);
+        assert!((resized.y + resized.h / 2.0 - 151.5).abs() < 0.001);
+
+        menu.show(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, section_hit(Section::Hud));
+        click(&mut menu, &mut mods, &fixture, Hit::EditorSnap);
+        assert!(!mods.config.hud_editor.snap);
+        menu.show(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        menu.cursor(center.0, center.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(center.0 + 5.0, center.1 - 5.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let placement = mods.config.placement(id).unwrap();
+        assert!(placement.x > 0.5 && placement.y < 0.5);
+    }
+
+    #[test]
+    fn settings_page_sets_wallpaper_accent_and_opacity() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        let modes = menu
+            .hits
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::WallpaperMode(_)))
+            .count();
+        assert_eq!(modes, 3);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Off),
+        );
+        assert_eq!(mods.config.wallpaper, Wallpaper::Off);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Panorama),
+        );
+        assert_eq!(mods.config.wallpaper, Wallpaper::Panorama);
+        assert_eq!(Wallpaper::from_index(2).label(), "Panorama");
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Theme),
+        );
+        assert_eq!(mods.config.wallpaper, Wallpaper::Theme);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Preset(ColorTarget::Accent, 1),
+        );
+        assert_eq!(mods.config.accent, ACCENTS[1]);
+        drag_slider_to(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            SliderTarget::PanelOpacity,
+            0.5,
+        );
+        assert!((mods.config.panel_opacity - 0.5).abs() < 0.051);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Swatch(ColorTarget::Accent),
+        );
+        assert!(menu.picker.is_some());
+        drag_slider_to(&mut menu, &mut mods, &fixture, SliderTarget::Hue, 0.0);
+        let [r, _, _, _] = rgb(mods.config.accent);
+        assert!(r > 0.9, "{:06x}", mods.config.accent);
+        assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert!(menu.picker.is_none());
+        assert_eq!(menu.page, Page::Settings);
+    }
+
+    #[test]
+    fn mod_style_colors_use_the_picker() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        let (text, _) = BUILTIN[fps].setting("text_color").unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(fps));
+        draw(&mut menu, &mods, &fixture);
+        let target = ColorTarget::Mod(fps, text);
+        click(&mut menu, &mut mods, &fixture, Hit::Swatch(target));
+        click(&mut menu, &mut mods, &fixture, Hit::Preset(target, 3));
+        assert_eq!(
+            mods.config.color(mako_mods::FPS, "text_color"),
+            ACCENTS[3] << 8 | 0xff
+        );
+        assert!(menu.picker.is_some());
+        let outcome = click(&mut menu, &mut mods, &fixture, Hit::Card(usize::MAX));
+        assert!(!outcome.click && menu.picker.is_none());
+        for _ in 0..40 {
+            menu.scroll(lines(-1.0), false, VIEW, &mut mods, &fixture.frame());
+        }
+        settle(&mut menu);
+        draw(&mut menu, &mods, &fixture);
+        drag_slider_to(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            SliderTarget::Scale(fps),
+            1.0,
+        );
+        assert_eq!(
+            mods.config.placement(mako_mods::FPS).map(|p| p.scale),
+            Some(Placement::MAX_SCALE)
+        );
+    }
+
+    #[test]
+    fn nick_text_field_types_limits_and_saves_the_name() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let nick = BUILTIN.iter().position(|m| m.id == NICK_HIDER).unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(nick));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "You");
+        for _ in 0..3 {
+            menu.key(KeyCode::Backspace, None, false, &mut mods);
+        }
+        menu.key(KeyCode::KeyA, Some("&c"), false, &mut mods);
+        menu.key(KeyCode::KeyB, Some("Notch"), false, &mut mods);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "&cNotch");
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert!(menu.nick_edit.is_none());
+        assert_eq!(mods.config.nick_text(), "§cNotch");
+
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        for _ in 0..7 {
+            menu.key(KeyCode::Backspace, None, false, &mut mods);
+        }
+        menu.key(KeyCode::KeyC, Some("0123456789abcdefXYZ"), false, &mut mods);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text.chars().count(), 16);
+        menu.key(KeyCode::Escape, None, false, &mut mods);
+        assert_eq!(mods.config.nick_text(), "0123456789abcdef");
+        assert_eq!(menu.page, Page::Mod(nick));
+
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        menu.key(KeyCode::KeyD, Some("x"), false, &mut mods);
+        menu.cursor(0.0, 0.0, VIEW, &mut mods, &fixture.frame());
+        menu.press(MouseButton::Left, VIEW, &mut mods, &fixture.frame());
+        assert!(menu.nick_edit.is_none());
+        assert_eq!(mods.config.nick_text(), "0123456789abcdef");
+    }
+
+    #[test]
+    fn key_chips_capture_single_keys_combos_and_cancel() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let zoom = BUILTIN
+            .iter()
+            .position(|m| m.id == mako_mods::ZOOM)
+            .unwrap();
+        let (slot, _) = BUILTIN[zoom].setting("key").unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(zoom));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::KeyChip(zoom, slot));
+        assert!(menu.capturing());
+        let left = crate::keybinds::input_code(None, Some(MouseButton::Left));
+        assert_eq!(menu.capture(left, false, &mut mods), Outcome::default());
+        assert!(menu.capturing());
+        let ctrl = crate::keybinds::input_code(Some(KeyCode::ControlLeft), None);
+        let v = crate::keybinds::input_code(Some(KeyCode::KeyV), None);
+        menu.capture(ctrl, true, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.capture(v, true, &mut mods).click);
+        assert!(!menu.capturing());
+        assert_eq!(
+            mods.config.key(mako_mods::ZOOM, "key"),
+            KeyBind::combo(29, 47)
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::KeyChip(zoom, slot));
+        let back = crate::keybinds::input_code(None, Some(MouseButton::Back));
+        menu.capture(back, true, &mut mods);
+        menu.capture(back, false, &mut mods);
+        assert_eq!(
+            mods.config.key(mako_mods::ZOOM, "key"),
+            KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::KeyChip(zoom, slot));
+        let shift = crate::keybinds::input_code(Some(KeyCode::ShiftRight), None);
+        menu.capture(shift, true, &mut mods);
+        assert!(menu.capturing());
+        let escape = crate::keybinds::input_code(Some(KeyCode::Escape), None);
+        menu.capture(escape, true, &mut mods);
+        assert!(!menu.capturing());
+        assert_eq!(
+            mods.config.key(mako_mods::ZOOM, "key"),
+            KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
+        );
+    }
+
+    #[test]
+    fn hud_editor_gear_opens_the_mod_and_back_returns() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::FPS);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let (id, rect, _) = menu.elements[0];
+        let g = VIEW.gui();
+        let gear = ModMenu::gear_rect(rect);
+        menu.cursor(
+            (gear.x + gear.w / 2.0) * g,
+            (gear.y + gear.h / 2.0) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        assert!(menu.press(MouseButton::Left, VIEW, &mut mods, &frame).click);
+        let index = BUILTIN.iter().position(|m| m.id == id).unwrap();
+        assert_eq!(menu.page, Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::Back);
+        assert_eq!(menu.page, Page::HudEditor);
+        assert!(mods.config.placement(mako_mods::FPS).is_some());
+    }
+
+    #[test]
+    fn long_mod_pages_scroll() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let keystrokes = 0;
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(keystrokes));
+        let small = Viewport {
+            width: 854,
+            height: 480,
+            gui_scale: 2,
+        };
+        let mut ui = Ui::new();
+        ui.begin(small.width, small.height, 2.0);
+        let _ = menu.draw(&mut ui, small, &mods, &frame);
+        let max = menu.list_scroll.max();
+        assert!(max > LINE_STEP, "{max}");
+        menu.scroll(lines(-1.0), false, small, &mut mods, &frame);
+        assert_eq!(menu.list_scroll.offset(), 0.0, "a wheel line eases in");
+        menu.advance(Some(0.02));
+        let early = menu.list_scroll.offset();
+        assert!(early > 0.0 && early < LINE_STEP, "{early}");
+        settle(&mut menu);
+        assert_eq!(menu.list_scroll.offset(), LINE_STEP);
+        for _ in 0..40 {
+            menu.scroll(lines(-1.0), false, small, &mut mods, &frame);
+        }
+        settle(&mut menu);
+        assert_eq!(menu.list_scroll.offset(), max);
+        let up = MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 30.0));
+        menu.scroll(up, false, small, &mut mods, &frame);
+        let moved = max - 30.0 / small.menu_scale();
+        assert!(
+            (menu.list_scroll.offset() - moved).abs() < 1e-3,
+            "touchpad pixels move at once"
+        );
+    }
+
+    #[test]
+    fn mod_grid_scrolls_smoothly_and_clips_hidden_cards() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let last = *menu.visible.last().unwrap();
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::Card(last)));
+        let grid_bottom = menu
+            .hits
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::Card(i) if *i != usize::MAX))
+            .map(|(rect, _)| rect.y + rect.h)
+            .fold(0.0, f32::max);
+        for _ in 0..60 {
+            menu.scroll(lines(-1.0), false, VIEW, &mut mods, &frame);
+        }
+        settle(&mut menu);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.grid_scroll.offset(), menu.grid_scroll.max());
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::Card(last)));
+        assert!(
+            menu.hits
+                .iter()
+                .filter(|(_, hit)| matches!(hit, Hit::Card(i) if *i != usize::MAX))
+                .all(|(rect, _)| rect.y + rect.h <= grid_bottom + 0.01),
+            "cards never leave the grid"
+        );
+    }
+
+    #[test]
+    fn hidden_hit_areas_are_cut_to_the_clip() {
+        let mut menu = ModMenu::new();
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        menu.set_clip(&mut ui, Some(Rect::new(10.0, 10.0, 50.0, 20.0)));
+        menu.push(Rect::new(0.0, 0.0, 30.0, 15.0), Hit::Back);
+        menu.push(Rect::new(0.0, 40.0, 30.0, 15.0), Hit::Close);
+        menu.set_clip(&mut ui, None);
+        menu.push(Rect::new(0.0, 40.0, 30.0, 15.0), Hit::Search);
+        assert_eq!(
+            menu.hits,
+            vec![
+                (Rect::new(10.0, 10.0, 20.0, 5.0), Hit::Back),
+                (Rect::new(0.0, 40.0, 30.0, 15.0), Hit::Search),
+            ]
+        );
+    }
+
+    #[test]
+    fn right_shift_centres_the_cursor_on_the_mods_button() {
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        let center = (VIEW.width as f32 / 2.0, VIEW.height as f32 / 2.0);
+        assert_eq!(menu.take_cursor_request(VIEW), Some(center));
+        assert_eq!(menu.cursor, center);
+        assert_eq!(menu.take_cursor_request(VIEW), None);
+        menu.open_themes();
+        assert_eq!(menu.take_cursor_request(VIEW), None);
+        menu.open(Page::Mods);
+        menu.close();
+        assert_eq!(menu.take_cursor_request(VIEW), None);
+    }
+
+    #[derive(Default)]
+    struct Clip(Option<String>);
+
+    impl Clipboard for Clip {
+        fn get(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+
+        fn set(&mut self, text: &str) {
+            self.0 = Some(text.to_owned());
+        }
+    }
+
+    #[test]
+    fn search_supports_select_all_copy_cut_paste_and_word_delete() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut clip = Clip::default();
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        menu.key(KeyCode::KeyA, Some("zoom"), false, &mut mods);
+        assert!(menu.edit_search(EditKey::SelectAll, true, false, &mut clip));
+        assert_eq!(menu.search.selection(), Some((0, 4)));
+        assert!(menu.edit_search(EditKey::Copy, true, false, &mut clip));
+        assert_eq!(clip.0.as_deref(), Some("zoom"));
+        menu.key(KeyCode::KeyF, Some("free"), false, &mut mods);
+        assert_eq!(menu.search_text, "free");
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.visible.len(), 1);
+        menu.edit_search(EditKey::SelectAll, true, false, &mut clip);
+        menu.edit_search(EditKey::Cut, true, false, &mut clip);
+        assert!(menu.search.is_empty() && menu.query.is_empty());
+        menu.edit_search(EditKey::Paste, true, false, &mut clip);
+        menu.key(KeyCode::Space, Some(" look"), false, &mut mods);
+        assert_eq!(menu.search_text, "free look");
+        menu.edit_search(EditKey::Backspace, true, false, &mut clip);
+        assert_eq!(menu.search_text, "free ");
+        assert!(!menu.edit_search(EditKey::Left, false, false, &mut clip));
+        menu.show(Page::Settings);
+        assert!(!menu.edit_search(EditKey::SelectAll, true, false, &mut clip));
+    }
+
+    #[test]
+    fn search_ignores_case_and_extra_spaces() {
+        let mods = Mods::new(ModConfig::default(), None);
+        let freelook = mako_mods::find(mako_mods::FREELOOK).unwrap();
+        let query = search_query("  FrEe   ");
+        assert_eq!(query, "free");
+        assert!(matches(freelook, Filter::All, &query, &mods));
+        assert!(!matches(freelook, Filter::Favorites, &query, &mods));
+        assert!(matches(freelook, Filter::All, "", &mods));
+        assert!(!matches(freelook, Filter::All, "zzz", &mods));
+        assert!(contains_query("Toggle Sprint", "sprint"));
+        assert!(!contains_query("abc", "abcd"));
+        let mut digits = [0u8; 4];
+        assert_eq!(count_text(0, &mut digits), "0");
+        assert_eq!(count_text(31, &mut digits), "31");
+        assert_eq!(count_text(123_456, &mut digits), "9999");
+    }
+
+    #[test]
+    fn sidebar_opens_on_hover_or_pin_and_shows_labels_only_when_open() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let filter = filter_hit(Filter::All);
+        let width = |menu: &ModMenu| {
+            menu.hits
+                .iter()
+                .find(|(_, hit)| *hit == filter)
+                .map(|(rect, _)| rect.w)
+                .unwrap()
+        };
+        assert_eq!(menu.drawer_amount(), 0.0);
+        assert!(width(&menu) < RAIL_W);
+        let (x, y) = center_of(&menu, filter);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        assert!(menu.drawer_hover);
+        menu.advance(Some(DRAWER_SECONDS / 2.0));
+        let half = menu.drawer_amount();
+        assert!(half > 0.0 && half < 1.0, "{half}");
+        menu.advance(Some(DRAWER_SECONDS));
+        assert_eq!(menu.drawer_amount(), 1.0);
+        draw(&mut menu, &mods, &fixture);
+        assert!(width(&menu) > RAIL_W * 2.0);
+        menu.cursor(VIEW.width as f32 - 2.0, y, VIEW, &mut mods, &frame);
+        assert!(!menu.drawer_hover);
+        menu.advance(Some(1.0));
+        assert_eq!(menu.drawer_amount(), 0.0);
+
+        let tab = |menu: &ModMenu| center_of(menu, Hit::TabMods).0;
+        draw(&mut menu, &mods, &fixture);
+        let before = tab(&menu);
+        click(&mut menu, &mut mods, &fixture, Hit::SidebarPin);
+        menu.advance(Some(1.0));
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.drawer_amount(), 1.0);
+        assert!(tab(&menu) > before, "a pinned sidebar pushes the content");
+        click(&mut menu, &mut mods, &fixture, Hit::TabSettings);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::Section(0)));
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != filter));
+        click(&mut menu, &mut mods, &fixture, Hit::TabMods);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == filter));
+    }
+
+    #[test]
+    fn content_starts_clear_of_the_drawer_pinned_or_not() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let left_edge = |menu: &ModMenu, pick: fn(Hit) -> bool| {
+            menu.hits
+                .iter()
+                .filter(|(_, hit)| pick(*hit))
+                .map(|(rect, _)| rect.x)
+                .fold(f32::MAX, f32::min)
+        };
+        let is_row = |hit: Hit| matches!(hit, Hit::Theme(_));
+        let is_card = |hit: Hit| matches!(hit, Hit::Card(i) if i != usize::MAX);
+
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        assert!(left_edge(&menu, is_row) >= RAIL_W);
+        let (x, y) = center_of(&menu, Hit::Section(0));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        menu.advance(Some(DRAWER_SECONDS));
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.drawer_amount(), 1.0);
+        let drawer_right = menu.rail.x + menu.rail.w;
+        assert!(drawer_right >= DRAWER_W);
+        assert!(left_edge(&menu, is_row) >= drawer_right);
+        assert!(left_edge(&menu, |hit| hit == Hit::TabSettings) >= drawer_right);
+
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(left_edge(&menu, is_card) >= RAIL_W);
+        let (x, y) = center_of(&menu, filter_hit(Filter::All));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        menu.advance(Some(DRAWER_SECONDS));
+        draw(&mut menu, &mods, &fixture);
+        let drawer_right = menu.rail.x + menu.rail.w;
+        assert!(left_edge(&menu, is_card) >= drawer_right);
+    }
+
+    #[test]
+    fn settings_sections_change_the_real_game_options() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        menu.set_options(&GameOptions::default());
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.take_options(), None);
+        for section in [
+            Section::General,
+            Section::Performance,
+            Section::Cosmetics,
+            Section::Hud,
+            Section::Chat,
+            Section::Privacy,
+            Section::Developer,
+        ] {
+            click(&mut menu, &mut mods, &fixture, section_hit(section));
+            for &row in section_rows(section) {
+                let hit = match row {
+                    Row::Flag(flag) => Hit::Flag(flag),
+                    Row::Cycle(cycle) => Hit::Cycle(cycle, 1),
+                    Row::Slider(slider) => Hit::Slider(SliderTarget::Game(slider)),
+                    _ => continue,
+                };
+                assert!(
+                    menu.hits.iter().any(|&(_, h)| h == hit),
+                    "{row:?} is not reachable"
+                );
+            }
+        }
+
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            section_hit(Section::Performance),
+        );
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Cycle(Cycle::FarDistance, 1),
+        );
+        assert_eq!(menu.take_options().unwrap().far_distance, 64);
+        assert!(menu.take_save());
+    }
+
+    #[test]
+    fn top_tabs_show_the_label_only_on_the_selected_tab() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let rect = |menu: &ModMenu, hit: Hit| {
+            menu.hits
+                .iter()
+                .find(|(_, h)| *h == hit)
+                .map(|(r, _)| *r)
+                .unwrap()
+        };
+        let check_hits = |menu: &ModMenu| {
+            for hit in [Hit::TabMods, Hit::TabSettings] {
+                let r = rect(menu, hit);
+                for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
+                    assert_eq!(menu.hit_at(point), Some(hit));
+                }
+            }
+        };
+        let (mods_tab, settings_tab) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+        assert_eq!(settings_tab.w, TAB_H);
+        assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
+        assert!((settings_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        check_hits(&menu);
+
+        click(&mut menu, &mut mods, &fixture, Hit::TabSettings);
+        let mut settings_w = rect(&menu, Hit::TabSettings).w;
+        let mut mods_w = rect(&menu, Hit::TabMods).w;
+        for _ in 0..12 {
+            menu.advance(Some(TAB_SECONDS / 10.0));
+            draw(&mut menu, &mods, &fixture);
+            let (m, s) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+            assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
+            assert!((s.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            check_hits(&menu);
+            (settings_w, mods_w) = (s.w, m.w);
+        }
+        assert_eq!(mods_w, TAB_H);
+        assert!(settings_w > 2.0 * TAB_H, "{settings_w}");
+
+        assert_eq!(tab_width(10.0, 0.0), TAB_H);
+        assert_eq!(tab_width(10.0, 1.0), TAB_H + 10.0 + TAB_PAD);
+        let half = tab_width(10.0, 0.5);
+        assert!(half > TAB_H && half < TAB_H + 10.0 + TAB_PAD);
+    }
+
+    fn vertices(menu: &mut ModMenu, mods: &Mods, fixture: &Fixture) -> usize {
+        let mut ui = Ui::new();
+        ui.begin(VIEW.width, VIEW.height, 3.0);
+        menu.anim_tick = Some(Instant::now());
+        let _ = menu.draw(&mut ui, VIEW, mods, &fixture.frame());
+        ui.vertex_count()
+    }
+
+    #[test]
+    fn hover_help_waits_and_costs_nothing_without_hover() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
+        let idle = vertices(&mut menu, &mods, &fixture);
+        let hits = menu.hits.clone();
+        menu.advance(Some(5.0));
+        assert_eq!(menu.help, None);
+        assert_eq!(vertices(&mut menu, &mods, &fixture), idle);
+        assert_eq!(menu.hits, hits);
+
+        let (x, y) = center_of(&menu, Hit::Card(0));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        let hovered = vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, Some(Help::Mod(0)));
+        menu.advance(Some(HELP_DELAY * 0.5));
+        assert!(!menu.help_visible());
+        assert_eq!(vertices(&mut menu, &mods, &fixture), hovered);
+        menu.advance(Some(HELP_DELAY * 0.6));
+        assert!(menu.help_visible());
+        assert!(vertices(&mut menu, &mods, &fixture) > hovered);
+
+        let (x, y) = center_of(&menu, Hit::Card(1));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, Some(Help::Mod(1)));
+        assert!(!menu.help_visible(), "a new card waits again");
+        menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
+        vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, None);
+    }
+
+    #[test]
+    fn help_panels_stay_inside_and_flip_near_edges() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let size = (100.0, 50.0);
+        let beside = place_beside(Rect::new(20.0, 20.0, 60.0, 40.0), size, bounds);
+        assert_eq!((beside.x, beside.y), (86.0, 20.0));
+        let flipped = place_beside(Rect::new(280.0, 20.0, 60.0, 40.0), size, bounds);
+        assert_eq!((flipped.x, flipped.y), (174.0, 20.0));
+        let below = place_beside(Rect::new(10.0, 20.0, 380.0, 30.0), size, bounds);
+        assert_eq!((below.x, below.y), (18.0, 56.0));
+        let above = place_beside(Rect::new(10.0, 170.0, 380.0, 25.0), size, bounds);
+        assert_eq!((above.x, above.y), (18.0, 114.0));
+        let low = place_beside(Rect::new(20.0, 180.0, 60.0, 15.0), size, bounds);
+        assert_eq!((low.x, low.y), (86.0, 150.0));
+
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 1.0);
+        let text = "Draws a dark box behind the text so it is easy to read.";
+        let mut rest = text;
+        let mut lines = 0;
+        while !rest.trim().is_empty() {
+            let (line, next) = split_line(&mut ui, rest, HELP_TEXT, 60.0);
+            assert!(!line.is_empty());
+            assert!(ui.text_width(line, HELP_TEXT, Weight::Regular) <= 60.0 || !line.contains(' '));
+            rest = next;
+            lines += 1;
+        }
+        assert!(lines > 1);
+    }
+
+    #[test]
+    fn right_click_on_a_card_opens_its_settings() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        for hit in [Hit::Card(fps), Hit::Toggle(fps), Hit::Favorite(fps)] {
+            menu.show(Page::Mods);
+            draw(&mut menu, &mods, &fixture);
+            let (x, y) = center_of(&menu, hit);
+            menu.cursor(x, y, VIEW, &mut mods, &frame);
+            let outcome = menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+            assert!(outcome.click);
+            assert_eq!(menu.page, Page::Mod(fps));
+            assert!(!mods.config.enabled(mako_mods::FPS));
+            assert!(!mods.config.favorite(mako_mods::FPS));
+        }
+        draw(&mut menu, &mods, &fixture);
+        let (x, y) = center_of(&menu, Hit::Back);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        assert!(
+            !menu
+                .press(MouseButton::Right, VIEW, &mut mods, &frame)
+                .click
+        );
+        assert_eq!(menu.page, Page::Mod(fps));
+    }
+
+    #[test]
+    fn cycles_step_back_to_the_previous_value() {
+        let mut options = GameOptions::default();
+        for cycle in [Cycle::FarDistance, Cycle::ChatVisibility] {
+            let start = options.clone();
+            cycle.next(&mut options);
+            assert_ne!(options, start, "{cycle:?}");
+            cycle.previous(&mut options);
+            assert_eq!(options, start, "{cycle:?}");
+            assert!(!cycle.value(&options).contains(':'));
+        }
+        assert_eq!(label_value("Graphics: Fancy".into()), "Fancy");
+        assert_eq!(label_value("Plain".into()), "Plain");
+    }
+
+    #[test]
+    fn colors_convert_between_rgb_and_hsv() {
+        for color in [0xff0000, 0x00ff00, 0x0000ff, 0x27a9e1, 0x808080, 0x000000] {
+            assert_eq!(hsv_to_rgb(rgb_to_hsv(color)), color, "{color:06x}");
+        }
+    }
+
+    #[test]
+    fn themes_apply_from_the_title_picker() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open_themes();
+        draw(&mut menu, &mods, &fixture);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Theme(MenuTheme::Sakura),
+        );
+        assert_eq!(mods.config.menu_theme, MenuTheme::Sakura);
+        assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+    }
+
+    #[test]
+    fn corner_handles_resize_past_double_size_and_keep_the_far_corner() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::FPS);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let g = VIEW.gui();
+        let (_, rect, scale) = menu.elements[0];
+        assert_eq!(scale, 1.0);
+        let (hx, hy) = Corner::BottomRight.point(rect);
+        menu.cursor(hx * g, hy * g, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(
+            (rect.x + rect.w * 2.6) * g,
+            (rect.y + rect.h * 2.6) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.release(MouseButton::Left, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, bigger, scale) = menu.elements[0];
+        assert!(scale > 2.0 && scale <= Placement::MAX_SCALE, "{scale}");
+        assert_eq!((bigger.x, bigger.y), (rect.x, rect.y));
+        let saved = mods.config.placement(mako_mods::FPS).map(|p| p.scale);
+        assert!(saved.is_some_and(|s| (s - scale).abs() < 1e-4), "{saved:?}");
+
+        let (hx, hy) = Corner::BottomRight.point(bigger);
+        menu.cursor(hx * g, hy * g, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(rect.x * g, rect.y * g, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, _, smallest) = menu.elements[0];
+        assert_eq!(smallest, scale_bounds(g).0);
     }
 }

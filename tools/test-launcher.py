@@ -218,7 +218,7 @@ def run(args):
                 driver.screenshot(args.screenshots / 'client-log.png')
                 driver.click('#close-log')
                 terminate_client(executable, 'LauncherTest')
-                driver.wait("document.querySelector('#launch-status').dataset.tone === 'error'")
+                driver.wait("document.querySelector('#launch-status').hidden && document.querySelector('#notice').classList.contains('error')")
                 assert driver.ipc('get_state')['ok']['session']['failed']
                 driver.screenshot(args.screenshots / 'unexpected-exit.png')
                 driver.click('#launch')

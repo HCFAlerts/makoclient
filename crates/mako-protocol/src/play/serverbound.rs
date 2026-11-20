@@ -1,9 +1,10 @@
 use std::io::Read;
 
 use crate::codec::{
-    Position, read_bool, read_f32, read_f64, read_i8, read_i16, read_position, read_remaining,
-    read_string, read_u8, read_var_int, write_bool, write_f32, write_f64, write_i8, write_i16,
-    write_position, write_string, write_u8, write_var_int,
+    MAX_STRING_CHARS, Position, read_bool, read_f32, read_f64, read_i8, read_i16, read_position,
+    read_remaining, read_string, read_u8, read_uuid, read_var_int, write_bool, write_f32,
+    write_f64, write_i8, write_i16, write_position, write_string, write_u8, write_uuid,
+    write_var_int,
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
@@ -13,7 +14,8 @@ use mako_world::ItemStack;
 pub const MAX_CHAT_CHARS: usize = 100;
 pub const MAX_PLUGIN_DATA: usize = 32767;
 const MAX_CHANNEL_CHARS: usize = 20;
-const MAX_LOCALE_CHARS: usize = 16;
+// The vanilla 1.8.9 server rejects locales longer than 7 UTF-16 units.
+pub(crate) const MAX_LOCALE_CHARS: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeepAlive {
@@ -420,6 +422,38 @@ impl Packet for EntityAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabComplete {
+    pub text: String,
+    pub looked_at_block: Option<Position>,
+}
+
+impl Packet for TabComplete {
+    const ID: i32 = 0x14;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.text, MAX_STRING_CHARS)?;
+        write_bool(out, self.looked_at_block.is_some());
+        if let Some(position) = self.looked_at_block {
+            write_position(out, position);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let text = read_string(r, MAX_STRING_CHARS)?;
+        let looked_at_block = if read_bool(r)? {
+            Some(read_position(r)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            text,
+            looked_at_block,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSettings {
     pub locale: String,
     pub view_distance: i8,
@@ -476,6 +510,32 @@ impl Packet for ClientStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Packet for PlayerAbilities {
+    const ID: i32 = 0x13;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.flags);
+        write_f32(out, self.fly_speed);
+        write_f32(out, self.walk_speed);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            flags: read_u8(r)?,
+            fly_speed: read_f32(r)?,
+            walk_speed: read_f32(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMessage {
     pub channel: String,
@@ -501,6 +561,174 @@ impl Packet for PluginMessage {
         Ok(Self {
             channel: read_string(r, MAX_CHANNEL_CHARS)?,
             data: read_remaining(r, MAX_PLUGIN_DATA)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ResourcePackResult {
+    SuccessfullyLoaded = 0,
+    Declined = 1,
+    FailedDownload = 2,
+    Accepted = 3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackStatus {
+    pub hash: String,
+    pub status: ResourcePackResult,
+}
+
+impl Packet for ResourcePackStatus {
+    const ID: i32 = 0x19;
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let hash = read_string(r, 40)?;
+        let status = match read_var_int(r)? {
+            0 => ResourcePackResult::SuccessfullyLoaded,
+            1 => ResourcePackResult::Declined,
+            2 => ResourcePackResult::FailedDownload,
+            3 => ResourcePackResult::Accepted,
+            value => {
+                return Err(Error::InvalidAction {
+                    what: "resource pack status",
+                    value,
+                });
+            }
+        };
+        Ok(Self { hash, status })
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.hash, 40)?;
+        write_var_int(out, self.status as i32);
+        Ok(())
+    }
+}
+
+pub const STEER_JUMP: u8 = 0x01;
+pub const STEER_UNMOUNT: u8 = 0x02;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SteerVehicle {
+    pub sideways: f32,
+    pub forward: f32,
+    pub flags: u8,
+}
+
+impl Packet for SteerVehicle {
+    const ID: i32 = 0x0c;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f32(out, self.sideways);
+        write_f32(out, self.forward);
+        write_u8(out, self.flags);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            sideways: read_f32(r)?,
+            forward: read_f32(r)?,
+            flags: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreativeInventoryAction {
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Packet for CreativeInventoryAction {
+    const ID: i32 = 0x10;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i16(out, self.slot);
+        write_slot(out, self.item.as_ref());
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            slot: read_i16(r)?,
+            item: read_slot(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnchantItem {
+    pub window_id: u8,
+    pub enchantment: u8,
+}
+
+impl Packet for EnchantItem {
+    const ID: i32 = 0x11;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.window_id);
+        write_u8(out, self.enchantment);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            window_id: read_u8(r)?,
+            enchantment: read_u8(r)?,
+        })
+    }
+}
+
+pub const MAX_SIGN_LINE_CHARS: usize = 384;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSign {
+    pub position: Position,
+    pub lines: [String; 4],
+}
+
+impl Packet for UpdateSign {
+    const ID: i32 = 0x12;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_position(out, self.position);
+        for line in &self.lines {
+            write_string(out, line, MAX_SIGN_LINE_CHARS)?;
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let position = read_position(r)?;
+        let lines = [
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+        ];
+        Ok(Self { position, lines })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spectate {
+    pub target: u128,
+}
+
+impl Packet for Spectate {
+    const ID: i32 = 0x18;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_uuid(out, self.target);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            target: read_uuid(r)?,
         })
     }
 }

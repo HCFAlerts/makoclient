@@ -4,10 +4,11 @@ use mako_render::{Ui, rgb, rgba};
 use mako_world::scoreboard::{ObjectiveKind, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard};
 use mako_world::{PlayerInfo, PlayerList, SkinModel};
 
-use crate::chat::{self, Span};
+use crate::chat::{self, Format, Span};
 use crate::font::{BitmapFont, LINE};
 use crate::heads;
 use crate::hud::icon;
+use crate::server_ui::mask_spans;
 use crate::text::{draw_spans, spans_width, wrap_spans};
 
 const WHITE: u32 = 0xffffff;
@@ -40,7 +41,7 @@ struct SidebarLine {
 
 #[derive(Debug, Default)]
 pub struct Sidebar {
-    key: Option<(u64, Option<String>)>,
+    key: Option<(u64, Option<String>, Option<String>)>,
     lines: Vec<SidebarLine>,
     title: Vec<Span>,
     title_width: f32,
@@ -58,9 +59,13 @@ pub fn sidebar_objective<'a>(board: &'a Scoreboard, local: &str) -> Option<&'a s
 }
 
 impl Sidebar {
-    pub fn sync(&mut self, board: &Scoreboard, local: &str, font: &BitmapFont) {
+    pub fn sync(&mut self, board: &Scoreboard, local: &str, nick: Option<&str>, font: &BitmapFont) {
         let objective = sidebar_objective(board, local);
-        let key = (board.generation(), objective.map(str::to_owned));
+        let key = (
+            board.generation(),
+            objective.map(str::to_owned),
+            nick.map(str::to_owned),
+        );
         if self.key.as_ref() == Some(&key) {
             return;
         }
@@ -80,7 +85,8 @@ impl Sidebar {
         board.sidebar_scores(objective_name, &mut scores);
         self.width = self.title_width;
         for (owner, value) in scores {
-            let name = formatted_name(board, owner);
+            let mut name = formatted_name(board, owner);
+            mask_spans(&mut name, local, nick);
             let name_width = spans_width(font, &name);
             let score = value.to_string();
             let score_width = font.width(&score);
@@ -117,6 +123,7 @@ impl Sidebar {
             let score = [Span {
                 text: line.score.clone(),
                 color: rgb(RED),
+                format: Format::default(),
             }];
             draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, false);
             if index + 1 == count {
@@ -143,13 +150,15 @@ struct TabEntry {
     ping: i32,
     score: i32,
     model: SkinModel,
+    skin_url: Option<String>,
+    face: Option<u16>,
 }
 
 #[derive(Debug, Default)]
 pub struct TabList {
     // vanilla only draws heads on encrypted connections, and online mode does not exist yet
     pub heads: bool,
-    key: Option<(u64, u64, u64, i32)>,
+    key: Option<(u64, u64, u64, i32, Option<String>)>,
     entries: Vec<TabEntry>,
     hearts: Option<bool>,
     max_name: f32,
@@ -193,17 +202,20 @@ impl TabList {
         &mut self,
         players: &PlayerList,
         board: &Scoreboard,
+        mask: (&str, Option<&str>),
         header_footer: (u64, &[Span], &[Span]),
         width: f32,
         font: &BitmapFont,
     ) {
+        let (local, nick) = mask;
         let key = (
             players.generation(),
             board.generation(),
             header_footer.0,
             width as i32,
+            nick.map(str::to_owned),
         );
-        if self.key == Some(key) {
+        if self.key.as_ref() == Some(&key) {
             return;
         }
         self.key = Some(key);
@@ -215,10 +227,11 @@ impl TabList {
         self.max_name = 0.0;
         self.max_score = 0.0;
         for (index, info) in sorted.iter().enumerate() {
-            let name = match &info.display_name {
+            let mut name = match &info.display_name {
                 Some(json) => chat::parse(json, &chat::Translations::default()),
                 None => formatted_name(board, &info.name),
             };
+            mask_spans(&mut name, local, nick);
             let name_width = spans_width(font, &name);
             self.max_name = self.max_name.max(name_width);
             let score = objective
@@ -235,6 +248,8 @@ impl TabList {
                     ping: info.ping,
                     score,
                     model: info.skin_model(),
+                    skin_url: info.textures.as_ref().and_then(|t| t.skin_url.clone()),
+                    face: None,
                 });
             }
         }
@@ -287,6 +302,15 @@ impl TabList {
         }
     }
 
+    pub fn resolve_faces(&mut self, mut slot_of: impl FnMut(&str) -> Option<u16>) {
+        if !self.heads {
+            return;
+        }
+        for entry in &mut self.entries {
+            entry.face = entry.skin_url.as_deref().and_then(&mut slot_of);
+        }
+    }
+
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
         let (w, _) = ui.size();
         let w = w.ceil();
@@ -327,7 +351,7 @@ impl TabList {
                 continue;
             };
             if self.heads {
-                heads::draw(ui, x, cy, entry.model);
+                heads::draw(ui, x, cy, entry.model, entry.face);
             }
             let tx = x + head_width;
             let alpha = if entry.spectator {
@@ -375,6 +399,7 @@ impl TabList {
                 let text = [Span {
                     text: format!("{}", score as f32 / 2.0),
                     color: white(),
+                    format: Format::default(),
                 }];
                 let tw = spans_width(font, &text);
                 draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
@@ -383,6 +408,7 @@ impl TabList {
             let text = [Span {
                 text: score.to_string(),
                 color: rgb(YELLOW),
+                format: Format::default(),
             }];
             let tw = spans_width(font, &text);
             draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
@@ -442,7 +468,7 @@ mod tests {
             },
         );
         let mut sidebar = Sidebar::default();
-        sidebar.sync(&board, "me", &font());
+        sidebar.sync(&board, "me", None, &font());
         assert_eq!(sidebar.lines.len(), 2);
         assert_eq!(chat::plain(&sidebar.lines[0].name), "[T] alice");
         assert_eq!(sidebar.lines[1].score, "9");
@@ -450,7 +476,7 @@ mod tests {
         let longest = font().width("[T] alice") + font().width(": 3");
         assert!((sidebar.width - longest).abs() < 1e-3);
         let key = sidebar.key.clone();
-        sidebar.sync(&board, "me", &font());
+        sidebar.sync(&board, "me", None, &font());
         assert_eq!(sidebar.key, key);
         let mut ui = Ui::new();
         ui.begin(1280, 720, 3.0);
@@ -485,7 +511,7 @@ mod tests {
     #[test]
     fn empty_scoreboards_draw_nothing() {
         let mut sidebar = Sidebar::default();
-        sidebar.sync(&Scoreboard::default(), "me", &font());
+        sidebar.sync(&Scoreboard::default(), "me", None, &font());
         assert!(sidebar.is_empty());
         let mut ui = Ui::new();
         ui.begin(800, 600, 2.0);
@@ -544,7 +570,14 @@ mod tests {
             info(6, "Cat", 1, 10),
         ]));
         let mut tab = TabList::default();
-        tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
+        tab.sync(
+            &players,
+            &board,
+            ("me", None),
+            (0, &[], &[]),
+            427.0,
+            &font(),
+        );
         let names: Vec<_> = tab.entries.iter().map(|e| chat::plain(&e.name)).collect();
         assert_eq!(names, ["Amy", "Cat", "amy", "Yan", "Zed", "Bob"]);
         assert!(tab.entries[5].spectator);
@@ -569,7 +602,14 @@ mod tests {
         board.set_score("p199", "ping", 12345);
         let header = chat::legacy("§6Welcome", white());
         let mut tab = TabList::default();
-        tab.sync(&players, &board, (1, &header, &[]), 427.0, &font());
+        tab.sync(
+            &players,
+            &board,
+            ("me", None),
+            (1, &header, &[]),
+            427.0,
+            &font(),
+        );
         assert_eq!(tab.entries.len(), TAB_MAX_PLAYERS);
         assert!((tab.max_score - font().width(" 12345")).abs() < 1e-3);
         assert_eq!(tab.header.len(), 1);
@@ -577,6 +617,48 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(854, 480, 2.0);
         tab.draw(&mut ui, &font());
+    }
+
+    #[test]
+    fn own_name_is_replaced_in_the_sidebar_and_tab_list() {
+        let mut board = board();
+        board.set_score("Me", "side", 4);
+        let mut sidebar = Sidebar::default();
+        sidebar.sync(&board, "Me", Some("§aYou"), &font());
+        assert_eq!(chat::plain(&sidebar.lines[0].name), "You");
+        let key = sidebar.key.clone();
+        sidebar.sync(&board, "Me", Some("§aYou"), &font());
+        assert_eq!(sidebar.key, key);
+        sidebar.sync(&board, "Me", Some("Ghost"), &font());
+        assert_eq!(chat::plain(&sidebar.lines[0].name), "Ghost");
+        sidebar.sync(&board, "Me", None, &font());
+        assert_eq!(chat::plain(&sidebar.lines[0].name), "Me");
+
+        let mut players = PlayerList::default();
+        players.apply(PlayerListUpdate::Add(vec![
+            info(1, "Me", 0, 5),
+            info(2, "Other", 0, 5),
+        ]));
+        let mut tab = TabList::default();
+        tab.sync(
+            &players,
+            &board,
+            ("Me", Some("You")),
+            (0, &[], &[]),
+            427.0,
+            &font(),
+        );
+        assert_eq!(chat::plain(&tab.entries[0].name), "You");
+        assert_eq!(chat::plain(&tab.entries[1].name), "Other");
+        tab.sync(
+            &players,
+            &board,
+            ("Me", None),
+            (0, &[], &[]),
+            427.0,
+            &font(),
+        );
+        assert_eq!(chat::plain(&tab.entries[0].name), "Me");
     }
 
     #[test]
@@ -602,7 +684,14 @@ mod tests {
             heads: true,
             ..TabList::default()
         };
-        tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
+        tab.sync(
+            &players,
+            &board,
+            ("me", None),
+            (0, &[], &[]),
+            427.0,
+            &font(),
+        );
         assert_eq!(chat::plain(&tab.entries[0].name), "Shown");
         assert_eq!(tab.hearts, Some(true));
         assert_eq!(tab.entries[0].score, 7);

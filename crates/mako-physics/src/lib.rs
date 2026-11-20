@@ -1,10 +1,21 @@
 mod aabb;
+mod activate;
+mod attribute;
+mod boat;
+mod cinematic;
 mod combat;
 mod dig;
+mod dragon;
+mod drop_look;
+mod dropped;
+mod fall;
+mod lift;
 mod liquid;
 mod math;
 mod placing;
 mod player;
+mod projectile;
+mod ride;
 mod rules;
 mod shapes;
 mod sounds;
@@ -14,15 +25,31 @@ mod using;
 mod tests;
 
 pub use aabb::Aabb;
-pub use combat::{
-    ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
-    UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
+pub use attribute::{
+    Attribute, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID,
+    SPEED_POTION_UUID, SPRINT_UUID,
 };
-pub use dig::is_diggable;
-pub use math::{cos, floor_double, sin, sqrt_float};
+pub use boat::Boat;
+pub use cinematic::CinematicCamera;
+pub use combat::{
+    ClickAction, ClickEnv, ClickInput, ClickParticle, ClickSound, Clicker, DigStatus, Pick, Point,
+    Target, UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
+};
+pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear};
+pub use dragon::{DragonPart, dragon_parts};
+pub use drop_look::{
+    copy_offsets, hover_start, item_bob, item_spin_degrees, orb_color, stack_copies,
+};
+pub use dropped::DroppedItem;
+pub use fall::{fall_damage, landing_multiplier};
+pub use lift::push_up_from_blocks;
+pub use math::{cos, floor_double, sin, skylight_subtracted, sqrt_float};
 pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
 };
+pub use projectile::{Projectile, ProjectileKind, ProjectileSample};
+pub use ride::{HorseJump, Steer, mounted_offset};
 pub use rules::{BlockEffect, Ruleset, V189, Version};
 pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
 pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};
+pub use using::{food_use_ticks, is_food};

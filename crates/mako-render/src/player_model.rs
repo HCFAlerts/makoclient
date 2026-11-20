@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use mako_assets::ItemDisplay;
 use mako_world::SkinModel;
 
@@ -490,8 +490,38 @@ impl PlayerPose {
 }
 
 pub fn root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool) -> Mat4 {
+    corpse_root_matrix(feet, body_yaw, sneaking, 0.0)
+}
+
+pub fn death_tilt(death: f32) -> Mat4 {
+    if death > 0.0 {
+        let f = (death * 1.6).sqrt().min(1.0);
+        Mat4::from_rotation_z((f * 90.0).to_radians())
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
+pub const SLEEP_BODY_LENGTH: f32 = 1.8;
+
+pub fn sleep_root_matrix(position: Vec3, head: [f32; 2]) -> Mat4 {
+    let head = Vec3::new(head[0], 0.0, head[1]);
+    let side = head.cross(Vec3::Y) * MODEL_SCALE;
+    let feet = position - head * SLEEP_BODY_LENGTH;
+    Mat4::from_translation(feet)
+        * Mat4::from_cols(
+            side.extend(0.0),
+            (-head * MODEL_SCALE).extend(0.0),
+            (Vec3::NEG_Y * MODEL_SCALE).extend(0.0),
+            Vec4::W,
+        )
+        * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0))
+}
+
+pub fn corpse_root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool, death: f32) -> Mat4 {
     let mut m = Mat4::from_translation(feet)
         * Mat4::from_rotation_y((180.0 - body_yaw).to_radians())
+        * death_tilt(death)
         * Mat4::from_scale(Vec3::new(-MODEL_SCALE, -MODEL_SCALE, MODEL_SCALE))
         * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0));
     if sneaking {
@@ -500,18 +530,42 @@ pub fn root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool) -> Mat4 {
     m
 }
 
-pub fn display_matrix(display: &ItemDisplay) -> Mat4 {
+fn display_transform(display: &ItemDisplay) -> Mat4 {
     let [rx, ry, rz] = display.rotation;
     Mat4::from_translation(Vec3::from(display.translation))
         * Mat4::from_rotation_y(ry.to_radians())
         * Mat4::from_rotation_x(rx.to_radians())
         * Mat4::from_rotation_z(rz.to_radians())
         * Mat4::from_scale(Vec3::from(display.scale))
-        * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+pub fn display_matrix(display: &ItemDisplay) -> Mat4 {
+    display_transform(display) * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+pub fn first_person_display_matrix(display: &ItemDisplay) -> Mat4 {
+    display_matrix(&ItemDisplay {
+        translation: display.translation.map(|offset| offset * 2.0),
+        ..*display
+    })
+}
+
+const OLD_HELD_SCALE: f32 = 1.18;
+const OLD_HELD_SHIFT: Vec3 = Vec3::new(0.0, -2.0 * PIXEL, 3.0 * PIXEL);
+const OLD_HELD_TILT_DEGREES: f32 = -10.0;
+
+pub fn old_held_matrix() -> Mat4 {
+    Mat4::from_translation(OLD_HELD_SHIFT)
+        * Mat4::from_rotation_x(OLD_HELD_TILT_DEGREES.to_radians())
+        * Mat4::from_scale(Vec3::splat(OLD_HELD_SCALE))
 }
 
 pub fn hand_matrix(root: Mat4, skeleton: &Skeleton) -> Mat4 {
-    root * skeleton.joint(PartKind::RightArm).matrix() * Mat4::from_translation(HAND_SHIFT)
+    hand_from_arm(root * skeleton.joint(PartKind::RightArm).matrix())
+}
+
+pub fn hand_from_arm(arm: Mat4) -> Mat4 {
+    arm * Mat4::from_translation(HAND_SHIFT)
 }
 
 pub fn render_feet(position: Vec3, sneaking: bool) -> Vec3 {
@@ -574,7 +628,7 @@ pub fn cape_matrix(root: Mat4, swing: CapeSwing, sneaking: bool) -> Mat4 {
 }
 
 pub const INVENTORY_MODEL_SCALE: f32 = 30.0;
-const INVENTORY_DEPTH: f32 = 50.0;
+pub(crate) const INVENTORY_DEPTH: f32 = 50.0;
 const INVENTORY_LIGHT_TURN: f32 = 135.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -629,6 +683,24 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn first_person_display_doubles_the_offset_in_block_units() {
+        let display = ItemDisplay {
+            rotation: [0.0, -135.0, 25.0],
+            translation: [0.0, 0.25, 0.125],
+            scale: [1.7, 1.7, 1.7],
+        };
+        let first = first_person_display_matrix(&display);
+        let span = first.transform_point3(Vec3::ONE) - first.transform_point3(Vec3::ZERO);
+        let full = display_matrix(&display).transform_point3(Vec3::ONE)
+            - display_matrix(&display).transform_point3(Vec3::ZERO);
+        assert!(close(span, full), "{span} {full}");
+        assert!(close(
+            first.transform_point3(Vec3::splat(0.5)),
+            Vec3::new(0.0, 0.5, 0.25)
+        ));
     }
 
     #[test]
@@ -727,6 +799,15 @@ mod tests {
     }
 
     #[test]
+    fn the_old_held_item_sits_lower_and_further_forward_and_a_little_bigger() {
+        let m = old_held_matrix();
+        let origin = m.transform_point3(Vec3::ZERO);
+        assert!(origin.y < 0.0 && origin.z > 0.0, "{origin}");
+        let tip = m.transform_vector3(Vec3::Y).length();
+        assert!((tip - OLD_HELD_SCALE).abs() < 1e-5, "{tip}");
+    }
+
+    #[test]
     fn walking_swings_limbs_in_opposite_phase() {
         let pose = PlayerPose {
             limb_swing: 1.0,
@@ -744,6 +825,22 @@ mod tests {
         assert_eq!(still.joint(PartKind::RightLeg).angles.x, 0.0);
         assert!((still.joint(PartKind::RightArm).angles.z - 0.1).abs() < 1e-6);
         assert!((still.joint(PartKind::LeftArm).angles.z + 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dying_player_tips_over_to_the_side() {
+        let top = Vec3::new(0.0, 1.8, 0.0);
+        let head = |death| corpse_root_matrix(Vec3::ZERO, 0.0, false, death);
+        let standing = head(0.0).transform_point3(Vec3::ZERO);
+        assert!(close(
+            standing,
+            root_matrix(Vec3::ZERO, 0.0, false).transform_point3(Vec3::ZERO)
+        ));
+        let early = death_tilt(0.1).transform_point3(top);
+        let lying = death_tilt(1.0).transform_point3(top);
+        assert!(early.y > 1.0 && early.x.abs() > 0.1);
+        assert!(lying.y.abs() < 1e-4 && (lying.x.abs() - 1.8).abs() < 1e-4);
+        assert!(close(death_tilt(0.625).transform_point3(top), lying));
     }
 
     #[test]
@@ -823,6 +920,28 @@ mod tests {
         assert!((strafing.side.abs() - 5.0).abs() < 1e-3, "{strafing:?}");
         let bobbing = CapeSwing::new([0.0; 3], 0.0, 0.25, 0.1, false);
         assert!((bobbing.lift - (6.0 + 1.5f32.sin() * 3.2)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cape_swing_stays_in_range_for_fast_movement() {
+        let steps = [-2.0, -0.5, 0.0, 0.5, 2.0];
+        for &dx in &steps {
+            for &dy in &[-3.0, 0.0, 3.0] {
+                for &dz in &steps {
+                    for yaw in [0.0, 90.0, 180.0, 270.0, -45.0] {
+                        for bob in [0.0, 0.5, 1.0] {
+                            for sneaking in [false, true] {
+                                let swing =
+                                    CapeSwing::new([dx, dy, dz], yaw, 1234.5, bob, sneaking);
+                                assert!(swing.lift.is_finite() && swing.side.is_finite());
+                                assert!((-33.0..=237.0).contains(&swing.lift), "{swing:?}");
+                                assert!(swing.side.abs() <= 142.0, "{swing:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

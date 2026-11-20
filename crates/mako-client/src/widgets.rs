@@ -1,5 +1,5 @@
 use mako_assets::{GUI_BACKGROUND, GUI_WIDGETS};
-use mako_render::{Ui, rgb, rgba};
+use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::font::BitmapFont;
 
@@ -49,6 +49,11 @@ pub fn button(
     cursor: (f32, f32),
 ) {
     let hover = enabled && rect.contains(cursor);
+    if !font.has_atlas() {
+        let palette = crate::menu_theme::Palette::new(mako_mods::DEFAULT_ACCENT);
+        title_button(ui, font, rect, label, enabled, hover, palette);
+        return;
+    }
     let v = match (enabled, hover) {
         (false, _) => 46.0,
         (true, false) => 66.0,
@@ -83,6 +88,48 @@ pub fn button(
         label,
         rgb(color),
     );
+}
+
+pub fn title_button(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    hover: bool,
+    palette: crate::menu_theme::Palette,
+) {
+    let Rect { x, y, w, h } = rect;
+    let hover = enabled && hover;
+    let tinted = |color: Color, alpha: f32| [color[0], color[1], color[2], alpha];
+    let (fill, edge, text) = match (enabled, hover) {
+        (false, _) => (
+            tinted(palette.panel, 0.7),
+            tinted(palette.highlight, 0.1),
+            rgb(DISABLED),
+        ),
+        (true, false) => (
+            tinted(palette.panel, 0.86),
+            tinted(palette.highlight, 0.3),
+            rgb(TEXT),
+        ),
+        (true, true) => (
+            tinted(palette.selected, 0.92),
+            palette.highlight,
+            palette.hover_text,
+        ),
+    };
+    ui.stroke(x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(0, 0.75), 0.0, 1.0);
+    ui.rect(x, y, w, h, fill, 0.0);
+    ui.stroke(x, y, w, h, edge, 0.0, 1.0);
+    if enabled {
+        let shade: Color = rgba(0, if hover { 0.2 } else { 0.28 });
+        ui.rect(x + 1.0, y + h - 2.0, w - 2.0, 1.0, shade, 0.0);
+    }
+    if hover {
+        ui.rect(x + 1.0, y + 1.0, w - 2.0, 1.0, rgba(0xffffff, 0.14), 0.0);
+    }
+    font.draw_centered(ui, x + (w / 2.0).floor(), y + (h - 8.0) / 2.0, label, text);
 }
 
 pub fn slider_value(rect: Rect, x: f32) -> f32 {
@@ -174,7 +221,11 @@ fn dirt(ui: &mut Ui, from: f32, to: f32, offset: f32, tint: u32) {
 
 pub fn background(ui: &mut Ui) {
     let h = ui.size().1;
-    dirt(ui, 0.0, h, 0.0, 0x404040);
+    background_band(ui, 0.0, h);
+}
+
+pub fn background_band(ui: &mut Ui, from: f32, to: f32) {
+    dirt(ui, from, to, 0.0, 0x404040);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,14 +271,25 @@ impl List {
             ui.rect(0.0, self.top + i, w, 1.0, rgba(0, *alpha), 0.0);
             ui.rect(0.0, self.bottom - 1.0 - i, w, 1.0, rgba(0, *alpha), 0.0);
         }
-        let max = self.max_scroll();
-        if max <= 0.0 {
-            return;
-        }
+        self.draw_scrollbar(ui, scroll);
+    }
+
+    pub fn scrollbar_thumb(&self) -> Option<f32> {
         let span = self.bottom - self.top;
-        let content = self.rows as f32 * self.slot;
-        let thumb = (span * span / content).floor().clamp(32.0, span - 8.0);
-        let y = (scroll.trunc() * (span - thumb) / max + self.top)
+        (self.max_scroll() > 0.0 && span > 8.0).then(|| {
+            let content = self.rows as f32 * self.slot;
+            (span * span / content)
+                .floor()
+                .clamp(32.0_f32.min(span - 8.0), span - 8.0)
+        })
+    }
+
+    pub fn draw_scrollbar(&self, ui: &mut Ui, scroll: f32) {
+        let Some(thumb) = self.scrollbar_thumb() else {
+            return;
+        };
+        let span = self.bottom - self.top;
+        let y = (scroll.trunc() * (span - thumb) / self.max_scroll() + self.top)
             .floor()
             .max(self.top);
         ui.rect(self.bar_x, self.top, SCROLLBAR_W, span, rgb(0), 0.0);
@@ -305,7 +367,7 @@ impl Field {
         );
         ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(0), 0.0);
         let mut start = 0;
-        while font.width(&self.text[start..]) > rect.w - 10.0 {
+        while font.rendered_width(ui, &self.text[start..]) > rect.w - 10.0 {
             match self.text[start..].chars().next() {
                 Some(c) => start += c.len_utf8(),
                 None => break,

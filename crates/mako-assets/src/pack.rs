@@ -1,0 +1,328 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{BufReader, Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::Deserialize;
+use serde_json::Value;
+use zip::ZipArchive;
+
+use crate::{Error, Image, MAX_ENTRY_BYTES, MinecraftDir, Result, decode_png_limited};
+
+const MAX_PACKS: usize = 512;
+const MAX_PACK_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ENTRIES: usize = 65_536;
+const MAX_DEPTH: usize = 32;
+const MAX_METADATA_BYTES: u64 = 256 * 1024;
+const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ICON_EDGE: u32 = 1024;
+const THUMBNAIL_EDGE: u32 = 32;
+const META: &str = "pack.mcmeta";
+const ICON: &str = "pack.png";
+
+trait ArchiveReader: Read + Seek + Send {}
+impl<R: Read + Seek + Send> ArchiveReader for R {}
+
+enum Source {
+    Folder(PathBuf),
+    Zip(Mutex<ZipArchive<Box<dyn ArchiveReader>>>),
+}
+
+struct PackFiles {
+    source: Source,
+    names: HashSet<String>,
+}
+
+#[derive(Clone)]
+pub struct ResourcePack {
+    pub name: String,
+    pub description: String,
+    pub format: u32,
+    pub icon: Option<Arc<Image>>,
+    files: Arc<PackFiles>,
+}
+
+impl std::fmt::Debug for ResourcePack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResourcePack")
+            .field("name", &self.name)
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    pack: PackInfo,
+}
+
+#[derive(Deserialize)]
+struct PackInfo {
+    pack_format: u32,
+    description: Value,
+}
+
+impl MinecraftDir {
+    pub fn resource_pack_dir(&self) -> PathBuf {
+        self.root().join("resourcepacks")
+    }
+
+    pub fn resource_packs(&self) -> Result<Vec<ResourcePack>> {
+        let entries = match fs::read_dir(self.resource_pack_dir()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut packs = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if !path.is_dir() && !is_zip(&path) {
+                continue;
+            }
+            match ResourcePack::open(&path) {
+                Ok(pack) => packs.push(pack),
+                Err(error) => log::warn!("cannot open resource pack {}: {error}", path.display()),
+            }
+            if packs.len() == MAX_PACKS {
+                break;
+            }
+        }
+        packs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(packs)
+    }
+}
+
+impl ResourcePack {
+    pub fn open(path: &Path) -> Result<Self> {
+        let name = path
+            .file_name()
+            .ok_or(Error::InvalidResourcePack("missing pack name"))?
+            .to_string_lossy()
+            .into_owned();
+        if path.is_dir() {
+            let root = path.canonicalize()?;
+            let mut names = HashSet::new();
+            for entry in [META, ICON] {
+                if root.join(entry).is_file() {
+                    names.insert(entry.to_string());
+                }
+            }
+            let assets = root.join("assets");
+            if assets.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                list_folder(&root, &assets, 1, &mut names)?;
+            }
+            Self::from_files(
+                name,
+                PackFiles {
+                    source: Source::Folder(root),
+                    names,
+                },
+            )
+        } else if is_zip(path) {
+            let file = File::open(path)?;
+            Self::open_archive(name, file.metadata()?.len(), BufReader::new(file))
+        } else {
+            Err(Error::InvalidResourcePack(
+                "expected a ZIP archive or folder",
+            ))
+        }
+    }
+
+    pub fn from_zip(name: String, bytes: Vec<u8>) -> Result<Self> {
+        Self::open_archive(name, bytes.len() as u64, Cursor::new(bytes))
+    }
+
+    fn open_archive(name: String, size: u64, reader: impl ArchiveReader + 'static) -> Result<Self> {
+        if size > MAX_PACK_BYTES {
+            return Err(Error::InvalidResourcePack("ZIP archive is too large"));
+        }
+        let archive = ZipArchive::new(Box::new(reader) as Box<dyn ArchiveReader>)?;
+        if archive.len() > MAX_ENTRIES {
+            return Err(Error::InvalidResourcePack("too many ZIP entries"));
+        }
+        let names = archive
+            .file_names()
+            .filter_map(std::result::Result::ok)
+            .filter(|name| valid_path(name))
+            .map(|name| name.into_owned())
+            .collect();
+        Self::from_files(
+            name,
+            PackFiles {
+                source: Source::Zip(Mutex::new(archive)),
+                names,
+            },
+        )
+    }
+
+    fn from_files(name: String, files: PackFiles) -> Result<Self> {
+        let bytes = files.read(META, MAX_METADATA_BYTES)?;
+        let metadata: Metadata = serde_json::from_slice(&bytes)?;
+        let description = description(&metadata.pack.description);
+        let icon = files
+            .read(ICON, MAX_ICON_BYTES)
+            .and_then(|bytes| decode_png_limited(&bytes, MAX_ICON_EDGE))
+            .ok()
+            .map(|image| Arc::new(thumbnail(image)));
+        Ok(Self {
+            name,
+            description,
+            format: metadata.pack.pack_format,
+            icon,
+            files: Arc::new(files),
+        })
+    }
+
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.files.names.contains(path)
+    }
+
+    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.files.read(path, MAX_ENTRY_BYTES)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.names.iter().map(String::as_str)
+    }
+}
+
+impl PackFiles {
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>> {
+        if !self.names.contains(name) {
+            return Err(Error::MissingFile(name.to_string()));
+        }
+        match &self.source {
+            Source::Folder(root) => {
+                let path = root.join(name).canonicalize()?;
+                if !path.starts_with(root) {
+                    return Err(Error::InvalidResourcePack("asset path escapes pack"));
+                }
+                let meta = path.metadata()?;
+                if !meta.is_file() {
+                    return Err(Error::MissingFile(name.to_string()));
+                }
+                read_entry(File::open(path)?, meta.len(), max, name)
+            }
+            Source::Zip(archive) => {
+                let mut archive = archive
+                    .lock()
+                    .map_err(|_| Error::InvalidResourcePack("ZIP reader unavailable"))?;
+                let entry = archive.by_name(name)?;
+                if !entry.is_file() || entry.is_symlink() {
+                    return Err(Error::MissingFile(name.to_string()));
+                }
+                let size = entry.size();
+                read_entry(entry, size, max, name)
+            }
+        }
+    }
+}
+
+fn thumbnail(image: Image) -> Image {
+    if image.width <= THUMBNAIL_EDGE && image.height <= THUMBNAIL_EDGE {
+        return image;
+    }
+    let width = image.width.min(THUMBNAIL_EDGE);
+    let height = image.height.min(THUMBNAIL_EDGE);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let offset =
+                ((y * image.height / height) * image.width + x * image.width / width) as usize * 4;
+            rgba.extend_from_slice(&image.rgba[offset..offset + 4]);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
+pub(crate) fn append_layer(layers: &mut Vec<Vec<u8>>, layer: Result<Vec<u8>>) -> Result<()> {
+    match layer {
+        Ok(bytes) => {
+            let len = layers.iter().map(Vec::len).sum::<usize>() + bytes.len();
+            if len > MAX_ENTRY_BYTES as usize {
+                return Err(Error::InvalidResourcePack(
+                    "combined resource layers are too large",
+                ));
+            }
+            layers.push(bytes);
+        }
+        Err(Error::MissingFile(_)) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+pub(crate) fn read_entry(entry: impl Read, size: u64, limit: u64, name: &str) -> Result<Vec<u8>> {
+    if size > limit {
+        return Err(Error::AssetTooLarge(name.to_string()));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::AssetTooLarge(name.to_string()));
+    }
+    Ok(bytes)
+}
+
+fn list_folder(root: &Path, dir: &Path, depth: usize, names: &mut HashSet<String>) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(Error::InvalidResourcePack("asset directories are too deep"));
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            list_folder(root, &path, depth + 1, names)?;
+        } else if kind.is_file()
+            && let Ok(relative) = path.strip_prefix(root)
+            && let Some(name) = relative.to_str()
+        {
+            let name = name.replace(std::path::MAIN_SEPARATOR, "/");
+            if valid_path(&name) {
+                names.insert(name);
+            }
+        }
+        if names.len() > MAX_ENTRIES {
+            return Err(Error::InvalidResourcePack("too many assets"));
+        }
+    }
+    Ok(())
+}
+
+fn valid_path(path: &str) -> bool {
+    path.len() <= 1024
+        && !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn is_zip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
+fn description(value: &Value) -> String {
+    fn append(value: &Value, out: &mut String) {
+        match value {
+            Value::String(text) => out.push_str(text),
+            Value::Array(parts) => parts.iter().for_each(|part| append(part, out)),
+            Value::Object(component) => {
+                if let Some(text) = component.get("text").or_else(|| component.get("translate")) {
+                    append(text, out);
+                }
+                if let Some(extra) = component.get("extra") {
+                    append(extra, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    append(value, &mut out);
+    out.chars().take(512).collect()
+}

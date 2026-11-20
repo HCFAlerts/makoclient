@@ -16,15 +16,28 @@ pub enum Slider {
     MaxFps,
     Gamma,
     Sensitivity,
+    Mipmap,
+    ChatOpacity,
+    ChatScale,
+    ChatWidth,
+    ChatHeightFocused,
+    ChatHeightUnfocused,
 }
 
 impl Slider {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Self::Fov => (30.0, 110.0, 1.0),
-            Self::RenderDistance => (2.0, 32.0, 1.0),
+            Self::RenderDistance => (2.0, 64.0, 1.0),
             Self::MaxFps => (10.0, UNLIMITED_FPS as f32, 10.0),
-            Self::Gamma | Self::Sensitivity => (0.0, 1.0, 0.0),
+            Self::Mipmap => (0.0, 4.0, 1.0),
+            Self::Gamma
+            | Self::Sensitivity
+            | Self::ChatOpacity
+            | Self::ChatScale
+            | Self::ChatWidth
+            | Self::ChatHeightFocused
+            | Self::ChatHeightUnfocused => (0.0, 1.0, 0.0),
         }
     }
 
@@ -49,18 +62,288 @@ impl Slider {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmoothLighting {
+    Off = 0,
+    Minimum = 1,
+    Maximum = 2,
+}
+
+impl SmoothLighting {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Minimum,
+            Self::Minimum => Self::Maximum,
+            Self::Maximum => Self::Off,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Off),
+            1 => Some(Self::Minimum),
+            2 => Some(Self::Maximum),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Minimum => "Minimum",
+            Self::Maximum => "Maximum",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clouds {
+    Off,
+    Fast,
+    Fancy,
+}
+
+impl Clouds {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Fancy => Self::Fast,
+            Self::Fast => Self::Off,
+            Self::Off => Self::Fancy,
+        }
+    }
+
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "true" => Some(Self::Fancy),
+            "fast" => Some(Self::Fast),
+            "false" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Fancy => "true",
+            Self::Fast => "fast",
+            Self::Off => "false",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fancy => "Fancy",
+            Self::Fast => "Fast",
+            Self::Off => "OFF",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenMode {
+    Borderless,
+    Exclusive,
+}
+
+impl FullscreenMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Borderless => Self::Exclusive,
+            Self::Exclusive => Self::Borderless,
+        }
+    }
+
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "borderless" => Some(Self::Borderless),
+            "exclusive" => Some(Self::Exclusive),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Borderless => "borderless",
+            Self::Exclusive => "exclusive",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Borderless => "Borderless",
+            Self::Exclusive => "Exclusive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Particles {
+    All = 0,
+    Decreased = 1,
+    Minimal = 2,
+}
+
+impl Particles {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Decreased,
+            Self::Decreased => Self::Minimal,
+            Self::Minimal => Self::All,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::All),
+            1 => Some(Self::Decreased),
+            2 => Some(Self::Minimal),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Decreased => "Decreased",
+            Self::Minimal => "Minimal",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatVisibility {
+    Shown = 0,
+    CommandsOnly = 1,
+    Hidden = 2,
+}
+
+impl ChatVisibility {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Shown => Self::CommandsOnly,
+            Self::CommandsOnly => Self::Hidden,
+            Self::Hidden => Self::Shown,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Shown),
+            1 => Some(Self::CommandsOnly),
+            2 => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shown => "Shown",
+            Self::CommandsOnly => "Commands Only",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkinPart {
+    Cape,
+    Jacket,
+    LeftSleeve,
+    RightSleeve,
+    LeftPantsLeg,
+    RightPantsLeg,
+    Hat,
+}
+
+impl SkinPart {
+    pub const ALL: [Self; 7] = [
+        Self::Cape,
+        Self::Jacket,
+        Self::LeftSleeve,
+        Self::RightSleeve,
+        Self::LeftPantsLeg,
+        Self::RightPantsLeg,
+        Self::Hat,
+    ];
+
+    pub fn bit(self) -> u8 {
+        match self {
+            Self::Cape => 0x01,
+            Self::Jacket => 0x02,
+            Self::LeftSleeve => 0x04,
+            Self::RightSleeve => 0x08,
+            Self::LeftPantsLeg => 0x10,
+            Self::RightPantsLeg => 0x20,
+            Self::Hat => 0x40,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cape => "modelPart_cape",
+            Self::Jacket => "modelPart_jacket",
+            Self::LeftSleeve => "modelPart_left_sleeve",
+            Self::RightSleeve => "modelPart_right_sleeve",
+            Self::LeftPantsLeg => "modelPart_left_pants_leg",
+            Self::RightPantsLeg => "modelPart_right_pants_leg",
+            Self::Hat => "modelPart_hat",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cape => "Cape",
+            Self::Jacket => "Jacket",
+            Self::LeftSleeve => "Left Sleeve",
+            Self::RightSleeve => "Right Sleeve",
+            Self::LeftPantsLeg => "Left Pants Leg",
+            Self::RightPantsLeg => "Right Pants Leg",
+            Self::Hat => "Hat",
+        }
+    }
+}
+
+pub const MAX_VANILLA_RENDER_DISTANCE: u8 = 32;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameOptions {
     pub fov: f32,
     pub render_distance: u8,
+    pub far_distance: u16,
     pub max_fps: u32,
+    pub chunk_cache_mib: u32,
     pub vsync: bool,
     pub gui_scale: u8,
     pub fullscreen: bool,
+    pub fullscreen_mode: FullscreenMode,
     pub gamma: f32,
     pub sensitivity: f32,
     pub invert_mouse: bool,
+    pub resource_packs: Vec<String>,
+    pub fancy_graphics: bool,
+    pub smooth_lighting: SmoothLighting,
+    pub view_bobbing: bool,
+    pub clouds: Clouds,
+    pub particles: Particles,
+    pub mipmap_levels: u8,
+    pub entity_shadows: bool,
+    pub alternate_blocks: bool,
+    pub lang: String,
+    pub force_unicode_font: bool,
+    pub record_packets: bool,
+    pub chat_visibility: ChatVisibility,
+    pub chat_colors: bool,
+    pub chat_links: bool,
+    pub chat_links_prompt: bool,
+    pub chat_opacity: f32,
+    pub chat_scale: f32,
+    pub chat_width: f32,
+    pub chat_height_focused: f32,
+    pub chat_height_unfocused: f32,
+    pub reduced_debug_info: bool,
+    pub advanced_item_tooltips: bool,
+    pub skin_parts: u8,
     pub keys: KeyBinds,
+    pub last_server: String,
     extra: Vec<(String, String)>,
 }
 
@@ -69,17 +352,56 @@ impl Default for GameOptions {
         Self {
             fov: 70.0,
             render_distance: 12,
+            far_distance: 0,
             max_fps: 120,
+            chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
             gui_scale: 0,
             fullscreen: false,
+            fullscreen_mode: FullscreenMode::Borderless,
             gamma: 0.0,
             sensitivity: 0.5,
             invert_mouse: false,
+            resource_packs: Vec::new(),
+            fancy_graphics: true,
+            smooth_lighting: SmoothLighting::Maximum,
+            view_bobbing: true,
+            clouds: Clouds::Fancy,
+            particles: Particles::All,
+            mipmap_levels: 4,
+            entity_shadows: true,
+            alternate_blocks: true,
+            lang: "en_US".into(),
+            force_unicode_font: false,
+            record_packets: false,
+            chat_visibility: ChatVisibility::Shown,
+            chat_colors: true,
+            chat_links: true,
+            chat_links_prompt: true,
+            chat_opacity: 1.0,
+            chat_scale: 1.0,
+            chat_width: 1.0,
+            chat_height_focused: 1.0,
+            chat_height_unfocused: 0.44366196,
+            reduced_debug_info: false,
+            advanced_item_tooltips: false,
+            skin_parts: 0x7f,
             keys: KeyBinds::default(),
+            last_server: String::new(),
             extra: Vec::new(),
         }
     }
+}
+
+pub const FAR_DISTANCES: [u16; 9] = [0, 64, 128, 256, 512, 1024, 2048, 4096, 10_000];
+
+fn clamp_far_distance(chunks: u16) -> u16 {
+    FAR_DISTANCES
+        .iter()
+        .copied()
+        .rev()
+        .find(|step| *step <= chunks)
+        .unwrap_or(0)
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -102,6 +424,17 @@ fn parse_bool(text: &str) -> Option<bool> {
     }
 }
 
+fn parse_lang(text: &str) -> Option<String> {
+    let value = text.trim();
+    if value.is_empty() || value.len() > 16 {
+        return None;
+    }
+    if !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some(value.to_string())
+}
+
 impl GameOptions {
     pub fn get(&self, slider: Slider) -> f32 {
         match slider {
@@ -110,6 +443,12 @@ impl GameOptions {
             Slider::MaxFps => self.max_fps as f32,
             Slider::Gamma => self.gamma,
             Slider::Sensitivity => self.sensitivity,
+            Slider::Mipmap => f32::from(self.mipmap_levels),
+            Slider::ChatOpacity => self.chat_opacity,
+            Slider::ChatScale => self.chat_scale,
+            Slider::ChatWidth => self.chat_width,
+            Slider::ChatHeightFocused => self.chat_height_focused,
+            Slider::ChatHeightUnfocused => self.chat_height_unfocused,
         }
     }
 
@@ -121,6 +460,12 @@ impl GameOptions {
             Slider::MaxFps => self.max_fps = value as u32,
             Slider::Gamma => self.gamma = value,
             Slider::Sensitivity => self.sensitivity = value,
+            Slider::Mipmap => self.mipmap_levels = value as u8,
+            Slider::ChatOpacity => self.chat_opacity = value,
+            Slider::ChatScale => self.chat_scale = value,
+            Slider::ChatWidth => self.chat_width = value,
+            Slider::ChatHeightFocused => self.chat_height_focused = value,
+            Slider::ChatHeightUnfocused => self.chat_height_unfocused = value,
         }
     }
 
@@ -130,6 +475,9 @@ impl GameOptions {
             Slider::Fov if self.fov == 70.0 => "FOV: Normal".into(),
             Slider::Fov if self.fov == 110.0 => "FOV: Quake Pro".into(),
             Slider::Fov => format!("FOV: {}", self.fov as i32),
+            Slider::RenderDistance if self.render_distance > MAX_VANILLA_RENDER_DISTANCE => {
+                format!("Render Distance: {} chunks (far)", self.render_distance)
+            }
             Slider::RenderDistance => format!("Render Distance: {} chunks", self.render_distance),
             Slider::MaxFps if self.max_fps >= UNLIMITED_FPS => "Max Framerate: Unlimited".into(),
             Slider::MaxFps => format!("Max Framerate: {} fps", self.max_fps),
@@ -139,6 +487,26 @@ impl GameOptions {
             Slider::Sensitivity if t == 0.0 => "Sensitivity: *yawn*".into(),
             Slider::Sensitivity if t == 1.0 => "Sensitivity: HYPERSPEED!!!".into(),
             Slider::Sensitivity => format!("Sensitivity: {}%", (t * 200.0) as i32),
+            Slider::Mipmap if self.mipmap_levels == 0 => "Mipmap Levels: OFF".into(),
+            Slider::Mipmap => format!("Mipmap Levels: {}", self.mipmap_levels),
+            Slider::ChatOpacity => {
+                format!("Opacity: {}%", (self.chat_opacity * 90.0 + 10.0) as i32)
+            }
+            Slider::ChatScale => format!("Scale: {}%", (self.chat_scale * 100.0) as i32),
+            Slider::ChatWidth => {
+                format!(
+                    "Width: {}px",
+                    (self.chat_width * 280.0 + 40.0).floor() as i32
+                )
+            }
+            Slider::ChatHeightFocused => format!(
+                "Focused Height: {}px",
+                (self.chat_height_focused * 160.0 + 20.0).floor() as i32
+            ),
+            Slider::ChatHeightUnfocused => format!(
+                "Unfocused Height: {}px",
+                (self.chat_height_unfocused * 160.0 + 20.0).floor() as i32
+            ),
         }
     }
 
@@ -166,6 +534,172 @@ impl GameOptions {
 
     pub fn cycle_gui_scale(&mut self) {
         self.gui_scale = (self.gui_scale + 1) % GUI_SCALES;
+    }
+
+    pub fn graphics_label(&self) -> String {
+        format!(
+            "Graphics: {}",
+            if self.fancy_graphics { "Fancy" } else { "Fast" }
+        )
+    }
+
+    pub fn cycle_graphics(&mut self) {
+        self.fancy_graphics = !self.fancy_graphics;
+    }
+
+    pub fn smooth_lighting_label(&self) -> String {
+        format!("Smooth Lighting: {}", self.smooth_lighting.label())
+    }
+
+    pub fn cycle_smooth_lighting(&mut self) {
+        self.smooth_lighting = self.smooth_lighting.next();
+    }
+
+    pub fn view_bobbing_label(&self) -> String {
+        format!("View Bobbing: {}", on_off(self.view_bobbing))
+    }
+
+    pub fn toggle_view_bobbing(&mut self) {
+        self.view_bobbing = !self.view_bobbing;
+    }
+
+    pub fn clouds_label(&self) -> String {
+        format!("Clouds: {}", self.clouds.label())
+    }
+
+    pub fn fullscreen_mode_label(&self) -> String {
+        format!("Fullscreen Mode: {}", self.fullscreen_mode.label())
+    }
+
+    pub fn cycle_fullscreen_mode(&mut self) {
+        self.fullscreen_mode = self.fullscreen_mode.next();
+    }
+
+    pub fn far_distance_label(&self) -> String {
+        match self.far_distance {
+            0 => "Far Terrain: Off".into(),
+            chunks => format!("Far Terrain: {chunks} chunks"),
+        }
+    }
+
+    pub fn cycle_far_distance(&mut self) {
+        self.far_distance = FAR_DISTANCES
+            .iter()
+            .copied()
+            .find(|steps| *steps > self.far_distance)
+            .unwrap_or(FAR_DISTANCES[0]);
+    }
+
+    pub fn far_chunks(&self) -> Option<u32> {
+        (self.far_distance > 0).then_some(u32::from(self.far_distance))
+    }
+
+    pub fn cycle_clouds(&mut self) {
+        self.clouds = self.clouds.next();
+    }
+
+    pub fn particles_label(&self) -> String {
+        format!("Particles: {}", self.particles.label())
+    }
+
+    pub fn cycle_particles(&mut self) {
+        self.particles = self.particles.next();
+    }
+
+    pub fn entity_shadows_label(&self) -> String {
+        format!("Entity Shadows: {}", on_off(self.entity_shadows))
+    }
+
+    pub fn toggle_entity_shadows(&mut self) {
+        self.entity_shadows = !self.entity_shadows;
+    }
+
+    pub fn alternate_blocks_label(&self) -> String {
+        format!("Alternate Blocks: {}", on_off(self.alternate_blocks))
+    }
+
+    pub fn toggle_alternate_blocks(&mut self) {
+        self.alternate_blocks = !self.alternate_blocks;
+    }
+
+    pub fn force_unicode_font_label(&self) -> String {
+        format!("Force Unicode Font: {}", on_off(self.force_unicode_font))
+    }
+
+    pub fn toggle_force_unicode_font(&mut self) {
+        self.force_unicode_font = !self.force_unicode_font;
+    }
+
+    pub fn chat_visibility_label(&self) -> String {
+        format!("Chat: {}", self.chat_visibility.label())
+    }
+
+    pub fn cycle_chat_visibility(&mut self) {
+        self.chat_visibility = self.chat_visibility.next();
+    }
+
+    pub fn chat_colors_label(&self) -> String {
+        format!("Colors: {}", on_off(self.chat_colors))
+    }
+
+    pub fn toggle_chat_colors(&mut self) {
+        self.chat_colors = !self.chat_colors;
+    }
+
+    pub fn chat_links_label(&self) -> String {
+        format!("Web Links: {}", on_off(self.chat_links))
+    }
+
+    pub fn toggle_chat_links(&mut self) {
+        self.chat_links = !self.chat_links;
+    }
+
+    pub fn chat_links_prompt_label(&self) -> String {
+        format!("Prompt on Links: {}", on_off(self.chat_links_prompt))
+    }
+
+    pub fn toggle_chat_links_prompt(&mut self) {
+        self.chat_links_prompt = !self.chat_links_prompt;
+    }
+
+    pub fn reduced_debug_info_label(&self) -> String {
+        format!("Reduced Debug Info: {}", on_off(self.reduced_debug_info))
+    }
+
+    pub fn toggle_reduced_debug_info(&mut self) {
+        self.reduced_debug_info = !self.reduced_debug_info;
+    }
+
+    pub fn skin_part_enabled(&self, part: SkinPart) -> bool {
+        self.skin_parts & part.bit() != 0
+    }
+
+    pub fn skin_part_label(&self, part: SkinPart) -> String {
+        format!("{}: {}", part.name(), on_off(self.skin_part_enabled(part)))
+    }
+
+    pub fn set_skin_part(&mut self, part: SkinPart, on: bool) {
+        if on {
+            self.skin_parts |= part.bit();
+        } else {
+            self.skin_parts &= !part.bit();
+        }
+    }
+
+    pub fn toggle_skin_part(&mut self, part: SkinPart) {
+        self.skin_parts ^= part.bit();
+    }
+
+    pub fn skin_parts_byte(&self) -> u8 {
+        self.skin_parts
+    }
+
+    pub fn chat_mode(&self) -> u8 {
+        self.chat_visibility as u8
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.lang
     }
 
     pub fn fps_limit(&self) -> Option<u32> {
@@ -205,6 +739,16 @@ impl GameOptions {
                     self.render_distance = v as u8;
                 }
             }
+            "makoFarDistance" => {
+                if let Some(v) = value.trim().parse::<u16>().ok().map(clamp_far_distance) {
+                    self.far_distance = v;
+                }
+            }
+            "makoChunkCacheMiB" => {
+                if let Ok(v) = value.trim().parse::<u32>() {
+                    self.chunk_cache_mib = v.min(crate::chunk_ram::MAX_CAP_MIB);
+                }
+            }
             "maxFps" => {
                 if let Some(v) = parse_float(value, Slider::MaxFps) {
                     self.max_fps = v as u32;
@@ -235,12 +779,149 @@ impl GameOptions {
                     self.fullscreen = v;
                 }
             }
+            "resourcePacks" => {
+                if let Ok(names) = serde_json::from_str::<Vec<String>>(value) {
+                    self.resource_packs = names;
+                }
+            }
             "invertYMouse" => {
                 if let Some(v) = parse_bool(value) {
                     self.invert_mouse = v;
                 }
             }
+            "fancyGraphics" => {
+                if let Some(v) = parse_bool(value) {
+                    self.fancy_graphics = v;
+                }
+            }
+            "ao" => {
+                if let Some(v) = value
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(SmoothLighting::from_u8)
+                {
+                    self.smooth_lighting = v;
+                }
+            }
+            "bobView" => {
+                if let Some(v) = parse_bool(value) {
+                    self.view_bobbing = v;
+                }
+            }
+            "fullscreenMode" => {
+                if let Some(v) = FullscreenMode::from_str(value.trim()) {
+                    self.fullscreen_mode = v;
+                }
+            }
+            "renderClouds" => {
+                if let Some(v) = Clouds::from_str(value.trim()) {
+                    self.clouds = v;
+                }
+            }
+            "particles" => {
+                if let Some(v) = value.trim().parse::<u8>().ok().and_then(Particles::from_u8) {
+                    self.particles = v;
+                }
+            }
+            "mipmapLevels" => {
+                if let Some(v) = parse_float(value, Slider::Mipmap) {
+                    self.mipmap_levels = v as u8;
+                }
+            }
+            "entityShadows" => {
+                if let Some(v) = parse_bool(value) {
+                    self.entity_shadows = v;
+                }
+            }
+            "allowBlockAlternatives" => {
+                if let Some(v) = parse_bool(value) {
+                    self.alternate_blocks = v;
+                }
+            }
+            "lastServer" => self.last_server = value.chars().take(128).collect(),
+            "lang" => {
+                if let Some(v) = parse_lang(value) {
+                    self.lang = v;
+                }
+            }
+            "forceUnicodeFont" => {
+                if let Some(v) = parse_bool(value) {
+                    self.force_unicode_font = v;
+                }
+            }
+            "makoRecordPackets" => {
+                if let Some(v) = parse_bool(value) {
+                    self.record_packets = v;
+                }
+            }
+            "chatVisibility" => {
+                if let Some(v) = value
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(ChatVisibility::from_u8)
+                {
+                    self.chat_visibility = v;
+                }
+            }
+            "chatColors" => {
+                if let Some(v) = parse_bool(value) {
+                    self.chat_colors = v;
+                }
+            }
+            "chatLinks" => {
+                if let Some(v) = parse_bool(value) {
+                    self.chat_links = v;
+                }
+            }
+            "chatLinksPrompt" => {
+                if let Some(v) = parse_bool(value) {
+                    self.chat_links_prompt = v;
+                }
+            }
+            "chatOpacity" => {
+                if let Some(v) = parse_float(value, Slider::ChatOpacity) {
+                    self.chat_opacity = v;
+                }
+            }
+            "chatScale" => {
+                if let Some(v) = parse_float(value, Slider::ChatScale) {
+                    self.chat_scale = v;
+                }
+            }
+            "chatWidth" => {
+                if let Some(v) = parse_float(value, Slider::ChatWidth) {
+                    self.chat_width = v;
+                }
+            }
+            "chatHeightFocused" => {
+                if let Some(v) = parse_float(value, Slider::ChatHeightFocused) {
+                    self.chat_height_focused = v;
+                }
+            }
+            "chatHeightUnfocused" => {
+                if let Some(v) = parse_float(value, Slider::ChatHeightUnfocused) {
+                    self.chat_height_unfocused = v;
+                }
+            }
+            "reducedDebugInfo" => {
+                if let Some(v) = parse_bool(value) {
+                    self.reduced_debug_info = v;
+                }
+            }
+            "advancedItemTooltips" => {
+                if let Some(v) = parse_bool(value) {
+                    self.advanced_item_tooltips = v;
+                }
+            }
             _ => {
+                if let Some(part) = SkinPart::ALL.iter().copied().find(|p| p.key() == key) {
+                    if let Some(on) = parse_bool(value) {
+                        self.set_skin_part(part, on);
+                    }
+                    return true;
+                }
                 let Some(id) = key.strip_prefix(KEY_PREFIX) else {
                     return false;
                 };
@@ -265,13 +946,51 @@ impl GameOptions {
         };
         line("fov", format!("{}", self.fov));
         line("renderDistance", self.render_distance.to_string());
+        line("makoFarDistance", self.far_distance.to_string());
         line("maxFps", self.max_fps.to_string());
+        line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
         line("fullscreen", self.fullscreen.to_string());
+        line("fullscreenMode", self.fullscreen_mode.as_str().to_string());
         line("gamma", format!("{}", self.gamma));
         line("mouseSensitivity", format!("{}", self.sensitivity));
         line("invertYMouse", self.invert_mouse.to_string());
+        if let Ok(packs) = serde_json::to_string(&self.resource_packs) {
+            line("resourcePacks", packs);
+        }
+        line("fancyGraphics", self.fancy_graphics.to_string());
+        line("ao", (self.smooth_lighting as u8).to_string());
+        line("bobView", self.view_bobbing.to_string());
+        line("renderClouds", self.clouds.as_str().to_string());
+        line("particles", (self.particles as u8).to_string());
+        line("mipmapLevels", self.mipmap_levels.to_string());
+        line("entityShadows", self.entity_shadows.to_string());
+        line("allowBlockAlternatives", self.alternate_blocks.to_string());
+        line("lastServer", self.last_server.clone());
+        line("lang", self.lang.clone());
+        line("forceUnicodeFont", self.force_unicode_font.to_string());
+        line("makoRecordPackets", self.record_packets.to_string());
+        line("chatVisibility", (self.chat_visibility as u8).to_string());
+        line("chatColors", self.chat_colors.to_string());
+        line("chatLinks", self.chat_links.to_string());
+        line("chatLinksPrompt", self.chat_links_prompt.to_string());
+        line("chatOpacity", format!("{}", self.chat_opacity));
+        line("chatScale", format!("{}", self.chat_scale));
+        line("chatWidth", format!("{}", self.chat_width));
+        line("chatHeightFocused", format!("{}", self.chat_height_focused));
+        line(
+            "chatHeightUnfocused",
+            format!("{}", self.chat_height_unfocused),
+        );
+        line("reducedDebugInfo", self.reduced_debug_info.to_string());
+        line(
+            "advancedItemTooltips",
+            self.advanced_item_tooltips.to_string(),
+        );
+        for part in SkinPart::ALL {
+            line(part.key(), self.skin_part_enabled(part).to_string());
+        }
         for action in Action::ALL {
             line(
                 &format!("{KEY_PREFIX}{}", action.id()),
@@ -336,6 +1055,8 @@ mod tests {
             vsync: false,
             gui_scale: 2,
             fullscreen: true,
+            fancy_graphics: false,
+            clouds: Clouds::Off,
             gamma: 0.25,
             sensitivity: 0.75,
             invert_mouse: true,
@@ -349,6 +1070,8 @@ mod tests {
         options.save(Some(&path)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("fov:95\n"));
+        assert!(text.contains("fancyGraphics:false\n"));
+        assert!(text.contains("renderClouds:false\n"));
         assert!(text.contains("key_key.jump:45\n"));
         assert!(text.contains("key_key.attack:-96\n"));
         assert!(text.contains("key_key.hotbar.9:10\n"));
@@ -358,10 +1081,35 @@ mod tests {
     }
 
     #[test]
-    fn unknown_lines_are_kept() {
-        let options = GameOptions::parse("lang:en_US\nfov:80\nkey_key.unknown:5\n");
+    fn graphics_and_cloud_labels_follow_the_options() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.graphics_label(), "Graphics: Fancy");
+        assert_eq!(options.clouds_label(), "Clouds: Fancy");
+        options.fancy_graphics = false;
+        options.clouds = Clouds::Off;
+        assert_eq!(options.graphics_label(), "Graphics: Fast");
+        assert_eq!(options.clouds_label(), "Clouds: OFF");
+        let bad = GameOptions::parse("fancyGraphics:2\nrenderClouds:maybe\n");
+        assert!(bad.fancy_graphics && bad.clouds == Clouds::Fancy);
+    }
+
+    #[test]
+    fn last_server_round_trips() {
+        let options = GameOptions {
+            last_server: "play.example.com_25566".into(),
+            ..GameOptions::default()
+        };
         let text = options.to_text();
-        assert!(text.contains("lang:en_US\n"));
+        assert!(text.contains("lastServer:play.example.com_25566\n"));
+        assert_eq!(GameOptions::parse(&text).last_server, options.last_server);
+        assert_eq!(GameOptions::parse("fov:80\n").last_server, "");
+    }
+
+    #[test]
+    fn unknown_lines_are_kept() {
+        let options = GameOptions::parse("unknownOption:abc\nfov:80\nkey_key.unknown:5\n");
+        let text = options.to_text();
+        assert!(text.contains("unknownOption:abc\n"));
         assert!(text.contains("key_key.unknown:5\n"));
         assert_eq!(GameOptions::parse(&text), options);
     }
@@ -382,6 +1130,7 @@ mod tests {
         assert_eq!(options.sensitivity, 1.0);
         assert!(!options.invert_mouse);
         assert!(options.fullscreen);
+        assert!(options.fancy_graphics && options.clouds == Clouds::Fancy);
         assert_eq!(options.keys, KeyBinds::default());
         let binary = String::from_utf8_lossy(&[0xff, 0xfe, b':', 0x80, b'\n']).into_owned();
         assert_eq!(
@@ -464,18 +1213,50 @@ mod tests {
     }
 
     #[test]
+    fn far_distance_is_off_by_default_cycles_and_survives_a_save() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.far_chunks(), None);
+        assert_eq!(options.far_distance_label(), "Far Terrain: Off");
+        options.cycle_far_distance();
+        assert_eq!(options.far_distance_label(), "Far Terrain: 64 chunks");
+        for _ in 0..7 {
+            options.cycle_far_distance();
+        }
+        assert_eq!(options.far_chunks(), Some(10_000));
+        let saved = GameOptions::parse(&options.to_text());
+        assert_eq!(saved.far_distance, 10_000);
+        options.cycle_far_distance();
+        assert_eq!(options.far_chunks(), None);
+        assert_eq!(GameOptions::parse("makoFarDistance:500").far_distance, 256);
+        assert_eq!(
+            GameOptions::parse("makoFarDistance:60000").far_distance,
+            10_000
+        );
+        assert_eq!(GameOptions::parse("makoFarDistance:oops").far_distance, 0);
+    }
+
+    #[test]
     fn render_distance_gamma_and_toggles_label_like_vanilla() {
         let mut options = GameOptions::default();
         assert_eq!(
             options.label(Slider::RenderDistance),
             "Render Distance: 12 chunks"
         );
-        assert_eq!(Slider::RenderDistance.normalize(12.0), 1.0 / 3.0);
+        assert_eq!(Slider::RenderDistance.normalize(12.0), 10.0 / 62.0);
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(1.0),
         );
-        assert_eq!(options.render_distance, 32);
+        assert_eq!(options.render_distance, 64);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 64 chunks (far)"
+        );
+        options.set(Slider::RenderDistance, 32.0);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 32 chunks"
+        );
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(0.0),
@@ -494,5 +1275,378 @@ mod tests {
         assert_eq!(options.vsync_label(), "Use VSync: ON");
         assert_eq!(options.fullscreen_label(), "Fullscreen: OFF");
         assert_eq!(options.invert_label(), "Invert Mouse: OFF");
+    }
+
+    #[test]
+    fn new_options_have_vanilla_defaults() {
+        let options = GameOptions::default();
+        assert!(options.fancy_graphics);
+        assert_eq!(options.smooth_lighting, SmoothLighting::Maximum);
+        assert!(options.view_bobbing);
+        assert_eq!(options.clouds, Clouds::Fancy);
+        assert_eq!(options.particles, Particles::All);
+        assert_eq!(options.mipmap_levels, 4);
+        assert!(options.entity_shadows);
+        assert!(options.alternate_blocks);
+        assert_eq!(options.lang, "en_US");
+        assert!(!options.force_unicode_font);
+        assert_eq!(options.chat_visibility, ChatVisibility::Shown);
+        assert!(options.chat_colors);
+        assert!(options.chat_links);
+        assert!(options.chat_links_prompt);
+        assert_eq!(options.chat_opacity, 1.0);
+        assert_eq!(options.chat_scale, 1.0);
+        assert_eq!(options.chat_width, 1.0);
+        assert_eq!(options.chat_height_focused, 1.0);
+        assert_eq!(options.chat_height_unfocused, 0.44366196);
+        assert!(!options.reduced_debug_info);
+        assert_eq!(options.skin_parts, 0x7f);
+    }
+
+    #[test]
+    fn new_keys_round_trip_with_vanilla_formats() {
+        let options = GameOptions {
+            fancy_graphics: false,
+            smooth_lighting: SmoothLighting::Minimum,
+            view_bobbing: false,
+            clouds: Clouds::Fast,
+            particles: Particles::Decreased,
+            mipmap_levels: 2,
+            entity_shadows: false,
+            alternate_blocks: false,
+            lang: "cs_CZ".into(),
+            force_unicode_font: true,
+            record_packets: true,
+            chat_visibility: ChatVisibility::CommandsOnly,
+            chat_colors: false,
+            chat_links: false,
+            chat_links_prompt: false,
+            chat_opacity: 0.5,
+            chat_scale: 0.75,
+            chat_width: 0.25,
+            chat_height_focused: 0.5,
+            reduced_debug_info: true,
+            advanced_item_tooltips: true,
+            skin_parts: 0x00,
+            ..GameOptions::default()
+        };
+        let text = options.to_text();
+        assert!(text.contains("fancyGraphics:false\n"));
+        assert!(text.contains("ao:1\n"));
+        assert!(text.contains("bobView:false\n"));
+        assert!(text.contains("renderClouds:fast\n"));
+        assert!(text.contains("particles:1\n"));
+        assert!(text.contains("mipmapLevels:2\n"));
+        assert!(text.contains("entityShadows:false\n"));
+        assert!(text.contains("allowBlockAlternatives:false\n"));
+        assert!(text.contains("lang:cs_CZ\n"));
+        assert!(text.contains("forceUnicodeFont:true\n"));
+        assert!(text.contains("makoRecordPackets:true\n"));
+        assert!(text.contains("chatVisibility:1\n"));
+        assert!(text.contains("chatColors:false\n"));
+        assert!(text.contains("chatLinks:false\n"));
+        assert!(text.contains("chatLinksPrompt:false\n"));
+        assert!(text.contains("chatOpacity:0.5\n"));
+        assert!(text.contains("chatScale:0.75\n"));
+        assert!(text.contains("chatWidth:0.25\n"));
+        assert!(text.contains("chatHeightFocused:0.5\n"));
+        assert!(text.contains("reducedDebugInfo:true\n"));
+        assert!(text.contains("advancedItemTooltips:true\n"));
+        assert!(text.contains("modelPart_cape:false\n"));
+        assert!(text.contains("modelPart_hat:false\n"));
+        assert_eq!(GameOptions::parse(&text), options);
+        let defaults = GameOptions::default();
+        assert!(defaults.to_text().contains("renderClouds:true\n"));
+        assert!(defaults.to_text().contains("ao:2\n"));
+        assert_eq!(GameOptions::parse(&defaults.to_text()), defaults);
+    }
+
+    #[test]
+    fn new_bad_values_fall_back_to_defaults_or_clamp() {
+        let text = "fancyGraphics:maybe\nao:7\nbobView:\nrenderClouds:fluffy\nparticles:9\n\
+                    mipmapLevels:abc\nentityShadows:1\nallowBlockAlternatives:nope\nlang:has space\n\
+                    forceUnicodeFont:2\nmakoRecordPackets:2\nchatVisibility:5\nchatColors:yes\nchatLinks:0\n\
+                    chatLinksPrompt:\nchatOpacity:NaN\nchatScale:inf\nchatWidth:-2\n\
+                    chatHeightFocused:abc\nchatHeightUnfocused:99\nreducedDebugInfo:true\n\
+                    modelPart_cape:perhaps\nmodelPart_hat:false";
+        let options = GameOptions::parse(text);
+        let defaults = GameOptions::default();
+        assert_eq!(options.fancy_graphics, defaults.fancy_graphics);
+        assert_eq!(options.smooth_lighting, defaults.smooth_lighting);
+        assert_eq!(options.view_bobbing, defaults.view_bobbing);
+        assert_eq!(options.clouds, defaults.clouds);
+        assert_eq!(options.particles, defaults.particles);
+        assert_eq!(options.mipmap_levels, defaults.mipmap_levels);
+        assert_eq!(options.entity_shadows, defaults.entity_shadows);
+        assert_eq!(options.alternate_blocks, defaults.alternate_blocks);
+        assert_eq!(options.lang, defaults.lang);
+        assert_eq!(options.force_unicode_font, defaults.force_unicode_font);
+        assert_eq!(options.record_packets, defaults.record_packets);
+        assert_eq!(options.chat_visibility, defaults.chat_visibility);
+        assert_eq!(options.chat_colors, defaults.chat_colors);
+        assert_eq!(options.chat_links, defaults.chat_links);
+        assert_eq!(options.chat_links_prompt, defaults.chat_links_prompt);
+        assert_eq!(options.chat_opacity, defaults.chat_opacity);
+        assert_eq!(options.chat_scale, defaults.chat_scale);
+        assert_eq!(options.chat_width, 0.0);
+        assert_eq!(options.chat_height_focused, defaults.chat_height_focused);
+        assert_eq!(options.chat_height_unfocused, 1.0);
+        assert!(options.reduced_debug_info);
+        assert_eq!(options.skin_parts, 0x3f);
+        assert!(options.skin_part_enabled(SkinPart::Cape));
+        assert!(!options.skin_part_enabled(SkinPart::Hat));
+        assert_eq!(GameOptions::parse("mipmapLevels:9").mipmap_levels, 4);
+        assert_eq!(GameOptions::parse("mipmapLevels:-3").mipmap_levels, 0);
+        assert_eq!(GameOptions::parse("renderClouds:false").clouds, Clouds::Off);
+    }
+
+    #[test]
+    fn video_buttons_label_and_cycle_like_vanilla() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.graphics_label(), "Graphics: Fancy");
+        options.cycle_graphics();
+        assert_eq!(options.graphics_label(), "Graphics: Fast");
+        options.cycle_graphics();
+        assert_eq!(options.graphics_label(), "Graphics: Fancy");
+
+        assert_eq!(options.smooth_lighting_label(), "Smooth Lighting: Maximum");
+        options.cycle_smooth_lighting();
+        assert_eq!(options.smooth_lighting_label(), "Smooth Lighting: OFF");
+        options.cycle_smooth_lighting();
+        assert_eq!(options.smooth_lighting_label(), "Smooth Lighting: Minimum");
+        options.cycle_smooth_lighting();
+        assert_eq!(options.smooth_lighting_label(), "Smooth Lighting: Maximum");
+
+        assert_eq!(options.view_bobbing_label(), "View Bobbing: ON");
+        options.toggle_view_bobbing();
+        assert_eq!(options.view_bobbing_label(), "View Bobbing: OFF");
+
+        assert_eq!(options.clouds_label(), "Clouds: Fancy");
+        options.cycle_clouds();
+        assert_eq!(options.clouds_label(), "Clouds: Fast");
+        options.cycle_clouds();
+        assert_eq!(options.clouds_label(), "Clouds: OFF");
+        options.cycle_clouds();
+        assert_eq!(options.clouds_label(), "Clouds: Fancy");
+
+        assert_eq!(options.particles_label(), "Particles: All");
+        options.cycle_particles();
+        assert_eq!(options.particles_label(), "Particles: Decreased");
+        options.cycle_particles();
+        assert_eq!(options.particles_label(), "Particles: Minimal");
+        options.cycle_particles();
+        assert_eq!(options.particles_label(), "Particles: All");
+
+        assert_eq!(options.entity_shadows_label(), "Entity Shadows: ON");
+        options.toggle_entity_shadows();
+        assert_eq!(options.entity_shadows_label(), "Entity Shadows: OFF");
+
+        assert_eq!(options.alternate_blocks_label(), "Alternate Blocks: ON");
+        options.toggle_alternate_blocks();
+        assert_eq!(options.alternate_blocks_label(), "Alternate Blocks: OFF");
+    }
+
+    #[test]
+    fn chat_buttons_label_and_cycle_like_vanilla() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.chat_visibility_label(), "Chat: Shown");
+        assert_eq!(options.chat_mode(), 0);
+        options.cycle_chat_visibility();
+        assert_eq!(options.chat_visibility_label(), "Chat: Commands Only");
+        assert_eq!(options.chat_mode(), 1);
+        options.cycle_chat_visibility();
+        assert_eq!(options.chat_visibility_label(), "Chat: Hidden");
+        assert_eq!(options.chat_mode(), 2);
+        options.cycle_chat_visibility();
+        assert_eq!(options.chat_visibility_label(), "Chat: Shown");
+
+        assert_eq!(options.chat_colors_label(), "Colors: ON");
+        options.toggle_chat_colors();
+        assert_eq!(options.chat_colors_label(), "Colors: OFF");
+        assert_eq!(options.chat_links_label(), "Web Links: ON");
+        options.toggle_chat_links();
+        assert_eq!(options.chat_links_label(), "Web Links: OFF");
+        assert_eq!(options.chat_links_prompt_label(), "Prompt on Links: ON");
+        options.toggle_chat_links_prompt();
+        assert_eq!(options.chat_links_prompt_label(), "Prompt on Links: OFF");
+        assert_eq!(
+            options.reduced_debug_info_label(),
+            "Reduced Debug Info: OFF"
+        );
+        options.toggle_reduced_debug_info();
+        assert_eq!(options.reduced_debug_info_label(), "Reduced Debug Info: ON");
+        assert_eq!(
+            options.force_unicode_font_label(),
+            "Force Unicode Font: OFF"
+        );
+        options.toggle_force_unicode_font();
+        assert_eq!(options.force_unicode_font_label(), "Force Unicode Font: ON");
+        assert_eq!(options.locale(), "en_US");
+    }
+
+    #[test]
+    fn mipmap_slider_labels_like_vanilla() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.label(Slider::Mipmap), "Mipmap Levels: 4");
+        assert_eq!(Slider::Mipmap.denormalize(0.0), 0.0);
+        assert_eq!(Slider::Mipmap.denormalize(0.5), 2.0);
+        assert_eq!(Slider::Mipmap.denormalize(1.0), 4.0);
+        options.set(Slider::Mipmap, 0.0);
+        assert_eq!(options.label(Slider::Mipmap), "Mipmap Levels: OFF");
+        options.set(Slider::Mipmap, 3.0);
+        assert_eq!(options.label(Slider::Mipmap), "Mipmap Levels: 3");
+        assert_eq!(options.get(Slider::Mipmap), 3.0);
+        options.set(Slider::Mipmap, 9.0);
+        assert_eq!(options.mipmap_levels, 4);
+        options.set(Slider::Mipmap, -1.0);
+        assert_eq!(options.mipmap_levels, 0);
+    }
+
+    #[test]
+    fn chat_sliders_label_like_vanilla() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.label(Slider::ChatOpacity), "Opacity: 100%");
+        assert_eq!(options.label(Slider::ChatScale), "Scale: 100%");
+        assert_eq!(options.label(Slider::ChatWidth), "Width: 320px");
+        assert_eq!(
+            options.label(Slider::ChatHeightFocused),
+            "Focused Height: 180px"
+        );
+        assert_eq!(
+            options.label(Slider::ChatHeightUnfocused),
+            "Unfocused Height: 90px"
+        );
+        options.set(Slider::ChatOpacity, 0.0);
+        assert_eq!(options.label(Slider::ChatOpacity), "Opacity: 10%");
+        options.set(Slider::ChatOpacity, 0.5);
+        assert_eq!(options.label(Slider::ChatOpacity), "Opacity: 55%");
+        options.set(Slider::ChatScale, 0.0);
+        assert_eq!(options.label(Slider::ChatScale), "Scale: 0%");
+        options.set(Slider::ChatWidth, 0.0);
+        assert_eq!(options.label(Slider::ChatWidth), "Width: 40px");
+        options.set(Slider::ChatWidth, 0.5);
+        assert_eq!(options.label(Slider::ChatWidth), "Width: 180px");
+        options.set(Slider::ChatHeightFocused, 0.0);
+        assert_eq!(
+            options.label(Slider::ChatHeightFocused),
+            "Focused Height: 20px"
+        );
+        options.set(Slider::ChatHeightUnfocused, 1.0);
+        assert_eq!(
+            options.label(Slider::ChatHeightUnfocused),
+            "Unfocused Height: 180px"
+        );
+        options.set(Slider::ChatHeightUnfocused, 0.0);
+        assert_eq!(
+            options.label(Slider::ChatHeightUnfocused),
+            "Unfocused Height: 20px"
+        );
+        options.set(Slider::ChatOpacity, 5.0);
+        assert_eq!(options.chat_opacity, 1.0);
+        options.set(Slider::ChatScale, -1.0);
+        assert_eq!(options.chat_scale, 0.0);
+    }
+
+    #[test]
+    fn skin_parts_byte_labels_and_toggles() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.skin_parts_byte(), 0x7f);
+        for part in SkinPart::ALL {
+            assert!(options.skin_part_enabled(part));
+            assert_eq!(
+                options.skin_part_label(part),
+                format!("{}: ON", part.name())
+            );
+        }
+        assert_eq!(SkinPart::ALL[0], SkinPart::Cape);
+        assert_eq!(SkinPart::ALL[6], SkinPart::Hat);
+        assert_eq!(SkinPart::Cape.bit(), 0x01);
+        assert_eq!(SkinPart::Jacket.bit(), 0x02);
+        assert_eq!(SkinPart::LeftSleeve.bit(), 0x04);
+        assert_eq!(SkinPart::RightSleeve.bit(), 0x08);
+        assert_eq!(SkinPart::LeftPantsLeg.bit(), 0x10);
+        assert_eq!(SkinPart::RightPantsLeg.bit(), 0x20);
+        assert_eq!(SkinPart::Hat.bit(), 0x40);
+        assert_eq!(SkinPart::LeftPantsLeg.name(), "Left Pants Leg");
+        assert_eq!(SkinPart::RightSleeve.key(), "modelPart_right_sleeve");
+
+        options.toggle_skin_part(SkinPart::Cape);
+        assert_eq!(options.skin_parts_byte(), 0x7e);
+        assert!(!options.skin_part_enabled(SkinPart::Cape));
+        assert_eq!(options.skin_part_label(SkinPart::Cape), "Cape: OFF");
+        options.toggle_skin_part(SkinPart::Cape);
+        assert_eq!(options.skin_parts_byte(), 0x7f);
+        options.set_skin_part(SkinPart::Hat, false);
+        assert_eq!(options.skin_parts_byte(), 0x3f);
+        options.set_skin_part(SkinPart::Hat, true);
+        assert_eq!(options.skin_parts_byte(), 0x7f);
+
+        let parsed = GameOptions::parse("modelPart_jacket:false\nmodelPart_hat:false\n");
+        assert_eq!(parsed.skin_parts_byte(), 0x3d);
+    }
+
+    #[test]
+    fn lang_is_validated() {
+        let defaults = GameOptions::default();
+        assert_eq!(GameOptions::parse("lang:cs_CZ\n").lang, "cs_CZ");
+        assert_eq!(GameOptions::parse("lang:123_ABC\n").lang, "123_ABC");
+        assert_eq!(
+            GameOptions::parse("lang:abcdefghijklmnop\n").lang,
+            "abcdefghijklmnop"
+        );
+        assert_eq!(GameOptions::parse("lang:\n").lang, defaults.lang);
+        assert_eq!(GameOptions::parse("lang:has space\n").lang, defaults.lang);
+        assert_eq!(GameOptions::parse("lang:bad-dash\n").lang, defaults.lang);
+        assert_eq!(GameOptions::parse("lang:ümlaut\n").lang, defaults.lang);
+        assert_eq!(
+            GameOptions::parse("lang:abcdefghijklmnopq\n").lang,
+            defaults.lang
+        );
+        assert_eq!(GameOptions::parse("lang:de_DE\n").locale(), "de_DE");
+    }
+}
+
+#[cfg(test)]
+mod resource_pack_tests {
+    use super::{FullscreenMode, GameOptions};
+
+    #[test]
+    fn resource_pack_order_and_special_characters_survive_save() {
+        let configured = GameOptions::parse(r#"resourcePacks:["A: ZIP.zip","Another Pack"]"#);
+        assert_eq!(configured.resource_packs, ["A: ZIP.zip", "Another Pack"]);
+        assert_eq!(
+            GameOptions::parse(&configured.to_text()).resource_packs,
+            configured.resource_packs
+        );
+        assert!(
+            GameOptions::parse("resourcePacks:no")
+                .resource_packs
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn fullscreen_mode_defaults_to_borderless_and_round_trips() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Borderless"
+        );
+        options.cycle_fullscreen_mode();
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Exclusive"
+        );
+        let text = options.to_text();
+        assert!(text.contains("fullscreenMode:exclusive\n"));
+        assert_eq!(
+            GameOptions::parse(&text).fullscreen_mode,
+            FullscreenMode::Exclusive
+        );
+        let bad = GameOptions::parse("fullscreenMode:windowed");
+        assert_eq!(bad.fullscreen_mode, FullscreenMode::Borderless);
+        options.cycle_fullscreen_mode();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
     }
 }

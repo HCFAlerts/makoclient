@@ -117,6 +117,17 @@ impl Voice {
         volume: f32,
         category: Category,
     ) -> Self {
+        Self::stream_at(buffer, rate, out_rate, volume, category, None)
+    }
+
+    pub fn stream_at(
+        buffer: Arc<StreamBuffer>,
+        rate: u32,
+        out_rate: u32,
+        volume: f32,
+        category: Category,
+        spatial: Option<Spatial>,
+    ) -> Self {
         Self {
             source: Source::Stream {
                 buffer,
@@ -128,7 +139,7 @@ impl Voice {
             step: f64::from(rate) / f64::from(out_rate),
             volume,
             category,
-            spatial: None,
+            spatial,
             last_gains: None,
         }
     }

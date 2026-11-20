@@ -2,6 +2,19 @@ use glam::{Mat4, Vec3};
 
 const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
 const MOUSE_SENSITIVITY: f32 = 0.0025;
+const NEAR: f32 = 0.05;
+const DEFAULT_FAR: f32 = 1000.0;
+const WORLD_DEPTH_SPAN: f32 = 320.0;
+const FAR_MARGIN: f32 = 1.2;
+
+pub fn world_far(render_chunks: Option<u32>) -> f32 {
+    let Some(chunks) = render_chunks else {
+        return DEFAULT_FAR;
+    };
+    let side = (chunks as f32 + 1.0) * 16.0 * std::f32::consts::SQRT_2;
+    let reach = side.hypot(WORLD_DEPTH_SPAN);
+    DEFAULT_FAR.max(reach * FAR_MARGIN)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MoveInput {
@@ -57,17 +70,33 @@ impl Camera {
         self.position += (flat + Vec3::Y * input.up.clamp(-1.0, 1.0)) * speed * dt;
     }
 
+    fn orientation(&self) -> Mat4 {
+        Mat4::from_rotation_x(-self.pitch) * Mat4::from_rotation_y(-self.yaw)
+    }
+
     pub fn sky_view_proj(&self, aspect: f32, near: f32, far: f32) -> Mat4 {
-        let view = Mat4::from_rotation_x(-self.pitch) * Mat4::from_rotation_y(-self.yaw);
-        Mat4::perspective_rh(self.fov_y, aspect.max(0.01), near, far) * view
+        self.sky_view_proj_with(aspect, near, far, Mat4::IDENTITY)
+    }
+
+    pub fn sky_view_proj_with(&self, aspect: f32, near: f32, far: f32, eye: Mat4) -> Mat4 {
+        Mat4::perspective_rh(self.fov_y, aspect.max(0.01), near, far) * eye * self.orientation()
+    }
+
+    pub fn relative_view_proj(&self, eye: Mat4, projection: Mat4) -> Mat4 {
+        projection * eye * self.orientation()
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = Mat4::from_rotation_x(-self.pitch)
-            * Mat4::from_rotation_y(-self.yaw)
-            * Mat4::from_translation(-self.position);
-        let proj = Mat4::perspective_rh(self.fov_y, aspect.max(0.01), 0.05, 1000.0);
-        proj * view
+        self.view_proj_with(aspect, Mat4::IDENTITY)
+    }
+
+    pub fn view_proj_with(&self, aspect: f32, eye: Mat4) -> Mat4 {
+        self.view_proj_reaching(aspect, eye, DEFAULT_FAR)
+    }
+
+    pub fn view_proj_reaching(&self, aspect: f32, eye: Mat4, far: f32) -> Mat4 {
+        let proj = Mat4::perspective_rh(self.fov_y, aspect.max(0.01), NEAR, far);
+        proj * eye * self.orientation() * Mat4::from_translation(-self.position)
     }
 }
 
@@ -181,6 +210,34 @@ mod tests {
                 let point = ndc(&camera, ahead);
                 assert!(point.is_finite() && point.y > 0.0, "pitch {pitch}: {point}");
                 assert!(point.x.abs() < 1e-3, "pitch {pitch}: {point}");
+            }
+        }
+    }
+
+    #[test]
+    fn default_render_distances_keep_the_old_far_plane() {
+        for chunks in [None, Some(2), Some(12), Some(32)] {
+            assert_eq!(world_far(chunks), DEFAULT_FAR);
+        }
+    }
+
+    #[test]
+    fn the_farthest_section_stays_in_front_of_the_sky_at_every_render_distance() {
+        const SKY_DEPTH: f32 = 0.9999995;
+        let eye = Vec3::new(8.0, 300.0, 8.0);
+        for chunks in 2..=128u32 {
+            let far = world_far(Some(chunks));
+            let side = (chunks as f32 + 1.0) * 16.0;
+            for corner in [
+                Vec3::new(side, -300.0, side),
+                Vec3::new(-side, -300.0, -side),
+            ] {
+                let target = eye + corner;
+                let offset = corner.normalize();
+                let camera = Camera::new(eye, (-offset.x).atan2(-offset.z), offset.y.asin());
+                let clip = camera.view_proj_reaching(1.0, Mat4::IDENTITY, far) * target.extend(1.0);
+                let depth = clip.z / clip.w;
+                assert!(depth > 0.0 && depth < SKY_DEPTH, "{chunks} chunks: {depth}");
             }
         }
     }

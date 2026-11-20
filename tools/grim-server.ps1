@@ -1,6 +1,7 @@
 param(
   [int]$Port = 25571,
   [string]$McVersion = "",
+  [string[]]$Ops = @("Bot", "Target"),
   [switch]$AcceptEula,
   [switch]$Background,
   [switch]$Update,
@@ -56,9 +57,11 @@ function Get-ModrinthPick($slug, $mc) {
   [pscustomobject]@{ slug = $slug; version = $pick.version_number; filename = $file.filename; url = $file.url; sha512 = $file.hashes.sha512 }
 }
 
+$wantedMc = if ($McVersion) { $McVersion } else { "1.8.8" }
 $lock = $null
-if ((Test-Path $lockFile) -and -not $Update -and -not $McVersion) {
+if ((Test-Path $lockFile) -and -not $Update) {
   $lock = Get-Content $lockFile -Raw | ConvertFrom-Json
+  if ($lock.minecraft -ne $wantedMc) { $lock = $null }
 }
 
 if (-not $lock) {
@@ -71,8 +74,8 @@ if (-not $lock) {
   $candidates = @()
   foreach ($group in $paperProject.versions.PSObject.Properties) { $candidates += $group.Value }
   $candidates = $candidates | Where-Object { $_ -notmatch "-" }
-  if ($McVersion) {
-    $mc = $McVersion
+  if ($wantedMc -ne "latest") {
+    $mc = $wantedMc
     if ($grimRel.game_versions -notcontains $mc) { throw "GrimAC $($grimRel.version_number) does not list Minecraft $mc" }
   } else {
     $mc = $candidates | Where-Object { $grimRel.game_versions -contains $_ } | Select-Object -First 1
@@ -81,15 +84,11 @@ if (-not $lock) {
   $build = Invoke-RestMethod "https://fill.papermc.io/v3/projects/paper/versions/$mc/builds/latest" -Headers $headers
   if ($build.channel -ne "STABLE") { throw "latest Paper $mc build $($build.id) is $($build.channel), not STABLE" }
   $dl = $build.downloads."server:default"
+  $slugs = if ($mc -like "1.8.*") { @("grimac") } else { @("grimac", "viaversion", "viabackwards", "viarewind") }
   $lock = [pscustomobject]@{
     minecraft = $mc
     paper = [pscustomobject]@{ build = $build.id; filename = $dl.name; url = $dl.url; sha256 = $dl.checksums.sha256 }
-    plugins = @(
-      (Get-ModrinthPick "grimac" $mc),
-      (Get-ModrinthPick "viaversion" $mc),
-      (Get-ModrinthPick "viabackwards" $mc),
-      (Get-ModrinthPick "viarewind" $mc)
-    )
+    plugins = @($slugs | ForEach-Object { Get-ModrinthPick $_ $mc })
   }
 }
 
@@ -117,6 +116,8 @@ foreach ($pl in $lock.plugins) {
   $prefix = ($pl.filename -replace "-\d.*$", "")
   Get-ChildItem $plugins -Filter "$prefix-*.jar" | Where-Object { $_.Name -ne $pl.filename } | Remove-Item -Force
 }
+$keep = @($lock.plugins | ForEach-Object { $_.filename })
+Get-ChildItem $plugins -Filter "*.jar" | Where-Object { $keep -notcontains $_.Name } | Remove-Item -Force
 $lock | ConvertTo-Json -Depth 5 | Set-Content $lockFile
 
 $eula = Join-Path $dir "eula.txt"
@@ -143,7 +144,6 @@ $wanted = [ordered]@{
   "online-mode" = "false"
   "allow-flight" = "false"
   "spawn-protection" = "0"
-  "level-type" = "minecraft:flat"
   "generate-structures" = "false"
   "view-distance" = "6"
   "simulation-distance" = "6"
@@ -157,9 +157,29 @@ $wanted = [ordered]@{
   "white-list" = "false"
   "enforce-whitelist" = "false"
   "motd" = "Mako Grim test server"
+  "server-ip" = "127.0.0.1"
 }
 foreach ($k in $wanted.Keys) { Set-Property $props $k $wanted[$k] }
-$flatSettings = '{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+
+function Get-OfflineUuid($player) {
+  $md5 = [System.Security.Cryptography.MD5]::Create()
+  $b = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("OfflinePlayer:$player"))
+  $b[6] = ($b[6] -band 0x0f) -bor 0x30
+  $b[8] = ($b[8] -band 0x3f) -bor 0x80
+  $h = ($b | ForEach-Object { $_.ToString("x2") }) -join ""
+  return "$($h.Substring(0,8))-$($h.Substring(8,4))-$($h.Substring(12,4))-$($h.Substring(16,4))-$($h.Substring(20,12))"
+}
+$opEntries = @($Ops | ForEach-Object { [ordered]@{ uuid = (Get-OfflineUuid $_); name = $_; level = 4; bypassesPlayerLimit = $false } })
+ConvertTo-Json -InputObject $opEntries | Set-Content (Join-Path $dir "ops.json")
+$legacy = $lock.minecraft -like "1.8.*"
+if ($legacy) {
+  Set-Property $props "level-type" "FLAT"
+  Set-Property $props "use-native-transport" "false"
+  $flatSettings = '3;minecraft:bedrock,127*minecraft:stone,2*minecraft:dirt,minecraft:grass;1;'
+} else {
+  Set-Property $props "level-type" "minecraft:flat"
+  $flatSettings = '{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+}
 Set-Property $props "generator-settings" $flatSettings
 $worldTag = Join-Path $dir "world.profile"
 if (-not ((Test-Path $worldTag) -and (Get-Content $worldTag -Raw).Trim() -eq $flatSettings)) {
@@ -170,7 +190,9 @@ if (-not ((Test-Path $worldTag) -and (Get-Content $worldTag -Raw).Trim() -eq $fl
   Set-Content $worldTag $flatSettings
 }
 
-$javaArgs = @("-Xms512M", "-Xmx1G", "-jar", "server.jar", "nogui")
+$javaArgs = @("-Xms512M", "-Xmx1G")
+if ($legacy) { $javaArgs += @("--add-opens", "java.base/java.nio=ALL-UNNAMED", "--add-opens", "java.base/java.lang=ALL-UNNAMED") }
+$javaArgs += @("-jar", "server.jar", "nogui")
 $log = Join-Path $dir "logs\latest.log"
 
 function Start-GrimJava {
@@ -246,6 +268,13 @@ $punish = Join-Path $dir "plugins\GrimAC\punishments.yml"
 $pl = @(Get-Content $punish) | Where-Object { $_ -notmatch '^\s*-\s*"\d+:\d+\s+(kick|ban|tempban|ipban)\b' }
 $pl = $pl | ForEach-Object { $_ -replace '^(\s*-\s*")\d+:\d+(\s+\[alert\]")', '${1}1:1${2}' }
 Set-Content $punish $pl
+
+$spigot = Join-Path $dir "spigot.yml"
+if (Test-Path $spigot) {
+  $sp = @(Get-Content $spigot)
+  $sp = $sp | ForEach-Object { if ($_ -match '^(\s+)enable-spam-exclusions:') { "$($Matches[1])enable-spam-exclusions: true" } elseif ($_ -match '^(\s+)-\s*/skill\s*$') { "$($Matches[1])- /" } else { $_ } }
+  Set-Content $spigot $sp
+}
 
 if ($Background) {
   if (Test-Path $log) { Remove-Item $log -Force }

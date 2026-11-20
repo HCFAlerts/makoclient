@@ -78,8 +78,7 @@ impl BossBar {
         }
     }
 
-    #[cfg(test)]
-    fn is_showing(&self) -> bool {
+    pub fn is_showing(&self) -> bool {
         self.shown.is_some() && self.frames > 0
     }
 
@@ -105,7 +104,11 @@ impl BossBar {
             best = Some((*id, kind));
         }
         if let Some((id, kind)) = best
-            && let (Some(tracked), Some(max)) = (self.tracked.get(&id), max_health(kind))
+            && let Some(tracked) = self.tracked.get(&id)
+            && let Some(max) = entities
+                .get(id)
+                .and_then(|e| e.max_health)
+                .or(max_health(kind))
         {
             let name = match &tracked.name {
                 Some(custom) => chat::legacy(custom, rgb(WHITE)),
@@ -198,6 +201,19 @@ mod tests {
         assert!((shown.ratio - 0.5).abs() < 1e-6);
         assert_eq!(chat::plain(&shown.name), "Wither");
         assert!(bar.is_showing());
+    }
+
+    #[test]
+    fn server_max_health_replaces_the_default_maximum() {
+        let mut entities = Entities::default();
+        spawn(&mut entities, 5, MOB_WITHER);
+        let mut bar = BossBar::default();
+        bar.apply(5, None, Some(150.0));
+        bar.update(&entities, &lang(), |_| true);
+        assert!((bar.shown.as_ref().unwrap().ratio - 0.5).abs() < 1e-6);
+        entities.set_max_health(5, 600.0);
+        bar.update(&entities, &lang(), |_| true);
+        assert!((bar.shown.as_ref().unwrap().ratio - 0.25).abs() < 1e-6);
     }
 
     #[test]

@@ -1,24 +1,81 @@
 mod catalog;
 mod clicks;
+mod combo;
 mod config;
 pub mod control;
+mod cooldown;
+mod crosshair;
+mod fly_boost;
 mod freelook;
+mod glint;
+pub mod keys;
+mod motion_blur;
+mod nick;
+mod old_animations;
+mod sneak;
 mod sprint;
+mod stopwatch;
+mod zoom;
 
 pub use catalog::{
-    BUILTIN, Category, FREELOOK_KEYS, FREELOOK_MODES, ModInfo, SettingDef, SettingKind, find,
+    BUILTIN, COUNTER_ITEMS, Category, FREELOOK_MODES, ModInfo, STYLE_KEYS, SettingDef, SettingKind,
+    find,
 };
 pub use clicks::ClickRate;
-pub use config::{ConfigError, MAX_CONFIG_BYTES, ModConfig, Placement, SettingValue};
+pub use combo::Combo;
+pub use config::{
+    ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
+    WALLPAPERS, Wallpaper, format_color, parse_color,
+};
 pub use control::{ControlError, ServerPolicy};
+pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
+pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
+pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
+pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
+pub use keys::{Capture, KeyBind, KeyCapture};
+pub use motion_blur::{blend_weight, strength as motion_blur_strength};
+pub use nick::{
+    DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
+    name_matches,
+};
+pub use old_animations::{OldAnimations, block_hit_swing};
+pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
+pub use stopwatch::Stopwatch;
+pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
 pub const CPS: &str = "cps";
 pub const FPS: &str = "fps";
+pub const PING: &str = "ping";
+pub const DIRECTION: &str = "direction";
 pub const ARMOR_STATUS: &str = "armor_status";
 pub const POTION_STATUS: &str = "potion_status";
 pub const COORDINATES: &str = "coordinates";
 pub const TOGGLE_SPRINT: &str = "toggle_sprint";
+pub const TOGGLE_SNEAK: &str = "toggle_sneak";
 pub const FREELOOK: &str = "freelook";
+pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
+pub const ZOOM: &str = "zoom";
+pub const ITEM_COUNTER: &str = "item_counter";
+pub const PLAYTIME: &str = "playtime";
+pub const DAY_COUNTER: &str = "day_counter";
+pub const STOPWATCH: &str = "stopwatch";
+pub const RECONNECT: &str = "reconnect";
+pub const COMBO: &str = "combo_counter";
+pub const CLOCK: &str = "clock";
+pub const SERVER_ADDRESS: &str = "server_address";
+pub const MEMORY: &str = "memory";
+pub const HURT_CAM: &str = "hurt_cam";
+pub const BLOCK_OUTLINE: &str = "block_outline";
+pub const FOV_CHANGER: &str = "fov_changer";
+pub const HIT_COLOUR: &str = "hit_colour";
+pub const NICK_HIDER: &str = "nick_hider";
+pub const HEALTH_INDICATOR: &str = "health_indicator";
+pub const COOLDOWNS: &str = "cooldowns";
+pub const GLINT_COLOR: &str = "glint_color";
+pub const MOTION_BLUR: &str = "motion_blur";
+pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const FULLBRIGHT: &str = "fullbright";
+pub const FLY_BOOST: &str = "fly_boost";

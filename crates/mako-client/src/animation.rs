@@ -9,6 +9,17 @@ use crate::sim::TICK_SECONDS;
 const LERP_STEPS: u32 = 3;
 const SWING_TICKS: i32 = 6;
 const HURT_TICKS: i32 = 10;
+const DEATH_TICKS: i32 = 20;
+const SHAKE_TICKS: i32 = 40;
+const HIT_TICKS: i32 = 10;
+const META_HIT_TIME: usize = 17;
+const FUSE_TICKS: i32 = 30;
+const FUSE_SCALE: f32 = 28.0;
+const CREEPER: u8 = 50;
+const HORSE: u8 = 100;
+const HORSE_FLAGS_INDEX: usize = 16;
+const HORSE_REARING: i32 = 64;
+const CREEPER_FUSE_INDEX: usize = 16;
 const MAX_CATCH_UP_TICKS: u32 = 10;
 const BODY_TURN: f32 = 0.3;
 const BODY_LIMIT: f32 = 75.0;
@@ -46,6 +57,11 @@ pub struct Sample {
     pub age: f32,
     pub swing: f32,
     pub hurt: bool,
+    pub death: f32,
+    pub swell: f32,
+    pub rear: f32,
+    pub shake: f32,
+    pub hit: f32,
     pub chase: [f64; 3],
     pub walked: f32,
     pub bob: f32,
@@ -76,6 +92,15 @@ pub struct Motion {
     swing: f32,
     prev_swing: f32,
     hurt_time: i32,
+    death_time: i32,
+    dead: bool,
+    fuse: i32,
+    prev_fuse: i32,
+    rear: f32,
+    prev_rear: f32,
+    shake_time: i32,
+    hit_time: i32,
+    seen_hit: i32,
     age: u32,
     local: bool,
     chase: [f64; 3],
@@ -121,6 +146,15 @@ impl Motion {
             swing: 0.0,
             prev_swing: 0.0,
             hurt_time: 0,
+            death_time: 0,
+            dead: false,
+            fuse: 0,
+            prev_fuse: 0,
+            rear: 0.0,
+            prev_rear: 0.0,
+            shake_time: 0,
+            hit_time: 0,
+            seen_hit: 0,
             age: 0,
             local: false,
             chase: pos,
@@ -141,6 +175,8 @@ impl Motion {
                 }
             }
             EntityEvent::Hurt => self.hurt_time = HURT_TICKS,
+            EntityEvent::Death => self.death_time = self.death_time.max(1),
+            EntityEvent::Shake => self.shake_time = SHAKE_TICKS,
         }
     }
 
@@ -206,6 +242,41 @@ impl Motion {
         if self.hurt_time > 0 {
             self.hurt_time -= 1;
         }
+        if self.death_time > 0 {
+            self.death_time = (self.death_time + 1).min(DEATH_TICKS);
+            self.dead = self.death_time >= DEATH_TICKS;
+        }
+        if self.shake_time > 0 {
+            self.shake_time -= 1;
+        }
+        if matches!(entity.kind, EntityKind::Object { kind: 1 | 10, .. }) {
+            let hit = entity.meta_int(META_HIT_TIME);
+            if hit != self.seen_hit {
+                self.seen_hit = hit;
+                if hit > 0 {
+                    self.hit_time = HIT_TICKS;
+                }
+            }
+        }
+        if self.hit_time > 0 {
+            self.hit_time -= 1;
+        }
+        self.prev_fuse = self.fuse;
+        if matches!(entity.kind, EntityKind::Mob { kind: CREEPER })
+            && entity.meta_int(CREEPER_FUSE_INDEX) > 0
+        {
+            self.fuse = (self.fuse + 1).min(FUSE_TICKS);
+        } else {
+            self.fuse = (self.fuse - 1).max(0);
+        }
+        self.prev_rear = self.rear;
+        if matches!(entity.kind, EntityKind::Mob { kind: HORSE })
+            && entity.meta_int(HORSE_FLAGS_INDEX) & HORSE_REARING != 0
+        {
+            self.rear = (self.rear + (1.0 - self.rear) * 0.4 + 0.05).min(1.0);
+        } else {
+            self.rear = (self.rear - self.rear * 0.4 - 0.05).max(0.0);
+        }
         self.age = self.age.wrapping_add(1);
     }
 
@@ -269,7 +340,20 @@ impl Motion {
             limb_amount,
             age: self.age as f32 + t,
             swing: self.prev_swing + swing_delta * t,
-            hurt: self.hurt_time > 0,
+            hurt: self.hurt_time > 0 || self.death_time > 0,
+            death: if self.death_time > 0 {
+                ((self.death_time as f32 + t - 1.0) / DEATH_TICKS as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            shake: if self.shake_time > 0 {
+                1.0 - (self.shake_time as f32 - t) / SHAKE_TICKS as f32
+            } else {
+                0.0
+            },
+            hit: (self.hit_time as f32 - t).max(0.0),
+            swell: (self.prev_fuse as f32 + (self.fuse - self.prev_fuse) as f32 * t) / FUSE_SCALE,
+            rear: self.prev_rear + (self.rear - self.prev_rear) * t,
             chase: std::array::from_fn(|i| {
                 lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
             }),
@@ -284,10 +368,12 @@ pub struct Animator {
     accumulator: f64,
     motions: HashMap<i32, Motion>,
     local: Option<i32>,
+    dead: Vec<i32>,
 }
 
 fn animated(entity: &Entity) -> bool {
-    matches!(entity.kind, EntityKind::Player { .. })
+    let _ = entity;
+    true
 }
 
 impl Animator {
@@ -338,10 +424,18 @@ impl Animator {
             }
             for (id, motion) in &mut self.motions {
                 if let Some(entity) = entities.get(*id) {
+                    let was_dead = motion.dead;
                     motion.tick(entity);
+                    if motion.dead && !was_dead {
+                        self.dead.push(*id);
+                    }
                 }
             }
         }
+    }
+
+    pub fn take_dead(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.dead)
     }
 
     pub fn partial(&self) -> f32 {
@@ -456,6 +550,58 @@ mod tests {
     }
 
     #[test]
+    fn death_runs_twenty_ticks_and_tints_red() {
+        let entity = player_at(0, 0, 0, 0);
+        let mut motion = Motion::new(&entity);
+        assert_eq!(motion.sample(0.0).death, 0.0);
+        motion.event(EntityEvent::Death);
+        for _ in 0..30 {
+            motion.tick(&entity);
+        }
+        let s = motion.sample(1.0);
+        assert_eq!(s.death, 1.0);
+        assert!(s.hurt);
+    }
+
+    #[test]
+    fn a_finished_death_is_reported_once() {
+        let mut entities = Entities::default();
+        entities.spawn(5, player_at(0, 0, 0, 0));
+        let mut animator = Animator::default();
+        animator.track(&entities);
+        animator.event(5, EntityEvent::Death);
+        animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        assert!(animator.take_dead().is_empty());
+        animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        animator.advance(TICK_SECONDS as f32 * 5.0, &entities);
+        assert_eq!(animator.take_dead(), vec![5]);
+        assert!(animator.take_dead().is_empty());
+    }
+
+    #[test]
+    fn shake_runs_forty_ticks_and_hits_wobble_for_ten() {
+        let mut entity = player_at(0, 0, 0, 0);
+        let mut motion = Motion::new(&entity);
+        assert_eq!(motion.sample(0.0).shake, 0.0);
+        motion.event(EntityEvent::Shake);
+        motion.tick(&entity);
+        assert!(motion.sample(0.0).shake > 0.0);
+        for _ in 0..40 {
+            motion.tick(&entity);
+        }
+        assert_eq!(motion.sample(0.0).shake, 0.0);
+        entity.kind = EntityKind::Object { kind: 1, data: 0 };
+        entity.meta[17] = 10;
+        motion.tick(&entity);
+        let first = motion.sample(0.0).hit;
+        assert!(first > 8.0, "{first}");
+        for _ in 0..12 {
+            motion.tick(&entity);
+        }
+        assert_eq!(motion.sample(0.0).hit, 0.0);
+    }
+
+    #[test]
     fn hurt_lasts_ten_ticks() {
         let entity = player_at(0, 0, 0, 0);
         let mut motion = Motion::new(&entity);
@@ -483,7 +629,7 @@ mod tests {
         );
         let mut animator = Animator::default();
         animator.track(&entities);
-        assert_eq!(animator.len(), 1);
+        assert_eq!(animator.len(), 2);
         animator.event(1, EntityEvent::Hurt);
         animator.event(9, EntityEvent::Hurt);
         animator.advance(0.125, &entities);
@@ -493,7 +639,7 @@ mod tests {
         assert_eq!(animator.get(1).unwrap().age, 2 + MAX_CATCH_UP_TICKS);
         entities.remove(1);
         animator.track(&entities);
-        assert_eq!(animator.len(), 0);
+        assert_eq!(animator.len(), 1);
         animator.clear();
         assert_eq!(animator.partial(), 0.0);
     }

@@ -1,25 +1,53 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod animation;
 mod atlas;
+mod block_models;
 mod items;
+mod lang;
+mod mobs;
+mod pack;
 mod skin;
 mod store;
+mod tile_items;
+mod tiles;
+mod unicode_font;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
+pub use animation::{Animator, TileAnimation, TileUpdate};
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
+pub use block_models::{BakedModel, BakedQuad, Blockstate, Dir, Variant, bake, blockstate_path};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
+    frame_key,
 };
+pub use lang::{LanguageInfo, languages, read_language};
+pub use mobs::{
+    GLINT_SIZE, MOB_AREA_HEIGHT, MOB_AREA_WIDTH, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
+    MobTexture, MobTextureSpec,
+};
+pub use pack::ResourcePack;
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
     player_skin,
 };
 pub use store::AssetStore;
+pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT};
+pub use tiles::{
+    BANNER_PATTERNS, SheetRect, TILE_BANNER_SLOTS, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet,
+    font_widths, pack_sheet, tile_banner_rect,
+};
+pub use unicode_font::{
+    GLYPH_CELL, GLYPH_CELL_BYTES, GLYPH_COUNT, GLYPH_SIZES_PATH, GlyphSizes, glyph_cell,
+    glyph_location, glyph_page_path, page_alpha,
+};
 
+const PARTICLE_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png";
+const FOOTPRINT_TEXTURE: &str = "assets/minecraft/textures/particle/footprint.png";
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_TEXTURE_DIRS: [&str; 2] = [
@@ -33,8 +61,16 @@ pub enum Error {
     MinecraftDirNotFound,
     #[error("Minecraft version {0} is not installed")]
     VersionNotInstalled(String),
-    #[error("file not found in jar: {0}")]
+    #[error("asset not found: {0}")]
     MissingFile(String),
+    #[error("invalid resource pack: {0}")]
+    InvalidResourcePack(&'static str),
+    #[error("glyph_sizes.bin has {0} bytes, expected 65536")]
+    InvalidGlyphSizes(usize),
+    #[error("asset {0} is too large")]
+    AssetTooLarge(String),
+    #[error("pack.mcmeta: {0}")]
+    PackMetadata(#[from] serde_json::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("zip: {0}")]
@@ -77,6 +113,7 @@ pub struct MinecraftDir {
 
 pub struct VersionJar {
     archive: zip::ZipArchive<BufReader<std::fs::File>>,
+    packs: Vec<ResourcePack>,
 }
 
 impl MinecraftDir {
@@ -120,7 +157,10 @@ impl MinecraftDir {
         }
         let file = std::fs::File::open(path)?;
         let archive = zip::ZipArchive::new(BufReader::new(file))?;
-        Ok(VersionJar { archive })
+        Ok(VersionJar {
+            archive,
+            packs: Vec::new(),
+        })
     }
 }
 
@@ -140,7 +180,46 @@ fn default_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 }
 
 impl VersionJar {
+    pub fn with_packs(mut self, packs: Vec<ResourcePack>) -> Self {
+        self.packs = packs;
+        self
+    }
+
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        for pack in self.packs.iter().rev().filter(|pack| pack.contains(path)) {
+            match pack.read(path) {
+                Err(Error::MissingFile(_)) => {}
+                layer => return layer,
+            }
+        }
+        self.read_base(path)
+    }
+
+    pub fn read_layers(&mut self, path: &str) -> Result<Vec<Vec<u8>>> {
+        let mut layers = Vec::new();
+        pack::append_layer(&mut layers, self.read_base(path))?;
+        for pack in self.packs.iter().filter(|pack| pack.contains(path)) {
+            pack::append_layer(&mut layers, pack.read(path))?;
+        }
+        Ok(layers)
+    }
+
+    fn entry_names(&self) -> Vec<String> {
+        let names: HashSet<String> = self
+            .archive
+            .file_names()
+            .filter_map(|name| name.ok().map(|name| name.into_owned()))
+            .chain(
+                self.packs
+                    .iter()
+                    .flat_map(ResourcePack::names)
+                    .map(str::to_owned),
+            )
+            .collect();
+        names.into_iter().collect()
+    }
+
+    fn read_base(&mut self, path: &str) -> Result<Vec<u8>> {
         let entry = match self.archive.by_name(path) {
             Ok(entry) => entry,
             Err(zip::result::ZipError::FileNotFound) => {
@@ -148,42 +227,100 @@ impl VersionJar {
             }
             Err(e) => return Err(e.into()),
         };
-        if entry.size() > MAX_ENTRY_BYTES {
-            return Err(Error::UnsupportedImage(format!("{path} is too large")));
-        }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.take(MAX_ENTRY_BYTES).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        let size = entry.size();
+        pack::read_entry(entry, size, MAX_ENTRY_BYTES, path)
     }
 
     pub fn block_atlas(&mut self) -> Result<BlockAtlas> {
-        let names: Vec<String> = self
-            .archive
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect();
+        let names = self.entry_names();
         let dir = BLOCK_TEXTURE_DIRS
             .iter()
             .find(|dir| names.iter().any(|n| texture_stem(n, dir).is_some()))
             .ok_or_else(|| Error::MissingFile(BLOCK_TEXTURE_DIRS[0].to_string()))?;
 
         let mut tiles = Vec::new();
+        let mut texture_bytes = 0;
         for name in &names {
             let Some(stem) = texture_stem(name, dir) else {
                 continue;
             };
             let bytes = self.read(name)?;
             match decode_png(&bytes) {
-                Ok(image) => tiles.push((stem.to_string(), image)),
+                Ok(image) => {
+                    texture_bytes += image.rgba.len();
+                    if texture_bytes > 256 * 1024 * 1024 {
+                        return Err(Error::InvalidResourcePack(
+                            "terrain texture budget exceeded",
+                        ));
+                    }
+                    tiles.push((stem.to_string(), image));
+                }
                 Err(e) => log::warn!("skipping texture {name}: {e}"),
             }
         }
         pack_atlas(tiles)
     }
+
+    pub fn block_animations(&mut self, atlas: &BlockAtlas) -> Vec<TileAnimation> {
+        let names: Vec<String> = self
+            .archive
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.into_owned()))
+            .collect();
+        let mut animations = Vec::new();
+        for dir in BLOCK_TEXTURE_DIRS {
+            for name in &names {
+                let Some(stem) = name
+                    .strip_prefix(dir)
+                    .and_then(|n| n.strip_suffix(".png.mcmeta"))
+                    .filter(|stem| !stem.is_empty() && !stem.contains('/'))
+                else {
+                    continue;
+                };
+                let Ok(meta) = self.read(name) else {
+                    continue;
+                };
+                let Ok(bytes) = self.read(&format!("{dir}{stem}.png")) else {
+                    continue;
+                };
+                let Ok(strip) = decode_png(&bytes) else {
+                    continue;
+                };
+                if let Some(animation) = animation::build(atlas, stem, &strip, &meta) {
+                    animations.push(animation);
+                }
+            }
+        }
+        animations.sort_by(|a, b| a.name.cmp(&b.name));
+        animations
+    }
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
+pub const GUI_GLYPH_TOP: u32 = 1792;
+pub const GUI_GLYPH_ROWS: u32 = 64;
+pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
+pub const BANNER_CELL: u32 = 64;
+pub const BANNER_SLOTS: usize = 60;
+
+pub fn banner_slot_origin(slot: usize) -> Option<(u32, u32)> {
+    let cell = BANNER_CELL;
+    let first = (1024 - GUI_GALACTIC.size) / cell;
+    let full = 1024 / cell;
+    let (column, row) = match slot {
+        s if s < 2 * first as usize => (
+            GUI_GALACTIC.size / cell + (s as u32 % first),
+            s as u32 / first,
+        ),
+        s if s < BANNER_SLOTS => {
+            let rest = s as u32 - 2 * first;
+            (rest % full, 2 + rest / full)
+        }
+        _ => return None,
+    };
+    Some((column * cell, GUI_GALACTIC.y + row * cell))
+}
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
 
@@ -219,6 +356,12 @@ pub const GUI_FONT: GuiSheet = GuiSheet {
     path: "assets/minecraft/textures/font/ascii.png",
     x: 0,
     y: 256,
+    size: 128,
+};
+pub const GUI_GALACTIC: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/font/ascii_sga.png",
+    x: 0,
+    y: 1536,
     size: 128,
 };
 pub const GUI_BACKGROUND: GuiSheet = GuiSheet {
@@ -279,7 +422,42 @@ pub const GUI_HOPPER: GuiSheet = container_sheet(
     768,
     512,
 );
-pub const GUI_SHEETS: [GuiSheet; 13] = [
+pub const GUI_ACHIEVEMENT_MAP: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/achievement/achievement_background.png",
+    0,
+    1024,
+);
+pub const GUI_STATS: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/container/stats_icons.png",
+    x: 256,
+    y: 1024,
+    size: 128,
+};
+
+pub const GUI_BOOK: GuiSheet = container_sheet("assets/minecraft/textures/gui/book.png", 640, 1024);
+
+pub const GUI_CREATIVE_ITEMS: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_items.png",
+    0,
+    1280,
+);
+pub const GUI_CREATIVE_SEARCH: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_item_search.png",
+    256,
+    1280,
+);
+pub const GUI_CREATIVE_INVENTORY: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_inventory.png",
+    512,
+    1280,
+);
+pub const GUI_CREATIVE_TABS: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tabs.png",
+    768,
+    1280,
+);
+
+pub const GUI_SHEETS: [GuiSheet; 21] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -293,6 +471,14 @@ pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_ENCHANTING,
     GUI_BREWING,
     GUI_HOPPER,
+    GUI_ACHIEVEMENT_MAP,
+    GUI_STATS,
+    GUI_BOOK,
+    GUI_CREATIVE_ITEMS,
+    GUI_CREATIVE_SEARCH,
+    GUI_CREATIVE_INVENTORY,
+    GUI_CREATIVE_TABS,
+    GUI_GALACTIC,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
@@ -312,6 +498,12 @@ fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
 }
 
 impl VersionJar {
+    pub fn biome_colormaps(&mut self) -> Result<(Image, Image)> {
+        let grass = decode_png(&self.read(GRASS_COLORMAP)?)?;
+        let foliage = decode_png(&self.read(FOLIAGE_COLORMAP)?)?;
+        Ok((grass, foliage))
+    }
+
     pub fn gui_atlas(&mut self) -> Result<GuiAtlas> {
         let mut image = self.gui_sheets()?;
         let icons = items::place_icons(self, &mut image.rgba, GUI_ATLAS_SIZE, GUI_ICONS_TOP)?;
@@ -325,7 +517,7 @@ impl VersionJar {
 
     fn gui_sheets(&mut self) -> Result<Image> {
         let size = GUI_ATLAS_SIZE as usize;
-        let mut rgba = vec![0u8; size * size * 4];
+        let mut rgba = vec![0u8; size * GUI_ATLAS_HEIGHT as usize * 4];
         for sheet in GUI_SHEETS {
             let image = decode_png(&self.read(sheet.path)?)?;
             let scale = image.width / sheet.size;
@@ -342,7 +534,7 @@ impl VersionJar {
         }
         Ok(Image {
             width: GUI_ATLAS_SIZE,
-            height: GUI_ATLAS_SIZE,
+            height: GUI_ATLAS_HEIGHT,
             rgba,
         })
     }
@@ -352,17 +544,34 @@ pub const STEVE_SKIN: &str = "assets/minecraft/textures/entity/steve.png";
 pub const ALEX_SKIN: &str = "assets/minecraft/textures/entity/alex.png";
 pub const SKIN_SIZE: u32 = 64;
 
+fn fit_texture(image: Image, width: u32, height: u32) -> Option<Image> {
+    if width == image.width && height == image.height {
+        return Some(image);
+    }
+    let scale = image.width / width;
+    if scale == 0 || image.width != width * scale || image.height != height * scale {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let offset = ((y * image.width + x) * scale * 4) as usize;
+            rgba.extend_from_slice(&image.rgba[offset..offset + 4]);
+        }
+    }
+    Some(Image {
+        width,
+        height,
+        rgba,
+    })
+}
+
 impl VersionJar {
     pub fn default_skins(&mut self) -> Result<(Image, Image)> {
         let mut load = |path: &str| -> Result<Image> {
             let image = decode_png(&self.read(path)?)?;
-            if image.width != SKIN_SIZE || image.height != SKIN_SIZE {
-                return Err(Error::UnsupportedImage(format!(
-                    "{path} is {}x{}, expected 64x64",
-                    image.width, image.height
-                )));
-            }
-            Ok(image)
+            fit_texture(image, SKIN_SIZE, SKIN_SIZE)
+                .ok_or_else(|| Error::UnsupportedImage(path.to_string()))
         };
         Ok((load(STEVE_SKIN)?, load(ALEX_SKIN)?))
     }
@@ -370,12 +579,46 @@ impl VersionJar {
 
 pub const SUN_TEXTURE: &str = "assets/minecraft/textures/environment/sun.png";
 pub const MOON_PHASES_TEXTURE: &str = "assets/minecraft/textures/environment/moon_phases.png";
+pub const RAIN_TEXTURE: &str = "assets/minecraft/textures/environment/rain.png";
+pub const SNOW_TEXTURE: &str = "assets/minecraft/textures/environment/snow.png";
+pub const SHADOW_TEXTURE: &str = "assets/minecraft/textures/misc/shadow.png";
 
 impl VersionJar {
     pub fn sky_textures(&mut self) -> Result<(Image, Image)> {
         let sun = decode_png(&self.read(SUN_TEXTURE)?)?;
         let moon = decode_png(&self.read(MOON_PHASES_TEXTURE)?)?;
         Ok((sun, moon))
+    }
+
+    pub fn weather_textures(&mut self) -> Result<(Image, Image)> {
+        let rain = decode_png(&self.read(RAIN_TEXTURE)?)?;
+        let snow = decode_png(&self.read(SNOW_TEXTURE)?)?;
+        Ok((rain, snow))
+    }
+
+    pub fn particle_sheet(&mut self) -> Result<Image> {
+        decode_png(&self.read(PARTICLE_TEXTURE)?)
+    }
+
+    pub fn footprint_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(FOOTPRINT_TEXTURE)?)
+    }
+}
+
+pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.png";
+pub const UNDERWATER_TEXTURE: &str = "assets/minecraft/textures/misc/underwater.png";
+
+impl VersionJar {
+    pub fn cloud_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+
+    pub fn underwater_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(UNDERWATER_TEXTURE)?)
+    }
+
+    pub fn shadow_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(SHADOW_TEXTURE)?)
     }
 }
 
@@ -409,12 +652,7 @@ impl VersionJar {
                         return None;
                     }
                 };
-                if image.width == ARMOUR_WIDTH && image.height == ARMOUR_HEIGHT {
-                    Some(image)
-                } else {
-                    log::warn!("armour texture {path} is not 64x32");
-                    None
-                }
+                fit_texture(image, ARMOUR_WIDTH, ARMOUR_HEIGHT)
             })
             .collect()
     }
@@ -437,6 +675,10 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>> {
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Image> {
+    decode_png_limited(bytes, MAX_IMAGE_SIZE)
+}
+
+fn decode_png_limited(bytes: &[u8], max_edge: u32) -> Result<Image> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
@@ -444,7 +686,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image> {
         let info = reader.info();
         (info.width, info.height)
     };
-    if width == 0 || height == 0 || width > MAX_IMAGE_SIZE || height > MAX_IMAGE_SIZE {
+    if width == 0 || height == 0 || width > max_edge || height > max_edge {
         return Err(Error::UnsupportedImage(format!(
             "dimensions {width}x{height} out of range"
         )));
@@ -521,10 +763,10 @@ mod tests {
         out
     }
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let path = std::env::temp_dir().join(format!(
                 "mako-assets-test-{}-{}",
@@ -542,7 +784,7 @@ mod tests {
         }
     }
 
-    fn write_jar(root: &Path, id: &str, entries: &[(&str, Vec<u8>)]) {
+    pub(super) fn write_jar(root: &Path, id: &str, entries: &[(&str, Vec<u8>)]) {
         let dir = root.join("versions").join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let file = std::fs::File::create(dir.join(format!("{id}.jar"))).unwrap();
@@ -839,6 +1081,21 @@ mod tests {
     }
 
     #[test]
+    fn banner_slots_stay_inside_the_atlas_and_clear_the_galactic_font() {
+        let font_right = GUI_GALACTIC.x + GUI_GALACTIC.size;
+        let font_bottom = GUI_GALACTIC.y + GUI_GALACTIC.size;
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..BANNER_SLOTS {
+            let (x, y) = banner_slot_origin(slot).unwrap();
+            assert!(x + BANNER_CELL <= GUI_ATLAS_SIZE);
+            assert!(y + BANNER_CELL <= GUI_GLYPH_TOP);
+            assert!(y >= GUI_GALACTIC.y);
+            assert!(x >= font_right || y >= font_bottom);
+            assert!(seen.insert((x, y)));
+        }
+        assert!(banner_slot_origin(BANNER_SLOTS).is_none());
+    }
+    #[test]
     #[ignore]
     fn real_jar_block_atlas() {
         let dir = MinecraftDir::locate().unwrap();
@@ -861,3 +1118,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pack_tests;

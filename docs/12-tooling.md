@@ -19,6 +19,8 @@ We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure 
 | `divan` | `cargo bench -p mako-protocol` (VarInt, frame encode/decode) |
 | Release profile | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` |
 | `profiling` profile | Release speed + line tables for `samply` and Tracy |
+| Scene shots (CI) | `gh workflow run scene-shots.yml --ref <branch> -f scenes="objects-maps mobs-big"` renders offline `--screenshot --scene` views on the Proxmox runner with lavapipe and uploads them as an artifact. Use it instead of a game window on a founder machine. Without 1.8.9 assets on the runner, block and mob textures are the checker atlas |
+| Dev profile | Dependencies and `mako-integrated-server` build with `opt-level = 2`, so singleplayer runs at real speed in dev builds and its time-budget tests measure optimized code |
 
 ## Add next (cheap, low risk)
 

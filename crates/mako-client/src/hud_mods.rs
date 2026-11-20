@@ -1,11 +1,15 @@
+use std::io::Write;
+use std::time::Duration;
+
 use mako_assets::GUI_INVENTORY;
-use mako_mods::{BUILTIN, ModConfig, Placement};
+use mako_mods::{BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement};
 use mako_render::{Color, Ui, rgb, rgba};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::item_data::max_damage;
 use mako_world::{Inventory, ItemStack};
 
 use crate::chat::Translations;
+use crate::debug_screen::MEGABYTE;
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::widgets::Rect;
@@ -14,7 +18,6 @@ pub const MARGIN: f32 = 2.0;
 const PAD: f32 = 3.0;
 const TEXT_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
-const LABEL: u32 = 0x6fb2ff;
 const DIM: u32 = 0xa9b4c2;
 const PANEL: u32 = 0x0f1217;
 const KEY: f32 = 20.0;
@@ -55,18 +58,29 @@ pub struct HudFrame<'a> {
     pub inventory: &'a Inventory,
     pub lang: &'a Translations,
     pub fps: u32,
+    pub ping: Option<i32>,
+    pub item_count: Option<u16>,
+    pub playtime: u64,
+    pub day: Option<u64>,
+    pub stopwatch: Duration,
+    pub combo: u32,
+    pub ender_pearl: Option<u32>,
+    pub golden_apple: Option<u32>,
+    pub server: Option<&'a str>,
+    pub memory: Option<u64>,
     pub cps: (usize, usize),
     pub keys: Keys,
     pub position: Option<(f64, f64, f64)>,
     pub yaw: f32,
     pub sprint: SprintState,
+    pub sneak_toggled: bool,
     pub potions: &'a [PotionLine],
     pub sample: bool,
 }
 
-struct PotionKind {
-    id: u8,
-    key: &'static str,
+pub(crate) struct PotionKind {
+    pub(crate) id: u8,
+    pub(crate) key: &'static str,
     name: &'static str,
     icon: Option<u8>,
 }
@@ -80,7 +94,7 @@ const fn potion(id: u8, key: &'static str, name: &'static str, icon: Option<u8>)
     }
 }
 
-const POTIONS: [PotionKind; 23] = [
+pub(crate) const POTIONS: [PotionKind; 23] = [
     potion(1, "potion.moveSpeed", "Speed", Some(0)),
     potion(2, "potion.moveSlowdown", "Slowness", Some(1)),
     potion(3, "potion.digSpeed", "Haste", Some(2)),
@@ -127,6 +141,10 @@ struct Painter<'u, 'f> {
     items: &'f ItemIcons,
     origin: (f32, f32),
     extent: (f32, f32),
+    glass: bool,
+    ink: u32,
+    label: u32,
+    edge: Option<Color>,
 }
 
 impl Painter<'_, '_> {
@@ -145,11 +163,37 @@ impl Painter<'_, '_> {
         width
     }
 
-    fn centered(&mut self, rect: Rect, text: &str, color: u32) {
+    fn centered(&mut self, rect: Rect, text: &str, color: u32, shadow: bool) {
         let width = self.font.width(text) - 1.0;
         let x = (rect.x + (rect.w - width) / 2.0).round();
         let y = (rect.y + (rect.h - TEXT_H) / 2.0).round();
-        self.text(x, y, text, color);
+        if shadow {
+            self.text(x, y, text, color);
+            return;
+        }
+        self.grow(x + width + 1.0, y + TEXT_H);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            self.font
+                .draw_flat(ui, self.origin.0 + x, self.origin.1 + y, text, rgb(color));
+        }
+    }
+
+    fn panel(&mut self, rect: Rect, color: Color, radius: f32) {
+        if !self.glass || color[3] <= 0.0 {
+            self.rect(rect, color, radius);
+            return;
+        }
+        self.grow(rect.x + rect.w, rect.y + rect.h);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.blur_rect(
+                self.origin.0 + rect.x,
+                self.origin.1 + rect.y,
+                rect.w,
+                rect.h,
+                [color[0], color[1], color[2], color[3] * 0.6],
+                radius,
+            );
+        }
     }
 
     fn rect(&mut self, rect: Rect, color: Color, radius: f32) {
@@ -162,6 +206,23 @@ impl Painter<'_, '_> {
                 rect.h,
                 color,
                 radius,
+            );
+        }
+    }
+
+    fn edge(&mut self, rect: Rect, radius: f32) {
+        let Some(color) = self.edge else {
+            return;
+        };
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.stroke(
+                self.origin.0 + rect.x,
+                self.origin.1 + rect.y,
+                rect.w,
+                rect.h,
+                color,
+                radius,
+                1.0,
             );
         }
     }
@@ -189,9 +250,119 @@ impl Painter<'_, '_> {
     }
 }
 
+fn rgba_color(rgba: u32) -> Color {
+    mako_render::rgba(rgba >> 8, (rgba & 0xff) as f32 / 255.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    pub ink: u32,
+    pub label: u32,
+    pub background: Option<Color>,
+    pub border: Option<Color>,
+}
+
+pub fn style(id: &str, config: &ModConfig) -> Style {
+    let ink = config.color(id, "text_color") >> 8;
+    let themed = config.flag(id, "match_theme");
+    let accent = config.accent & 0xff_ffff;
+    let border = config.flag(id, "border").then(|| {
+        let mut color = rgba_color(config.color(id, "border_color"));
+        if themed {
+            let [r, g, b, _] = rgb(accent);
+            color = [r, g, b, color[3].max(0.6)];
+        }
+        color
+    });
+    Style {
+        ink,
+        label: if themed { accent } else { ink },
+        background: config
+            .flag(id, "background")
+            .then(|| rgba_color(config.color(id, "background_color"))),
+        border,
+    }
+}
+
 fn padded(id: &str, config: &ModConfig) -> bool {
-    matches!(id, mako_mods::FPS | mako_mods::CPS | mako_mods::COORDINATES)
+    id != mako_mods::KEYSTROKES
+        && BUILTIN.iter().any(|m| m.id == id && m.hud.is_some())
         && config.flag(id, "background")
+}
+
+fn counter_item(config: &ModConfig) -> (u16, i16) {
+    const ITEMS: [(u16, i16); COUNTER_ITEMS.len()] =
+        [(262, 0), (322, 0), (368, 0), (373, 8229), (332, 0)];
+    ITEMS[config.choice(ITEM_COUNTER, "item")]
+}
+
+pub fn item_count(config: &ModConfig, inventory: &Inventory) -> u16 {
+    inventory.count_item(counter_item(config).0)
+}
+
+fn playtime_text(buffer: &mut [u8; 24], seconds: u64) -> Option<&str> {
+    let mut remaining = buffer.as_mut_slice();
+    write!(
+        remaining,
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+    .ok()?;
+    let len = 24 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
+}
+
+fn stopwatch_text(buffer: &mut [u8; 24], elapsed: Duration) -> Option<&str> {
+    let mut remaining = buffer.as_mut_slice();
+    let seconds = elapsed.as_secs();
+    let hundredths = elapsed.subsec_millis() / 10;
+    if seconds >= 3600 {
+        write!(
+            remaining,
+            "{}:{:02}:{:02}.{hundredths:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        write!(
+            remaining,
+            "{:02}:{:02}.{hundredths:02}",
+            seconds / 60,
+            seconds % 60
+        )
+    }
+    .ok()?;
+    let len = 24 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
+}
+
+fn clock_text(
+    buffer: &mut [u8; 16],
+    time: (u8, u8, u8),
+    twelve: bool,
+    seconds: bool,
+) -> Option<&str> {
+    let (hour, minute, second) = time;
+    let (hour, width, suffix) = if twelve {
+        let hour = match hour % 12 {
+            0 => 12,
+            hour => hour,
+        };
+        (hour, 1, if time.0 < 12 { " AM" } else { " PM" })
+    } else {
+        (hour, 2, "")
+    };
+    let mut remaining = buffer.as_mut_slice();
+    write!(remaining, "{hour:0width$}:{minute:02}").ok()?;
+    if seconds {
+        write!(remaining, ":{second:02}").ok()?;
+    }
+    write!(remaining, "{suffix}").ok()?;
+    let len = 16 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
 }
 
 fn facing(yaw: f32) -> &'static str {
@@ -200,6 +371,25 @@ fn facing(yaw: f32) -> &'static str {
         1 => "West (-X)",
         2 => "North (-Z)",
         _ => "East (+X)",
+    }
+}
+
+fn compass_point(yaw: f32) -> &'static str {
+    const POINTS: [&str; 8] = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"];
+    let sector = (yaw.rem_euclid(360.0) / 45.0).round() as usize;
+    POINTS[sector % POINTS.len()]
+}
+
+fn compass_degrees(yaw: f32) -> u16 {
+    (yaw.rem_euclid(360.0).round() as u16 + 180) % 360
+}
+
+fn latency_color(ping: Option<i32>) -> u32 {
+    match ping {
+        Some(0..=99) => 0x80ef9d,
+        Some(100..=199) => 0xffd36a,
+        Some(_) => 0xff8585,
+        None => DIM,
     }
 }
 
@@ -260,17 +450,165 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             } else {
                 frame.fps
             };
-            let x = p.text(0.0, 0.0, &fps.to_string(), WHITE);
-            p.text(x + 3.0, 0.0, "FPS", LABEL);
+            let x = p.text(0.0, 0.0, &fps.to_string(), p.ink);
+            p.text(x + 3.0, 0.0, "FPS", p.label);
+        }
+        mako_mods::PING => {
+            let ping = frame.ping.filter(|ping| *ping >= 0);
+            let ping = ping.or(frame.sample.then_some(42));
+            if ping.is_none() && config.flag(id, "hide_unavailable") {
+                return None;
+            }
+            let mut buffer = itoa::Buffer::new();
+            let text = match ping {
+                Some(ping) => buffer.format(ping),
+                None => "--",
+            };
+            let left = if config.flag(id, "label") {
+                p.text(0.0, 0.0, "Ping", p.label) + 4.0
+            } else {
+                0.0
+            };
+            let color = if config.flag(id, "latency_colors") {
+                latency_color(ping)
+            } else {
+                p.ink
+            };
+            let x = left + p.text(left, 0.0, text, color);
+            p.text(x + 3.0, 0.0, "ms", p.label);
+        }
+        mako_mods::DIRECTION => {
+            if frame.position.is_none() && !frame.sample {
+                return None;
+            }
+            match config.choice(id, "format") {
+                1 => {
+                    p.text(0.0, 0.0, compass_point(frame.yaw), p.ink);
+                }
+                2 => {
+                    let mut buffer = itoa::Buffer::new();
+                    let x = p.text(0.0, 0.0, buffer.format(compass_degrees(frame.yaw)), p.ink);
+                    p.text(x, 0.0, "°", p.ink);
+                }
+                _ => {
+                    p.text(0.0, 0.0, facing(frame.yaw), p.ink);
+                }
+            }
+        }
+        ITEM_COUNTER => {
+            let count = frame.item_count.or(frame.sample.then_some(16))?;
+            let (item, damage) = counter_item(config);
+            p.item(0.0, 0.0, &ItemStack::new(item, 1, damage));
+            p.text(19.0, 4.0, itoa::Buffer::new().format(count), p.ink);
+        }
+        PLAYTIME => {
+            let seconds = if frame.sample && frame.playtime == 0 {
+                754
+            } else {
+                frame.playtime
+            };
+            let mut buffer = [0; 24];
+            let time = playtime_text(&mut buffer, seconds)?;
+            p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::STOPWATCH => {
+            let elapsed = if frame.sample && frame.stopwatch.is_zero() {
+                Duration::from_millis(83_450)
+            } else {
+                frame.stopwatch
+            };
+            let mut buffer = [0; 24];
+            let time = stopwatch_text(&mut buffer, elapsed)?;
+            p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::DAY_COUNTER => {
+            let day = frame.day.or(frame.sample.then_some(12))?;
+            let x = p.text(0.0, 0.0, "Day", p.label);
+            p.text(x + 4.0, 0.0, itoa::Buffer::new().format(day), p.ink);
+        }
+        mako_mods::COMBO => {
+            let count = if frame.sample && frame.combo == 0 {
+                7
+            } else {
+                frame.combo
+            };
+            if count == 0 && config.flag(id, "hide_zero") {
+                return None;
+            }
+            let x = p.text(0.0, 0.0, itoa::Buffer::new().format(count), p.ink);
+            p.text(x + 3.0, 0.0, "Combo", p.label);
+        }
+        mako_mods::COOLDOWNS => {
+            let apple_on = mako_mods::cooldown_length(config, mako_mods::Cooldown::GoldenApple)
+                > Duration::ZERO;
+            let rows = [
+                (
+                    mako_mods::ENDER_PEARL,
+                    frame.ender_pearl.or(frame.sample.then_some(12)),
+                ),
+                (
+                    mako_mods::GOLDEN_APPLE,
+                    frame
+                        .golden_apple
+                        .or(frame.sample.then_some(4))
+                        .filter(|_| apple_on),
+                ),
+            ];
+            let mut y = 0.0;
+            for (item, seconds) in rows {
+                let Some(seconds) = seconds else {
+                    continue;
+                };
+                p.item(0.0, y, &ItemStack::new(item, 1, 0));
+                let mut buffer = itoa::Buffer::new();
+                let x = p.text(19.0, y + 4.0, buffer.format(seconds), p.ink);
+                p.text(x + 1.0, y + 4.0, "s", p.label);
+                y += 17.0;
+            }
+            if y == 0.0 {
+                return None;
+            }
+        }
+        mako_mods::CLOCK => {
+            let now = jiff::Zoned::now().time();
+            let mut buffer = [0; 16];
+            let time = clock_text(
+                &mut buffer,
+                (now.hour() as u8, now.minute() as u8, now.second() as u8),
+                config.choice(id, "format") == 1,
+                config.flag(id, "seconds"),
+            )?;
+            p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::SERVER_ADDRESS => {
+            let text = match frame.server {
+                Some(server) => server,
+                None if config.flag(id, "singleplayer") => "Singleplayer",
+                None if frame.sample => "example.com:25565",
+                None => return None,
+            };
+            p.text(0.0, 0.0, text, p.ink);
+        }
+        mako_mods::MEMORY => {
+            let mut buffer = itoa::Buffer::new();
+            match frame.memory {
+                Some(bytes) => {
+                    let x = p.text(0.0, 0.0, buffer.format(bytes / MEGABYTE), p.ink);
+                    p.text(x + 3.0, 0.0, "MB", p.label);
+                }
+                None => {
+                    p.text(0.0, 0.0, "--", p.ink);
+                }
+            }
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
-            let mut x = p.text(0.0, 0.0, &left.to_string(), WHITE);
+            let mut x = p.text(0.0, 0.0, &left.to_string(), p.ink);
             if config.flag(id, "right") {
                 x += p.text(x + 3.0, 0.0, "|", DIM) + 3.0;
-                x += p.text(x + 3.0, 0.0, &right.to_string(), WHITE) + 3.0;
+                x += p.text(x + 3.0, 0.0, &right.to_string(), p.ink) + 3.0;
             }
-            p.text(x + 3.0, 0.0, "CPS", LABEL);
+            p.text(x + 3.0, 0.0, "CPS", p.label);
         }
         mako_mods::COORDINATES => {
             let (x, y, z) = match frame.position {
@@ -285,13 +623,13 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             ];
             let mut row = 0.0;
             for (label, value) in &rows {
-                let w = p.text(0.0, row, label, LABEL);
-                p.text(w + 3.0, row, value, WHITE);
+                let w = p.text(0.0, row, label, p.label);
+                p.text(w + 3.0, row, value, p.ink);
                 row += 10.0;
             }
             if config.flag(id, "facing") {
-                let w = p.text(0.0, row, "F", LABEL);
-                p.text(w + 3.0, row, facing(frame.yaw), WHITE);
+                let w = p.text(0.0, row, "F", p.label);
+                p.text(w + 3.0, row, facing(frame.yaw), p.ink);
             }
         }
         mako_mods::KEYSTROKES => keystrokes(config, frame, p),
@@ -312,7 +650,13 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 SprintState::Sprinting => "[Sprinting (Vanilla)]",
                 SprintState::Sneaking => "[Sneaking]",
             };
-            p.text(0.0, 0.0, text, WHITE);
+            p.text(0.0, 0.0, text, p.ink);
+        }
+        mako_mods::TOGGLE_SNEAK => {
+            if !config.flag(id, "status") || !(frame.sneak_toggled || frame.sample) {
+                return None;
+            }
+            p.text(0.0, 0.0, "[Sneaking (Toggled)]", p.ink);
         }
         _ => return None,
     }
@@ -320,15 +664,18 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
 }
 
 fn key_box(p: &mut Painter, rect: Rect, label: &str, sub: Option<&str>, down: bool, idle: Color) {
-    let fill = if down { rgba(WHITE, 0.85) } else { idle };
-    p.rect(rect, fill, 2.0);
-    let color = if down { PANEL } else { WHITE };
+    let fill = if down { rgba(p.ink, 0.85) } else { idle };
+    p.panel(rect, fill, 2.0);
+    p.edge(rect, 2.0);
+    let color = if down { PANEL } else { p.ink };
     match sub {
-        None => p.centered(rect, label, color),
+        None => p.centered(rect, label, color, !down),
         Some(sub) => {
-            p.centered(Rect::new(rect.x, rect.y + 1.0, rect.w, 10.0), label, color);
+            let top = Rect::new(rect.x, rect.y + 1.0, rect.w, 10.0);
+            p.centered(top, label, color, !down);
             let dim = if down { PANEL } else { DIM };
-            p.centered(Rect::new(rect.x, rect.y + 10.0, rect.w, 10.0), sub, dim);
+            let bottom = Rect::new(rect.x, rect.y + 10.0, rect.w, 10.0);
+            p.centered(bottom, sub, dim, !down);
         }
     }
 }
@@ -343,11 +690,9 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
     } else {
         frame.keys
     };
-    let idle = if config.flag(mako_mods::KEYSTROKES, "background") {
-        rgba(PANEL, 0.55)
-    } else {
-        rgba(PANEL, 0.0)
-    };
+    let idle = style(mako_mods::KEYSTROKES, config)
+        .background
+        .unwrap_or(rgba(PANEL, 0.0));
     let step = KEY + GAP;
     key_box(
         p,
@@ -398,9 +743,10 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
     }
     if config.flag(mako_mods::KEYSTROKES, "space") {
         let rect = Rect::new(0.0, y, width, 10.0);
-        let fill = if keys.jump { rgba(WHITE, 0.85) } else { idle };
-        p.rect(rect, fill, 2.0);
-        let bar = if keys.jump { rgb(PANEL) } else { rgb(WHITE) };
+        let fill = if keys.jump { rgba(p.ink, 0.85) } else { idle };
+        p.panel(rect, fill, 2.0);
+        p.edge(rect, 2.0);
+        let bar = if keys.jump { rgb(PANEL) } else { rgb(p.ink) };
         p.rect(Rect::new(width / 2.0 - 10.0, y + 4.0, 20.0, 2.0), bar, 1.0);
     }
 }
@@ -433,7 +779,7 @@ fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
                 durability_color(fraction),
             );
         } else if stack.count > 1 {
-            p.text(19.0, y + 4.0, &stack.count.to_string(), WHITE);
+            p.text(19.0, y + 4.0, &stack.count.to_string(), p.ink);
         }
     }
     Some(())
@@ -466,7 +812,7 @@ fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> 
         }
         let name = frame.lang.get(kind.key).unwrap_or(kind.name);
         let title = format!("{name}{}", level(frame.lang, line.amplifier));
-        p.text(x, y, &title, WHITE);
+        p.text(x, y, &title, p.ink);
         p.text(x, y + 10.0, &duration_text(line.ticks), DIM);
         y += 22.0;
     }
@@ -484,6 +830,10 @@ pub fn element_size(id: &str, config: &ModConfig, frame: &HudFrame) -> Option<(f
         items: frame.items,
         origin: (0.0, 0.0),
         extent: (0.0, 0.0),
+        glass: false,
+        ink: WHITE,
+        label: WHITE,
+        edge: None,
     };
     content(id, config, frame, &mut painter)?;
     let pad = if padded(id, config) { PAD * 2.0 } else { 0.0 };
@@ -499,18 +849,33 @@ pub fn paint(
     (x, y): (f32, f32),
     size: (f32, f32),
 ) {
-    let pad = if padded(id, config) {
-        ui.rect(x, y, size.0, size.1, rgba(PANEL, 0.55), 2.0);
-        PAD
-    } else {
-        0.0
+    let look = style(id, config);
+    let keystrokes = id == mako_mods::KEYSTROKES;
+    let pad = match look.background {
+        Some(fill) if padded(id, config) => {
+            if config.flag(id, "blur") {
+                let tint = [fill[0], fill[1], fill[2], fill[3] * 0.75];
+                ui.blur_rect(x, y, size.0, size.1, tint, 2.0);
+            } else {
+                ui.rect(x, y, size.0, size.1, fill, 1.0);
+            }
+            PAD
+        }
+        _ => 0.0,
     };
+    if let Some(edge) = look.border.filter(|_| !keystrokes) {
+        ui.stroke(x, y, size.0, size.1, edge, 1.0, 1.0);
+    }
     let mut painter = Painter {
         ui: Some(ui),
         font: frame.font,
         items: frame.items,
         origin: (x + pad, y + pad),
         extent: (0.0, 0.0),
+        glass: config.flag(id, "blur"),
+        ink: look.ink,
+        label: look.label,
+        edge: look.border.filter(|_| keystrokes),
     };
     content(id, config, frame, &mut painter);
 }
@@ -519,12 +884,20 @@ pub fn element_rect(placement: Placement, size: (f32, f32), screen: (f32, f32)) 
     let (w, h) = (size.0 * placement.scale, size.1 * placement.scale);
     let room_x = (screen.0 - w - 2.0 * MARGIN).max(0.0);
     let room_y = (screen.1 - h - 2.0 * MARGIN).max(0.0);
-    Rect::new(
-        (MARGIN + placement.x * room_x).round(),
-        (MARGIN + placement.y * room_y).round(),
+    let position = |anchor: f32, room: f32| {
+        let offset = MARGIN + anchor * room;
+        if anchor == 0.5 {
+            offset
+        } else {
+            offset.round()
+        }
+    };
+    Rect {
+        x: position(placement.x, room_x),
+        y: position(placement.y, room_y),
         w,
         h,
-    )
+    }
 }
 
 pub fn placement_at(top_left: (f32, f32), rect: Rect, screen: (f32, f32), scale: f32) -> Placement {
@@ -568,11 +941,8 @@ pub fn draw_scaled(
     ui.set_scale(base);
 }
 
-pub fn snapped_scale(scale: f32, base: f32) -> f32 {
-    if base <= 0.0 {
-        return scale;
-    }
-    (base * scale).round().max(1.0) / base
+pub fn snapped_scale(scale: f32, _base: f32) -> f32 {
+    (scale * 100.0).round() / 100.0
 }
 
 pub fn layout(
@@ -627,14 +997,228 @@ mod tests {
             inventory,
             lang,
             fps: 0,
+            ping: None,
+            item_count: None,
+            playtime: 0,
+            day: None,
+            stopwatch: Duration::ZERO,
+            combo: 0,
+            ender_pearl: None,
+            golden_apple: None,
+            server: None,
+            memory: None,
             cps: (3, 1),
             keys: Keys::default(),
             position: None,
             yaw: 0.0,
             sprint: SprintState::Idle,
+            sneak_toggled: false,
             potions: &[],
             sample,
         }
+    }
+
+    #[test]
+    fn selected_item_counts_all_variants_in_carried_slots() {
+        use mako_world::inventory::{HOTBAR_START, MAIN_START};
+
+        let mut inventory = Inventory::default();
+        inventory.set_slot(0, Some(ItemStack::new(322, 64, 0)));
+        inventory.set_slot(MAIN_START - 1, Some(ItemStack::new(322, 64, 0)));
+        inventory.set_slot(MAIN_START, Some(ItemStack::new(322, 12, 0)));
+        inventory.set_slot(HOTBAR_START, Some(ItemStack::new(322, 5, 1)));
+        inventory.set_slot(HOTBAR_START + 8, Some(ItemStack::new(262, 64, 0)));
+        let mut config = ModConfig::default();
+        assert_eq!(item_count(&config, &inventory), 64);
+        assert!(config.set_value(ITEM_COUNTER, "item", mako_mods::SettingValue::Choice(1)));
+        assert_eq!(item_count(&config, &inventory), 17);
+        if let Some(stack) = inventory.held_mut() {
+            stack.count -= 1;
+        }
+        assert_eq!(item_count(&config, &inventory), 16);
+    }
+
+    #[test]
+    fn default_places_do_not_overlap() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        for id in hud_ids() {
+            config.set_enabled(id, true);
+        }
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        for screen in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
+            let mut rects = Vec::new();
+            layout(&config, |_| true, &sample, (screen, 2.0), &mut rects);
+            assert_eq!(rects.len(), hud_ids().count());
+            for (i, (a_id, a, _)) in rects.iter().enumerate() {
+                for (b_id, b, _) in &rects[i + 1..] {
+                    let apart = a.x + a.w <= b.x
+                        || b.x + b.w <= a.x
+                        || a.y + a.h <= b.y
+                        || b.y + b.h <= a.y;
+                    assert!(apart, "{a_id} {a:?} overlaps {b_id} {b:?} at {screen:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn style_follows_colors_border_and_match_theme() {
+        use mako_mods::SettingValue;
+        let mut config = ModConfig::default();
+        let id = mako_mods::FPS;
+        let plain = style(id, &config);
+        assert_eq!((plain.ink, plain.label), (WHITE, WHITE));
+        assert!(plain.background.is_some() && plain.border.is_none());
+        config.set_value(id, "text_color", SettingValue::Color(0x112233ff));
+        config.set_value(id, "border", SettingValue::Bool(true));
+        config.set_value(id, "background", SettingValue::Bool(false));
+        let custom = style(id, &config);
+        assert_eq!((custom.ink, custom.label), (0x112233, 0x112233));
+        assert!(custom.background.is_none() && custom.border.is_some());
+        config.set_value(id, "match_theme", SettingValue::Bool(true));
+        config.accent = 0x3b82f6;
+        let themed = style(id, &config);
+        assert_eq!((themed.ink, themed.label), (0x112233, 0x3b82f6));
+        assert_eq!(themed.border.map(|c| c[2]), Some(rgb(0x3b82f6)[2]));
+        assert!(!padded(mako_mods::ARMOR_STATUS, &ModConfig::default()));
+        assert!(!padded(mako_mods::KEYSTROKES, &ModConfig::default()));
+        assert!(padded(mako_mods::PLAYTIME, &ModConfig::default()));
+    }
+
+    #[test]
+    fn clock_follows_the_24_and_12_hour_formats() {
+        let mut buffer = [0; 16];
+        let mut text = |time, twelve, seconds| {
+            clock_text(&mut buffer, time, twelve, seconds)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(text((0, 5, 9), false, false), "00:05");
+        assert_eq!(text((9, 5, 9), false, true), "09:05:09");
+        assert_eq!(text((23, 59, 59), false, true), "23:59:59");
+        assert_eq!(text((0, 5, 9), true, false), "12:05 AM");
+        assert_eq!(text((12, 0, 0), true, false), "12:00 PM");
+        assert_eq!(text((13, 30, 1), true, true), "1:30:01 PM");
+        assert_eq!(text((23, 9, 0), true, false), "11:09 PM");
+    }
+
+    #[test]
+    fn combo_hides_at_zero_only_when_asked() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert!(element_size(mako_mods::COMBO, &config, &live).is_some());
+        assert!(config.set_value(
+            mako_mods::COMBO,
+            "hide_zero",
+            mako_mods::SettingValue::Bool(true)
+        ));
+        assert_eq!(element_size(mako_mods::COMBO, &config, &live), None);
+        live.combo = 4;
+        assert!(element_size(mako_mods::COMBO, &config, &live).is_some());
+    }
+
+    #[test]
+    fn cooldowns_show_only_running_timers_and_apples_when_enabled() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(element_size(mako_mods::COOLDOWNS, &config, &live), None);
+        live.ender_pearl = Some(7);
+        let one_row = element_size(mako_mods::COOLDOWNS, &config, &live).unwrap();
+        assert!(config.set_value(
+            mako_mods::COOLDOWNS,
+            "apple_seconds",
+            mako_mods::SettingValue::Number(5.0),
+        ));
+        live.golden_apple = Some(3);
+        let two_rows = element_size(mako_mods::COOLDOWNS, &config, &live).unwrap();
+        assert!(two_rows.1 > one_row.1);
+        live.ender_pearl = None;
+        live.golden_apple = None;
+        assert_eq!(element_size(mako_mods::COOLDOWNS, &config, &live), None);
+    }
+
+    #[test]
+    fn server_address_hides_in_singleplayer_unless_asked() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(
+            element_size(mako_mods::SERVER_ADDRESS, &config, &live),
+            None
+        );
+        live.server = Some("play.example.net:25565");
+        assert!(element_size(mako_mods::SERVER_ADDRESS, &config, &live).is_some());
+        live.server = None;
+        assert!(config.set_value(
+            mako_mods::SERVER_ADDRESS,
+            "singleplayer",
+            mako_mods::SettingValue::Bool(true),
+        ));
+        assert!(element_size(mako_mods::SERVER_ADDRESS, &config, &live).is_some());
+    }
+
+    #[test]
+    fn stopwatch_shows_hundredths_and_hours_when_needed() {
+        let mut buffer = [0; 24];
+        let text = |buffer: &mut [u8; 24], ms| {
+            stopwatch_text(buffer, Duration::from_millis(ms)).map(str::to_owned)
+        };
+        assert_eq!(text(&mut buffer, 0).as_deref(), Some("00:00.00"));
+        assert_eq!(text(&mut buffer, 83_456).as_deref(), Some("01:23.45"));
+        assert_eq!(text(&mut buffer, 3_723_990).as_deref(), Some("1:02:03.99"));
+    }
+
+    #[test]
+    fn day_counter_needs_a_world_outside_the_editor() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(element_size(mako_mods::DAY_COUNTER, &config, &live), None);
+        live.day = Some(0);
+        assert!(element_size(mako_mods::DAY_COUNTER, &config, &live).is_some());
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        assert!(element_size(mako_mods::DAY_COUNTER, &config, &sample).is_some());
+    }
+
+    #[test]
+    fn memory_shows_a_placeholder_when_unknown() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        let unknown = element_size(mako_mods::MEMORY, &config, &live).unwrap();
+        live.memory = Some(412 << 20);
+        let known = element_size(mako_mods::MEMORY, &config, &live).unwrap();
+        assert!(known.0 > unknown.0);
+        assert_eq!(unknown.1, known.1);
+    }
+
+    #[test]
+    fn playtime_keeps_counting_past_one_day() {
+        let mut buffer = [0; 24];
+        assert_eq!(playtime_text(&mut buffer, 0), Some("00:00:00"));
+        assert_eq!(playtime_text(&mut buffer, 3599), Some("00:59:59"));
+        assert_eq!(playtime_text(&mut buffer, 90061), Some("25:01:01"));
     }
 
     #[test]
@@ -647,19 +1231,63 @@ mod tests {
         let live = frame(&font, &items, &inventory, &lang, false);
         for id in [
             mako_mods::COORDINATES,
+            mako_mods::DIRECTION,
             mako_mods::ARMOR_STATUS,
             mako_mods::POTION_STATUS,
             mako_mods::TOGGLE_SPRINT,
+            mako_mods::TOGGLE_SNEAK,
         ] {
             assert_eq!(element_size(id, &config, &live), None, "{id}");
         }
         assert!(element_size(mako_mods::FPS, &config, &live).is_some());
+        assert!(element_size(mako_mods::PING, &config, &live).is_some());
         let sample = frame(&font, &items, &inventory, &lang, true);
         for id in hud_ids() {
             let (w, h) = element_size(id, &config, &sample).unwrap_or_default();
             assert!(w > 0.0 && h > 0.0, "{id}");
         }
         assert_eq!(element_size(mako_mods::FREELOOK, &config, &sample), None);
+    }
+
+    #[test]
+    fn hidden_ping_is_still_editable_and_invalid_latency_is_unavailable() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let id = mako_mods::PING;
+        assert!(config.set_value(id, "hide_unavailable", mako_mods::SettingValue::Bool(true)));
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        live.ping = Some(-1);
+        assert_eq!(element_size(id, &config, &live), None);
+        let sample = HudFrame {
+            sample: true,
+            ..live
+        };
+        assert!(element_size(id, &config, &sample).is_some());
+        live.ping = Some(0);
+        assert!(element_size(id, &config, &live).is_some());
+        assert_eq!(latency_color(Some(99)), 0x80ef9d);
+        assert_eq!(latency_color(Some(100)), 0xffd36a);
+        assert_eq!(latency_color(Some(200)), 0xff8585);
+        assert_eq!(latency_color(None), DIM);
+    }
+
+    #[test]
+    fn compass_formats_use_north_at_zero_degrees() {
+        for (yaw, point, degrees) in [
+            (0.0, "S", 180),
+            (45.0, "SW", 225),
+            (-90.0, "E", 90),
+            (180.0, "N", 0),
+            (540.0, "N", 0),
+            (179.8, "N", 0),
+            (-45.0, "SE", 135),
+        ] {
+            assert_eq!(compass_point(yaw), point);
+            assert_eq!(compass_degrees(yaw), degrees);
+        }
     }
 
     #[test]
@@ -696,5 +1324,10 @@ mod tests {
         assert_eq!(facing(0.0), "South (+Z)");
         assert_eq!(facing(-90.0), "East (+X)");
         assert_eq!(facing(180.0), "North (-Z)");
+        assert_eq!(facing(90.0), "West (-X)");
+        assert_eq!(facing(44.9), "South (+Z)");
+        assert_eq!(facing(45.0), "West (-X)");
+        assert_eq!(facing(-45.0), "South (+Z)");
+        assert_eq!(facing(-45.1), "East (+X)");
     }
 }

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>Mako Client</title>
+    <title>Mako Launcher</title>
     <link
       rel="preload"
       href="assets/fonts/tektur-latin-variable.woff2"
@@ -28,18 +28,18 @@
     />
     <link rel="preload" href="assets/ocean.png" as="image" />
     <link rel="preload" href="assets/breach.png" as="image" />
-    <link rel="preload" href="assets/isle.png" as="image" />
-    <link rel="preload" href="assets/dusk.png" as="image" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
   <body>
     <header class="topbar" data-tauri-drag-region>
-      <a class="brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/mark.svg" alt="" /><span class="wordmark"
-          >Mako <span>Client</span></span
-        ></a
-      >
+      <div class="topbar-start" data-tauri-drag-region>
+        <a class="brand" href="#play" aria-label="Mako Launcher home"
+          ><img src="assets/mark.svg" alt="" /><span class="wordmark"
+            >Mako <span>Launcher</span></span
+          ></a
+        >
+      </div>
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-page="play" aria-current="page">
           Play
@@ -50,30 +50,51 @@
         </button>
       </nav>
       <div class="topbar-end" data-tauri-drag-region>
-        <span
-          class="dev-mark"
-          id="dev-mark"
-          title="Developer build: no sign-in needed, no updates"
-          hidden
-          >DEV</span
-        >
-        <button
-          class="profile account-button"
-          id="account-button"
-          type="button"
-          aria-haspopup="dialog"
-          aria-controls="account-drawer"
-          aria-expanded="false"
-          hidden
-        >
-          <img class="account-head" id="account-head" alt="" hidden /><span
-            class="account-head empty"
-            id="account-head-empty"
-            aria-hidden="true"
-          ></span>
-          <span class="profile-name" id="account-name">Sign in</span
-          ><span data-icon="chevron"></span>
-        </button>
+        <span class="env-badge" id="env-badge" hidden></span>
+        <div class="menu-anchor account-anchor">
+          <button
+            class="profile account-button"
+            id="account-button"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            hidden
+          >
+            <svg
+              class="ms-logo"
+              id="account-logo"
+              viewBox="0 0 21 21"
+              aria-hidden="true"
+            >
+              <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+              <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+              <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+              <rect x="11" y="11" width="9" height="9" fill="#ffb900" /></svg
+            ><img class="account-head" id="account-head" alt="" hidden /><span
+              class="profile-name"
+              id="account-name"
+              >Sign in</span
+            ><span data-icon="chevron" id="account-chevron" hidden></span>
+          </button>
+          <div
+            class="menu account-menu"
+            id="account-menu"
+            role="menu"
+            aria-label="Accounts"
+            hidden
+          >
+            <div class="account-list" id="account-list"></div>
+            <button
+              class="menu-item"
+              id="account-add"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+            >
+              <span data-icon="swap"></span>Add account
+            </button>
+          </div>
+        </div>
         <div class="window-controls" id="window-controls" hidden>
           <button
             class="window-button"
@@ -106,83 +127,155 @@
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
-        <div class="banner" data-art="ocean" data-focus="300,104" data-top="30">
+        <div class="banner" data-art="ocean" data-focus="240,116" data-top="60">
+          <div class="scene-clip" aria-hidden="true">
+            <canvas class="scene" id="scene"></canvas>
+          </div>
           <div class="hero">
-            <h1 id="version-title">Minecraft 1.8.9</h1>
-            <div class="launch-row">
-              <button id="launch" class="launch-button" disabled>
-                <span data-icon="play"></span
-                ><span id="launch-label">Launch</span>
-              </button>
-              <div class="menu-anchor version-picker">
-                <button
-                  id="game-version"
-                  class="version-button"
-                  type="button"
-                  aria-haspopup="listbox"
-                  aria-expanded="false"
-                  aria-controls="version-list"
-                  aria-labelledby="version-label version-name"
-                >
-                  <span data-icon="cube"></span>
-                  <span class="version-text">
-                    <span class="version-label" id="version-label"
-                      >Version</span
-                    >
-                    <span class="version-name" id="version-name">1.8.9</span>
-                  </span>
-                  <span data-icon="chevron"></span>
+            <div class="launch-split">
+              <div class="beta-gate" id="beta-gate" hidden>
+                <p id="beta-gate-text"></p>
+                <button id="beta-buy" class="btn accent" type="button">
+                  Get beta access
                 </button>
-                <ul
-                  class="menu version-list"
-                  id="version-list"
-                  role="listbox"
-                  aria-label="Minecraft version"
-                  hidden
-                ></ul>
+                <button id="beta-waitlist" class="btn" type="button">
+                  Join the waitlist
+                </button>
+                <button id="beta-recheck" class="beta-recheck" type="button">
+                  I already have it. Check again.
+                </button>
+              </div>
+              <div class="launch-main">
+                <button id="launch" class="launch-button" disabled>
+                  <span class="launch-icon" data-icon="play"></span
+                  ><span class="launch-text"
+                    ><span id="launch-label">Play</span
+                    ><small id="launch-version">Minecraft 1.8.9</small></span
+                  >
+                </button>
+              </div>
+              <div class="launch-row">
+                <button
+                  id="singleplayer"
+                  class="singleplayer-button"
+                  type="button"
+                  disabled
+                >
+                  <span data-icon="play"></span>
+                  <span class="version-name">Singleplayer</span>
+                </button>
+                <div class="menu-anchor version-picker">
+                  <button
+                    id="game-version"
+                    class="version-bar"
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    aria-controls="version-list"
+                    aria-label="Minecraft version"
+                  >
+                    <span data-icon="cube"></span>
+                    <span class="version-name" id="version-name"
+                      >Minecraft 1.8.9</span
+                    >
+                    <span data-icon="chevron"></span>
+                  </button>
+                  <ul
+                    class="menu version-list"
+                    id="version-list"
+                    role="listbox"
+                    aria-label="Minecraft version"
+                    hidden
+                  ></ul>
+                </div>
               </div>
             </div>
+          </div>
+          <div class="hero-corner start">
             <div class="launch-status" id="launch-status" hidden>
               <span id="session-status" aria-live="polite"></span>
-              <button id="stop" class="status-action" type="button" hidden>
-                <span data-icon="stop"></span
-                ><span id="stop-label">Stop game</span>
-              </button>
-              <button id="view-log" class="status-action" type="button" hidden>
-                <span data-icon="log"></span>Client log
+              <button
+                id="stop"
+                class="status-stop"
+                type="button"
+                aria-label="Stop game"
+                title="Stop game"
+              >
+                <span data-icon="stop"></span>
               </button>
             </div>
+          </div>
+          <div class="hero-corner end">
+            <button id="view-log" class="hero-pill" type="button">
+              <span data-icon="log"></span><span>Client Log</span>
+            </button>
+            <button id="instance-settings" class="hero-pill" type="button">
+              <span data-icon="sliders"></span><span>Instance Settings</span>
+            </button>
           </div>
         </div>
         <section class="whats-new" aria-labelledby="update-heading">
           <div class="section-heading">
-            <h2 id="update-heading">
-              What’s new <span class="release-version">0.1.0</span>
-            </h2>
+            <h2 id="update-heading">What’s new</h2>
             <button class="link" id="whats-new">
               Changelog <span data-icon="arrow"></span>
             </button>
           </div>
           <div class="release-strip">
-            <div class="release-entry">
-              <span data-icon="server"></span
-              ><span>Server browser and saved servers</span>
-            </div>
-            <button
-              class="release-entry mods-entry"
-              type="button"
-              data-page="mods"
-            >
+            <button class="release-entry" type="button" data-page="servers">
+              <span class="entry-icon" data-icon="server"></span
+              ><span class="entry-text">Server browser and saved servers</span
+              ><span data-icon="arrow"></span>
+            </button>
+            <button class="release-entry" type="button" data-page="mods">
               <img
+                class="entry-icon"
                 src="assets/peakstone.svg"
                 alt=""
                 width="24"
                 height="24"
-              /><span>Peakstone <small>Mods</small></span
+              /><span class="entry-text">Peakstone Mods</span
               ><span data-icon="arrow"></span>
             </button>
           </div>
         </section>
+      </section>
+      <section
+        id="page-servers"
+        class="page servers-page"
+        aria-labelledby="servers-heading"
+        hidden
+      >
+        <div class="page-strip" data-art="ocean" data-focus="300,150" data-top="40" aria-hidden="true"></div>
+        <div class="page-head">
+          <h1 id="servers-heading">Servers</h1>
+          <button class="btn accent" id="servers-launch" type="button">
+            <span data-icon="play"></span>Launch Mako
+          </button>
+        </div>
+        <p class="page-lede">
+          Servers live in the game. Open Multiplayer on the title screen.
+        </p>
+        <div class="settings-grid">
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Server browser</span>
+              <small>Multiplayer on the title screen lists the servers you can join</small>
+            </div>
+          </article>
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Direct connect</span>
+              <small>Type an address and join that server at once</small>
+            </div>
+          </article>
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Saved servers</span>
+              <small>Add, edit and remove the servers you play on</small>
+            </div>
+          </article>
+        </div>
       </section>
       <section
         id="page-mods"
@@ -190,21 +283,33 @@
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="mods-intro">
-          <div class="peakstone">
-            <img
-              src="assets/peakstone.svg"
-              alt="Peakstone"
-              width="44"
-              height="44"
-            />
-            <span aria-hidden="true">Peakstone</span>
-          </div>
-          <h1 id="mods-heading">Mods are coming soon</h1>
+        <div class="page-strip" data-art="storm" data-focus="120,80" data-top="40" aria-hidden="true"></div>
+        <div class="page-head">
+          <h1 id="mods-heading">Mods</h1>
+          <p class="page-note">Peakstone mods are coming soon</p>
+        </div>
+        <div class="mods-howto">
+          <kbd>Right Shift</kbd>
           <p>
-            Servers can turn off any mod, and no mod gives an unfair advantage.
+            Change these in game. Press Right Shift, then choose Mods. All mods
+            are off until you turn them on. Servers can turn off any mod.
           </p>
         </div>
+        <div class="mods-toolbar" role="group" aria-label="Filter by category">
+          <button class="filter-button" type="button" data-filter="all" aria-pressed="true">
+            All <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="PvP HUD" aria-pressed="false">
+            PvP HUD <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="Visual" aria-pressed="false">
+            Visual <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="Performance" aria-pressed="false">
+            Performance <span></span>
+          </button>
+        </div>
+        <ul class="mod-grid" id="mod-grid" aria-label="Built-in mods"></ul>
       </section>
       <section
         id="page-settings"
@@ -289,10 +394,33 @@
               >
             </div>
           </fieldset>
+          <h2 class="settings-group" id="privacy-heading">Privacy</h2>
+          <label class="setting-card" for="crash-reports">
+            <div class="setting-head">
+              <span>Send crash reports automatically</span>
+              <small>Helps us fix crashes. No name, account or IP address</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="crash-reports" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
+          <label class="setting-card" for="analytics">
+            <div class="setting-head">
+              <span>Share usage statistics and benchmark results</span>
+              <small>Game version, system, FPS, play time and benchmark results. Off until you allow it</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="analytics" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
           <div class="setting-card" id="update-section" hidden>
             <div class="setting-head">
               <span>Version</span>
-              <small>Mako Client <span id="update-version">0.1.0</span></small>
+              <small>Mako Launcher <span id="update-version">0.1.0</span></small>
             </div>
             <div class="update-check-row">
               <button class="btn" id="check-updates" type="button">
@@ -321,7 +449,7 @@
               </div>
               <div>
                 <dt>Minecraft</dt>
-                <dd>1.8.9</dd>
+                <dd id="about-game">1.8.9</dd>
               </div>
               <div>
                 <dt>Servers</dt>
@@ -333,7 +461,7 @@
       </section>
     </main>
     <footer>
-      <span id="footer-version">Mako Client 0.1.0</span
+      <span id="footer-version">Mako Launcher 0.1.0</span
       ><span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
 
@@ -343,7 +471,7 @@
       aria-labelledby="account-drawer-title"
     >
       <div class="account-drawer-heading">
-        <h2 id="account-drawer-title">Account</h2>
+        <h2 id="account-drawer-title">Sign in</h2>
         <button
           class="icon-button"
           id="close-account-drawer"
@@ -351,20 +479,6 @@
           aria-label="Close"
         >
           <span data-icon="close"></span>
-        </button>
-      </div>
-      <div class="account-row" id="account-row" hidden>
-        <img class="account-head large" id="account-row-head" alt="" /><span
-          class="account-head large empty"
-          id="account-row-head-empty"
-          aria-hidden="true"
-        ></span>
-        <div class="account-row-text">
-          <strong id="account-row-name"></strong
-          ><small>Microsoft account</small>
-        </div>
-        <button class="account-action" id="account-sign-out" type="button">
-          Sign out
         </button>
       </div>
       <div class="account" id="account">
@@ -425,7 +539,7 @@
       </ul>
       <p class="field-help">
         Playing needs a Microsoft account that owns Minecraft: Java Edition.
-        Online-mode servers work once Mojang approves the app.
+        The same account works on online-mode servers.
       </p>
       <div class="dialog-actions">
         <button class="link accent" id="build-done" autofocus>
@@ -433,7 +547,29 @@
         </button>
       </div>
     </dialog>
-    <dialog id="log-dialog" aria-labelledby="log-title">
+    <dialog id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-text">
+      <div class="dialog-heading">
+        <h2 id="consent-title">Help improve Mako</h2>
+      </div>
+      <div id="consent-text">
+        <p class="dialog-description">
+          Share anonymous usage statistics and benchmark results? Usage
+          statistics include your game version, operating system, graphics
+          card, FPS, play time and a random install ID. Benchmark results
+          include your CPU, RAM, graphics card, screen resolution and the
+          benchmark numbers, and are sent automatically when you run one.
+        </p>
+        <p class="dialog-description">
+          We never receive your name, account, IP address, servers or chat. You
+          can change this any time in Settings, Privacy.
+        </p>
+      </div>
+      <div class="dialog-actions consent-actions">
+        <button class="btn" id="consent-decline" type="button">No thanks</button>
+        <button class="btn accent" id="consent-allow" type="button" autofocus>Allow</button>
+      </div>
+    </dialog>
+    <dialog id="log-dialog" class="drawer" aria-labelledby="log-title">
       <div class="dialog-heading">
         <h2 id="log-title">Client log</h2>
         <button
@@ -445,7 +581,8 @@
         </button>
       </div>
       <p class="dialog-description">
-        The latest 16 KB of client output. Stored on this device.
+        <span class="live-dot" aria-hidden="true"></span>Live output of the
+        game, the latest 16 KB. Stored on this device.
       </p>
       <pre id="client-log" tabindex="0" aria-label="Client log output"></pre>
       <div class="dialog-actions">
@@ -453,6 +590,78 @@
           <span data-icon="refresh"></span>Refresh log
         </button>
       </div>
+    </dialog>
+    <dialog id="crash-dialog" aria-labelledby="crash-title" aria-describedby="crash-text">
+      <div class="dialog-heading">
+        <h2 id="crash-title">The game crashed</h2>
+        <button class="icon-button" id="close-crash" aria-label="Close crash message">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div id="crash-text">
+        <p class="dialog-description">
+          Mako Client stopped because of an error. A crash report was saved on
+          this device. Tokens and server addresses are removed from it.
+        </p>
+        <p class="dialog-description" id="crash-sharing"></p>
+        <p class="field-help" id="crash-file"></p>
+        <p class="field-help" id="crash-status" role="status"></p>
+      </div>
+      <div class="dialog-actions consent-actions">
+        <button class="btn" id="crash-open" type="button">Open report</button>
+        <button class="btn accent" id="crash-copy" type="button" autofocus>Copy report</button>
+      </div>
+    </dialog>
+    <dialog id="instance-dialog" aria-labelledby="instance-title">
+      <div class="dialog-heading">
+        <div>
+          <h2 id="instance-title">Instance settings</h2>
+          <small class="dialog-subtitle" id="instance-version"
+            >Minecraft 1.8.9</small
+          >
+        </div>
+        <button
+          class="icon-button"
+          id="close-instance"
+          aria-label="Close instance settings"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="instance-grid">
+        <label class="setting-card" for="instance-vsync">
+          <div class="setting-head">
+            <span>Vertical sync</span>
+            <small>Match the frame rate to your monitor</small>
+          </div>
+          <div class="setting-control">
+            <input type="checkbox" id="instance-vsync" /><span
+              class="state-label"
+            ></span>
+          </div>
+        </label>
+        <label
+          class="setting-card"
+          for="instance-checker"
+          id="instance-checker-setting"
+          hidden
+        >
+          <div class="setting-head">
+            <span>Checker textures</span>
+            <small>Test textures instead of the Minecraft ones</small>
+          </div>
+          <div class="setting-control">
+            <input type="checkbox" id="instance-checker" /><span
+              class="state-label"
+            ></span>
+          </div>
+        </label>
+      </div>
+      <p class="field-help">
+        Mako Client runs natively without Java, so there are no JVM or memory
+        settings. Changes apply the next time the game launches.
+      </p>
+      <p class="instance-feedback" id="instance-feedback" role="status"></p>
     </dialog>
     <div id="toast" class="toast" role="status" hidden>
       <span data-icon="check"></span><span id="toast-text"></span>

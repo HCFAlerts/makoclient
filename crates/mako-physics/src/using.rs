@@ -7,6 +7,11 @@ pub(crate) enum UseKind {
     Bow,
     Throw,
     Rod,
+    Bucket { holds: u16 },
+    Boat,
+    GlassBottle,
+    EmptyMap,
+    LilyPad,
 }
 
 pub(crate) const SPLASH_FLAG: i16 = 0x4000;
@@ -19,6 +24,14 @@ pub(crate) const FINITE_USE: i32 = 32;
 pub(crate) const FOOD_FULL: i32 = 20;
 const BOW_MIN_POWER: f32 = 0.1;
 const BOW_FULL_TICKS: f32 = 20.0;
+
+pub fn is_food(item: u16) -> bool {
+    matches!(use_kind(item, 0), UseKind::Food { .. })
+}
+
+pub fn food_use_ticks() -> i32 {
+    FINITE_USE
+}
 
 pub(crate) fn use_kind(item: u16, damage: i16) -> UseKind {
     match item {
@@ -33,6 +46,13 @@ pub(crate) fn use_kind(item: u16, damage: i16) -> UseKind {
         261 => UseKind::Bow,
         332 | 344 | 368 => UseKind::Throw,
         346 => UseKind::Rod,
+        325 => UseKind::Bucket { holds: 0 },
+        326 => UseKind::Bucket { holds: 8 },
+        327 => UseKind::Bucket { holds: 10 },
+        333 => UseKind::Boat,
+        374 => UseKind::GlassBottle,
+        395 => UseKind::EmptyMap,
+        111 => UseKind::LilyPad,
         _ => UseKind::Nothing,
     }
 }
@@ -64,5 +84,11 @@ mod tests {
         assert_eq!(use_kind(373, 8193), UseKind::Drink);
         assert_eq!(use_kind(373, 16421), UseKind::Throw);
         assert_eq!(use_kind(1, 0), UseKind::Nothing);
+        assert_eq!(use_kind(325, 0), UseKind::Bucket { holds: 0 });
+        assert_eq!(use_kind(327, 0), UseKind::Bucket { holds: 10 });
+        assert_eq!(use_kind(333, 0), UseKind::Boat);
+        assert_eq!(use_kind(374, 0), UseKind::GlassBottle);
+        assert_eq!(use_kind(395, 0), UseKind::EmptyMap);
+        assert_eq!(use_kind(111, 0), UseKind::LilyPad);
     }
 }

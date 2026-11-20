@@ -385,7 +385,7 @@ fn door(world: &World, x: i32, y: i32, z: i32, meta: u8, put: &mut impl FnMut([f
     };
     let facing = lower & 3;
     let open = lower & 4 != 0;
-    let hinge_left = upper & 1 == 0;
+    let hinge_left = upper & 1 != 0;
     let f = 0.1875;
     let b = if open {
         match (facing, hinge_left) {
@@ -639,10 +639,48 @@ fn stairs(world: &World, x: i32, y: i32, z: i32, meta: u8, put: &mut impl FnMut(
     }
 }
 
+fn stair_ray_boxes(meta: u8, put: &mut impl FnMut([f64; 6])) {
+    let facing = meta & 3;
+    let base_y = usize::from(meta & 4 != 0);
+    for y in 0..2 {
+        for z in 0..2 {
+            for x in 0..2 {
+                let step = match facing {
+                    EAST => x == 1,
+                    WEST => x == 0,
+                    SOUTH => z == 1,
+                    _ => z == 0,
+                };
+                if y == base_y || step {
+                    let [x, y, z] = [x, y, z].map(|axis| axis as f64 * 0.5);
+                    put([x, y, z, x + 0.5, y + 0.5, z + 0.5]);
+                }
+            }
+        }
+    }
+}
 const BUSH: u8 = 1;
 const SMALL: u8 = 2;
 const TORCH: u8 = 3;
 const FULL_OUTLINE: u8 = 4;
+const BUTTON: u8 = 5;
+const BREWING_STAND: u8 = 6;
+const LEVER: u8 = 7;
+const CAKE: u8 = 8;
+const RAIL: u8 = 9;
+const VINE: u8 = 10;
+const STANDING_SIGN: u8 = 11;
+const WALL_SIGN: u8 = 12;
+const CROP: u8 = 13;
+const STEM: u8 = 14;
+const SUGAR_CANE: u8 = 15;
+const MUSHROOM: u8 = 16;
+const FLAT: u8 = 17;
+const PLATE: u8 = 18;
+const TRIPWIRE_HOOK: u8 = 19;
+const PORTAL: u8 = 20;
+const STANDING_BANNER: u8 = 21;
+const WALL_BANNER: u8 = 22;
 
 const fn build_outline() -> [u8; 256] {
     let mut t = [0u8; 256];
@@ -652,10 +690,80 @@ const fn build_outline() -> [u8; 256] {
     t[37] = SMALL;
     t[38] = SMALL;
     t[50] = TORCH;
+    t[75] = TORCH;
     t[76] = TORCH;
+    t[90] = PORTAL;
+    t[176] = STANDING_BANNER;
+    t[177] = WALL_BANNER;
     t[30] = FULL_OUTLINE;
     t[175] = FULL_OUTLINE;
+    t[77] = BUTTON;
+    t[143] = BUTTON;
+    t[117] = BREWING_STAND;
+    t[69] = LEVER;
+    t[92] = CAKE;
+    t[27] = RAIL;
+    t[28] = RAIL;
+    t[66] = RAIL;
+    t[157] = RAIL;
+    t[106] = VINE;
+    t[63] = STANDING_SIGN;
+    t[68] = WALL_SIGN;
+    t[59] = CROP;
+    t[115] = CROP;
+    t[141] = CROP;
+    t[142] = CROP;
+    t[104] = STEM;
+    t[105] = STEM;
+    t[83] = SUGAR_CANE;
+    t[39] = MUSHROOM;
+    t[40] = MUSHROOM;
+    t[51] = FULL_OUTLINE;
+    t[55] = FLAT;
+    t[119] = FLAT;
+    t[111] = FLAT;
+    t[132] = FLAT;
+    t[70] = PLATE;
+    t[72] = PLATE;
+    t[147] = PLATE;
+    t[148] = PLATE;
+    t[131] = TRIPWIRE_HOOK;
     t
+}
+
+fn lever_box(meta: u8) -> [f32; 6] {
+    let (lo, hi) = (0.25, 0.75);
+    match meta & 7 {
+        0 | 7 => [lo, 0.4, lo, hi, 1.0, hi],
+        1 => [0.0, 0.2, 0.3125, 0.375, 0.8, 0.6875],
+        2 => [0.625, 0.2, 0.3125, 1.0, 0.8, 0.6875],
+        3 => [0.3125, 0.2, 0.0, 0.6875, 0.8, 0.375],
+        4 => [0.3125, 0.2, 0.625, 0.6875, 0.8, 1.0],
+        _ => [lo, 0.0, lo, hi, 0.6, hi],
+    }
+}
+
+fn button_box(meta: u8) -> [f64; 6] {
+    let depth = if meta & 8 != 0 { 0.0625 } else { 0.125 };
+    let (lo, hi, low, high) = (0.3125, 0.6875, 0.375, 0.625);
+    match meta & 7 {
+        0 => [lo, 1.0 - depth, low, hi, 1.0, high],
+        1 => [0.0, low, lo, depth, high, hi],
+        2 => [1.0 - depth, low, lo, 1.0, high, hi],
+        3 => [lo, low, 0.0, hi, high, depth],
+        4 => [lo, low, 1.0 - depth, hi, high, 1.0],
+        _ => [lo, 0.0, low, hi, depth, high],
+    }
+}
+
+fn tripwire_hook_box(meta: u8) -> [f32; 6] {
+    let (lo, hi, low, high) = (0.3125, 0.6875, 0.2, 0.8);
+    match meta & 3 {
+        0 => [lo, low, 0.0, hi, high, 0.375],
+        1 => [0.625, low, lo, 1.0, high, hi],
+        2 => [lo, low, 0.625, hi, high, 1.0],
+        _ => [0.0, low, lo, 0.375, high, hi],
+    }
 }
 
 static OUTLINE: [u8; 256] = build_outline();
@@ -670,6 +778,7 @@ pub fn selection_boxes(
     y: i32,
     z: i32,
     state: BlockState,
+    for_ray: bool,
     out: &mut Vec<Aabb>,
 ) -> bool {
     let id = state.id();
@@ -684,6 +793,10 @@ pub fn selection_boxes(
             max_z: f64::from(z) + b[5],
         });
     };
+    if for_ray && kind(id) == Kind::Cactus {
+        put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        return true;
+    }
     match OUTLINE.get(usize::from(id)).copied().unwrap_or(0) {
         BUSH => {
             let f = 0.4f32;
@@ -696,18 +809,144 @@ pub fn selection_boxes(
             return true;
         }
         TORCH => {
-            let f = 0.1f32;
-            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, 0.6, 0.5 + f]));
+            let bounds = match meta {
+                1 => [0.0, 0.2, 0.35, 0.3, 0.8, 0.65],
+                2 => [0.7, 0.2, 0.35, 1.0, 0.8, 0.65],
+                3 => [0.35, 0.2, 0.0, 0.65, 0.8, 0.3],
+                4 => [0.35, 0.2, 0.7, 0.65, 0.8, 1.0],
+                _ => [0.4, 0.0, 0.4, 0.6, 0.6, 0.6],
+            };
+            put(single(bounds));
             return true;
         }
         FULL_OUTLINE => {
             put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
             return true;
         }
+        BUTTON => {
+            put(button_box(meta));
+            return true;
+        }
+        LEVER => {
+            put(single(lever_box(meta)));
+            return true;
+        }
+        TRIPWIRE_HOOK => {
+            put(single(tripwire_hook_box(meta)));
+            return true;
+        }
+        CAKE => {
+            let min = f64::from(f32::from(1 + (meta & 7) * 2) / 16.0f32);
+            put([min, 0.0, 0.0625, 0.9375, 0.5, 0.9375]);
+            return true;
+        }
+        BREWING_STAND => {
+            put([0.0, 0.0, 0.0, 1.0, 0.125, 1.0]);
+            return true;
+        }
+        RAIL => {
+            let shape = if id == 66 { meta } else { meta & 7 };
+            let height = if (2..=5).contains(&shape) {
+                0.625
+            } else {
+                0.125
+            };
+            put([0.0, 0.0, 0.0, 1.0, height, 1.0]);
+            return true;
+        }
+        VINE => {
+            match meta {
+                0 if is_opaque_cube(world.block(x, y + 1, z).id()) => {
+                    put([0.0, 0.9375, 0.0, 1.0, 1.0, 1.0]);
+                }
+                0 if for_ray => {}
+                1 => put([0.0, 0.0, 0.9375, 1.0, 1.0, 1.0]),
+                2 => put([0.0, 0.0, 0.0, 0.0625, 1.0, 1.0]),
+                4 => put([0.0, 0.0, 0.0, 1.0, 1.0, 0.0625]),
+                8 => put([0.9375, 0.0, 0.0, 1.0, 1.0, 1.0]),
+                _ => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            }
+            return true;
+        }
+        STANDING_SIGN => {
+            put([0.25, 0.0, 0.25, 0.75, 1.0, 0.75]);
+            return true;
+        }
+        WALL_SIGN => {
+            let bounds = match meta {
+                2 => [0.0, 0.28125, 0.875, 1.0, 0.78125, 1.0],
+                3 => [0.0, 0.28125, 0.0, 1.0, 0.78125, 0.125],
+                4 => [0.875, 0.28125, 0.0, 1.0, 0.78125, 1.0],
+                _ => [0.0, 0.28125, 0.0, 0.125, 0.78125, 1.0],
+            };
+            put(bounds);
+            return true;
+        }
+        CROP => {
+            put([0.0, 0.0, 0.0, 1.0, 0.25, 1.0]);
+            return true;
+        }
+        STEM => {
+            let height = f64::from((meta & 7) + 1) * 0.125;
+            put([0.375, 0.0, 0.375, 0.625, height, 0.625]);
+            return true;
+        }
+        MUSHROOM => {
+            let f = 0.2f32;
+            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, f * 2.0, 0.5 + f]));
+            return true;
+        }
+        FLAT => {
+            let height = match id {
+                111 => 0.015625,
+                132 if meta & 2 == 0 => 0.09375,
+                132 => 0.15625,
+                _ => 0.0625,
+            };
+            put([0.0, 0.0, 0.0, 1.0, height, 1.0]);
+            return true;
+        }
+        PLATE => {
+            let height = if meta > 0 { 0.03125 } else { 0.0625 };
+            put([0.0625, 0.0, 0.0625, 0.9375, height, 0.9375]);
+            return true;
+        }
+        SUGAR_CANE => {
+            put([0.125, 0.0, 0.125, 0.875, 1.0, 0.875]);
+            return true;
+        }
+        PORTAL => {
+            if meta & 3 == 2 {
+                put([0.375, 0.0, 0.0, 0.625, 1.0, 1.0]);
+            } else {
+                put([0.0, 0.0, 0.375, 1.0, 1.0, 0.625]);
+            }
+            return true;
+        }
+        STANDING_BANNER => {
+            put([0.25, 0.0, 0.25, 0.75, 1.0, 0.75]);
+            return true;
+        }
+        WALL_BANNER => {
+            let bounds = match meta {
+                3 => [0.0, 0.0, 0.0, 1.0, 0.78125, 0.125],
+                4 => [0.875, 0.0, 0.0, 1.0, 0.78125, 1.0],
+                5 => [0.0, 0.0, 0.0, 0.125, 0.78125, 1.0],
+                _ => [0.0, 0.0, 0.875, 1.0, 0.78125, 1.0],
+            };
+            put(bounds);
+            return true;
+        }
         _ => {}
     }
     match kind(id) {
+        Kind::Stairs if for_ray => stair_ray_boxes(meta, &mut put),
+        Kind::Stairs => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
         Kind::Full => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Kind::Farmland => put([0.0, 0.0, 0.0, 1.0, 0.9375, 1.0]),
+        Kind::SoulSand | Kind::Cauldron | Kind::EndPortalFrame => {
+            put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        }
         Kind::Slab => {
             if meta & 8 != 0 {
                 put([0.0, 0.5, 0.0, 1.0, 1.0, 1.0]);

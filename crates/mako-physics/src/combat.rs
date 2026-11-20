@@ -1,15 +1,23 @@
-use mako_world::{BlockState, ItemStack, Medium, World};
+use mako_protocol::nbt::read_root;
+use mako_world::entities::{META_ALWAYS_NAME, META_CUSTOM_NAME};
+use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
+use mako_world::item_data::max_damage;
+use mako_world::{
+    BlockState, Entity, EntityKind, ItemStack, Medium, MetaValue, OBJECT_ARMOR_STAND,
+    OBJECT_ITEM_FRAME, World,
+};
 
-use crate::placing::{Placement, is_block_item, place};
+use crate::activate::{Activator, activate};
+use crate::placing::{Placement, View, flint_durability, place};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
 };
 
 use crate::aabb::Aabb;
-use crate::dig::{crack_stage, damage_per_tick, same_held_item};
+use crate::dig::{crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear};
 use crate::math::{cos, floor_double, sin};
-use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
+use crate::shapes::{blocks_movement, collision_boxes, is_lava, is_water, selection_boxes};
 
 pub type Point = [f64; 3];
 
@@ -23,6 +31,123 @@ const USE_DELAY: i32 = 4;
 const HIT_DELAY: i32 = 5;
 const FACES: [[u8; 2]; 3] = [[4, 5], [0, 1], [2, 3]];
 const MAX_CELL_STEPS: usize = 201;
+const FIRE: u16 = 51;
+const SNOW_LAYER: u16 = 78;
+const ITEM_BUCKET: u16 = 325;
+const ITEM_WATER_BUCKET: u16 = 326;
+const ITEM_LAVA_BUCKET: u16 = 327;
+const ITEM_FLINT_AND_STEEL: u16 = 259;
+const ITEM_BOWL: u16 = 281;
+const ITEM_MUSHROOM_STEW: u16 = 282;
+const ITEM_MILK_BUCKET: u16 = 335;
+const ITEM_GLASS_BOTTLE: u16 = 374;
+const ITEM_SPAWN_EGG: u16 = 383;
+const ITEM_WHEAT: u16 = 296;
+const ITEM_WHEAT_SEEDS: u16 = 295;
+const ITEM_PUMPKIN_SEEDS: u16 = 361;
+const ITEM_MELON_SEEDS: u16 = 362;
+const ITEM_CARROT: u16 = 391;
+const ITEM_GOLDEN_CARROT: u16 = 396;
+const ITEM_DANDELION: u16 = 37;
+const ITEM_DYE: u16 = 351;
+const ITEM_BONE: u16 = 352;
+const ITEM_SADDLE: u16 = 329;
+const ITEM_SHEARS: u16 = 359;
+const ITEM_LEAD: u16 = 420;
+const SHEARS_DURABILITY: i16 = 237;
+const SHEARS_WEAR_BLOCKS: &[u16] = &[18, 30, 31, 35, 106, 132, 161];
+
+const ITEM_FILLED_MAP: u16 = 358;
+const ITEM_RABBIT_STEW: u16 = 413;
+const ITEM_POTION: u16 = 373;
+const BOW_DURABILITY: i16 = 384;
+const MAX_STACK: u8 = 64;
+const LILY_PAD: u16 = 111;
+const MOB_COW: u8 = 92;
+const MOB_MOOSHROOM: u8 = 96;
+const MOB_VILLAGER: u8 = 120;
+const MOB_PIG: u8 = 90;
+const MOB_SHEEP: u8 = 91;
+const MOB_CHICKEN: u8 = 93;
+const MOB_WOLF: u8 = 95;
+const MOB_OCELOT: u8 = 98;
+const MOB_HORSE: u8 = 100;
+const MOB_RABBIT: u8 = 101;
+const MOB_CREEPER: u8 = 50;
+const AGEABLE_MOBS: &[u8] = &[
+    MOB_PIG,
+    MOB_SHEEP,
+    MOB_COW,
+    MOB_MOOSHROOM,
+    MOB_CHICKEN,
+    MOB_WOLF,
+    MOB_OCELOT,
+    MOB_HORSE,
+    MOB_RABBIT,
+    MOB_VILLAGER,
+];
+const MINECART_FURNACE: i32 = 2;
+const ITEM_COAL: u16 = 263;
+const ITEM_RAW_FISH: u16 = 349;
+const WOLF_FOODS: &[u16] = &[319, 320, 363, 364, 365, 366, 367, 411, 412, 423, 424];
+const LEASHABLE_MOBS: &[u8] = &[
+    MOB_PIG,
+    MOB_SHEEP,
+    MOB_COW,
+    MOB_MOOSHROOM,
+    MOB_CHICKEN,
+    MOB_WOLF,
+    MOB_OCELOT,
+    MOB_HORSE,
+    MOB_RABBIT,
+    MOB_VILLAGER,
+];
+const AGE_META: usize = 12;
+const LOVE_TICKS: i32 = 600;
+const PIG_META: usize = 16;
+const PIG_SADDLED: i32 = 0x01;
+const SHEEP_META: usize = 16;
+const SHEEP_COLOR_MASK: i32 = 0x0f;
+const SHEEP_SHEARED: i32 = 0x10;
+const WOLF_META: usize = 16;
+const WOLF_ANGRY: i32 = 0x02;
+const WOLF_TAMED: i32 = 0x04;
+const WOLF_COLLAR_META: usize = 20;
+const ITEM_NAME_TAG: u16 = 421;
+const ITEM_SUGAR: u16 = 353;
+const ITEM_APPLE: u16 = 260;
+const ITEM_GOLDEN_APPLE: u16 = 322;
+const ITEM_HAY_BLOCK: u16 = 170;
+const ITEM_CHEST: u16 = 54;
+const HORSE_ARMOURS: &[u16] = &[417, 418, 419];
+const HORSE_FLAGS_META: usize = 16;
+const HORSE_TYPE_META: usize = 19;
+const HORSE_TAMED: i32 = 0x02;
+const HORSE_SADDLED: i32 = 0x04;
+const HORSE_CHESTED: i32 = 0x08;
+const HORSE_PLAIN: i32 = 0;
+const HORSE_DONKEY: i32 = 1;
+const HORSE_MULE: i32 = 2;
+const HORSE_ZOMBIE: i32 = 3;
+const HORSE_SKELETON: i32 = 4;
+const MINECART_EMPTY: i32 = 0;
+const OBJECT_BOAT: u8 = 1;
+const OBJECT_MINECART: u8 = 10;
+
+const MINECARTS_WITHOUT_USE: &[i32] = &[3, 4];
+const ARMOR_STAND_FLAGS_META: usize = 10;
+const ARMOR_STAND_MARKER: i32 = 16;
+const BOAT_REACH: f64 = 5.0;
+const BOAT_WIDTH: f32 = 1.5;
+const BOAT_HEIGHT: f32 = 0.6;
+const FACE_STEPS: [[i32; 3]; 6] = [
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [-1, 0, 0],
+    [1, 0, 0],
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
@@ -31,6 +156,7 @@ pub struct Target {
     pub bb: Aabb,
     pub border: f32,
     pub player: bool,
+    pub vehicle: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,6 +217,29 @@ pub enum ClickAction {
         stack: Option<ItemStack>,
     },
     ReleaseUse,
+    Turn {
+        yaw: f32,
+        pitch: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickParticle {
+    Hit { block: [i32; 3], face: u8 },
+    Broke { block: [i32; 3], state: BlockState },
+    ItemCrack { item: u16, damage: i16, count: u8 },
+}
+
+const USE_CRACKS: u8 = 5;
+const FINISH_CRACKS: u8 = 16;
+const BREAK_CRACKS: u8 = 5;
+
+fn crack_damage(item: u16, damage: i16) -> i16 {
+    if matches!(item, 322 | 349 | 350) {
+        damage
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +271,13 @@ pub struct ClickEnv<'a> {
     pub food: i32,
     pub player_box: Aabb,
     pub blockers: &'a [Aabb],
+    pub sneaking: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub adventure: bool,
+    pub local: bool,
+    pub own_id: Option<i32>,
+    pub own_uuid: Option<u128>,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +293,11 @@ pub struct Clicker {
     using: Option<Using>,
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
+    particles: Vec<ClickParticle>,
+    destroyed: Vec<([i32; 3], BlockState)>,
+    next_map_id: i16,
+    love: Vec<(i32, i32)>,
+    turn: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -167,6 +328,11 @@ impl Default for Clicker {
             using: None,
             hit_sound_ticks: 0,
             sounds: Vec::new(),
+            particles: Vec::new(),
+            destroyed: Vec::new(),
+            next_map_id: 0,
+            love: Vec::new(),
+            turn: None,
         }
     }
 }
@@ -181,6 +347,14 @@ impl Clicker {
 
     pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ClickSound> {
         self.sounds.drain(..)
+    }
+
+    pub fn drain_particles(&mut self) -> std::vec::Drain<'_, ClickParticle> {
+        self.particles.drain(..)
+    }
+
+    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+        self.destroyed.drain(..)
     }
 
     pub fn crack(&self) -> Option<([i32; 3], u8)> {
@@ -219,6 +393,10 @@ impl Clicker {
         if self.right_delay > 0 {
             self.right_delay -= 1;
         }
+        self.love.retain_mut(|(_, ticks)| {
+            *ticks -= 1;
+            *ticks > 0
+        });
         if self.is_using() {
             if !input.use_held {
                 out.push(ClickAction::ReleaseUse);
@@ -285,6 +463,9 @@ impl Clicker {
             Pick::Block { block, face, .. } if held => {
                 let id = world.block(block[0], block[1], block[2]).id();
                 if id != 0 && self.damage_block(world, block, face, id, env, out) {
+                    if world.block(block[0], block[1], block[2]).id() != 0 {
+                        self.particles.push(ClickParticle::Hit { block, face });
+                    }
                     out.push(ClickAction::Swing);
                 }
             }
@@ -314,19 +495,86 @@ impl Clicker {
                     (pos[2] - origin[2]) as f32,
                 ];
                 out.push(ClickAction::InteractAt { id, hit });
+                let entity = world.entities.get(id).copied();
+                if entity.is_some_and(|entity| is_posable_armor_stand(&entity)) {
+                    return;
+                }
                 out.push(ClickAction::Interact { id });
+                if entity.is_some_and(|entity| {
+                    entity.kind == EntityKind::Mob { kind: MOB_CREEPER }
+                        && world
+                            .inventory
+                            .held()
+                            .is_some_and(|s| s.item == ITEM_FLINT_AND_STEEL)
+                }) {
+                    out.push(ClickAction::Swing);
+                }
+                if entity.is_some_and(|entity| self.interact(world, id, &entity, env)) {
+                    use_item = false;
+                }
+                if let Some([yaw, pitch]) = self.turn.take() {
+                    out.push(ClickAction::Turn { yaw, pitch });
+                }
             }
             Pick::Block { pos, block, face } => {
-                if world.block(block[0], block[1], block[2]).id() != 0 {
-                    let cursor = [0, 1, 2].map(|axis| {
-                        let offset = (pos[axis] - f64::from(block[axis])) as f32;
-                        (offset * 16.0f32) as i32 as u8
-                    });
+                let state = world.block(block[0], block[1], block[2]);
+                if state.id() != 0 {
+                    let offsets = [0, 1, 2].map(|axis| (pos[axis] - f64::from(block[axis])) as f32);
+                    let cursor = offsets.map(|offset| (offset * 16.0f32) as i32 as u8);
                     let stack = world.inventory.held().cloned();
-                    let placement = stack
-                        .as_ref()
-                        .filter(|s| is_block_item(s.item))
-                        .map(|s| place(world, s, block, face, &env.player_box, env.blockers));
+                    if !(env.sneaking && stack.is_some()) {
+                        let activator = Activator {
+                            yaw: env.yaw,
+                            held: stack.as_ref(),
+                            creative: env.creative,
+                            food: env.food,
+                        };
+                        let activation = activate(state, &activator);
+                        let [x, y, z] = block;
+                        let change =
+                            if state.meta() & 8 != 0 && matches!(state.id(), 64 | 193..=197) {
+                                let lower = world.block(x, y - 1, z);
+                                (lower.id() == state.id())
+                                    .then(|| activate(lower, &activator).change)
+                                    .flatten()
+                                    .map(|changed| ([x, y - 1, z], changed))
+                            } else {
+                                activation.change.map(|changed| (block, changed))
+                            };
+                        if let Some(([x, y, z], changed)) = change {
+                            world.set_block(x, y, z, changed);
+                            out.push(ClickAction::Changed { block: [x, y, z] });
+                        }
+                        if activation.ignited && !env.creative {
+                            if stack
+                                .as_ref()
+                                .is_some_and(|s| s.item == ITEM_FLINT_AND_STEEL)
+                            {
+                                self.wear_held(world, flint_durability());
+                            } else {
+                                self.take_one(world);
+                            }
+                        }
+                        if activation.swing {
+                            out.push(ClickAction::UseOnBlock {
+                                block,
+                                face,
+                                cursor,
+                                stack: world.inventory.held().cloned(),
+                            });
+                            out.push(ClickAction::Swing);
+                            return;
+                        }
+                    }
+                    let view = View {
+                        eye: env.eye,
+                        yaw: env.yaw,
+                        cursor: offsets,
+                        adventure: env.adventure,
+                    };
+                    let placement = stack.as_ref().map(|s| {
+                        place(world, s, block, face, &view, &env.player_box, env.blockers)
+                    });
                     if placement != Some(Placement::Refused) {
                         out.push(ClickAction::UseOnBlock {
                             block,
@@ -358,15 +606,29 @@ impl Clicker {
         out: &mut Vec<ClickAction>,
     ) -> bool {
         match placement {
-            Placement::Refused => return false,
-            Placement::Assumed => {}
-            Placement::Placed { at, state } => {
-                world.set_block(at[0], at[1], at[2], state);
+            Placement::Refused | Placement::Declined => return false,
+            Placement::Swing => return true,
+            Placement::Assumed if env.local => return false,
+            Placement::Assumed | Placement::Spent => {}
+            Placement::Placed { first, second } => {
+                for ([x, y, z], state) in std::iter::once(first).chain(second) {
+                    world.set_block(x, y, z, state);
+                    out.push(ClickAction::Changed { block: [x, y, z] });
+                }
                 self.sounds.push(ClickSound::Placed {
-                    block: at,
-                    id: state.id(),
+                    block: first.0,
+                    id: first.1.id(),
                 });
-                out.push(ClickAction::Changed { block: at });
+            }
+            Placement::Ignite { at } => {
+                if world.block(at[0], at[1], at[2]).id() == 0 {
+                    world.set_block(at[0], at[1], at[2], BlockState::new(FIRE, 0));
+                    out.push(ClickAction::Changed { block: at });
+                }
+                if !env.creative {
+                    self.wear_held(world, flint_durability());
+                }
+                return true;
             }
         }
         if !env.creative {
@@ -403,7 +665,599 @@ impl Clicker {
                 }
             }
             UseKind::Rod => out.push(ClickAction::Swing),
+            UseKind::Bucket { holds } => self.use_bucket(world, env, holds, out),
+            UseKind::Boat => self.use_boat(world, env),
+            UseKind::GlassBottle => self.fill_bottle(world, env),
+            UseKind::EmptyMap => self.use_empty_map(world),
+            UseKind::LilyPad => self.use_lily_pad(world, env, out),
             UseKind::Nothing => {}
+        }
+    }
+
+    fn use_empty_map(&mut self, world: &mut World) {
+        let map = ItemStack::new(ITEM_FILLED_MAP, 1, self.next_map_id);
+        self.next_map_id = self.next_map_id.wrapping_add(1);
+        let last = world.inventory.held_mut().is_none_or(|stack| {
+            stack.count = stack.count.saturating_sub(1);
+            stack.count == 0
+        });
+        if last {
+            let slot = HOTBAR_START + usize::from(world.inventory.selected());
+            world.inventory.set_slot(slot, Some(map));
+        } else {
+            add_to_inventory(world, map, MAX_STACK);
+        }
+    }
+
+    fn use_lily_pad(&mut self, world: &mut World, env: &ClickEnv, out: &mut Vec<ClickAction>) {
+        let Some((cell, _)) = use_trace(world, env, BOAT_REACH, TraceMode::Liquids) else {
+            return;
+        };
+        let state = world.block(cell[0], cell[1], cell[2]);
+        let above = [cell[0], cell[1] + 1, cell[2]];
+        if env.adventure
+            || !is_water(state.id())
+            || state.meta() != 0
+            || world.block(above[0], above[1], above[2]).id() != 0
+        {
+            return;
+        }
+        world.set_block(above[0], above[1], above[2], BlockState::new(LILY_PAD, 0));
+        out.push(ClickAction::Changed { block: above });
+        if !env.creative {
+            self.take_one(world);
+        }
+    }
+
+    fn interact(&mut self, world: &mut World, id: i32, entity: &Entity, env: &ClickEnv) -> bool {
+        let held = world.inventory.held().map(|stack| stack.item);
+        match entity.kind {
+            EntityKind::Object {
+                kind: OBJECT_BOAT | OBJECT_ITEM_FRAME,
+                ..
+            } => true,
+            EntityKind::Object {
+                kind: OBJECT_MINECART,
+                data,
+            } => {
+                if data == MINECART_FURNACE && held == Some(ITEM_COAL) && !env.creative {
+                    self.take_one(world);
+                }
+                if MINECARTS_WITHOUT_USE.contains(&data) {
+                    return false;
+                }
+                data != MINECART_EMPTY
+                    || world
+                        .entities
+                        .rider_of(id)
+                        .is_none_or(|(_, rider)| matches!(rider.kind, EntityKind::Player { .. }))
+            }
+            EntityKind::Mob { kind }
+                if held == Some(ITEM_SPAWN_EGG) && AGEABLE_MOBS.contains(&kind) =>
+            {
+                true
+            }
+            EntityKind::Mob { kind } => {
+                let absorbed = match kind {
+                    MOB_VILLAGER => !entity.is_baby() && !env.sneaking,
+                    MOB_HORSE
+                        if held == Some(ITEM_LEAD) && self.leash(world, id, entity, kind, env) =>
+                    {
+                        true
+                    }
+                    MOB_HORSE => self.interact_horse(world, id, entity, held, env),
+                    _ => self.interact_mob(world, id, entity, kind, held, env),
+                };
+                absorbed || self.name_tag(world, id, env)
+            }
+            _ => false,
+        }
+    }
+
+    fn name_tag(&mut self, world: &mut World, id: i32, env: &ClickEnv) -> bool {
+        let Some(name) = world
+            .inventory
+            .held()
+            .filter(|stack| stack.item == ITEM_NAME_TAG)
+            .and_then(display_name)
+        else {
+            return false;
+        };
+        world
+            .entities
+            .apply_meta(id, META_CUSTOM_NAME as u8, MetaValue::Text(name));
+        world
+            .entities
+            .apply_meta(id, META_ALWAYS_NAME as u8, MetaValue::Int(1));
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn interact_horse(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        held: Option<u16>,
+        env: &ClickEnv,
+    ) -> bool {
+        let flags = entity.meta_int(HORSE_FLAGS_META);
+        let variant = entity.meta_int(HORSE_TYPE_META);
+        let tame = flags & HORSE_TAMED != 0;
+        let undead = matches!(variant, HORSE_ZOMBIE | HORSE_SKELETON);
+        let adult = !entity.is_baby();
+        if !tame && undead {
+            return false;
+        }
+        if tame && adult && env.sneaking {
+            return true;
+        }
+        if adult && world.entities.rider_of(id).is_some() {
+            return false;
+        }
+        if let Some(item) = held {
+            if variant == HORSE_PLAIN && HORSE_ARMOURS.contains(&item) {
+                return true;
+            }
+            let mut consumed = false;
+            if !undead {
+                let (heal, growth, temper) = horse_food(item);
+                if tame
+                    && entity.meta_int(AGE_META) == 0
+                    && matches!(item, ITEM_GOLDEN_CARROT | ITEM_GOLDEN_APPLE)
+                {
+                    consumed = true;
+                    if !self.in_love(id) {
+                        self.love.push((id, LOVE_TICKS));
+                    }
+                }
+                if heal > 0.0 && entity.max_health.is_some_and(|max| entity.health() < max) {
+                    consumed = true;
+                }
+                if !adult && growth > 0 {
+                    consumed = true;
+                }
+                if temper > 0 && (consumed || !tame) {
+                    consumed = true;
+                }
+            }
+            if !tame && !consumed {
+                self.name_tag(world, id, env);
+                return true;
+            }
+            if !consumed
+                && matches!(variant, HORSE_DONKEY | HORSE_MULE)
+                && flags & HORSE_CHESTED == 0
+                && item == ITEM_CHEST
+            {
+                consumed = true;
+            }
+            if !consumed && adult && flags & HORSE_SADDLED == 0 && item == ITEM_SADDLE {
+                return true;
+            }
+            if consumed {
+                if !env.creative {
+                    self.take_one(world);
+                }
+                return true;
+            }
+        }
+        if !adult {
+            return false;
+        }
+        if !self.name_tag(world, id, env) {
+            self.turn = Some([entity.smooth.yaw, entity.smooth.pitch]);
+        }
+        true
+    }
+
+    fn interact_mob(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        kind: u8,
+        held: Option<u16>,
+        env: &ClickEnv,
+    ) -> bool {
+        if matches!(kind, MOB_COW | MOB_MOOSHROOM) && !entity.is_baby() {
+            if kind == MOB_MOOSHROOM && held == Some(ITEM_BOWL) && self.fill_bowl(world, env) {
+                return true;
+            }
+            if held == Some(ITEM_BUCKET) && !env.creative {
+                self.fill_bucket(world, ITEM_MILK_BUCKET);
+                return true;
+            }
+        }
+        match held {
+            Some(ITEM_LEAD) => self.leash(world, id, entity, kind, env),
+            Some(ITEM_DYE) if kind == MOB_SHEEP => self.dye_sheep(world, id, entity, env),
+            Some(ITEM_SHEARS) if kind == MOB_SHEEP => self.shear_sheep(world, entity, env),
+            Some(ITEM_SADDLE) if kind == MOB_PIG => self.saddle_pig(world, id, entity, env),
+            Some(ITEM_SHEARS) if kind == MOB_MOOSHROOM && entity.meta_int(AGE_META) >= 0 => {
+                world.entities.remove(id);
+                true
+            }
+            Some(item) if kind == MOB_WOLF && entity.meta_int(WOLF_META) & WOLF_TAMED != 0 => {
+                self.tamed_wolf(world, id, entity, item, env)
+            }
+            Some(ITEM_BONE) if kind == MOB_WOLF => self.tame_wolf(world, entity, env),
+            _ => self.breed(world, id, entity, kind, held, env),
+        }
+    }
+
+    fn breed(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        kind: u8,
+        held: Option<u16>,
+        env: &ClickEnv,
+    ) -> bool {
+        let Some(item) = held else {
+            return false;
+        };
+        if !breeding_food(kind).contains(&item) {
+            return false;
+        }
+        if entity.is_baby() {
+            if !env.creative {
+                self.take_one(world);
+            }
+            return true;
+        }
+        if entity.meta_int(AGE_META) != 0 || self.in_love(id) {
+            return false;
+        }
+        self.love.push((id, LOVE_TICKS));
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn in_love(&self, id: i32) -> bool {
+        self.love.iter().any(|&(other, _)| other == id)
+    }
+
+    fn leash(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        kind: u8,
+        env: &ClickEnv,
+    ) -> bool {
+        let Some(own) = env.own_id else {
+            return false;
+        };
+        if entity.leash == Some(own) {
+            world.entities.attach(id, -1, false);
+            return true;
+        }
+        if entity.leash.is_some() || !LEASHABLE_MOBS.contains(&kind) {
+            return false;
+        }
+        let flags = entity.meta_int(WOLF_META);
+        if kind == MOB_WOLF && flags & WOLF_ANGRY != 0 {
+            return false;
+        }
+        if matches!(kind, MOB_WOLF | MOB_OCELOT)
+            && flags & WOLF_TAMED != 0
+            && (entity.owner.is_none() || entity.owner != env.own_uuid)
+        {
+            return false;
+        }
+        world.entities.attach(id, own, true);
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn dye_sheep(&mut self, world: &mut World, id: i32, entity: &Entity, env: &ClickEnv) -> bool {
+        let Some(dye) = world
+            .inventory
+            .held()
+            .map(|stack| stack.damage.clamp(0, 15))
+        else {
+            return false;
+        };
+        let color = i32::from(15 - dye);
+        let flags = entity.meta_int(SHEEP_META);
+        if flags & SHEEP_SHEARED == 0 && flags & SHEEP_COLOR_MASK != color {
+            let value = (flags & !SHEEP_COLOR_MASK) | color;
+            world
+                .entities
+                .apply_meta(id, SHEEP_META as u8, MetaValue::Int(value));
+            if !env.creative {
+                self.take_one(world);
+            }
+        }
+        true
+    }
+
+    fn shear_sheep(&mut self, world: &mut World, entity: &Entity, env: &ClickEnv) -> bool {
+        let flags = entity.meta_int(SHEEP_META);
+        if !entity.is_baby() && flags & SHEEP_SHEARED == 0 && !env.creative {
+            self.wear_held(world, SHEARS_DURABILITY);
+        }
+        false
+    }
+
+    fn saddle_pig(&mut self, world: &mut World, id: i32, entity: &Entity, env: &ClickEnv) -> bool {
+        let flags = entity.meta_int(PIG_META);
+        if !entity.is_baby() && flags & PIG_SADDLED == 0 {
+            world
+                .entities
+                .apply_meta(id, PIG_META as u8, MetaValue::Int(flags | PIG_SADDLED));
+            if !env.creative {
+                self.take_one(world);
+            }
+        }
+        true
+    }
+
+    fn tame_wolf(&mut self, world: &mut World, entity: &Entity, env: &ClickEnv) -> bool {
+        if entity.meta_int(WOLF_META) & (WOLF_TAMED | WOLF_ANGRY) != 0 {
+            return false;
+        }
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn tamed_wolf(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        item: u16,
+        env: &ClickEnv,
+    ) -> bool {
+        if WOLF_FOODS.contains(&item) {
+            if !env.creative {
+                self.take_one(world);
+            }
+            return true;
+        }
+        if item != ITEM_DYE {
+            return false;
+        }
+        let dye = world
+            .inventory
+            .held()
+            .map_or(0, |stack| i32::from(stack.damage));
+        let dye = if (0..=15).contains(&dye) { dye } else { 0 };
+        let current = entity.meta_int(WOLF_COLLAR_META) & 15;
+        if dye == current {
+            return false;
+        }
+        world
+            .entities
+            .apply_meta(id, WOLF_COLLAR_META as u8, MetaValue::Int(dye));
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn fill_bowl(&mut self, world: &mut World, env: &ClickEnv) -> bool {
+        let stew = ItemStack::new(ITEM_MUSHROOM_STEW, 1, 0);
+        if world.inventory.held().is_some_and(|stack| stack.count == 1) {
+            let slot = HOTBAR_START + usize::from(world.inventory.selected());
+            world.inventory.set_slot(slot, Some(stew));
+            return true;
+        }
+        if !add_to_inventory(world, stew, 1) || env.creative {
+            return false;
+        }
+        self.take_one(world);
+        true
+    }
+
+    pub fn complete_use(&mut self, world: &mut World, creative: bool) {
+        if self.using.take().is_none() {
+            return;
+        }
+        let Some(stack) = world.inventory.held() else {
+            return;
+        };
+        let (item, kind) = (stack.item, use_kind(stack.item, stack.damage));
+        let damage = stack.damage;
+        let slot = HOTBAR_START + usize::from(world.inventory.selected());
+        match kind {
+            UseKind::Food { .. } => {
+                self.particles.push(ClickParticle::ItemCrack {
+                    item,
+                    damage: crack_damage(item, damage),
+                    count: FINISH_CRACKS,
+                });
+                self.take_one(world);
+                if matches!(item, ITEM_MUSHROOM_STEW | ITEM_RABBIT_STEW) {
+                    world
+                        .inventory
+                        .set_slot(slot, Some(ItemStack::new(ITEM_BOWL, 1, 0)));
+                }
+            }
+            UseKind::Drink if !creative => {
+                self.take_one(world);
+                let empty = if item == ITEM_POTION {
+                    ITEM_GLASS_BOTTLE
+                } else {
+                    ITEM_BUCKET
+                };
+                if world.inventory.held().is_none() {
+                    world
+                        .inventory
+                        .set_slot(slot, Some(ItemStack::new(empty, 1, 0)));
+                } else if item == ITEM_POTION {
+                    add_to_inventory(world, ItemStack::new(empty, 1, 0), MAX_STACK);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn use_bucket(
+        &mut self,
+        world: &mut World,
+        env: &ClickEnv,
+        holds: u16,
+        out: &mut Vec<ClickAction>,
+    ) {
+        let reach = if env.creative {
+            CREATIVE_BLOCK_REACH
+        } else {
+            SURVIVAL_BLOCK_REACH
+        };
+        let mode = if holds == 0 {
+            TraceMode::Liquids
+        } else {
+            TraceMode::Solid
+        };
+        let Some((cell, face)) = use_trace(world, env, reach, mode) else {
+            return;
+        };
+        if env.adventure {
+            return;
+        }
+        if holds == 0 {
+            let state = world.block(cell[0], cell[1], cell[2]);
+            let filled = match state.id() {
+                8 | 9 if state.meta() == 0 => ITEM_WATER_BUCKET,
+                10 | 11 if state.meta() == 0 => ITEM_LAVA_BUCKET,
+                _ => return,
+            };
+            world.set_block(cell[0], cell[1], cell[2], BlockState::AIR);
+            out.push(ClickAction::Changed { block: cell });
+            if !env.creative {
+                self.fill_bucket(world, filled);
+            }
+            return;
+        }
+        let offset = FACE_STEPS[usize::from(face.min(5))];
+        let at = [
+            cell[0] + offset[0],
+            cell[1] + offset[1],
+            cell[2] + offset[2],
+        ];
+        let id = world.block(at[0], at[1], at[2]).id();
+        if id != 0 && blocks_movement(id) {
+            return;
+        }
+        world.set_block(at[0], at[1], at[2], BlockState::new(holds, 0));
+        out.push(ClickAction::Changed { block: at });
+        if !env.creative {
+            let slot = HOTBAR_START + usize::from(world.inventory.selected());
+            world
+                .inventory
+                .set_slot(slot, Some(ItemStack::new(ITEM_BUCKET, 1, 0)));
+        }
+    }
+
+    fn fill_bucket(&mut self, world: &mut World, item: u16) {
+        let filled = ItemStack::new(item, 1, 0);
+        let slot = HOTBAR_START + usize::from(world.inventory.selected());
+        let last = world.inventory.held_mut().is_none_or(|stack| {
+            stack.count = stack.count.saturating_sub(1);
+            stack.count == 0
+        });
+        if last {
+            world.inventory.set_slot(slot, Some(filled));
+            return;
+        }
+        add_to_inventory(world, filled, 1);
+    }
+
+    fn fill_bottle(&mut self, world: &mut World, env: &ClickEnv) {
+        let reach = if env.creative {
+            CREATIVE_BLOCK_REACH
+        } else {
+            SURVIVAL_BLOCK_REACH
+        };
+        let Some((cell, _)) = use_trace(world, env, reach, TraceMode::Liquids) else {
+            return;
+        };
+        if env.adventure || !is_water(world.block(cell[0], cell[1], cell[2]).id()) {
+            return;
+        }
+        self.fill_bucket(world, ITEM_POTION);
+    }
+
+    fn use_boat(&mut self, world: &mut World, env: &ClickEnv) {
+        let Some((cell, _)) = use_trace(world, env, BOAT_REACH, TraceMode::Liquids) else {
+            return;
+        };
+        let base = if world.block(cell[0], cell[1], cell[2]).id() == SNOW_LAYER {
+            cell[1] - 1
+        } else {
+            cell[1]
+        };
+        let hull = entity_box(
+            f64::from(cell[0]) + 0.5,
+            f64::from(base) + 1.0,
+            f64::from(cell[2]) + 0.5,
+            BOAT_WIDTH,
+            BOAT_HEIGHT,
+        )
+        .contract(0.1, 0.1, 0.1);
+        if world_collides(world, &hull) {
+            return;
+        }
+        if !env.creative {
+            self.take_one(world);
+        }
+    }
+
+    fn wear_for_block(&mut self, world: &mut World, block: u16) {
+        let Some(item) = world.inventory.held().map(|stack| stack.item) else {
+            return;
+        };
+        let wear = if item == ITEM_SHEARS {
+            u16::from(SHEARS_WEAR_BLOCKS.contains(&block))
+        } else if hardness(block).is_some_and(|hardness| hardness != 0.0) {
+            tool_wear(item)
+        } else {
+            0
+        };
+        if wear > 0 {
+            self.wear_held_by(world, max_damage(item) as i16, wear as i16);
+        }
+    }
+
+    fn wear_held(&mut self, world: &mut World, durability: i16) {
+        self.wear_held_by(world, durability, 1);
+    }
+
+    fn wear_held_by(&mut self, world: &mut World, durability: i16, amount: i16) {
+        let mut cracked = None;
+        let broke = world.inventory.held_mut().is_some_and(|stack| {
+            if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
+                return false;
+            }
+            stack.damage = stack.damage.saturating_add(amount);
+            if stack.damage <= durability {
+                return false;
+            }
+            cracked = Some(stack.item);
+            stack.count = stack.count.saturating_sub(1);
+            stack.damage = 0;
+            stack.count == 0
+        });
+        if let Some(item) = cracked {
+            self.particles.push(ClickParticle::ItemCrack {
+                item,
+                damage: 0,
+                count: BREAK_CRACKS,
+            });
+        }
+        if broke {
+            world.inventory.clear_held();
         }
     }
 
@@ -442,11 +1296,8 @@ impl Clicker {
         if !infinite && !world.inventory.has_item(ITEM_ARROW) {
             return;
         }
-        if !creative
-            && let Some(bow) = world.inventory.held_mut()
-            && bow.enchantment_level(ENCHANTMENT_UNBREAKING) == 0
-        {
-            bow.damage = bow.damage.saturating_add(1);
+        if !creative {
+            self.wear_held(world, BOW_DURABILITY);
         }
         if !infinite {
             world.inventory.consume_item(ITEM_ARROW);
@@ -463,10 +1314,17 @@ impl Clicker {
                 match world
                     .inventory
                     .held()
-                    .map(|stack| use_kind(stack.item, stack.damage))
+                    .map(|stack| (stack.item, stack.damage, use_kind(stack.item, stack.damage)))
                 {
-                    Some(UseKind::Food { .. }) => self.sounds.push(ClickSound::Eat),
-                    Some(UseKind::Drink) => self.sounds.push(ClickSound::Drink),
+                    Some((item, damage, UseKind::Food { .. })) => {
+                        self.sounds.push(ClickSound::Eat);
+                        self.particles.push(ClickParticle::ItemCrack {
+                            item,
+                            damage: crack_damage(item, damage),
+                            count: USE_CRACKS,
+                        });
+                    }
+                    Some((_, _, UseKind::Drink)) => self.sounds.push(ClickSound::Drink),
                     _ => {}
                 }
             }
@@ -492,11 +1350,24 @@ impl Clicker {
         }
     }
 
-    fn destroy(&mut self, world: &mut World, block: [i32; 3], out: &mut Vec<ClickAction>) {
+    fn destroy(
+        &mut self,
+        world: &mut World,
+        block: [i32; 3],
+        creative: bool,
+        out: &mut Vec<ClickAction>,
+    ) {
         self.sounds.push(ClickSound::Broke {
             block,
             id: world.block(block[0], block[1], block[2]).id(),
         });
+        let old = world.block(block[0], block[1], block[2]);
+        if !creative {
+            self.wear_for_block(world, old.id());
+        }
+        self.particles
+            .push(ClickParticle::Broke { block, state: old });
+        self.destroyed.push((block, old));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -511,13 +1382,18 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
+        if env.adventure {
+            return false;
+        }
         if env.creative {
             out.push(ClickAction::Dig {
                 status: DigStatus::Start,
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            if !holds_sword(world) {
+                self.destroy(world, block, true, out);
+            }
             self.delay = HIT_DELAY;
             return true;
         }
@@ -540,7 +1416,7 @@ impl Clicker {
             face,
         });
         if damage >= 1.0 {
-            self.destroy(world, block, out);
+            self.destroy(world, block, env.creative, out);
         } else {
             self.hitting = true;
             self.current = block;
@@ -560,6 +1436,9 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
+        if env.adventure {
+            return false;
+        }
         if self.delay > 0 {
             self.delay -= 1;
             return true;
@@ -571,7 +1450,9 @@ impl Clicker {
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            if !holds_sword(world) {
+                self.destroy(world, block, true, out);
+            }
             return true;
         }
         if !self.hitting_position(world, block) {
@@ -592,7 +1473,7 @@ impl Clicker {
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            self.destroy(world, block, env.creative, out);
             self.progress = 0.0;
             self.delay = HIT_DELAY;
         }
@@ -701,14 +1582,131 @@ fn contains(bb: &Aabb, p: Point) -> bool {
         && p[2] < bb.max_z
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceMode {
+    Blocks,
+    Liquids,
+    Solid,
+}
+
+fn horse_food(item: u16) -> (f32, i32, i32) {
+    match item {
+        ITEM_WHEAT => (2.0, 20, 3),
+        ITEM_SUGAR => (1.0, 30, 3),
+        ITEM_HAY_BLOCK => (20.0, 180, 0),
+        ITEM_APPLE => (3.0, 60, 3),
+        ITEM_GOLDEN_CARROT => (4.0, 60, 5),
+        ITEM_GOLDEN_APPLE => (10.0, 240, 10),
+        _ => (0.0, 0, 0),
+    }
+}
+
+fn display_name(stack: &ItemStack) -> Option<String> {
+    let mut raw = stack.raw_tag.as_deref()?;
+    let tag = read_root(&mut raw).ok().flatten()?;
+    tag.get("display")?.str("Name").map(str::to_owned)
+}
+
+fn breeding_food(kind: u8) -> &'static [u16] {
+    match kind {
+        MOB_COW | MOB_MOOSHROOM | MOB_SHEEP => &[ITEM_WHEAT],
+        MOB_PIG => &[ITEM_CARROT],
+        MOB_CHICKEN => &[ITEM_WHEAT_SEEDS, ITEM_PUMPKIN_SEEDS, ITEM_MELON_SEEDS],
+        MOB_RABBIT => &[ITEM_CARROT, ITEM_GOLDEN_CARROT, ITEM_DANDELION],
+        MOB_WOLF => WOLF_FOODS,
+        MOB_OCELOT => &[ITEM_RAW_FISH],
+        _ => &[],
+    }
+}
+
+fn add_to_inventory(world: &mut World, stack: ItemStack, max: u8) -> bool {
+    let order =
+        || (HOTBAR_START..HOTBAR_START + usize::from(HOTBAR_SIZE)).chain(MAIN_START..HOTBAR_START);
+    let merge = order().find(|&index| {
+        world.inventory.slot(index).is_some_and(|other| {
+            other.item == stack.item
+                && other.damage == stack.damage
+                && other.raw_tag.is_none()
+                && other.count < max
+        })
+    });
+    if let Some(slot) = merge.and_then(|index| world.inventory.slot_mut(index)) {
+        slot.count += 1;
+        return true;
+    }
+    match order().find(|&index| world.inventory.slot(index).is_none()) {
+        Some(index) => world.inventory.set_slot(index, Some(stack)),
+        None => false,
+    }
+}
+
+fn holds_sword(world: &World) -> bool {
+    world
+        .inventory
+        .held()
+        .is_some_and(|stack| is_sword(stack.item))
+}
+
+fn is_posable_armor_stand(entity: &Entity) -> bool {
+    matches!(
+        entity.kind,
+        EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            ..
+        }
+    ) && entity.meta_int(ARMOR_STAND_FLAGS_META) & ARMOR_STAND_MARKER == 0
+}
+
+fn world_collides(world: &World, hull: &Aabb) -> bool {
+    let mut boxes = Vec::new();
+    for x in floor_double(hull.min_x)..=floor_double(hull.max_x) {
+        for y in floor_double(hull.min_y)..=floor_double(hull.max_y) {
+            for z in floor_double(hull.min_z)..=floor_double(hull.max_z) {
+                let state = world.block(x, y, z);
+                if state.id() != 0 {
+                    collision_boxes(world, x, y, z, state, hull, &mut boxes);
+                }
+            }
+        }
+    }
+    !boxes.is_empty()
+}
+
+fn has_collision(world: &World, cell: [i32; 3], state: BlockState) -> bool {
+    let [x, y, z] = cell.map(f64::from);
+    let mask = Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0);
+    let mut boxes = Vec::new();
+    collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, &mut boxes);
+    !boxes.is_empty()
+}
+
+fn use_trace(world: &World, env: &ClickEnv, reach: f64, mode: TraceMode) -> Option<([i32; 3], u8)> {
+    let look = look_vector(env.yaw, env.pitch);
+    let mut scratch = Vec::new();
+    let trace = trace_blocks(
+        world,
+        env.eye,
+        along(env.eye, look, reach),
+        mode,
+        &mut scratch,
+    );
+    trace.hit.map(|(_, block, face)| (block, face))
+}
+
 struct BlockTrace {
     hit: Option<(Point, [i32; 3], u8)>,
     passed: Option<Point>,
 }
 
-fn target_boxes(world: &World, cell: [i32; 3], state: BlockState, boxes: &mut Vec<Aabb>) {
+fn target_boxes(
+    world: &World,
+    cell: [i32; 3],
+    state: BlockState,
+    for_ray: bool,
+    boxes: &mut Vec<Aabb>,
+) {
     boxes.clear();
-    if !selection_boxes(world, cell[0], cell[1], cell[2], state, boxes) {
+    if !selection_boxes(world, cell[0], cell[1], cell[2], state, for_ray, boxes) {
         let [x, y, z] = cell.map(f64::from);
         let mask = Aabb::new(x - 1.0, y - 1.0, z - 1.0, x + 2.0, y + 2.0, z + 2.0);
         collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
@@ -720,7 +1718,7 @@ pub fn outline_box(world: &World, block: [i32; 3], scratch: &mut Vec<Aabb>) -> O
     if state.id() == 0 {
         return None;
     }
-    target_boxes(world, block, state, scratch);
+    target_boxes(world, block, state, false, scratch);
     scratch.iter().copied().reduce(|a, b| Aabb {
         min_x: a.min_x.min(b.min_x),
         min_y: a.min_y.min(b.min_y),
@@ -756,15 +1754,34 @@ fn hit_block(
     cell: [i32; 3],
     from: Point,
     to: Point,
+    mode: TraceMode,
     boxes: &mut Vec<Aabb>,
 ) -> Result<Option<(Point, u8)>, ()> {
     let state = world.block(cell[0], cell[1], cell[2]);
     let id = state.id();
-    if id == 0 || is_water(id) || is_lava(id) {
+    if id == 0 || id == FIRE {
         return Err(());
     }
     let origin = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
-    target_boxes(world, cell, state, boxes);
+    if is_water(id) || is_lava(id) {
+        if mode != TraceMode::Liquids || state.meta() != 0 {
+            return Err(());
+        }
+        boxes.clear();
+        boxes.push(Aabb::new(
+            origin[0],
+            origin[1],
+            origin[2],
+            origin[0] + 1.0,
+            origin[1] + 1.0,
+            origin[2] + 1.0,
+        ));
+    } else {
+        target_boxes(world, cell, state, true, boxes);
+        if mode == TraceMode::Solid && !has_collision(world, cell, state) {
+            return Err(());
+        }
+    }
     let local = |p: Point| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     let (a, b) = (local(from), local(to));
     let mut best: Option<(Point, u8, f64)> = None;
@@ -783,7 +1800,13 @@ fn hit_block(
     Ok(best.map(|(p, face, _)| ([p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]], face)))
 }
 
-fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) -> BlockTrace {
+fn trace_blocks(
+    world: &World,
+    from: Point,
+    to: Point,
+    mode: TraceMode,
+    boxes: &mut Vec<Aabb>,
+) -> BlockTrace {
     let mut trace = BlockTrace {
         hit: None,
         passed: None,
@@ -794,7 +1817,7 @@ fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) ->
     let goal = to.map(floor_double);
     let mut cell = from.map(floor_double);
     let mut at = from;
-    if let Ok(Some((pos, face))) = hit_block(world, cell, at, to, boxes) {
+    if let Ok(Some((pos, face))) = hit_block(world, cell, at, to, mode, boxes) {
         trace.hit = Some((pos, cell, face));
         return trace;
     }
@@ -839,7 +1862,7 @@ fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) ->
         if backwards {
             cell[axis] -= 1;
         }
-        match hit_block(world, cell, at, to, boxes) {
+        match hit_block(world, cell, at, to, mode, boxes) {
             Ok(Some((pos, face))) => {
                 trace.hit = Some((pos, cell, face));
                 return trace;
@@ -849,6 +1872,28 @@ fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) ->
         }
     }
     trace
+}
+
+pub(crate) fn trace_any_block_hit(
+    world: &World,
+    from: Point,
+    to: Point,
+    scratch: &mut Vec<Aabb>,
+) -> bool {
+    trace_blocks(world, from, to, TraceMode::Blocks, scratch)
+        .hit
+        .is_some()
+}
+
+pub(crate) fn trace_block_hit(
+    world: &World,
+    from: Point,
+    to: Point,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Point, [i32; 3])> {
+    trace_blocks(world, from, to, TraceMode::Solid, scratch)
+        .hit
+        .map(|(pos, block, _)| (pos, block))
 }
 
 pub fn pick(
@@ -866,7 +1911,13 @@ pub fn pick(
     } else {
         SURVIVAL_BLOCK_REACH
     };
-    let trace = trace_blocks(world, eye, along(eye, look, block_reach), scratch);
+    let trace = trace_blocks(
+        world,
+        eye,
+        along(eye, look, block_reach),
+        TraceMode::Blocks,
+        scratch,
+    );
     let behind = match (trace.hit, trace.passed) {
         (Some((pos, block, face)), _) => Pick::Block { pos, block, face },
         (None, Some(pos)) => Pick::Miss { pos },
@@ -899,7 +1950,11 @@ pub fn pick(
             }
         } else if let Some(pos) = hit {
             let d = distance(eye, pos);
-            if d < nearest || nearest == 0.0 {
+            if target.vehicle {
+                if nearest == 0.0 {
+                    best = Some((target, pos));
+                }
+            } else if d < nearest || nearest == 0.0 {
                 best = Some((target, pos));
                 nearest = d;
             }
@@ -959,6 +2014,13 @@ mod sound_tests {
             food: 20,
             player_box: Aabb::new(10.0, 70.0, 10.0, 11.0, 72.0, 11.0),
             blockers: &[],
+            sneaking: false,
+            yaw: 0.0,
+            pitch: 0.0,
+            adventure: false,
+            local: false,
+            own_id: None,
+            own_uuid: None,
         }
     }
 
@@ -1075,6 +2137,17 @@ mod sound_tests {
         );
     }
 
+    #[test]
+    fn a_finished_dig_reports_the_block_that_was_there() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        hold_ticks(&mut clicker, &mut world, true, 1);
+        let destroyed: Vec<_> = clicker.drain_destroyed().collect();
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
+        assert_eq!(clicker.drain_destroyed().count(), 0);
+    }
+
     fn stack(item: u16) -> ItemStack {
         ItemStack {
             item,
@@ -1108,6 +2181,53 @@ mod sound_tests {
         );
     }
 
+    fn place_with(held: ItemStack, local: bool) -> (World, Vec<ClickAction>) {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(held)));
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        let env = ClickEnv {
+            local,
+            ..env(false)
+        };
+        clicker.tick(&mut world, &aim(), input, &env, &mut out);
+        (world, out)
+    }
+
+    #[test]
+    fn placing_in_survival_takes_one_item_from_the_stack() {
+        let mut held = stack(1);
+        held.count = 3;
+        let (world, out) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(2));
+        assert!(out.contains(&ClickAction::Changed { block: [1, 61, 1] }));
+    }
+
+    #[test]
+    fn the_last_item_of_a_stack_empties_the_slot() {
+        let mut held = stack(1);
+        held.count = 1;
+        let (world, _) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(world.inventory.held().is_none());
+    }
+
+    #[test]
+    fn a_block_the_client_cannot_shape_is_kept_when_there_is_no_server_to_decide() {
+        let mut sapling = stack(43);
+        sapling.count = 1;
+        let (world, _) = place_with(sapling.clone(), true);
+        assert_eq!(world.block(1, 61, 1).id(), 0);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        let (online, _) = place_with(sapling, false);
+        assert!(online.inventory.held().is_none());
+    }
+
     #[test]
     fn eating_and_drinking_tick_every_four_ticks_near_the_end() {
         for (item, expected) in [(260, ClickSound::Eat), (335, ClickSound::Drink)] {
@@ -1131,7 +2251,283 @@ mod sound_tests {
             assert!(heard.iter().all(|(_, sound)| *sound == expected));
             assert_eq!(heard.len(), 7, "{heard:?}");
             assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
+            let cracks: Vec<_> = clicker.drain_particles().collect();
+            if item == 260 {
+                assert_eq!(cracks.len(), 7);
+                assert!(cracks.iter().all(|c| *c
+                    == ClickParticle::ItemCrack {
+                        item: 260,
+                        damage: 0,
+                        count: 5
+                    }));
+            } else {
+                assert!(cracks.is_empty());
+            }
         }
+    }
+
+    #[test]
+    fn a_finished_meal_throws_sixteen_crumbs() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(322, 1, 1)))
+        );
+        let mut clicker = Clicker::default();
+        let mut env = env(false);
+        env.food = 10;
+        let input = ClickInput {
+            use_held: true,
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        clicker.tick(&mut world, &Pick::None, input, &env, &mut Vec::new());
+        clicker.drain_particles().for_each(drop);
+        clicker.complete_use(&mut world, false);
+        assert_eq!(
+            clicker.drain_particles().collect::<Vec<_>>(),
+            [ClickParticle::ItemCrack {
+                item: 322,
+                damage: 1,
+                count: 16
+            }]
+        );
+    }
+
+    fn held_stack(world: &World) -> Option<(u16, u8, i16)> {
+        world.inventory.held().map(|s| (s.item, s.count, s.damage))
+    }
+
+    fn right_click(world: &mut World, pick: &Pick, env: &ClickEnv) -> Vec<ClickAction> {
+        let mut env = *env;
+        env.eye = [0.5, 62.0, 0.5];
+        let env = &env;
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        clicker.tick(world, pick, input, env, &mut out);
+        out
+    }
+
+    #[test]
+    fn flint_and_steel_lights_fire_and_wears_out() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 10)))
+        );
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert_eq!(world.block(1, 61, 1), BlockState::new(51, 0));
+        assert_eq!(held_stack(&world), Some((259, 1, 11)));
+        assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
+        assert!(out.contains(&ClickAction::Swing));
+        assert!(!out.iter().any(|a| matches!(a, ClickAction::UseItem { .. })));
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 64)))
+        );
+        right_click(&mut world, &aim(), &env(false));
+        assert_eq!(held_stack(&world), None);
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 10)))
+        );
+        right_click(&mut world, &aim(), &env(true));
+        assert_eq!(held_stack(&world), Some((259, 1, 10)));
+    }
+
+    #[test]
+    fn adventure_mode_places_nothing_but_still_sends_the_packets() {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(stack(1))));
+        let mut env = env(false);
+        env.adventure = true;
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((1, 5, 0)));
+        assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
+        assert!(!out.contains(&ClickAction::Swing));
+        assert!(matches!(out[1], ClickAction::UseItem { .. }));
+    }
+
+    #[test]
+    fn a_refused_placement_sends_no_block_packet() {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(stack(65))));
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert!(
+            out.iter()
+                .all(|a| !matches!(a, ClickAction::UseOnBlock { .. }))
+        );
+        assert!(matches!(out[0], ClickAction::UseItem { .. }));
+        assert_eq!(held_stack(&world), Some((65, 5, 0)));
+    }
+
+    #[test]
+    fn a_door_changes_two_cells() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(324, 2, 0)))
+        );
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert_eq!(world.block(1, 61, 1).id(), 64);
+        assert_eq!(world.block(1, 62, 1).id(), 64);
+        assert_eq!(world.block(1, 62, 1).meta() & 8, 8);
+        assert_eq!(held_stack(&world), Some((324, 1, 0)));
+        let changed = out
+            .iter()
+            .filter(|a| matches!(a, ClickAction::Changed { .. }))
+            .count();
+        assert_eq!(changed, 2);
+    }
+
+    #[test]
+    fn an_empty_bucket_takes_a_source_block() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        let out = right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 2), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((326, 1, 0)));
+        assert!(out.contains(&ClickAction::Changed { block: [0, 62, 2] }));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 3));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 2), BlockState::new(9, 3));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(11, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(true));
+        assert_eq!(world.block(0, 62, 2), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+    }
+
+    #[test]
+    fn a_stack_of_buckets_puts_the_full_one_in_the_next_free_slot() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 3, 0)))
+        );
+        assert!(world.inventory.set_slot(37, Some(ItemStack::new(1, 1, 0))));
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((325, 2, 0)));
+        assert_eq!(
+            world.inventory.slot(38).map(|s| (s.item, s.count)),
+            Some((326, 1))
+        );
+    }
+
+    #[test]
+    fn a_full_bucket_empties_next_to_the_hit_face_and_ignores_liquids() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(326, 1, 0)))
+        );
+        let out = right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 1), BlockState::new(8, 0));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+        assert!(out.contains(&ClickAction::Changed { block: [0, 62, 1] }));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 1, BlockState::new(9, 0));
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(327, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 1), BlockState::new(10, 0));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 1, BlockState::new(1, 0));
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(326, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+        assert_eq!(world.block(0, 62, 0), BlockState::new(8, 0));
+    }
+
+    #[test]
+    fn a_boat_needs_water_in_reach_and_room_above_it() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 4, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        world.set_block(0, 63, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(true));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
     }
 }
 
@@ -1165,6 +2561,133 @@ mod outline_tests {
     }
 
     #[test]
+    fn tripwire_hook_outline_sits_against_its_wall() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        world.set_block(1, 60, 1, BlockState::new(131, 2));
+        let hook = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!(
+            hook,
+            Aabb::new(
+                1.3125,
+                60.0 + f64::from(0.2f32),
+                1.625,
+                1.6875,
+                60.0 + f64::from(0.8f32),
+                2.0
+            )
+        );
+        world.set_block(1, 60, 1, BlockState::new(131, 3 | 4));
+        let hook = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!((hook.min_x, hook.max_x), (1.0, 1.375));
+    }
+
+    #[test]
+    fn plants_and_flat_blocks_without_collision_are_targets() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        for id in [
+            6u16, 31, 32, 37, 38, 39, 40, 51, 55, 59, 70, 72, 83, 111, 132, 175,
+        ] {
+            world.set_block(1, 60, 1, BlockState::new(id, 0));
+            assert!(
+                outline_box(&world, [1, 60, 1], &mut scratch).is_some(),
+                "block {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn portals_hooks_banners_and_unlit_redstone_torches_have_their_own_outlines() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        let mut outline = |id: u16, meta: u8| {
+            world.set_block(0, 60, 0, BlockState::new(id, meta));
+            let b = outline_box(&world, [0, 60, 0], &mut scratch).unwrap();
+            [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z]
+        };
+        assert_eq!(outline(90, 1), [0.0, 60.0, 0.375, 1.0, 61.0, 0.625]);
+        assert_eq!(outline(90, 2), [0.375, 60.0, 0.0, 0.625, 61.0, 1.0]);
+        let (low, high) = (f64::from(0.2f32), f64::from(0.8f32));
+        assert_eq!(
+            outline(131, 3),
+            [0.0, 60.0 + low, 0.3125, 0.375, 60.0 + high, 0.6875]
+        );
+        assert_eq!(
+            outline(131, 2),
+            [0.3125, 60.0 + low, 0.625, 0.6875, 60.0 + high, 1.0]
+        );
+        assert_eq!(outline(176, 0), [0.25, 60.0, 0.25, 0.75, 61.0, 0.75]);
+        assert_eq!(outline(177, 2), [0.0, 60.0, 0.875, 1.0, 60.78125, 1.0]);
+        assert_eq!(outline(177, 5), [0.0, 60.0, 0.0, 0.125, 60.78125, 1.0]);
+        assert_eq!(outline(75, 5), outline(76, 5));
+        assert_eq!(outline(75, 1), outline(50, 1));
+        assert_eq!(outline(119, 0), [0.0, 60.0, 0.0, 1.0, 60.0625, 1.0]);
+    }
+
+    #[test]
+    fn the_ridden_vehicle_is_skipped_unless_the_eye_is_inside_it() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        world.set_block(1, 59, 1, BlockState::new(1, 0));
+        let boat = |vehicle| Target {
+            id: 3,
+            origin: [1.5, 60.0, 1.5],
+            bb: entity_box(1.5, 60.0, 1.5, 1.5, 0.6),
+            border: 0.1,
+            player: false,
+            vehicle,
+        };
+        let look_down = |world: &World, eye, vehicle, scratch: &mut Vec<Aabb>| {
+            pick(world, eye, 0.0, 90.0, false, [boat(vehicle)], scratch)
+        };
+        let eye = [1.5, 61.6, 1.5];
+        assert!(matches!(
+            look_down(&world, eye, false, &mut scratch),
+            Pick::Entity { id: 3, .. }
+        ));
+        assert!(matches!(
+            look_down(&world, eye, true, &mut scratch),
+            Pick::Block {
+                block: [1, 59, 1],
+                ..
+            }
+        ));
+        assert!(matches!(
+            look_down(&world, [1.5, 60.3, 1.5], true, &mut scratch),
+            Pick::Entity { id: 3, .. }
+        ));
+    }
+
+    #[test]
+    fn the_pick_ray_hits_tall_grass_and_mushrooms() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        for id in [31u16, 39, 175, 55] {
+            world.set_block(1, 60, 1, BlockState::new(id, 1));
+            let picked = pick(
+                &world,
+                [1.5, 61.6, 1.5],
+                0.0,
+                90.0,
+                false,
+                std::iter::empty(),
+                &mut scratch,
+            );
+            assert!(
+                matches!(
+                    picked,
+                    Pick::Block {
+                        block: [1, 60, 1],
+                        ..
+                    }
+                ),
+                "block {id}: {picked:?}"
+            );
+        }
+    }
+
+    #[test]
     fn eye_medium_follows_the_liquid_surface() {
         let mut world = world();
         assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Air);
@@ -1175,5 +2698,667 @@ mod outline_tests {
         assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Air);
         world.set_block(1, 60, 1, BlockState::new(11, 0));
         assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Lava);
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use mako_world::{Column, ColumnPos, FixedPos};
+
+    use super::*;
+
+    const BLOCK: [i32; 3] = [1, 60, 1];
+
+    fn world_with(id: u16, held: ItemStack) -> World {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.set_block(BLOCK[0], BLOCK[1], BLOCK[2], BlockState::new(id, 0));
+        assert!(world.inventory.set_slot(36, Some(held)));
+        world
+    }
+
+    fn env() -> ClickEnv<'static> {
+        ClickEnv {
+            creative: false,
+            on_ground: true,
+            eye: [1.5, 62.0, 1.5],
+            food: 20,
+            player_box: Aabb::new(10.0, 70.0, 10.0, 11.0, 72.0, 11.0),
+            blockers: &[],
+            sneaking: false,
+            yaw: 0.0,
+            pitch: 90.0,
+            adventure: false,
+            local: false,
+            own_id: Some(9),
+            own_uuid: None,
+        }
+    }
+
+    fn block_pick() -> Pick {
+        Pick::Block {
+            pos: [1.5, 61.0, 1.5],
+            block: BLOCK,
+            face: 1,
+        }
+    }
+
+    fn entity_pick() -> Pick {
+        Pick::Entity {
+            id: 7,
+            pos: [5.5, 61.0, 5.5],
+            origin: [5.5, 60.0, 5.5],
+            player: false,
+        }
+    }
+
+    fn click(
+        world: &mut World,
+        clicker: &mut Clicker,
+        pick: &Pick,
+        env: &ClickEnv,
+    ) -> Vec<ClickAction> {
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            use_held: true,
+            ..ClickInput::default()
+        };
+        clicker.tick(world, pick, input, env, &mut out);
+        out
+    }
+
+    fn spawn(world: &mut World, kind: EntityKind) {
+        let pos = FixedPos {
+            x: 5 * 32 + 16,
+            y: 60 * 32,
+            z: 5 * 32 + 16,
+        };
+        assert!(world.entities.spawn(7, Entity::new(kind, pos, 0, 0)));
+    }
+
+    fn sent_use(out: &[ClickAction]) -> bool {
+        out.iter()
+            .any(|action| matches!(action, ClickAction::UseItem { .. }))
+    }
+
+    #[test]
+    fn flint_and_steel_lights_tnt_and_the_packet_carries_the_worn_stack() {
+        let mut world = world_with(46, ItemStack::new(259, 1, 0));
+        let out = click(&mut world, &mut Clicker::default(), &block_pick(), &env());
+        assert!(world.block(1, 60, 1).is_air());
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(1));
+        assert!(out.contains(&ClickAction::UseOnBlock {
+            block: BLOCK,
+            face: 1,
+            cursor: [8, 16, 8],
+            stack: Some(ItemStack::new(259, 1, 1)),
+        }));
+        assert!(!sent_use(&out));
+        let mut world = world_with(46, ItemStack::new(385, 2, 0));
+        click(&mut world, &mut Clicker::default(), &block_pick(), &env());
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+    }
+
+    #[test]
+    fn cake_is_eaten_when_hungry() {
+        let mut world = world_with(92, ItemStack::new(1, 3, 0));
+        let hungry = ClickEnv { food: 12, ..env() };
+        click(&mut world, &mut Clicker::default(), &block_pick(), &hungry);
+        assert_eq!(world.block(1, 60, 1), BlockState::new(92, 1));
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(3));
+    }
+
+    #[test]
+    fn vehicles_and_adult_villagers_take_the_click_but_pigs_do_not() {
+        for (kind, takes) in [
+            (EntityKind::Object { kind: 1, data: 0 }, true),
+            (EntityKind::Object { kind: 10, data: 1 }, true),
+            (EntityKind::Object { kind: 10, data: 3 }, false),
+            (EntityKind::Mob { kind: 120 }, true),
+            (EntityKind::Mob { kind: 90 }, false),
+        ] {
+            let mut world = world_with(1, ItemStack::new(280, 1, 0));
+            spawn(&mut world, kind);
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+            assert!(out.contains(&ClickAction::Interact { id: 7 }));
+            assert_eq!(sent_use(&out), !takes, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn posable_armor_stands_only_get_interact_at() {
+        let mut world = world_with(1, ItemStack::new(280, 1, 0));
+        spawn(&mut world, EntityKind::Object { kind: 78, data: 0 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(
+            out,
+            [ClickAction::InteractAt {
+                id: 7,
+                hit: [0.0, 1.0, 0.0]
+            }]
+        );
+    }
+
+    #[test]
+    fn cows_fill_buckets_and_mooshrooms_fill_bowls() {
+        let mut world = world_with(1, ItemStack::new(325, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        assert_eq!(world.inventory.slot(37).map(|s| s.item), Some(335));
+        let mut world = world_with(1, ItemStack::new(281, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 96 });
+        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(world.inventory.held().map(|s| s.item), Some(282));
+        let mut world = world_with(1, ItemStack::new(325, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let creative = ClickEnv {
+            creative: true,
+            ..env()
+        };
+        let out = click(
+            &mut world,
+            &mut Clicker::default(),
+            &entity_pick(),
+            &creative,
+        );
+        assert!(sent_use(&out));
+        assert_eq!(world.inventory.held().map(|s| s.item), Some(325));
+    }
+
+    fn held_count(world: &World) -> Option<u8> {
+        world.inventory.held().map(|stack| stack.count)
+    }
+
+    fn settle(world: &mut World, clicker: &mut Clicker, env: &ClickEnv) {
+        for _ in 0..USE_DELAY {
+            clicker.tick(
+                world,
+                &entity_pick(),
+                ClickInput::default(),
+                env,
+                &mut Vec::new(),
+            );
+        }
+    }
+
+    #[test]
+    fn breeding_food_is_used_once_until_the_animal_is_in_love() {
+        let mut world = world_with(1, ItemStack::new(296, 3, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+        settle(&mut world, &mut clicker, &env());
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+    }
+
+    #[test]
+    fn breeding_food_is_kept_for_creative_and_wrong_food_and_eaten_by_babies() {
+        let mut world = world_with(1, ItemStack::new(296, 3, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let creative = ClickEnv {
+            creative: true,
+            ..env()
+        };
+        click(
+            &mut world,
+            &mut Clicker::default(),
+            &entity_pick(),
+            &creative,
+        );
+        assert_eq!(held_count(&world), Some(3));
+        let mut world = world_with(1, ItemStack::new(296, 3, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        world.entities.apply_meta(7, 12, MetaValue::Int(-24000));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+        let mut world = world_with(1, ItemStack::new(391, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+    }
+
+    #[test]
+    fn carrots_breed_pigs_and_chickens_take_seeds() {
+        let mut world = world_with(1, ItemStack::new(391, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 90 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(362, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 93 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn leads_attach_to_passive_mobs_and_come_off_for_the_holder() {
+        let mut world = world_with(1, ItemStack::new(420, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.entities.get(7).and_then(|e| e.leash), Some(9));
+        assert_eq!(held_count(&world), Some(1));
+        settle(&mut world, &mut clicker, &env());
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.entities.get(7).and_then(|e| e.leash), None);
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn leads_fall_through_for_hostile_mobs_and_for_mobs_led_by_others() {
+        let mut world = world_with(1, ItemStack::new(420, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 54 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+        let mut world = world_with(1, ItemStack::new(420, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        world.entities.attach(7, 4, true);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.entities.get(7).and_then(|e| e.leash), Some(4));
+    }
+
+    #[test]
+    fn tamed_wolves_and_ocelots_take_a_lead_only_from_their_owner() {
+        let uuid = 0x069a79f444e94726a5befca90e38aaf5u128;
+        let owned = ClickEnv {
+            own_uuid: Some(uuid),
+            ..env()
+        };
+        for kind in [95, 98] {
+            let mut world = world_with(1, ItemStack::new(420, 2, 0));
+            spawn(&mut world, EntityKind::Mob { kind });
+            world.entities.apply_meta(7, 16, MetaValue::Int(4));
+            world.entities.apply_meta(
+                7,
+                17,
+                MetaValue::Text("069a79f4-44e9-4726-a5be-fca90e38aaf5".into()),
+            );
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+            assert!(sent_use(&out));
+            assert_eq!(world.entities.get(7).and_then(|e| e.leash), None);
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &owned);
+            assert!(!sent_use(&out));
+            assert_eq!(world.entities.get(7).and_then(|e| e.leash), Some(9));
+        }
+    }
+
+    #[test]
+    fn angry_wolves_refuse_a_lead() {
+        let mut world = world_with(1, ItemStack::new(420, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(2));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.entities.get(7).and_then(|e| e.leash), None);
+    }
+
+    #[test]
+    fn dye_recolours_unsheared_sheep_and_is_used_up() {
+        let mut world = world_with(1, ItemStack::new(351, 2, 1));
+        spawn(&mut world, EntityKind::Mob { kind: 91 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(
+            world.entities.get(7).map(|e| e.meta_int(16) & 0x0f),
+            Some(14)
+        );
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn shears_wear_on_an_unsheared_adult_sheep_and_still_send_the_use_packet() {
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 91 });
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(
+            world.entities.get(7).map(|e| e.meta_int(16) & 0x10),
+            Some(0)
+        );
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(1));
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x10));
+        settle(&mut world, &mut clicker, &env());
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(1));
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 91 });
+        let creative = ClickEnv {
+            creative: true,
+            ..env()
+        };
+        click(
+            &mut world,
+            &mut Clicker::default(),
+            &entity_pick(),
+            &creative,
+        );
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(0));
+    }
+
+    #[test]
+    fn saddles_go_on_adult_pigs_once() {
+        let mut world = world_with(1, ItemStack::new(329, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 90 });
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.entities.get(7).map(|e| e.meta_int(16) & 1), Some(1));
+        assert_eq!(held_count(&world), Some(1));
+        settle(&mut world, &mut clicker, &env());
+        click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn bones_tame_untamed_wolves_and_fall_through_otherwise() {
+        let mut world = world_with(1, ItemStack::new(352, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(352, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x04));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
+    }
+
+    fn finish(item: u16, damage: i16, creative: bool) -> World {
+        let mut world = world_with(1, ItemStack::new(item, 1, damage));
+        let mut clicker = Clicker::default();
+        let hungry = ClickEnv {
+            food: 10,
+            creative,
+            ..env()
+        };
+        click(&mut world, &mut clicker, &Pick::None, &hungry);
+        assert!(clicker.is_using());
+        clicker.complete_use(&mut world, creative);
+        assert!(!clicker.is_using());
+        world
+    }
+
+    #[test]
+    fn finishing_a_use_leaves_the_container_item() {
+        let held = |world: &World| world.inventory.held().map(|s| (s.item, s.count));
+        assert_eq!(held(&finish(373, 8193, false)), Some((374, 1)));
+        assert_eq!(held(&finish(335, 0, false)), Some((325, 1)));
+        assert_eq!(held(&finish(335, 0, true)), Some((335, 1)));
+        assert_eq!(held(&finish(282, 0, false)), Some((281, 1)));
+        assert_eq!(held(&finish(260, 0, false)), None);
+        let mut world = world_with(1, ItemStack::new(373, 2, 8193));
+        assert!(
+            world
+                .inventory
+                .set_slot(40, Some(ItemStack::new(374, 3, 0)))
+        );
+        let mut clicker = Clicker::default();
+        click(&mut world, &mut clicker, &Pick::None, &env());
+        clicker.complete_use(&mut world, false);
+        assert_eq!(held(&world), Some((373, 1)));
+        assert_eq!(world.inventory.slot(40).map(|s| s.count), Some(4));
+    }
+
+    #[test]
+    fn empty_maps_turn_into_numbered_maps() {
+        let mut world = world_with(1, ItemStack::new(395, 2, 0));
+        let mut clicker = Clicker::default();
+        click(&mut world, &mut clicker, &Pick::None, &env());
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        assert_eq!(world.inventory.slot(37), Some(&ItemStack::new(358, 1, 0)));
+        let mut out = Vec::new();
+        for _ in 0..5 {
+            out = click(&mut world, &mut clicker, &Pick::None, &env());
+            if sent_use(&out) {
+                break;
+            }
+        }
+        assert!(sent_use(&out));
+        assert_eq!(world.inventory.held(), Some(&ItemStack::new(358, 1, 1)));
+    }
+
+    #[test]
+    fn lily_pads_go_on_still_water_from_the_air() {
+        let mut world = world_with(9, ItemStack::new(111, 2, 0));
+        click(&mut world, &mut Clicker::default(), &Pick::None, &env());
+        assert_eq!(world.block(1, 61, 1), BlockState::new(111, 0));
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        let mut world = world_with(9, ItemStack::new(111, 2, 0));
+        world.set_block(1, 60, 1, BlockState::new(9, 3));
+        click(&mut world, &mut Clicker::default(), &Pick::None, &env());
+        assert!(world.block(1, 61, 1).is_air());
+    }
+
+    #[test]
+    fn a_bow_breaks_after_its_last_point_of_durability() {
+        let mut world = world_with(1, ItemStack::new(261, 1, BOW_DURABILITY));
+        assert!(
+            world
+                .inventory
+                .set_slot(37, Some(ItemStack::new(262, 2, 0)))
+        );
+        let mut clicker = Clicker::default();
+        click(&mut world, &mut clicker, &Pick::None, &env());
+        let held = ClickInput {
+            use_held: true,
+            ..ClickInput::default()
+        };
+        for _ in 0..20 {
+            clicker.tick(&mut world, &Pick::None, held, &env(), &mut Vec::new());
+        }
+        let release = ClickInput::default();
+        clicker.tick(&mut world, &Pick::None, release, &env(), &mut Vec::new());
+        assert!(world.inventory.held().is_none());
+        assert_eq!(world.inventory.slot(37).map(|s| s.count), Some(1));
+        assert!(clicker.drain_particles().any(|p| p
+            == ClickParticle::ItemCrack {
+                item: 261,
+                damage: 0,
+                count: 5
+            }));
+    }
+
+    fn named_tag(name: &str) -> ItemStack {
+        let mut stack = ItemStack::new(421, 2, 0);
+        let nbt = mako_protocol::nbt::Nbt::Compound(vec![(
+            "display".into(),
+            mako_protocol::nbt::Nbt::Compound(vec![(
+                "Name".into(),
+                mako_protocol::nbt::Nbt::String(name.into()),
+            )]),
+        )]);
+        let mut raw = Vec::new();
+        mako_protocol::nbt::write_root(&mut raw, Some(&nbt));
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        stack
+    }
+
+    #[test]
+    fn a_named_name_tag_names_the_mob_and_is_used_up() {
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        assert_eq!(world.entities.custom_name(7), Some("Bob"));
+        assert_eq!(world.entities.get(7).map(|e| e.meta_int(3)), Some(1));
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(&mut world, EntityKind::Mob { kind: 54 });
+        let creative = ClickEnv {
+            creative: true,
+            ..env()
+        };
+        click(
+            &mut world,
+            &mut Clicker::default(),
+            &entity_pick(),
+            &creative,
+        );
+        assert_eq!(held_count(&world), Some(2));
+        assert_eq!(world.entities.custom_name(7), Some("Bob"));
+    }
+
+    #[test]
+    fn a_blank_name_tag_and_armour_stands_ignore_the_name() {
+        let mut world = world_with(1, ItemStack::new(421, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 54 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.entities.custom_name(7), None);
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(
+            &mut world,
+            EntityKind::Object {
+                kind: OBJECT_ARMOR_STAND,
+                data: 0,
+            },
+        );
+        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(world.entities.custom_name(7), None);
+        assert_eq!(held_count(&world), Some(2));
+    }
+
+    #[test]
+    fn tamed_wolves_eat_meat_and_take_collar_dye() {
+        let mut world = world_with(1, ItemStack::new(319, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x04));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(351, 2, 4));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x04));
+        world.entities.apply_meta(7, 20, MetaValue::Int(1));
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        assert_eq!(world.entities.get(7).map(|e| e.meta_int(20)), Some(4));
+        settle(&mut world, &mut clicker, &env());
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn shears_on_an_adult_mooshroom_take_the_click_and_remove_it() {
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 96 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(0));
+        assert!(world.entities.get(7).is_none());
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 96 });
+        world.entities.apply_meta(7, 12, MetaValue::Int(-24000));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert!(world.entities.get(7).is_some());
+    }
+
+    fn horse(world: &mut World, flags: i32, variant: i32) {
+        spawn(world, EntityKind::Mob { kind: 100 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(flags));
+        world.entities.apply_meta(7, 19, MetaValue::Int(variant));
+    }
+
+    #[test]
+    fn an_empty_hand_mounts_a_horse_and_turns_the_player_to_it() {
+        let mut world = world_with(1, ItemStack::new(280, 1, 0));
+        world.inventory.clear_held();
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(out.contains(&ClickAction::Turn {
+            yaw: 0.0,
+            pitch: 0.0
+        }));
+        assert!(!sent_use(&out));
+    }
+
+    #[test]
+    fn untamed_horses_rear_up_on_anything_and_only_food_is_eaten() {
+        let mut world = world_with(1, ItemStack::new(280, 2, 0));
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert!(!out.iter().any(|a| matches!(a, ClickAction::Turn { .. })));
+        assert_eq!(held_count(&world), Some(2));
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(280, 2, 0));
+        horse(&mut world, 0, 3);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+    }
+
+    #[test]
+    fn tamed_horses_open_the_inventory_for_saddles_and_armour_and_eat_when_hurt() {
+        for item in [329, 417] {
+            let mut world = world_with(1, ItemStack::new(item, 1, 0));
+            horse(&mut world, 0x02, 0);
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+            assert!(!sent_use(&out));
+            assert_eq!(held_count(&world), Some(1));
+        }
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0x02, 0);
+        world.entities.set_max_health(7, 30.0);
+        world.entities.apply_meta(7, 6, MetaValue::Float(10.0));
+        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0x02, 0);
+        world.entities.set_max_health(7, 20.0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(held_count(&world), Some(2));
+        assert!(out.iter().any(|a| matches!(a, ClickAction::Turn { .. })));
+    }
+
+    #[test]
+    fn minecarts_with_a_mob_rider_do_not_take_the_click() {
+        let mut world = world_with(1, ItemStack::new(280, 1, 0));
+        spawn(
+            &mut world,
+            EntityKind::Object {
+                kind: OBJECT_MINECART,
+                data: 0,
+            },
+        );
+        let pos = FixedPos { x: 0, y: 0, z: 0 };
+        assert!(
+            world
+                .entities
+                .spawn(8, Entity::new(EntityKind::Mob { kind: 54 }, pos, 0, 0))
+        );
+        world.entities.set_vehicle(8, 7);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        world.entities.remove(8);
+        let rider = EntityKind::Player { uuid: 1 };
+        assert!(world.entities.spawn(8, Entity::new(rider, pos, 0, 0)));
+        world.entities.set_vehicle(8, 7);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
     }
 }

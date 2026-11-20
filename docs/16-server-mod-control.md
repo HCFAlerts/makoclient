@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime","toggle_sneak","hurt_cam","block_outline","fov_changer","hit_colour","reconnect"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
@@ -62,11 +62,36 @@ Sent once, right after the client's `REGISTER`:
 | `keystrokes` | Keystrokes | No |
 | `cps` | CPS counter | No |
 | `fps` | FPS counter | No |
+| `ping` | Ping | No |
+| `direction` | Direction | No |
 | `armor_status` | Armor status | No |
 | `potion_status` | Potion status | No |
 | `coordinates` | Coordinates | No |
 | `toggle_sprint` | Toggle sprint | No. It presses the same sprint input vanilla's sprint key does, so movement and packets are those of a player holding the key (checked against the real client, see below). |
-| `freelook` | Freelook | No. It turns only the camera; the player's yaw and pitch, and so every rotation packet, stay as they were. |
+| `toggle_sneak` | Toggle sneak | No. It holds the same sneak input vanilla's sneak key does, so movement and packets are those of a player holding shift (checked against the real client, see below). It is released when a screen opens, the window loses focus, a server turns it off, the player dies or leaves, and it is never latched while flying. |
+| `freelook` | Freelook | No. It turns only the camera; the player's yaw and pitch, and so every rotation packet, stay as they were. Snap mode only changes which perspective is drawn. |
+| `custom_crosshair` | Custom crosshair | No |
+| `zoom` | Zoom | No. It changes the rendered field of view and can use the wheel for magnification while held. |
+| `item_counter` | Item counter | No |
+| `playtime` | Playtime | No |
+| `combo_counter` | Combo counter | No. It reads the hurt status the server already sends for entities. |
+| `health_indicator` | Health indicator | No. It reads the health the server already sends for players and mobs in entity metadata (index 6). It uses reported max health, player absorption and poison or wither when the server sends those values. Nothing is shown until the server sends health. |
+| `fullbright` | Fullbright | No. It brightens the drawn light levels like the night vision effect. A server that wants dark caves can turn it off. |
+| `cooldowns` | Cooldowns | No. It starts a local timer when you use an ender pearl or golden apple. It sends nothing and reads no server state. |
+| `clock` | Clock | No |
+| `server_address` | Server address | No |
+| `memory` | Memory | No |
+| `hurt_cam` | Hurt cam | No. It scales the camera roll the client already shows when the player is hurt. |
+| `block_outline` | Block outline | No. It changes the colour, thickness and fill of the block selection outline. |
+| `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
+| `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
+| `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
+| `glint_color` | Glint color | No. It only changes the color of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
+| `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
+| `fly_boost` | Creative fly boost | No. It makes creative and spectator flight faster while sprinting. Works on servers unless the server disables it. |
+| `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
+
+`reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 
 ## Example: Bukkit or Spigot plugin
 
@@ -84,5 +109,5 @@ Registering the incoming channel makes Bukkit list `mako:control` in its `REGIST
 ## Tests
 
 - `mako-mods` unit tests: parsing every message type, rejected messages, reason cleaning, rule order, and that nothing is sent before the server speaks.
-- `mako-client` `mods` tests: a disable message locks freelook and toggle sprint, ends an active freelook, and leaving the server clears the rules; plugin messages from vanilla servers get no reply.
-- `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera.
+- `mako-client` `mods` tests: a disable message locks freelook, toggle sprint and toggle sneak, ends an active freelook and releases a latched sneak, and leaving the server clears the rules; plugin messages from vanilla servers get no reply. `app` tests: toggle sneak is released by a screen, a server lock and flight; freelook snap switches to the back view and back without changing yaw or pitch.
+- `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `toggle_sneak_matches_vanilla_held_sneak_key` does the same for the sneak key (23 scenarios); `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera. The toggle replays press on every change of the held key, as the sprint replay does, so they check that the latched input matches the held key; the press-once rule itself is covered by the `mako-mods` and `mako-client` unit tests.

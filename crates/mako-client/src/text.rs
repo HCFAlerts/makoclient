@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use mako_render::{Color, Ui};
+use mako_render::{Color, LabelLine, Ui};
 
 use crate::chat::{Span, Styled};
-use crate::font::BitmapFont;
+use crate::font::{BitmapFont, Format};
 
 const MAX_WRAPPED_CHARS: usize = 8192;
 
@@ -12,7 +12,10 @@ pub fn with_alpha(color: Color, alpha: f32) -> Color {
 }
 
 pub fn spans_width(font: &BitmapFont, spans: &[Span]) -> f32 {
-    spans.iter().map(|s| font.width(&s.text)).sum()
+    spans
+        .iter()
+        .map(|s| font.width_styled(&s.text, s.format.bold))
+        .sum()
 }
 
 pub fn draw_spans(
@@ -37,13 +40,14 @@ pub fn draw_spans_scaled(
 ) -> f32 {
     let mut pen = x;
     for span in spans {
-        pen += font.draw_scaled(
+        pen += font.draw_styled(
             ui,
             (pen, y),
             &span.text,
             with_alpha(span.color, alpha),
             scale,
             shadow,
+            span.format,
         );
     }
     pen - x
@@ -52,21 +56,55 @@ pub fn draw_spans_scaled(
 pub fn colored_glyphs<'a>(
     font: &'a BitmapFont,
     spans: &'a [Span],
-) -> impl Iterator<Item = (u8, f32, Color)> + Clone + 'a {
+) -> impl Iterator<Item = (u8, f32, Color, bool)> + Clone + 'a {
     spans
         .iter()
         .scan(0.0f32, move |offset, span| {
             let start = *offset;
-            *offset += font.width(&span.text);
+            *offset += font.width_styled(&span.text, span.format.bold);
             Some((start, span))
         })
         .flat_map(move |(start, span)| {
-            font.glyph_positions(&span.text)
-                .map(move |(code, x)| (code, start + x, span.color))
+            font.glyph_positions_styled(&span.text, span.format)
+                .map(move |(code, x)| (code, start + x, span.color, span.format.italic))
         })
 }
 
-fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<Range<usize>> {
+pub fn span_lines<'a>(
+    font: &'a BitmapFont,
+    spans: &'a [Span],
+) -> impl Iterator<Item = LabelLine> + Clone + 'a {
+    spans
+        .iter()
+        .scan(0.0f32, move |offset, span| {
+            let start = *offset;
+            *offset += font.width_styled(&span.text, span.format.bold);
+            Some((start, *offset, span))
+        })
+        .flat_map(|(start, end, span)| {
+            let strike = span.format.strike.then_some(LabelLine {
+                from: start,
+                to: end,
+                y: 3.0,
+                color: span.color,
+            });
+            let underline = span.format.underline.then_some(LabelLine {
+                from: start - 1.0,
+                to: end,
+                y: 8.0,
+                color: span.color,
+            });
+            strike.into_iter().chain(underline)
+        })
+}
+
+fn wrap_ranges(
+    font: &BitmapFont,
+    chars: &[char],
+    bold: &[bool],
+    max: f32,
+    indent: f32,
+) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
     let (mut start, mut i, mut width) = (0, 0, 0.0f32);
     let mut last_space = None;
@@ -80,7 +118,7 @@ fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<
             last_space = None;
             continue;
         }
-        let advance = font.char_advance(c);
+        let advance = font.char_advance_styled(c, bold[i]);
         if width + advance > max && i > start {
             match last_space.take().filter(|_| c != ' ') {
                 Some(space) => {
@@ -125,7 +163,11 @@ pub fn wrap_styled(
             owner.push(index);
         }
     }
-    wrap_ranges(font, &chars, max, indent)
+    let bold: Vec<bool> = owner
+        .iter()
+        .map(|&index| pieces[index].span.format.bold)
+        .collect();
+    wrap_ranges(font, &chars, &bold, max, indent)
         .into_iter()
         .enumerate()
         .map(|(number, range)| {
@@ -135,6 +177,7 @@ pub fn wrap_styled(
                     span: Span {
                         text: " ".into(),
                         color: mako_render::rgb(0xffffff),
+                        format: Format::default(),
                     },
                     click: None,
                     hover: None,
@@ -145,6 +188,7 @@ pub fn wrap_styled(
                 match line.last_mut() {
                     Some(last)
                         if last.span.color == piece.span.color
+                            && last.span.format == piece.span.format
                             && last.click == piece.click
                             && last.hover == piece.hover =>
                     {
@@ -154,6 +198,7 @@ pub fn wrap_styled(
                         span: Span {
                             text: chars[k].to_string(),
                             color: piece.span.color,
+                            format: piece.span.format,
                         },
                         click: piece.click.clone(),
                         hover: piece.hover.clone(),
@@ -196,6 +241,7 @@ mod tests {
         Span {
             text: text.into(),
             color: rgb(hex),
+            format: Format::default(),
         }
     }
 
@@ -204,16 +250,55 @@ mod tests {
     }
 
     #[test]
+    fn strike_and_underline_spans_give_label_lines() {
+        let font = font();
+        let mut struck = span("ab", 0xff5555);
+        struck.format.strike = true;
+        let mut both = span("cd", 0x55ff55);
+        both.format.underline = true;
+        both.format.strike = true;
+        let spans = [span("x", 0xffffff), struck, both];
+        let lines: Vec<LabelLine> = span_lines(&font, &spans).collect();
+        let x = font.width("x");
+        let ab = x + font.width("ab");
+        let end = spans_width(&font, &spans);
+        assert_eq!(
+            lines,
+            [
+                LabelLine {
+                    from: x,
+                    to: ab,
+                    y: 3.0,
+                    color: rgb(0xff5555),
+                },
+                LabelLine {
+                    from: ab,
+                    to: end,
+                    y: 3.0,
+                    color: rgb(0x55ff55),
+                },
+                LabelLine {
+                    from: ab - 1.0,
+                    to: end,
+                    y: 8.0,
+                    color: rgb(0x55ff55),
+                },
+            ]
+        );
+        assert_eq!(span_lines(&font, &spans[..1]).count(), 0);
+    }
+
+    #[test]
     fn wraps_at_the_last_space_and_consumes_it() {
-        let lines = wrap_spans(&font(), &[span("aa bb cc", 0xffffff)], 46.0);
+        let lines = wrap_spans(&font(), &[span("aa bb cc", 0xffffff)], 26.0);
         assert_eq!(texts(&lines), ["aa bb", "cc"]);
-        let lines = wrap_spans(&font(), &[span("aaaa bbbb", 0xffffff)], 45.0);
+        let lines = wrap_spans(&font(), &[span("aaaa bbbb", 0xffffff)], 25.0);
         assert_eq!(texts(&lines), ["aaaa", "bbbb"]);
     }
 
     #[test]
     fn long_words_break_hard_and_newlines_split() {
-        let lines = wrap_spans(&font(), &[span("abcdefghij", 0xffffff)], 36.0);
+        let lines = wrap_spans(&font(), &[span("abcdefghij", 0xffffff)], 20.0);
         assert_eq!(texts(&lines), ["abcd", "efgh", "ij"]);
         let lines = wrap_spans(&font(), &[span("a\nb\n\nc", 0xffffff)], 100.0);
         assert_eq!(texts(&lines), ["a", "b", "", "c"]);

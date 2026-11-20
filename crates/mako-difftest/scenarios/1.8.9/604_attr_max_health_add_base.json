@@ -1,0 +1,93 @@
+{
+ "name": "attr_max_health_add_base",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": ""
+  },
+  {
+   "ticks": 25,
+   "keys": "W"
+  },
+  {
+   "ticks": 25,
+   "keys": "WR"
+  },
+  {
+   "ticks": 40,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  },
+  {
+   "ticks": 30,
+   "keys": "J"
+  },
+  {
+   "ticks": 10,
+   "keys": "S"
+  },
+  {
+   "ticks": 20,
+   "keys": "WDJ",
+   "yaw": 90
+  },
+  {
+   "ticks": 20,
+   "keys": "WR",
+   "yaw": 0
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "events": [
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "health",
+    "uuid": "a1b2c3d4-0001-4000-8000-000000000001",
+    "amount": 1.5,
+    "operation": 1,
+    "remove": false
+   }
+  },
+  {
+   "tick": 0,
+   "attribute": {
+    "name": "health",
+    "uuid": "d4c3b2a1-9999-4abc-bdef-0123456789ab",
+    "amount": 4.0,
+    "operation": 0,
+    "remove": false
+   }
+  }
+ ]
+}

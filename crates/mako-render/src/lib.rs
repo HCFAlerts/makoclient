@@ -1,40 +1,84 @@
 pub mod arena;
 pub mod atlas;
+pub mod biome_colors;
+pub mod block_models;
+mod blur;
+pub mod book_model;
 pub mod boxes;
 pub mod camera;
+pub mod clouds;
 pub mod crack;
+mod cull;
 pub mod daylight;
 pub mod entities;
 pub mod first_person;
+pub mod frame_arena;
+pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;
+pub mod gpu_timing;
+pub mod hearts;
+pub mod lod;
+pub mod lod_cache;
+pub mod lod_layout;
+pub mod lod_mesh;
 pub mod mesh_queue;
 pub mod mesher;
+pub mod mob_model;
+pub mod mob_parts;
+mod motion_blur;
+pub mod objects;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
+pub mod panorama;
+pub mod particles;
 pub mod player_model;
+pub mod queue_gate;
+pub mod shadows;
 pub mod sky;
+pub mod tile_mesh;
+pub mod tiles;
 pub mod ui;
 pub mod vertex;
 pub mod visibility;
+pub mod water_overlay;
+pub mod weather;
 pub mod world_renderer;
 
 pub use atlas::checker_atlas;
+pub use book_model::BookPose;
 pub use boxes::Boxes;
-pub use camera::{Camera, MoveInput};
-pub use daylight::{DayClock, Dimension, SkyState};
+pub use camera::{Camera, MoveInput, world_far};
+pub use clouds::{CloudSettings, Weather};
+pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
-    Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
+    Armour, Cape, EntityMesh, HandArm, HeadItem, HealthLabel, HeldItem, LEATHER_DEFAULT, LabelLine,
+    MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
-pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
+pub use gpu::{
+    Presented, RenderError, RenderTimings, Renderer, Screenshot, backend_candidates, instance_flags,
+};
+pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
+pub use lod::LodStats;
+pub use lod_layout::LodConfig;
+pub use lod_mesh::{SurfaceSample, SurfaceSource};
 pub use mesh_queue::MeshQueue;
-pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
+pub use mesher::{Mesher, SectionMesh, TerrainSettings, mesh_sections, sections_affected_by};
+pub use mob_model::{MobInstance, MobKind, MobLook, mob_kind};
+pub use objects::{
+    CartTilt, PAINTING_ART, StandInstance, arrow_direction, facing, painting_center,
+    wobble_degrees, xp_icon,
+};
 pub use occlusion::Connectivity;
+pub use particles::{BlockTiles, MAX_PARTICLES, ParticleBatch, ParticleInstance, item_icon_uv};
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,
 };
+pub use shadows::{ShadowCaster, ShadowRenderer, Shadows};
+pub use tile_mesh::{StaticMesh, TileBuilder, TileVertex};
 pub use ui::{Color, Ui, Weight, rgb, rgba};
 pub use vertex::PackedVertex;
+pub use weather::{Bolt, RainColumn, WeatherState};
 pub use world_renderer::{WorldRenderer, WorldStats};

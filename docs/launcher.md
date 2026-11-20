@@ -46,7 +46,7 @@ The fixture validates the launcher-to-client flow; it is not a vanilla different
 - `python tools/install-launcher.py` installs both binaries into `~/.local/lib/mako-client`, plus the desktop entry and Mako icon. The launcher resolves its game executable beside itself, so Play uses this newly built game rather than an old build directory.
 - Enabled the GTK application ID matching `eu.makomc.launcher.desktop` for GNOME application/window matching.
 - The installed, stripped binaries pass the full native launch flow on Wayland and X11, including actual client login/movement against the test fixture, demo start/stop and preference persistence.
-- The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Client, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
+- The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Launcher, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
 - The combined workspace passes build, formatting, Clippy and 226 tests (two intentional skips). Dependency/license/advisory checks pass with the pre-existing unused `BSL-1.0` allowance warning.
 
 
@@ -84,10 +84,10 @@ Validation: formatting, Clippy and all 288 workspace tests pass (two intentional
 
 Installer behaviour (settings in `crates/mako-launcher/tauri.conf.json`):
 
-- Installs per user into `%LOCALAPPDATA%\Mako Client` without administrator rights.
-- Creates the "Mako Client" Start Menu shortcut and, on the finish page or in silent mode, the desktop shortcut.
+- Installs per user into `%LOCALAPPDATA%\Mako Launcher` without administrator rights.
+- Creates the "Mako Launcher" Start Menu shortcut and, on the finish page or in silent mode, the desktop shortcut.
 - The launcher exe, the shortcuts, the installer, the uninstaller and the Apps list entry use the Mako icon. Publisher "Mako Client".
-- The launcher exe carries version info: product and description "Mako Client", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
+- The launcher exe carries version info: product and description "Mako Launcher", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
 - The uninstaller removes the program files, both shortcuts, the Apps list entry and the remembered install folder (`windows/installer-hooks.nsh`). Player settings (`%APPDATA%\eu.makomc.launcher`) and logs and WebView data (`%LOCALAPPDATA%\eu.makomc.launcher`) stay unless the player ticks "Delete the application data".
 - Silent install: `MakoClient-<version>-windows-x64-setup.exe /S /D=<folder>`. Silent uninstall: `"<folder>\uninstall.exe" /S`.
 - On ARM64 the same scripts name the files `MakoClient-<version>-windows-arm64` and `MakoClient-<version>-linux-aarch64`, and the update manifest uses `windows-aarch64` / `linux-aarch64`.
@@ -242,7 +242,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 - **Sign in with Microsoft** opens the default browser and returns to the launcher through an OAuth authorization-code callback with PKCE. The launcher listens on IPv4 loopback and validates the random state before exchanging the code. **Via link** opens the device sign-in page and shows a code for manual entry. Cancel stops either attempt.
 - Signed in: the player name becomes the Minecraft name, with the skin head (face plus hat layer, made in Rust as an 8×8 PNG `data:` URL), and **Sign out**.
 - On start the launcher refreshes a saved sign-in silently.
-- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang has not approved this app yet, so Minecraft sign-in does not work yet."** (HTTP 403 on `login_with_xbox`), too many attempts, offline, sign-in expired.
+- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang refused Minecraft sign-in for this app. Update the launcher and try again."** (HTTP 403 on `login_with_xbox`; the app is approved, so this means a wrong client ID or revoked access), too many attempts, offline, sign-in expired.
 
 ### Owner gate
 
@@ -260,24 +260,27 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 
 ### Dev build
 
-For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
+For testing without sign-in (offline play). Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
 
 - Starts the game without sign-in, with the offline player name, like before.
+- The Play page has a **Singleplayer** button next to Launch (see "Singleplayer in normal builds" below). It starts the client with `--singleplayer`. The client builds an in-memory Rust overworld. There is no Java runtime and no official server jar. The in-game Singleplayer button opens the same world.
 - Shows a **DEV** mark in the top bar. Sign-in still works there.
 - Updater off.
-- Own product name **Mako Client Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
+- Own product name **Mako Launcher Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
 - Windows installer: `tools\package-launcher-windows.ps1 -Dev -Installer` writes `.local\launcher-windows\MakoClient-Dev-<version>-windows-x64-setup.exe` (and the portable `MakoClient-Dev-<version>-windows-x64.zip`). `-Dev` refuses `-Release`, and `tools\publish-updates.ps1` refuses any release folder that contains a Dev file.
-- Linux install: `python tools/install-launcher.py --dev` installs it as **Mako Client Dev** in `~/.local/lib/mako-client-dev` with its own menu entry, next to the normal app. Add `--release` for optimized binaries.
+- Linux install: `python tools/install-launcher.py --dev` installs it as **Mako Launcher Dev** in `~/.local/lib/mako-client-dev` with its own menu entry, next to the normal app. Add `--release` for optimized binaries.
 - Local runs: `cargo run -p mako-launcher --features dev`. `python tools/test-launcher.py` needs a Dev launcher (`cargo build -p mako-client -p mako-launcher --features mako-launcher/dev`) because it plays offline against its fixture.
 
 ### Tested (mock servers only, no real Microsoft calls)
 
 - `mako-protocol`: server hash with the public examples (`Notch`, `jeb_`, `simon`), CFB8 against the NIST SP 800-38A vector and across split reads and writes, RSA with a generated 1024-bit key, malformed and oversized Encryption Requests, a full encrypted online login against a fake server, a failed session join, a bad key and a repeated request.
 - `mako-auth`: device code (pending, slow down, declined, expired, cancelled, broken replies), refresh and `invalid_grant`, Xbox and XSTS bodies, every XErr code, `login_with_xbox` 403 and 429, no licence, no profile, invalid profiles, skin URL checks, session join and its errors, the stdin handoff (round trip, size limit, invalid input), offline.
-- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored → session for launch, restore on start, sign out, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
+- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
 - Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
 
-### Can only be tested after Mojang approves the app
+### Real-account checks
+
+Mojang approved our Azure app (confirmed by the founder on 2026-11-18), so these can run now:
 
 1. Sign in with a personal Microsoft account that owns Java Edition: code, browser confirmation, name and head appear.
 2. Restart the launcher: the sign-in comes back without a code (keychain).
@@ -285,8 +288,6 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 4. Join an online-mode 1.8.9 server (for example a vanilla server with `online-mode=true`): the login passes, the server shows the right UUID and skin.
 5. Sign out, then Launch: the launcher refuses.
 6. An account without Java Edition: "does not own Minecraft: Java Edition".
-
-Before approval, steps up to XSTS can be checked: Sign in should end with the "Mojang has not approved this app yet" message.
 
 ## Launcher polish: 2026-11-12
 
@@ -298,13 +299,105 @@ The founder's feedback on the 0.1.6 launcher: a plain "Sign in with Microsoft" l
 - **Version picker.** A button next to Launch, the same height, with a cube icon, a small "Version" label and the chosen version. It opens a list: "Minecraft 1.8.9" with "PvP" under it and a check mark, and "Minecraft 1.21.11" with "Latest release", dimmed and marked "Coming soon". `GameVersion` has a new `summary` field for that line. Keyboard: Arrow Down or Up opens the list; arrows, Home and End move; Enter or Space picks; Escape closes and returns focus to the button; Tab closes. A click outside closes it. The list opens upward when there is no room below. The account menu uses the same code.
 - **Game state.** The status dot and the "·" separators are gone. While the game runs, Launch becomes a calm dark "Running" block with a thin light edge (no green, no glow). The line under it holds two small text buttons with icons: "Stop game" and "Client log". After an exit the line shows the state ("Game closed", or "Game exited with code 1" in soft red) and "Client log".
 - **Layout.** The banner is a grid: the title and launch row sit at about two thirds of the banner height instead of at its bottom edge, so the launch area is higher. The banner still fills the free height, so the page stays stable when maximized.
-- **Browser preview.** `node tools/serve.mjs launcher <port>` has stand-in states in the query string: `?account=signed-in` (a stand-in name and an original 8x8 head drawn in code), `?account=waiting`, `?session=running`, `?session=failed` and `?dev`. Launch and "Stop game" switch the stand-in state.
+- **Browser preview.** `node tools/serve.mjs launcher <port>` has stand-in states in the query string: `?account=signed-in` (a stand-in name and an original 8x8 head drawn in code), `?account=waiting`, `?session=running`, `?session=failed`, `?session=crashed` (with `&sharing` for the sent text) and `?dev`. Launch and "Stop game" switch the stand-in state.
 - **Native test.** `tools/test-launcher.py` reads the version picker from `#game-version[data-value]` and `#version-list [aria-disabled]`, and waits for `#launch-status[data-tone=error]` instead of the removed status dot.
 
 Validation: browser preview in headless Chrome at 1180x780, 1920x1040 and 2560x1392 (signed out, signed in, waiting with Dev, running, failed): no horizontal scroll and no console errors. The keyboard path through the version list was checked in a browser. `cargo test -p mako-launcher -p mako-auth` and `cargo clippy -p mako-launcher -p mako-auth --all-targets -- -D warnings` pass. The native `tools/test-launcher.py` run was not repeated. The screenshot at the top of this page shows Play signed in at 1180x780.
 
 ## Account panel: 2026-11-12
 
-The account control moved into a panel. The top bar shows one button: the skin head and Minecraft name when signed in, or a blank head and "Sign in" when not (Dev builds without sign-in show the player name and open Settings). The button opens the Account panel, a small dialog: signed in, it lists the account with its head and "Sign out"; signed out, it shows "Sign in with Microsoft" with the Microsoft logo and "Use a code instead" (device code). While a device code is pending, the code and "Cancel" appear in the panel. One account at a time; a list of several accounts is a later step and needs the launcher to keep more than one refresh token.
+The account control moved into a panel. The top bar shows one button: the skin head and Minecraft name when signed in, or a blank head and "Sign in" when not (Dev builds without sign-in show the player name and open Settings). The button opens the Account panel, a small dialog: signed in, it lists the account with its head and "Sign out"; signed out, it shows "Sign in with Microsoft" with the Microsoft logo and "Use a code instead" (device code). While a device code is pending, the code and "Cancel" appear in the panel. Several accounts are described in the section below.
 
 The "What's new" cards on Play became a short strip: "Server browser and saved servers" and a Peakstone entry that opens the Mods page.
+
+## Centred launch and lifecycle: 2026-11-14
+
+- **Top bar.** A three-column grid (`1fr auto 1fr`) keeps Play, Mods and Settings in the exact middle whatever the account name is. The tabs sit in a pill with a blue active state. On the right: a `DEV` badge in Dev builds or `BETA` in 0.x and pre-release builds, the account pill and the window controls. Signed out, the pill shows a pixel silhouette and "Sign in" and opens the sign-in panel. Signed in, it shows the skin head and name and opens a menu with "Use another account" and "Sign out". The window controls are 46x32 px at the top-right edge; Close turns red on hover.
+- **Hero.** The art stays unobstructed; a soft radial shade sits only behind the centre. One 268 px split button in the middle: "Launch Mako" (`#1688ff`, hover `#2594ff`) on top and the version bar ("Minecraft 1.8.9" with a cube and a caret) under it. The version bar is the only place on Play that shows the version; its list names 1.8.9 "Legacy PvP" and 1.21.11 "Modern SMP" (still "Coming soon", because the backend cannot launch it). Launch while signed out opens the sign-in panel and launches once the sign-in succeeds; Dev builds still launch offline. The label reads "Launching..." and "Running".
+- **Hero corners.** Bottom right: "Client Log" (the log dialog reloads every second while open and follows the end) and "Instance Settings" (vertical sync and, in Dev builds, checker textures; there are no JVM or memory settings because the client is native). Bottom left: "Running • 1.8.9" with a stop button, only while the game runs. Exit errors show in the notice line above the page.
+- **What's new.** The version number left the heading. Two identical cards with an arrow and a blue edge on hover: "Server browser and saved servers" opens a short Servers page (the browser lives in the game's Multiplayer screen), "Peakstone Mods" opens Mods. "Changelog" opens the changelog dialog.
+- **Window lifecycle.** After a successful launch, `process::hide_until_exit` hides the main window and polls the child every 500 ms; when it exits (any exit code) the window is shown, restored and focused. Starting the launcher again while it is hidden also shows it. The minimum window size is 1024x640.
+
+Validation: headless Edge screenshots of the browser preview at 1024x640 and 1920x1080 (signed out, signed in, running, Dev). `tools/test-launcher.py` was updated for the new exit notice but not run.
+
+## Several accounts and a plain top bar
+
+- The top bar has no pills: the tabs, the Dev badge and the account control are plain text on the background; hover only changes the text colour.
+- Signed out, the account control shows the Microsoft logo and "Sign in". Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
+- With at least one account the control opens a menu: every account (click to make it active, the cross removes it) and "Add account". Adding opens the usual sign-in panel; cancelling it returns to the active account.
+- Each account has its own keychain item keyed by the Minecraft profile UUID. `accounts.json` next to `preferences.json` keeps only UUID, name and the active account. Launch uses the active account. Up to 8 accounts. The old single stored token is migrated on the next start, so an existing sign-in stays.
+
+### Singleplayer in normal builds
+
+The **Singleplayer** button is on the Play page in every build, as a secondary button under Play (see "Singleplayer back under Play" below). It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
+
+## Animated night scene and Play button: 2026-11-15
+
+The founder found the hero flat and the centre button plain.
+
+- **More detail in the art.** `tools/render-launcher-art.mjs` now adds a dithered Milky Way band with extra stars, a hazy third mountain layer, a lighthouse on a rock at the left (lamp at art pixel 98,115) and a sailing boat on the horizon (x 214). The shark fin is no longer baked into `ocean.png`; the scene layer draws it.
+- **Scene layer.** `launcher/scene.js` draws a transparent 480x270 canvas over the banner, on the same art-pixel grid (`app.js` sizes and moves it together with the background in `fitArt`). It animates twinkling stars, three drifting moonlit cloud streaks, a shooting star every 5–12 s, glints on the moon path, the lighthouse beam sweeping across the sea, the boat's blinking lamp and the shark fin swimming across with a wake. It draws at most 24 frames per second into one `ImageData`, stops while the Play page or the window is hidden, and shows one still frame with `prefers-reduced-motion`. The coordinates in `scene.js` must match the generator.
+- **Play button.** "Launch Mako" became a 5 rem "PLAY" block with stepped pixel corners, a bevel, a slow glow and a light sweep, with the selected version under the label (`#launch-version`). Hover lifts it, press pushes it down. "Launching..." shows moving stripes; "Running" is dark. Singleplayer and the version picker sit side by side under it as smaller glass blocks with the same corners; the version list opens under the picker, right-aligned, 24 rem wide.
+
+Validation: browser preview at 1024x640 and 1180x780 (idle, hover, version list open, launching, running; canvas content changes between frames). Native `tools/test-launcher.py --backend wayland` in a Dev build passes the Play, Mods, settings and launch steps; it then times out on the client-log screenshot while the window is hidden for the running game, which is the hide-while-running behaviour, not the new UI.
+
+### Slower scene, the mako jump and no pills (2026-11-15)
+
+- **Slower.** The scene draws 12 frames per second when only slow things move and 30 during a jump, splash or shooting star. Stars twinkle slowly (36 of them), clouds drift at 0.35–0.8 art pixels per second, shooting stars come every 25–60 s, the beam turns once in about 30 s and the fin swims at 2.5 art pixels per second. The PLAY glow pulses every 7 s and the light sweep runs every 11 s.
+- **The mako jump.** Once in a while (first after 40–70 s, then every 70–140 s) the fin dives and a mako shark leaps out of the water in a 2.6 s arc, then lands with a splash and foam rings; the fin continues from where it landed. Clicking the water in the banner makes it jump at once. The shark is our own pixel sprite drawn from simple shapes in `scene.js`. Reduced motion turns the jump off.
+- **No pills.** "Client Log", "Instance Settings" and the running status are plain text with an icon and a soft shadow; a dark fade along the banner's bottom edge keeps them readable over the water.
+- **Back to the left (2026-11-15).** Testers preferred the old top-left placement, so the PLAY block, Singleplayer and the version picker sit at the top-left of the banner again (padding `clamp(1.5rem, 7vh, 4rem)` × `clamp(1.5rem, 4vw, 3.5rem)`), with the soft shade behind them. The art is framed on `240,116` and may lose up to 60 rows at the top, so the sea, the fin and the lighthouse stay visible at 1024x640.
+
+## Play block in the bottom-left corner: 2026-11-17
+
+- **Placement.** The Play block sits in the bottom-left corner of the banner (`place-items: end start`, padding `clamp(1.25rem, 4vh, 2.5rem)` x `clamp(1.25rem, 3vw, 2.5rem)`). The soft shade moved with it (`16% 82%`). The running status with Stop moved to the top-left corner so it does not cover the button.
+- **Play button.** 3.5 rem high, 20 rem wide, the normal `--radius` corners and a flat `--accent` fill (`--accent-hover` on hover). The label "PLAY" uses the brand font (Tektur, 700, uppercase, 0.12 em tracking) like the wordmark and headings. The stepped corners, bevel, glow pulse, light sweep and the version line under the label are gone; `#launch-version` stays in the markup but is hidden, because the version picker right below shows the version.
+- **Benchmark removed.** The Benchmark button and its `launch_benchmark` command are gone; the benchmark still runs with `--benchmark` from the command line.
+- **Version picker.** Rounded 8 px corners, full width under the Singleplayer button, and its list opens upward, left-aligned, 20 rem wide. How versions are offered is still open.
+
+## Singleplayer back under Play: 2026-11-18
+
+- **Decision.** The founder kept Benchmark removed and brought Singleplayer back in the launcher. This is a follow-up to the 2026-11-17 Play block redesign.
+- **Button.** A full-width secondary button between Play and the version picker. It has the same 8 px corners, glass fill and font as the version picker, and is 2.5 rem high, so it is less prominent than Play. Disabled while the game starts or runs, like Play.
+- **Command.** `launch_singleplayer` starts the client with `--singleplayer`. It shares the start path with `launch_client`; the start mode is `process::Start` with `Multiplayer` and `Singleplayer` only.
+
+Validation: launcher built and run on Windows 11 at 1180x780; browser preview at the same size. `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (43 passed, 1 ignored) pass. Not checked: narrow windows, the starting and running button states, and WebKitGTK on Linux.
+
+## Crash reports and usage statistics consent: 2026-11-18
+
+The client sends nothing by itself. The launcher passes the player's choices as flags.
+
+- `crash_reports` (default on): crash reports are sent automatically. Settings, Privacy, "Send crash reports automatically" turns them off. When off, the launcher passes `--no-crash-reports`.
+- `analytics` (default unset): usage statistics and benchmark results need consent. On first start, while the preference is unset, the launcher shows a dialog "Help improve Mako" that lists what is shared (usage statistics: game version, OS, graphics card, FPS, play time, random install ID; benchmark results: CPU, RAM, graphics card, resolution, benchmark numbers) and what never is (name, account, IP address, servers, chat). "Allow" is the highlighted button and "No thanks" sits beside it at the same size. Nothing is pre-ticked and nothing is sent before an answer. The answer is saved as `true` or `false`. Closing the dialog with Escape saves nothing, so it asks again next start.
+- Settings, Privacy, "Share usage statistics and benchmark results" changes the answer later. It shows Off while unset. When on, the launcher passes `--analytics`; unset or off passes nothing.
+- With `--analytics`, the client sends each finished benchmark result to `bench.makoclient.com` by itself (no second question per run). Without it, nothing is sent. Dev and debug builds never send.
+- Old preference files without these fields load as unset and crash reports on.
+
+## Crash dialog: 2026-11-18
+
+- When the game ends, the launcher looks in the client's `crash-reports` folder (`MAKO_CONFIG_DIR`, `%APPDATA%\mako-client`, `~/.config/mako-client`) for a `crash-*.txt` file written since the start. Session state then carries `crash` (the file name).
+- The launcher shows the dialog "The game crashed" once per report. "Open report" opens the file in the default app (`open_crash_report`). "Copy report" copies the text, read up to 256 KB (`read_crash_report`).
+- The dialog says whether the report is sent. It is sent only when "Send crash reports automatically" is on and the build is not Dev. The launcher has no upload code: the client puts the error text and backtrace into its telemetry outbox and sends it on the next start (see `docs/05-security.md`).
+- Tested: a Dev client crashed on purpose on Windows wrote a report with no tokens. Not tested: the dialog in the native launcher window on Windows and in WebKitGTK on Linux.
+
+## Servers and Mods pages: 2026-11-19
+
+- **Servers.** The launcher keeps no server list: saved servers and the server browser live in the game's Multiplayer screen. The page has the ocean header strip, a Launch Mako button and three cards (server browser, direct connect, saved servers) that say where each lives.
+- **Mods.** The launcher does not store mod settings (they are per player, in the game), so the page shows no switches. It has the storm header strip, a "Change these in game: Right Shift" line, category filters (All, PvP HUD, Visual, Performance, with counts) and one card per built-in mod with its category and one line of description. The list in `launcher/app.js` (`MODS`) copies `crates/mako-mods/src/catalog.rs`; update both when a mod is added. Peakstone mods are plain text "coming soon", not a link.
+
+## Beta gate: 2026-11-19
+
+- After sign-in the launcher logs in to our account Worker (`crates/mako-launcher/src/beta.rs`, `mako-auth/src/backend.rs`): `GET /v1/config`, then the session-server login (the launcher calls Mojang `join` itself, the Worker only learns the name and a random server id), then `GET /v1/me`. No Microsoft or Minecraft token is sent to us. Our token lives in memory only, is reused for up to 50 minutes and is never written to disk.
+- `beta_gate` off (default): nothing changes. `beta_gate` on and no `beta` entitlement: Play, Singleplayer and Launch Mako are replaced by "Get beta access" (opens `makoclient.com/beta.html` with the player name filled in), "Join the waitlist" and "I already have it. Check again." The launcher also re-checks when the window comes back to the front. Launch is refused in the Rust code too, not only hidden.
+- While the first answer is pending, Play shows "Checking beta access..." and is disabled.
+- Offline: the last result per account is cached in `entitlements.json` (config folder, no tokens, at most 32 accounts). A verified player is never locked out when the backend is down. A player the launcher has never verified is locked out only if the last known gate was on.
+- The Dev build ignores the gate.
+- Browser preview fixtures: `?account=signed-in&beta=locked`, `beta=checking`, add `&offline` for the offline text.
+- Not done yet: the launcher does not pass our token to the game.
+
+## Release 0.1.8 and the real update test: 2026-11-19
+
+- Release 0.1.8 was built on the Windows PC from `main` (`tools\package-launcher-windows.ps1 -Release -Channel experimental`, then `-Channel stable`) and published with `tools\publish-updates.ps1` to `https://updates.makoclient.com`. Both channels serve 0.1.8; the stable installer downloaded from the host has the same SHA-256 as the local file.
+- Update tested on Windows 11 over real HTTPS: the signed 0.1.7 installer from the stable channel was installed, the channel was set to Experimental, and the launcher was started. It found 0.1.8, downloaded it, verified the signature, installed it by itself and restarted as "Mako Launcher 0.1.8". The game then started from the new install, and a singleplayer world opened.
+- Finding: 0.1.7 was installed as "Mako Client" (folder `%LOCALAPPDATA%\Mako Client`), but 0.1.8 uses the product name "Mako Launcher" (commit 8d685e4e). The update therefore installs into `%LOCALAPPDATA%\Mako Launcher` and leaves the old "Mako Client" install, shortcut and Apps entry behind. Users who update from a release older than the rename keep a second, outdated copy until they remove it.
+- **Old-name cleanup.** The NSIS hook `NSIS_HOOK_POSTINSTALL` in `crates/mako-launcher/windows/installer-hooks.nsh` removes a leftover per-user "Mako Client" install (releases up to 0.1.7) when the "Mako Launcher" installer runs, also during a self-update. It runs only for the product name "Mako Launcher" (not Dev builds), and only if the Apps entry `Uninstall\Mako Client` has the display name "Mako Client". It runs the old uninstaller silently, then removes remaining files, the "Mako Client" Start Menu and desktop shortcuts and the old registry keys. The old install folder is never the new one. Settings, accounts and logs stay: both names use the same identifier `eu.makomc.launcher`, so no migration is needed. `.minecraft`, worlds and the Dev app are not touched.

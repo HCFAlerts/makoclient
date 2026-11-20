@@ -18,10 +18,22 @@ tasks.withType(JavaCompile).configureEach {
 	it.options.release = 8
 }
 
+if (project.hasProperty("cinematicInput")) {
+	sourceSets.main.java.setSrcDirs(["src/cinematic/java"])
+	sourceSets.main.resources.setSrcDirs(["src/cinematic/resources"])
+}
+
 loom {
 	runs {
 		client {
-			if (project.hasProperty("shotPort")) {
+			if (project.hasProperty("cinematicInput")) {
+				vmArg "-Dmako.cinematic.input=${project.cinematicInput}"
+				vmArg "-Dmako.cinematic.output=${project.cinematicOutput}"
+				runDir "run-cinematic"
+			} else if (project.hasProperty("particlePort")) {
+				vmArg "-Dmako.particles.out=${project.particleOut}"
+				programArgs "--server", "127.0.0.1", "--port", "${project.particlePort}", "--width", "854", "--height", "480"
+			} else if (project.hasProperty("shotPort")) {
 				if (project.hasProperty("shotDir")) {
 					vmArg "-Dmako.shot.dir=${project.shotDir}"
 				}
@@ -46,8 +58,17 @@ loom {
 				vmArg "-Dmako.bench.seconds=${project.findProperty('benchSeconds') ?: '30'}"
 				programArgs "--server", "127.0.0.1", "--port", "${project.benchPort}", "--width", "1280", "--height", "720"
 			} else {
+				if (project.hasProperty("chatItemOut")) {
+					vmArg "-Dmako.oracle.chat-item=${project.chatItemOut}"
+				}
+				if (project.hasProperty('outlineOut')) {
+					vmArg "-Dmako.oracle.outlines=${project.outlineOut}"
+				}
 				vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.8.9').absolutePath}"
 				vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.8.9').absolutePath}"
+				if (project.hasProperty("oracleDump")) {
+					vmArg "-Dmako.oracle.dump=${project.oracleDump}"
+				}
 			}
 		}
 	}

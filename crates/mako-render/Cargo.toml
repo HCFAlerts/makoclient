@@ -11,12 +11,14 @@ bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
+mako-physics.workspace = true
 profiling.workspace = true
 rayon.workspace = true
 mako-world.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 fontdue.workspace = true
+mako-sysmem.workspace = true
 
 [dev-dependencies]
 divan.workspace = true

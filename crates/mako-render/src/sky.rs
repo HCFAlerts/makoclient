@@ -4,7 +4,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::daylight::{Dimension, Environment, horizon_glow, moon_phase, star_brightness};
+use crate::daylight::{Dimension, Environment, Glow, horizon_glow, moon_phase, star_brightness};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::queue_gate::GatedQueue;
 
 const STAR_COUNT: usize = 1500;
 const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
@@ -171,9 +173,9 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
         let (sin, cos) = angle.sin_cos();
         SkyVertex {
             pos: [
-                side * (BODY_DISTANCE + cos * GLOW_BULGE * alpha),
-                cos * GLOW_RADIUS,
-                sin * GLOW_RADIUS,
+                side * cos * GLOW_RADIUS,
+                cos * GLOW_BULGE * alpha,
+                -side * sin * GLOW_RADIUS,
             ],
             uv: [0.0; 2],
             color: [color[0], color[1], color[2], 0.0],
@@ -188,9 +190,9 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
     out
 }
 
-fn body_texture(
+pub(crate) fn body_texture(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GatedQueue,
     label: &str,
     image: &Image,
 ) -> wgpu::TextureView {
@@ -222,7 +224,7 @@ fn body_texture(
     texture.create_view(&Default::default())
 }
 
-fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
+pub(crate) fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
     image.width > 0
         && image.height > 0
         && image.width.is_multiple_of(columns)
@@ -233,20 +235,26 @@ fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
             == Some(image.rgba.len())
 }
 
+struct Pipelines {
+    plane: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+    stars: wgpu::RenderPipeline,
+    body: wgpu::RenderPipeline,
+}
+
 pub struct SkyRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     vertices: wgpu::Buffer,
     sun_group: wgpu::BindGroup,
     moon_group: wgpu::BindGroup,
-    plane: wgpu::RenderPipeline,
-    glow: wgpu::RenderPipeline,
-    stars: wgpu::RenderPipeline,
-    body: wgpu::RenderPipeline,
+    always: Pipelines,
+    behind: Pipelines,
     has_bodies: bool,
+    moon_phase_uploaded: Option<u32>,
     active: bool,
     has_glow: bool,
     has_stars: bool,
@@ -255,16 +263,12 @@ pub struct SkyRenderer {
 impl SkyRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky uniform"),
-            size: std::mem::size_of::<SkyUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = uniforms.buffer().clone();
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky vertices"),
             size: TOTAL_VERTICES as u64 * VERTEX_SIZE,
@@ -350,7 +354,7 @@ impl SkyRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("sky.wgsl"));
-        let make = |label, vertex, fragment, blend| {
+        let make = |label, vertex, fragment, blend, compare| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -370,7 +374,7 @@ impl SkyRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
                     depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -397,23 +401,35 @@ impl SkyRenderer {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        Self {
-            device: device.clone(),
-            queue: queue.clone(),
-            plane: make("sky plane", "vs_flat", "fs_plane", None),
+        let pipelines = |compare| Pipelines {
+            plane: make("sky plane", "vs_flat", "fs_plane", None, compare),
             glow: make(
                 "sky glow",
                 "vs_flat",
                 "fs_color",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                compare,
             ),
             stars: make(
                 "stars",
                 "vs_celestial",
                 "fs_star",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                compare,
             ),
-            body: make("sun and moon", "vs_celestial", "fs_body", Some(additive)),
+            body: make(
+                "sun and moon",
+                "vs_celestial",
+                "fs_body",
+                Some(additive),
+                compare,
+            ),
+        };
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            always: pipelines(wgpu::CompareFunction::Always),
+            behind: pipelines(wgpu::CompareFunction::LessEqual),
             layout,
             sampler,
             uniform,
@@ -421,6 +437,7 @@ impl SkyRenderer {
             sun_group,
             moon_group,
             has_bodies: false,
+            moon_phase_uploaded: None,
             active: false,
             has_glow: false,
             has_stars: false,
@@ -440,7 +457,11 @@ impl SkyRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: slot_binding(
+                        uniform,
+                        Slot::Sky,
+                        std::mem::size_of::<SkyUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -475,10 +496,17 @@ impl SkyRenderer {
             &moon_view,
         );
         self.has_bodies = true;
+        self.moon_phase_uploaded = None;
         true
     }
 
-    pub fn prepare(&mut self, sky_view_proj: &Mat4, env: &Environment, time: f64) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        sky_view_proj: &Mat4,
+        env: &Environment,
+        time: f64,
+    ) {
         self.active = env.dimension == Dimension::Overworld;
         if !self.active {
             return;
@@ -495,29 +523,29 @@ impl SkyRenderer {
                 env.sky[2] * 0.6 + 0.1,
                 1.0,
             ],
-            params: [stars, env.far, 0.0, 0.0],
+            params: [stars, env.far, env.body_alpha(), 0.0],
         };
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Sky, bytemuck::bytes_of(&uniform));
         self.has_stars = stars > 0.0;
-        let glow = horizon_glow(env.angle);
-        self.has_glow = glow.is_some();
-        if let Some(glow) = glow {
+        let glow = horizon_glow(env.angle).map(|glow| Glow {
+            alpha: glow.alpha * env.body_alpha(),
+            ..glow
+        });
+        self.has_glow = glow.is_some_and(|glow| glow.alpha > 0.0);
+        if let Some(glow) = glow.filter(|glow| glow.alpha > 0.0) {
             self.queue.write_buffer(
                 &self.vertices,
                 GLOW_START as u64 * VERTEX_SIZE,
                 bytemuck::cast_slice(&glow_vertices(glow.color, glow.alpha, glow.east)),
             );
         }
-        if self.has_bodies {
+        let phase = moon_phase(time);
+        if self.has_bodies && self.moon_phase_uploaded != Some(phase) {
+            self.moon_phase_uploaded = Some(phase);
             self.queue.write_buffer(
                 &self.vertices,
                 MOON_START as u64 * VERTEX_SIZE,
-                bytemuck::cast_slice(&body_quad(
-                    -BODY_DISTANCE,
-                    MOON_HALF,
-                    moon_rect(moon_phase(time)),
-                )),
+                bytemuck::cast_slice(&body_quad(-BODY_DISTANCE, MOON_HALF, moon_rect(phase))),
             );
         }
     }
@@ -527,23 +555,31 @@ impl SkyRenderer {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_with(&self.always, pass);
+    }
+
+    pub fn draw_behind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_with(&self.behind, pass);
+    }
+
+    fn draw_with(&self, pipelines: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
         if !self.active {
             return;
         }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_bind_group(0, &self.sun_group, &[]);
-        pass.set_pipeline(&self.plane);
+        pass.set_pipeline(&pipelines.plane);
         pass.draw(Self::range(PLANE_START, PLANE_VERTICES), 0..1);
         if self.has_glow {
-            pass.set_pipeline(&self.glow);
+            pass.set_pipeline(&pipelines.glow);
             pass.draw(Self::range(GLOW_START, GLOW_VERTICES), 0..1);
         }
         if self.has_stars {
-            pass.set_pipeline(&self.stars);
+            pass.set_pipeline(&pipelines.stars);
             pass.draw(Self::range(STAR_START, STAR_VERTICES), 0..1);
         }
         if self.has_bodies {
-            pass.set_pipeline(&self.body);
+            pass.set_pipeline(&pipelines.body);
             pass.draw(Self::range(SUN_START, 6), 0..1);
             pass.set_bind_group(0, &self.moon_group, &[]);
             pass.draw(Self::range(MOON_START, 6), 0..1);
@@ -594,13 +630,49 @@ mod tests {
     }
 
     #[test]
-    fn the_glow_faces_the_sun_side() {
+    fn the_glow_centre_faces_the_sun_side() {
         let east = glow_vertices([1.0; 3], 0.5, true);
-        assert!(east.iter().all(|v| v.pos[0] > 0.0));
+        assert_eq!(east[0].pos, [BODY_DISTANCE, 0.0, 0.0]);
         let west = glow_vertices([1.0; 3], 0.5, false);
-        assert!(west.iter().all(|v| v.pos[0] < 0.0));
+        assert_eq!(west[0].pos, [-BODY_DISTANCE, 0.0, 0.0]);
         assert_eq!(east[0].color[3], 0.5);
         assert_eq!(east[1].color[3], 0.0);
+    }
+
+    #[test]
+    fn the_glow_is_a_flat_fan_that_rises_toward_the_sun() {
+        for east in [true, false] {
+            let side = if east { 1.0 } else { -1.0 };
+            let fan = glow_vertices([1.0; 3], 1.0, east);
+            let sun_side = fan
+                .iter()
+                .skip(1)
+                .step_by(3)
+                .find(|v| (v.pos[0] * side - GLOW_RADIUS).abs() < 1e-3)
+                .unwrap();
+            assert!((sun_side.pos[1] - GLOW_BULGE).abs() < 1e-3);
+            assert!(sun_side.pos[2].abs() < 1e-3);
+            let behind = fan
+                .iter()
+                .skip(1)
+                .step_by(3)
+                .find(|v| (v.pos[0] * side + GLOW_RADIUS).abs() < 1e-3)
+                .unwrap();
+            assert!((behind.pos[1] + GLOW_BULGE).abs() < 1e-3);
+            for v in fan.iter().skip(1).step_by(3) {
+                let horizontal = (v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]).sqrt();
+                assert!((horizontal - GLOW_RADIUS).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fainter_glow_rises_less() {
+        let high = glow_vertices([1.0; 3], 1.0, true);
+        let low = glow_vertices([1.0; 3], 0.25, true);
+        let top = |fan: &[SkyVertex]| fan.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+        assert!((top(&high) - GLOW_BULGE).abs() < 1e-3);
+        assert!((top(&low) - GLOW_BULGE * 0.25).abs() < 1e-3);
     }
 
     #[test]

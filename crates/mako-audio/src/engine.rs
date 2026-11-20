@@ -20,6 +20,9 @@ const SCRATCH_VALUES: usize = 16_384;
 enum Request {
     Play(PlayRequest),
     Music(Option<MusicContext>),
+    Record { event: String, at: [i32; 3] },
+    StopRecord([i32; 3]),
+    StopAllRecords,
 }
 
 #[derive(Default)]
@@ -64,20 +67,18 @@ impl Audio {
     }
 
     pub fn start<F: SoundFiles>(files: F, volumes: Arc<Volumes>) -> Self {
-        let Some(catalog) =
-            files
-                .read(CATALOG_PATH)
-                .and_then(|bytes| match Catalog::parse(&bytes) {
-                    Ok(catalog) => Some(catalog),
-                    Err(error) => {
-                        log::warn!("audio disabled: {error}");
-                        None
-                    }
-                })
-        else {
+        let mut catalog = Catalog::default();
+        let mut loaded = false;
+        for layer in files.read_layers(CATALOG_PATH) {
+            match catalog.overlay(&layer) {
+                Ok(()) => loaded = true,
+                Err(error) => log::warn!("skipping sound list: {error}"),
+            }
+        }
+        if !loaded {
             log::warn!("audio disabled: no sound list in the Minecraft assets");
             return Self::silent(volumes);
-        };
+        }
         let listener = Arc::new(SharedListener::default());
         let active = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
@@ -127,6 +128,21 @@ impl Audio {
             volume,
             pitch,
         }));
+    }
+
+    pub fn play_record(&self, event: &str, at: [i32; 3]) {
+        self.send(Request::Record {
+            event: event.to_string(),
+            at,
+        });
+    }
+
+    pub fn stop_record(&self, at: [i32; 3]) {
+        self.send(Request::StopRecord(at));
+    }
+
+    pub fn stop_all_records(&self) {
+        self.send(Request::StopAllRecords);
     }
 
     pub fn set_music(&self, context: Option<MusicContext>) {
@@ -233,6 +249,9 @@ fn worker<F: SoundFiles>(
             Ok(Request::Music(context)) => {
                 core.set_music(context, started.elapsed().as_secs_f64());
             }
+            Ok(Request::Record { event, at }) => core.play_record(&event, at),
+            Ok(Request::StopRecord(at)) => core.stop_record(at),
+            Ok(Request::StopAllRecords) => core.stop_all_records(),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }

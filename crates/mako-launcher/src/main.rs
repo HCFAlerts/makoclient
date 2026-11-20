@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod beta;
+mod client_log;
+mod crash;
 mod keychain;
 mod mods;
 mod preferences;
 mod process;
+mod roster;
 mod update;
 mod versions;
 
@@ -115,8 +119,32 @@ fn save_preferences(
     })
 }
 
+fn client_running(app: &tauri::AppHandle) -> bool {
+    app.state::<Mutex<Launcher>>()
+        .lock()
+        .ok()
+        .and_then(|mut launcher| launcher.process.status().ok())
+        .is_some_and(|session| session.running)
+}
+
 #[tauri::command]
-async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    start_client(app, state, process::Start::Multiplayer).await
+}
+
+#[tauri::command]
+async fn launch_singleplayer(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+) -> CommandResult {
+    start_client(app, state, process::Start::Singleplayer).await
+}
+
+async fn start_client(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    start: process::Start,
+) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
@@ -131,10 +159,10 @@ async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
         .await
         .map_err(|_| "Could not check the sign-in.".to_string())
         .and_then(|session| session);
-    with_launcher(state, |launcher| {
+    let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
-        let args = process::arguments(&launcher.preferences, session.as_ref())?;
+        let args = process::arguments(&launcher.preferences, session.as_ref(), start)?;
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
@@ -142,7 +170,9 @@ async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
             session.as_ref(),
         )?;
         launcher.snapshot()
-    })
+    })?;
+    process::hide_until_exit(&app, client_running);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -173,6 +203,45 @@ fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 }
 
 #[tauri::command]
+fn switch_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher
+            .accounts
+            .switch_account(&uuid)
+            .map_err(anyhow::Error::msg)?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn remove_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher
+            .accounts
+            .remove_account(&uuid)
+            .map_err(anyhow::Error::msg)?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn recheck_beta(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.accounts.recheck_beta();
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn open_beta_page(
+    state: State<'_, Mutex<Launcher>>,
+    page: String,
+) -> std::result::Result<(), String> {
+    let name = with_launcher(state, |launcher| Ok(launcher.accounts.active_name()))?;
+    account::open_site(&page, name.as_deref())
+}
+
+#[tauri::command]
 fn stop_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
         launcher.process.stop()?;
@@ -191,6 +260,44 @@ fn read_client_log(state: State<'_, Mutex<Launcher>>) -> std::result::Result<Str
         let mut bytes = Vec::new();
         file.take(16384).read_to_end(&mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+}
+
+#[derive(Serialize)]
+struct CrashView {
+    name: String,
+    text: String,
+    sharing: bool,
+}
+
+fn crash_report_path(launcher: &Launcher) -> Result<PathBuf> {
+    launcher
+        .process
+        .crash_report()
+        .map(PathBuf::from)
+        .context("There is no crash report.")
+}
+
+#[tauri::command]
+fn read_crash_report(state: State<'_, Mutex<Launcher>>) -> std::result::Result<CrashView, String> {
+    with_launcher(state, |launcher| {
+        let path = crash_report_path(launcher)?;
+        Ok(CrashView {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            text: crash::read_report(&path).context("Could not read the crash report.")?,
+            sharing: launcher.preferences.crash_reports && !account::DEV_BUILD,
+        })
+    })
+}
+
+#[tauri::command]
+fn open_crash_report(state: State<'_, Mutex<Launcher>>) -> std::result::Result<(), String> {
+    with_launcher(state, |launcher| {
+        let path = crash_report_path(launcher)?;
+        crash::open_report(&path).context("Could not open the crash report.")
     })
 }
 
@@ -315,10 +422,7 @@ fn main() -> Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            process::show_main_window(app);
         }))
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("preferences.json");
@@ -372,6 +476,8 @@ fn main() -> Result<()> {
                 mako_auth::Endpoints::default(),
                 keychain::TokenStore::new(Box::new(keychain::SystemKeychain)),
                 app.path().app_cache_dir().ok().map(|dir| dir.join("skins")),
+                config_path.with_file_name("accounts.json").into(),
+                config_path.with_file_name("entitlements.json").into(),
             ));
             app.manage(Mutex::new(Launcher {
                 preferences,
@@ -380,7 +486,7 @@ fn main() -> Result<()> {
                 log_path: log_directory.join("client.log"),
                 warning,
                 updated_to,
-                process: ClientProcess::default(),
+                process: ClientProcess::with_crash_dir(crash::reports_dir()),
                 launch_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
@@ -391,7 +497,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

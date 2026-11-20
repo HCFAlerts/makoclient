@@ -1,27 +1,53 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
-    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image,
-    TINT_NONE,
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
+    GUI_FONT, GUI_GALACTIC, GUI_GLYPH_TOP, GUI_ICONS, HeldModel, Image, MOB_AREA_HEIGHT,
+    MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::hearts::{self, HeartBar};
 use crate::player_model::{
-    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
-    PlayerPose, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix, display_matrix,
-    entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
-    skin_boxes,
+    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, INVENTORY_DEPTH, InventoryLook, PIXEL,
+    PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
+    corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
+    inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
 };
+use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
 const SKIN_AREA_HEIGHT: u32 = 1024;
 const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
-const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
-pub const SHEET_HEIGHT: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
+pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+const GLINT_TOP: u32 = MOB_TOP + MOB_AREA_HEIGHT;
+const MAP_TOP: u32 = GLINT_TOP + GLINT_SIZE;
+const MAP_COLUMNS: u32 = SHEET_WIDTH / MAP_PIXELS;
+const MAP_SLOT_ROWS: u32 = MAP_SLOTS as u32 / MAP_COLUMNS;
+const MAP_AREA_HEIGHT: u32 = MAP_SLOT_ROWS * MAP_PIXELS + BORDER_TEXTURE_SIZE;
+const BANNER_BAND_TOP: u32 = GUI_GALACTIC.y;
+const BANNER_BAND_HEIGHT: u32 = GUI_GLYPH_TOP - GUI_GALACTIC.y;
+const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
+pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
+pub const MAP_SLOTS: u16 = 64;
+pub const MAP_PIXELS: u32 = 128;
+const SNEAK_HELD_DROP: f32 = 0.203_125;
+const GHOST_ALPHA: f32 = 0.15;
+const BLOCK_ON_HEAD: f32 = 0.625;
+const SKULL_ON_HEAD: f32 = 0.593_75;
+const SKULL_HAT_GROW: f32 = 0.25;
+const MAP_ART_TOP: u32 = MAP_TOP + MAP_SLOT_ROWS * MAP_PIXELS;
+const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
+pub const BORDER_TEXTURE_SIZE: u32 = 256;
+const MAP_BACKGROUND_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE, MAP_ART_TOP);
+const MAP_ICONS_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE + MAP_PIXELS, MAP_ART_TOP);
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
@@ -32,6 +58,14 @@ const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
 pub const SKIN_SLOTS: u16 =
     (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS)) as u16;
+
+fn map_slot_origin(slot: u16) -> (u32, u32) {
+    let slot = u32::from(slot);
+    (
+        slot % MAP_COLUMNS * MAP_PIXELS,
+        MAP_TOP + slot / MAP_COLUMNS * MAP_PIXELS,
+    )
+}
 
 pub fn slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot.min(SKIN_SLOTS - 1));
@@ -77,27 +111,34 @@ const PLAIN_COLOR: Color = [0.03, 0.45, 1.0, 1.0];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct EntityVertex {
-    pos: [f32; 3],
+pub(crate) struct EntityVertex {
+    pub(crate) pos: [f32; 3],
     uv: [f32; 2],
     color: Color,
     extra: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layer {
+pub(crate) enum Layer {
     Model = 0,
-    SeeThrough = 1,
-    DepthOnly = 2,
-    Label = 3,
+    Translucent = 1,
+    SeeThrough = 2,
+    DepthOnly = 3,
+    Label = 4,
+    Glint = 5,
+    Emissive = 6,
+    Border = 7,
 }
 
-const LAYERS: usize = 4;
+const LAYERS: usize = 8;
+const GLINT_SCALE: f32 = 3.0;
+const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
+const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
 #[derive(Debug, Default)]
-struct Batch {
-    vertices: Vec<EntityVertex>,
-    indices: Vec<u32>,
+pub(crate) struct Batch {
+    pub(crate) vertices: Vec<EntityVertex>,
+    pub(crate) indices: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,6 +155,7 @@ const OVERLAY_LAYERS: usize = 2;
 pub struct Armour {
     pub material: u8,
     pub dye: Option<u32>,
+    pub enchanted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,12 +164,66 @@ pub struct HandArm {
     pub skin: Option<u16>,
     pub textured: bool,
     pub sleeve: bool,
+    pub light: Mat3,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MapCard<'a> {
+    pub slot: u16,
+    pub icons: &'a [MapCardIcon],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapCardIcon {
+    pub kind: u8,
+    pub rotation: u8,
+    pub x: i8,
+    pub z: i8,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
+    pub enchanted: bool,
+    pub uv_shift: [f32; 2],
     pub tints: [Color; 5],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HeadItem<'a> {
+    pub held: HeldItem<'a>,
+    pub skull: bool,
+}
+
+pub(crate) fn head_item_matrix(skull: bool) -> Mat4 {
+    let (scale, centre) = if skull {
+        (SKULL_ON_HEAD, Vec3::new(0.5, 1.0, 0.5))
+    } else {
+        (BLOCK_ON_HEAD, Vec3::splat(0.5))
+    };
+    Mat4::from_translation(Vec3::new(0.0, -0.25, 0.0))
+        * Mat4::from_rotation_y(std::f32::consts::PI)
+        * Mat4::from_scale(Vec3::new(scale, -scale, -scale))
+        * Mat4::from_translation(-centre)
+}
+
+fn fit_square(image: &Image, size: u32) -> Option<Vec<u8>> {
+    let side = image.width;
+    let valid = (1..=4096).contains(&side)
+        && image.height >= side
+        && image.rgba.len() >= (side * side * 4) as usize;
+    if !valid {
+        return None;
+    }
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let from = ((y * side / size) * side + x * side / size) as usize * 4;
+            let to = (y * size + x) as usize * 4;
+            out[to..to + 4].copy_from_slice(&image.rgba[from..from + 4]);
+        }
+    }
+    Some(out)
 }
 
 fn armour_origin(index: usize) -> (u32, u32) {
@@ -147,6 +243,7 @@ pub struct PlayerInstance {
     pub model: SkinModel,
     pub textured: bool,
     pub hurt: bool,
+    pub death: f32,
     pub skin: Option<u16>,
     pub cape: Option<Cape>,
     pub layers: u8,
@@ -154,12 +251,42 @@ pub struct PlayerInstance {
     pub armour: [Option<Armour>; ARMOUR_SLOTS],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EntityMesh {
-    batches: [Batch; LAYERS],
+    pub(crate) batches: [Batch; LAYERS],
+    lamp: [f32; 3],
+    glint_on: bool,
+    glint_time: f32,
+    glint_tint: [f32; 3],
+    old_held: bool,
+    armour_hurt: bool,
+    ghost: bool,
 }
 
-fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
+impl Default for EntityMesh {
+    fn default() -> Self {
+        Self {
+            batches: Default::default(),
+            lamp: [1.0; 3],
+            glint_on: false,
+            glint_time: 0.0,
+            glint_tint: GLINT_VANILLA_TINT,
+            old_held: false,
+            armour_hurt: false,
+            ghost: false,
+        }
+    }
+}
+
+fn held_uv(u: f32, v: f32) -> [f32; 2] {
+    if v >= BANNER_BAND_TOP as f32 {
+        sheet_uv((0, BANNER_TOP - BANNER_BAND_TOP), u, v)
+    } else {
+        sheet_uv((0, GUI_TOP), u, v)
+    }
+}
+
+pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
     [
         (origin.0 as f32 + u) / SHEET_WIDTH as f32,
         (origin.1 as f32 + v) / SHEET_HEIGHT as f32,
@@ -167,7 +294,65 @@ fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
 }
 
 impl EntityMesh {
+    pub fn lamp_rgb(&self) -> [f32; 3] {
+        self.lamp
+    }
+
+    pub fn set_glint_time(&mut self, seconds: f32) {
+        self.glint_time = seconds;
+    }
+
+    pub fn set_ghost(&mut self, ghost: bool) {
+        self.ghost = ghost;
+    }
+
+    pub fn set_old_look(&mut self, old_held: bool, armour_hurt: bool) {
+        self.old_held = old_held;
+        self.armour_hurt = armour_hurt;
+    }
+
+    pub fn set_glint_tint(&mut self, tint: [f32; 3]) {
+        self.glint_tint = if tint.iter().all(|c| c.is_finite()) {
+            tint
+        } else {
+            GLINT_VANILLA_TINT
+        };
+    }
+
+    pub(crate) fn glint_quad(&mut self, corners: [Vec3; 4], local: [Vec3; 4], base: [[f32; 2]; 4]) {
+        if !corners.iter().all(|c| c.is_finite()) {
+            return;
+        }
+        let t = self.glint_time;
+        let [tr, tg, tb] = self.glint_tint;
+        let batch = &mut self.batches[Layer::Glint as usize];
+        let first = batch.vertices.len() as u32;
+        for ((pos, l), base) in corners.iter().zip(local).zip(base) {
+            let u = (l.x + l.z * 0.5) * GLINT_SCALE + t * GLINT_SCROLL[0];
+            let v = (l.y - l.x * 0.3 + l.z * 0.7) * GLINT_SCALE + t * GLINT_SCROLL[1];
+            batch.vertices.push(EntityVertex {
+                pos: pos.to_array(),
+                uv: [u, v],
+                color: [tr, tg, tb, 1.0],
+                extra: base,
+            });
+        }
+        batch.indices.extend_from_slice(&[
+            first,
+            first + 3,
+            first + 2,
+            first,
+            first + 2,
+            first + 1,
+        ]);
+    }
+
+    pub fn set_lamp(&mut self, lamp: [f32; 3]) {
+        self.lamp = lamp;
+    }
+
     pub fn clear(&mut self) {
+        self.lamp = [1.0; 3];
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -178,11 +363,18 @@ impl EntityMesh {
         self.batches.iter().all(|b| b.indices.is_empty())
     }
 
+    #[cfg(test)]
+    pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.batches
+            .iter()
+            .flat_map(|b| b.vertices.iter().map(|v| Vec3::from(v.pos)))
+    }
+
     pub fn quad_count(&self) -> usize {
         self.batches.iter().map(|b| b.indices.len() / 6).sum()
     }
 
-    fn quad(
+    pub(crate) fn quad(
         &mut self,
         layer: Layer,
         corners: [Vec3; 4],
@@ -208,20 +400,129 @@ impl EntityMesh {
             .extend_from_slice(&[base, base + 3, base + 2, base, base + 2, base + 1]);
     }
 
+    pub fn border_wall(&mut self, corners: [Vec3; 4], tile: [[f32; 2]; 4], color: Color) {
+        self.quad(Layer::Border, corners, tile, color, [0.0, 0.0]);
+    }
+
+    pub fn map_card(&mut self, m: Mat4, map: &MapCard<'_>, lamp: [f32; 3]) {
+        let card = |origin: (u32, u32), uv: [f32; 4]| {
+            let size = MAP_PIXELS as f32;
+            let px = |u: f32, v: f32| sheet_uv(origin, u * size, v * size);
+            [
+                px(uv[0], uv[1]),
+                px(uv[2], uv[1]),
+                px(uv[2], uv[3]),
+                px(uv[0], uv[3]),
+            ]
+        };
+        let tint = [lamp[0], lamp[1], lamp[2], 1.0];
+        let flat = |x0: f32, y0: f32, x1: f32, y1: f32, z: f32| {
+            [
+                m.transform_point3(Vec3::new(x0, y0, z)),
+                m.transform_point3(Vec3::new(x1, y0, z)),
+                m.transform_point3(Vec3::new(x1, y1, z)),
+                m.transform_point3(Vec3::new(x0, y1, z)),
+            ]
+        };
+        let full = [0.0, 0.0, 1.0, 1.0];
+        self.quad(
+            Layer::Model,
+            flat(-7.0, 135.0, 135.0, -7.0, 0.0),
+            card(MAP_BACKGROUND_ORIGIN, full),
+            tint,
+            [1.0, 0.0],
+        );
+        let slot_origin = map_slot_origin(map.slot);
+        self.quad(
+            Layer::Model,
+            flat(0.0, 128.0, 128.0, 0.0, 0.4),
+            card(slot_origin, full),
+            tint,
+            [1.0, 0.0],
+        );
+        for (index, icon) in map.icons.iter().enumerate() {
+            let z = 0.8 + index as f32 * 0.05;
+            let cell = |n: u8| f32::from(n) / 4.0;
+            let uv = [
+                cell(icon.kind % 4),
+                cell(icon.kind / 4),
+                cell(icon.kind % 4 + 1),
+                cell(icon.kind / 4 + 1),
+            ];
+            let centre = m.transform_point3(Vec3::new(
+                f32::from(icon.x) / 2.0 + 64.0,
+                f32::from(icon.z) / 2.0 + 64.0,
+                z,
+            ));
+            let turn =
+                Mat4::from_rotation_z((f32::from(icon.rotation) * 360.0 / 16.0).to_radians());
+            let at = |x: f32, y: f32| {
+                centre + m.transform_vector3(turn.transform_vector3(Vec3::new(x, y, 0.0)))
+            };
+            self.quad(
+                Layer::Model,
+                [at(-4.0, 4.0), at(4.0, 4.0), at(4.0, -4.0), at(-4.0, -4.0)],
+                card(MAP_ICONS_ORIGIN, uv),
+                tint,
+                [1.0, 0.0],
+            );
+        }
+    }
+
     pub fn player(&mut self, player: &PlayerInstance) {
         self.player_held(player, None);
     }
 
     pub fn player_held(&mut self, player: &PlayerInstance, held: Option<&HeldItem<'_>>) {
+        self.player_dressed(player, held, None);
+    }
+
+    pub fn player_dressed(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        head: Option<&HeadItem<'_>>,
+    ) {
         let sneaking = player.pose.sneaking;
         let feet = if player.local {
             player.position
         } else {
             render_feet(player.position, sneaking)
         };
-        let root = root_matrix(feet, player.body_yaw, sneaking);
-        let cape_root = root_matrix(feet, player.body_yaw, false);
-        self.model(player, root, cape_root, Mat3::IDENTITY, held);
+        let root = corpse_root_matrix(feet, player.body_yaw, sneaking, player.death);
+        let cape_root = corpse_root_matrix(feet, player.body_yaw, false, player.death);
+        self.model(player, root, cape_root, Mat3::IDENTITY, held, head);
+    }
+
+    pub fn player_sleeping(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        bed_head: [f32; 2],
+    ) {
+        self.player_sleeping_dressed(player, held, None, bed_head);
+    }
+
+    pub fn player_sleeping_dressed(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
+        head: [f32; 2],
+    ) {
+        let root = sleep_root_matrix(player.position, head);
+        let player = PlayerInstance {
+            pose: PlayerPose {
+                head_yaw: 0.0,
+                head_pitch: 0.0,
+                limb_amount: 0.0,
+                swing: 0.0,
+                sneaking: false,
+                ..player.pose
+            },
+            ..*player
+        };
+        self.model(&player, root, root, Mat3::IDENTITY, held, crown);
     }
 
     pub fn inventory_player(
@@ -256,7 +557,9 @@ impl EntityMesh {
         };
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
-        self.model(&player, root, cape_root, inventory_light(), held);
+        let lamp = std::mem::replace(&mut self.lamp, [1.0; 3]);
+        self.model(&player, root, cape_root, inventory_light(), held, None);
+        self.lamp = lamp;
     }
 
     fn model(
@@ -266,6 +569,7 @@ impl EntityMesh {
         cape_root: Mat4,
         light: Mat3,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let skeleton = player.pose.skeleton(player.model);
         let origin = match (player.skin, player.model) {
@@ -276,7 +580,10 @@ impl EntityMesh {
         let textured = player.textured || player.skin.is_some();
         let hurt = if player.hurt { HURT_TINT } else { 0.0 };
         let extra = [if textured { 1.0 } else { 0.0 }, hurt];
-        let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
+        let mut base = if textured { [1.0; 4] } else { PLAIN_COLOR };
+        if self.ghost {
+            base[3] *= GHOST_ALPHA;
+        }
         for b in skin_boxes(player.model) {
             if b.outer && (!textured || player.layers & layer_bit(b.part) == 0) {
                 continue;
@@ -295,12 +602,53 @@ impl EntityMesh {
                 [1.0, 0.0],
             );
         }
+        let armour_hurt = if self.armour_hurt { hurt } else { 0.0 };
+        self.armour_set(&player.armour, &skeleton, root, light, armour_hurt);
+        if let Some(held) = held {
+            let hand = hand_matrix(root, &skeleton);
+            let adjust = if self.old_held {
+                old_held_matrix()
+            } else {
+                Mat4::IDENTITY
+            };
+            let sneak = if player.pose.sneaking {
+                SNEAK_HELD_DROP
+            } else {
+                0.0
+            };
+            let matrix = hand
+                * Mat4::from_translation(Vec3::new(0.0, sneak, 0.0))
+                * adjust
+                * display_matrix(&held.model.third_person);
+            self.held_item(matrix, held, light, hurt);
+        }
+        if let Some(crown) = crown {
+            let head = root * skeleton.joint(PartKind::Head).matrix();
+            self.held_item(
+                head * head_item_matrix(crown.skull),
+                &crown.held,
+                light,
+                hurt,
+            );
+        }
+    }
+
+    pub(crate) fn armour_set(
+        &mut self,
+        armour: &[Option<Armour>; ARMOUR_SLOTS],
+        skeleton: &Skeleton,
+        root: Mat4,
+        light: Mat3,
+        hurt: f32,
+    ) {
         let worn = [1.0, hurt];
-        for (slot, piece) in player.armour.iter().enumerate() {
+        for (slot, piece) in armour.iter().enumerate() {
             let Some(piece) = piece else { continue };
+            self.glint_on = piece.enchanted;
             let layer = armour_layer(slot) as usize;
             let leather = piece.material == LEATHER_MATERIAL;
             if usize::from(piece.material) * 2 + layer >= ARMOUR_TEXTURES - OVERLAY_LAYERS {
+                self.glint_on = false;
                 continue;
             }
             let main = armour_origin(usize::from(piece.material) * 2 + layer);
@@ -322,14 +670,18 @@ impl EntityMesh {
                 }
             }
         }
-        if let Some(held) = held {
-            let hand = hand_matrix(root, &skeleton);
-            let matrix = hand * display_matrix(&held.model.third_person);
-            self.held_item(matrix, held, light, hurt);
-        }
+        self.glint_on = false;
     }
 
     pub fn hand_arm(&mut self, matrix: Mat4, arm: &HandArm) {
+        self.arm_part(matrix, arm, PartKind::RightArm);
+    }
+
+    pub fn hand_left_arm(&mut self, matrix: Mat4, arm: &HandArm) {
+        self.arm_part(matrix, arm, PartKind::LeftArm);
+    }
+
+    fn arm_part(&mut self, matrix: Mat4, arm: &HandArm, part: PartKind) {
         let origin = match (arm.skin, arm.model) {
             (Some(slot), _) => slot_origin(slot),
             (None, SkinModel::Classic) => STEVE_ORIGIN,
@@ -339,45 +691,93 @@ impl EntityMesh {
         let extra = [if textured { 1.0 } else { 0.0 }, 0.0];
         let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
         let skeleton = PlayerPose::default().skeleton(arm.model);
-        let m = matrix * skeleton.joint(PartKind::RightArm).matrix();
+        let m = matrix * skeleton.joint(part).matrix();
         for b in skin_boxes(arm.model) {
-            if b.part != PartKind::RightArm || (b.outer && !(textured && arm.sleeve)) {
+            if b.part != part || (b.outer && !(textured && arm.sleeve)) {
                 continue;
             }
-            self.skin_box(&b, m, Mat3::IDENTITY, origin, base, extra);
+            self.skin_box(&b, m, arm.light, origin, base, extra);
         }
     }
 
     pub fn held_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3, hurt: f32) {
-        self.held_quads(m, held, Some(light), hurt);
+        self.held_quads(m, held, light * Mat3::from_mat4(m), hurt);
     }
 
-    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
-        self.held_quads(m, held, None, 0.0);
+    pub fn held_lit(&mut self, m: Mat4, held: &HeldItem<'_>, lamp: [f32; 3], hurt: f32) {
+        let before = std::mem::replace(&mut self.lamp, lamp);
+        self.held_quads(m, held, Mat3::from_mat4(m), hurt);
+        self.lamp = before;
     }
 
-    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, light: Option<Mat3>, hurt: f32) {
+    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3) {
+        let normals = light * Mat3::from_mat4(m).inverse().transpose();
+        self.held_quads(m, held, normals, 0.0);
+    }
+
+    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, normals: Mat3, hurt: f32) {
         for q in &held.model.quads {
-            let shade = light.map_or(1.0, |light| {
-                let normal = m
-                    .transform_vector3(Vec3::from(q.normal))
-                    .normalize_or_zero();
-                entity_shade(light * normal)
-            });
+            let shade = entity_shade(normals * Vec3::from(q.normal));
             let tint = if q.tint == TINT_NONE {
                 [1.0; 4]
             } else {
                 held.tints[usize::from(q.tint).min(held.tints.len() - 1)]
             };
-            let color = [tint[0] * shade, tint[1] * shade, tint[2] * shade, tint[3]];
+            let lamp = self.lamp;
+            let color = [
+                tint[0] * shade * lamp[0],
+                tint[1] * shade * lamp[1],
+                tint[2] * shade * lamp[2],
+                tint[3],
+            ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
-            let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u, v));
+            let [du, dv] = held.uv_shift;
+            let uv = q.uv.map(|[u, v]| held_uv(u + du, v + dv));
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
+            if held.enchanted {
+                self.glint_quad(corners, q.corners.map(Vec3::from), uv);
+            }
         }
     }
 
-    fn skin_box(
+    pub fn skull_head(&mut self, matrix: Mat4, skin: Option<u16>) {
+        let origin = skin.map_or(STEVE_ORIGIN, slot_origin);
+        let head = SkinBox {
+            part: PartKind::Head,
+            uv: [0.0, 0.0],
+            origin: Vec3::new(-4.0, -8.0, -4.0),
+            size: Vec3::splat(8.0),
+            inflate: 0.0,
+            outer: false,
+            mirror: false,
+        };
+        let hat = SkinBox {
+            uv: [32.0, 0.0],
+            inflate: SKULL_HAT_GROW,
+            outer: true,
+            ..head
+        };
+        for b in [head, hat] {
+            self.skin_box(&b, matrix, Mat3::IDENTITY, origin, [1.0; 4], [1.0, 0.0]);
+        }
+    }
+
+    pub(crate) fn skin_box(
         &mut self,
+        b: &SkinBox,
+        m: Mat4,
+        light: Mat3,
+        origin: (u32, u32),
+        base: Color,
+        extra: [f32; 2],
+    ) {
+        self.layered_box(Layer::Model, b, m, light, origin, base, extra);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layered_box(
+        &mut self,
+        layer: Layer,
         b: &SkinBox,
         m: Mat4,
         light: Mat3,
@@ -388,7 +788,12 @@ impl EntityMesh {
         for face in box_faces(b) {
             let normal = m.transform_vector3(face.normal).normalize_or_zero();
             let shade = entity_shade(light * normal);
-            let color = [base[0] * shade, base[1] * shade, base[2] * shade, base[3]];
+            let color = [
+                base[0] * shade * self.lamp[0],
+                base[1] * shade * self.lamp[1],
+                base[2] * shade * self.lamp[2],
+                base[3],
+            ];
             let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
             let [u0, v0, u1, v1] = face.uv;
             let uv = [
@@ -397,7 +802,33 @@ impl EntityMesh {
                 sheet_uv(origin, u1, v1),
                 sheet_uv(origin, u0, v1),
             ];
-            self.quad(Layer::Model, corners, uv, color, extra);
+            self.quad(layer, corners, uv, color, extra);
+            if self.glint_on {
+                let local = face.corners.map(|c| c * PIXEL);
+                self.glint_quad(corners, local, uv);
+            }
+        }
+    }
+
+    pub(crate) fn glow_box(
+        &mut self,
+        b: &SkinBox,
+        m: Mat4,
+        origin: (u32, u32),
+        color: Color,
+        scroll: [f32; 2],
+    ) {
+        let cell = [origin.0 as f32, origin.1 as f32];
+        for face in box_faces(b) {
+            let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
+            let [u0, v0, u1, v1] = face.uv;
+            let uv = [
+                [u0 + scroll[0], v0 + scroll[1]],
+                [u1 + scroll[0], v0 + scroll[1]],
+                [u1 + scroll[0], v1 + scroll[1]],
+                [u0 + scroll[0], v1 + scroll[1]],
+            ];
+            self.quad(Layer::Emissive, corners, uv, color, cell);
         }
     }
 
@@ -429,6 +860,31 @@ impl EntityMesh {
         glyphs: impl Iterator<Item = (u8, f32, Color)> + Clone,
         sneaking: bool,
     ) {
+        self.label_decorated(
+            anchor,
+            right,
+            up,
+            width,
+            (
+                glyphs.map(|(code, x, color)| (code, x, color, false)),
+                std::iter::empty(),
+            ),
+            sneaking,
+        );
+    }
+
+    pub fn label_decorated(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        width: f32,
+        (glyphs, lines): (
+            impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
+            impl Iterator<Item = LabelLine> + Clone,
+        ),
+        sneaking: bool,
+    ) {
         let s = NAME_TAG_SCALE;
         let anchor = if sneaking {
             anchor - up * (SNEAK_LABEL_SHIFT * s)
@@ -457,8 +913,145 @@ impl EntityMesh {
             Layer::SeeThrough
         };
         self.text(faint, &rect, -half, glyphs.clone(), LABEL_FAINT_ALPHA);
+        self.lines(faint, &rect, -half, lines.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
             self.text(Layer::Label, &rect, -half, glyphs, 1.0);
+            self.lines(Layer::Label, &rect, -half, lines, 1.0);
+        }
+    }
+
+    pub fn health_label(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+        sneaking: bool,
+    ) {
+        let anchor = if sneaking {
+            anchor - up * (SNEAK_LABEL_SHIFT * NAME_TAG_SCALE)
+        } else {
+            anchor
+        };
+        self.health_label_at(
+            anchor,
+            right * NAME_TAG_SCALE,
+            up * NAME_TAG_SCALE,
+            content,
+            color,
+        );
+    }
+
+    pub fn gui_health_label(
+        &mut self,
+        (x, y): (f32, f32),
+        scale: f32,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+    ) {
+        self.health_label_at(
+            Vec3::new(x, y, INVENTORY_DEPTH),
+            Vec3::X * scale,
+            Vec3::NEG_Y * scale,
+            content,
+            color,
+        );
+    }
+
+    fn health_label_at(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+    ) {
+        let at = |x: f32, y: f32| anchor + right * x - up * y;
+        let rect =
+            |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        match content {
+            HealthLabel::Hearts(bar) => {
+                for row in 0..bar.rows() {
+                    let half = bar.row_width(row) / 2.0;
+                    let y = -(row as f32 * hearts::ROW_HEIGHT);
+                    self.quad(
+                        Layer::DepthOnly,
+                        rect(-half - 1.0, y, half + 1.0, y + hearts::ROW_HEIGHT),
+                        [[0.0; 2]; 4],
+                        LABEL_BACKGROUND,
+                        [0.0, 0.0],
+                    );
+                }
+                for slot in bar.icons().rev() {
+                    let x = slot.column as f32 * hearts::ADVANCE - bar.row_width(slot.row) / 2.0;
+                    let y = -(slot.row as f32 * hearts::ROW_HEIGHT);
+                    let corners = rect(x, y, x + hearts::SIZE, y + hearts::SIZE);
+                    self.heart_icon(corners, hearts::EMPTY_ICON, [1.0; 4]);
+                    if let Some(fill) = slot.fill {
+                        self.heart_icon(
+                            corners,
+                            fill,
+                            if slot.tintable { color } else { [1.0; 4] },
+                        );
+                    }
+                }
+            }
+            HealthLabel::Text { width, glyphs } => {
+                let half = (width / 2.0).trunc();
+                self.quad(
+                    Layer::DepthOnly,
+                    rect(-half - 1.0, -1.0, half + 1.0, 8.0),
+                    [[0.0; 2]; 4],
+                    LABEL_BACKGROUND,
+                    [0.0, 0.0],
+                );
+                self.text(
+                    Layer::Label,
+                    &rect,
+                    -half,
+                    glyphs.map(|(code, x)| (code, x, color, false)),
+                    1.0,
+                );
+            }
+        }
+    }
+
+    fn heart_icon(&mut self, corners: [Vec3; 4], u: u8, color: Color) {
+        let origin = (GUI_ICONS.x, GUI_TOP + GUI_ICONS.y);
+        let u = f32::from(u);
+        let end = u + hearts::SIZE;
+        self.quad(
+            Layer::Label,
+            corners,
+            [
+                sheet_uv(origin, u, 0.0),
+                sheet_uv(origin, end, 0.0),
+                sheet_uv(origin, end, hearts::SIZE),
+                sheet_uv(origin, u, hearts::SIZE),
+            ],
+            color,
+            [if color == [1.0; 4] { 1.0 } else { 2.0 }, 0.0],
+        );
+    }
+
+    fn lines(
+        &mut self,
+        layer: Layer,
+        rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
+        left: f32,
+        lines: impl Iterator<Item = LabelLine>,
+        alpha: f32,
+    ) {
+        for line in lines {
+            let [r, g, b, a] = line.color;
+            self.quad(
+                layer,
+                rect(left + line.from, line.y, left + line.to, line.y + 1.0),
+                [[0.0; 2]; 4],
+                [r, g, b, a * alpha],
+                [0.0, 0.0],
+            );
         }
     }
 
@@ -467,10 +1060,10 @@ impl EntityMesh {
         layer: Layer,
         rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
         left: f32,
-        glyphs: impl Iterator<Item = (u8, f32, Color)>,
+        glyphs: impl Iterator<Item = (u8, f32, Color, bool)>,
         alpha: f32,
     ) {
-        for (code, x, tint) in glyphs {
+        for (code, x, tint, italic) in glyphs {
             if code == b' ' || code >= 128 {
                 continue;
             }
@@ -483,15 +1076,31 @@ impl EntityMesh {
                 sheet_uv(FONT_ORIGIN, u + GLYPH_CELL, v + GLYPH_CELL),
                 sheet_uv(FONT_ORIGIN, u, v + GLYPH_CELL),
             ];
+            let lean = if italic { 1.0 } else { 0.0 };
+            let top = rect(x + lean, 0.0, x + GLYPH_CELL + lean, GLYPH_CELL);
+            let bottom = rect(x - lean, 0.0, x + GLYPH_CELL - lean, GLYPH_CELL);
             self.quad(
                 layer,
-                rect(x, 0.0, x + GLYPH_CELL, GLYPH_CELL),
+                [top[0], top[1], bottom[2], bottom[3]],
                 uv,
                 [tint[0], tint[1], tint[2], tint[3] * alpha],
                 [1.0, 0.0],
             );
         }
     }
+}
+
+pub enum HealthLabel<G> {
+    Hearts(HeartBar),
+    Text { width: f32, glyphs: G },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelLine {
+    pub from: f32,
+    pub to: f32,
+    pub y: f32,
+    pub color: Color,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -502,14 +1111,11 @@ struct Range {
 }
 
 struct Stream {
-    label: &'static str,
     bind_group: wgpu::BindGroup,
-    frame: wgpu::Buffer,
+    slot: Slot,
     fog: wgpu::Buffer,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    index_capacity: usize,
+    vertices: Option<ArenaSlice>,
+    indices: Option<ArenaSlice>,
     ranges: [Range; LAYERS],
 }
 
@@ -517,11 +1123,12 @@ impl Stream {
     fn new(
         device: &wgpu::Device,
         label: &'static str,
+        uniforms: &FrameUniforms,
+        slot: Slot,
         layout: &wgpu::BindGroupLayout,
         view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> Self {
-        let frame = buffer(device, label, 64, wgpu::BufferUsages::UNIFORM);
         let fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
@@ -533,7 +1140,7 @@ impl Stream {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame.as_entire_binding(),
+                    resource: uniforms.binding(slot, 64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -549,22 +1156,12 @@ impl Stream {
                 },
             ],
         });
-        let vertex_capacity = 4096;
-        let index_capacity = 6144;
         Self {
-            label,
             bind_group,
-            frame,
+            slot,
             fog,
-            vertex_buffer: buffer(
-                device,
-                label,
-                vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            ),
-            index_buffer: buffer(device, label, index_capacity * 4, wgpu::BufferUsages::INDEX),
-            vertex_capacity,
-            index_capacity,
+            vertices: None,
+            indices: None,
             ranges: [Range::default(); LAYERS],
         }
     }
@@ -575,40 +1172,25 @@ impl Stream {
 
     fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
+        self.ranges = [Range::default(); LAYERS];
+        self.vertices = None;
+        self.indices = None;
         if mesh.is_empty() {
-            self.ranges = [Range::default(); LAYERS];
             return;
         }
-        queue.write_buffer(
-            &self.frame,
-            0,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
-        );
-        let vertices: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
-        let indices: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
-        if vertices > self.vertex_capacity {
-            self.vertex_capacity = vertices.next_power_of_two();
-            self.vertex_buffer = buffer(
-                device,
-                self.label,
-                self.vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            );
-        }
-        if indices > self.index_capacity {
-            self.index_capacity = indices.next_power_of_two();
-            self.index_buffer = buffer(
-                device,
-                self.label,
-                self.index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            );
-        }
+        uniforms.set(self.slot, bytemuck::cast_slice(&view_proj.to_cols_array()));
+        let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
+        let index_count: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
+        let vertices = arena.reserve((vertex_count * VERTEX_SIZE) as u64);
+        let indices = arena.reserve((index_count * 4) as u64);
+        let (Some(vertices), Some(indices)) = (vertices, indices) else {
+            return;
+        };
         let (mut vertex_at, mut index_at) = (0usize, 0usize);
         for (range, batch) in self.ranges.iter_mut().zip(&mesh.batches) {
             *range = Range {
@@ -619,28 +1201,33 @@ impl Stream {
             if batch.indices.is_empty() {
                 continue;
             }
-            queue.write_buffer(
-                &self.vertex_buffer,
+            arena.write(
+                &vertices,
                 (vertex_at * VERTEX_SIZE) as u64,
                 bytemuck::cast_slice(&batch.vertices),
             );
-            queue.write_buffer(
-                &self.index_buffer,
+            arena.write(
+                &indices,
                 (index_at * 4) as u64,
                 bytemuck::cast_slice(&batch.indices),
             );
             vertex_at += batch.vertices.len();
             index_at += batch.indices.len();
         }
+        self.vertices = Some(vertices);
+        self.indices = Some(indices);
     }
 
     fn draw(&self, pipelines: &[wgpu::RenderPipeline; LAYERS], pass: &mut wgpu::RenderPass<'_>) {
         if self.is_empty() {
             return;
         }
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
         for (pipeline, range) in pipelines.iter().zip(&self.ranges) {
             if range.count == 0 {
                 continue;
@@ -657,31 +1244,23 @@ impl Stream {
 
 pub struct EntityRenderer {
     pipelines: [wgpu::RenderPipeline; LAYERS],
+    depth_reset: wgpu::RenderPipeline,
     sheet: wgpu::Texture,
     world: Stream,
     gui: Stream,
     hand: Stream,
 }
 
-fn buffer(
-    device: &wgpu::Device,
-    label: &str,
-    size: usize,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size as u64,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
 const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
 
 impl EntityRenderer {
+    pub(crate) fn sheet_view(&self) -> wgpu::TextureView {
+        self.sheet.create_view(&Default::default())
+    }
+
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -747,56 +1326,103 @@ impl EntityRenderer {
                 },
             ],
         });
-        let world = Stream::new(device, "world entities", &layout, &view, &sampler);
-        let gui = Stream::new(device, "gui entities", &layout, &view, &sampler);
-        let hand = Stream::new(device, "hand entities", &layout, &view, &sampler);
+        let world = Stream::new(
+            device,
+            "world entities",
+            uniforms,
+            Slot::Entities,
+            &layout,
+            &view,
+            &sampler,
+        );
+        let gui = Stream::new(
+            device,
+            "gui entities",
+            uniforms,
+            Slot::Gui,
+            &layout,
+            &view,
+            &sampler,
+        );
+        let hand = Stream::new(
+            device,
+            "hand entities",
+            uniforms,
+            Slot::Hand,
+            &layout,
+            &view,
+            &sampler,
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("entities"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("entities.wgsl"));
+        let make_full =
+            |label, cull, compare, depth_write, entry: &str, blend: wgpu::BlendState| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_SIZE as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![
+                                0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
+                            ],
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: cull,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         let make = |label, cull, compare, depth_write| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
-                        ],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            make_full(
+                label,
+                cull,
+                compare,
+                depth_write,
+                "fs_main",
+                wgpu::BlendState::ALPHA_BLENDING,
+            )
+        };
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
         };
         let pipelines = [
             make(
@@ -804,6 +1430,12 @@ impl EntityRenderer {
                 Some(wgpu::Face::Back),
                 wgpu::CompareFunction::LessEqual,
                 true,
+            ),
+            make(
+                "translucent entity layers",
+                None,
+                wgpu::CompareFunction::LessEqual,
+                false,
             ),
             make(
                 "labels see-through",
@@ -818,9 +1450,73 @@ impl EntityRenderer {
                 false,
             ),
             make("labels", None, wgpu::CompareFunction::LessEqual, true),
+            make_full(
+                "glint",
+                Some(wgpu::Face::Back),
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_glint",
+                additive,
+            ),
+            make_full(
+                "emissive",
+                Some(wgpu::Face::Back),
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_emissive",
+                additive,
+            ),
+            make_full(
+                "world border",
+                None,
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_border",
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
         ];
+        let depth_reset = {
+            let shader = device.create_shader_module(wgpu::include_wgsl!("depth_reset.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("depth reset"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("depth reset"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
             pipelines,
+            depth_reset,
             sheet,
             world,
             gui,
@@ -828,7 +1524,7 @@ impl EntityRenderer {
         }
     }
 
-    fn write_region(&self, queue: &wgpu::Queue, data: &[u8], origin: (u32, u32), layout: Region) {
+    fn write_region(&self, queue: &GatedQueue, data: &[u8], origin: (u32, u32), layout: Region) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.sheet,
@@ -854,7 +1550,7 @@ impl EntityRenderer {
         );
     }
 
-    pub fn set_skins(&self, queue: &wgpu::Queue, steve: &Image, alex: &Image) -> bool {
+    pub fn set_skins(&self, queue: &GatedQueue, steve: &Image, alex: &Image) -> bool {
         let valid = |image: &Image| {
             image.width == SKIN_SIZE
                 && image.height == SKIN_SIZE
@@ -869,7 +1565,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_slot(&self, queue: &wgpu::Queue, slot: u16, image: &Image) -> bool {
+    pub fn set_slot(&self, queue: &GatedQueue, slot: u16, image: &Image) -> bool {
         let fits = slot < SKIN_SLOTS
             && image.width == SKIN_SIZE
             && (1..=SKIN_SIZE).contains(&image.height)
@@ -882,8 +1578,8 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_font(&self, queue: &wgpu::Queue, gui_rgba: &[u8]) -> bool {
-        if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
+    pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
+        if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return false;
         }
         let layout = Region {
@@ -902,11 +1598,88 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+    pub fn set_gui_region(&self, queue: &GatedQueue, x: u32, y: u32, image: &Image) -> bool {
+        let (width, height) = (image.width, image.height);
+        let valid = width > 0
+            && height > 0
+            && width <= GUI_ATLAS_SIZE.saturating_sub(x)
+            && image.rgba.len() == (width * height * 4) as usize;
+        if !valid {
+            return false;
+        }
+        let layout = Region::image(width, height);
+        if y + height <= GUI_ATLAS_SIZE {
+            self.write_region(queue, &image.rgba, (x, GUI_TOP + y), layout);
+        } else if y >= BANNER_BAND_TOP && y + height <= GUI_GLYPH_TOP {
+            let top = BANNER_TOP + y - BANNER_BAND_TOP;
+            self.write_region(queue, &image.rgba, (x, top), layout);
+        }
+        true
+    }
+
+    pub fn set_fog(&self, queue: &GatedQueue, fog: &FogUniform) {
         queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
     }
 
-    pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+    pub fn set_mob_textures(&self, queue: &GatedQueue, textures: &[Option<Image>]) {
+        for (index, image) in textures.iter().take(MOB_TEXTURE_COUNT).enumerate() {
+            let Some(image) = image else { continue };
+            let spec = MOB_TEXTURES[index];
+            let fits = image.width == spec.width
+                && image.height == spec.height
+                && image.rgba.len() == (spec.width * spec.height * 4) as usize;
+            if fits {
+                let (x, y) = MOB_ORIGINS[index];
+                let layout = Region::image(spec.width, spec.height);
+                self.write_region(queue, &image.rgba, (x, MOB_TOP + y), layout);
+            }
+        }
+    }
+
+    pub fn set_map(&self, queue: &GatedQueue, slot: u16, rgba: &[u8]) -> bool {
+        if slot >= MAP_SLOTS || rgba.len() != (MAP_PIXELS * MAP_PIXELS * 4) as usize {
+            return false;
+        }
+        let layout = Region::image(MAP_PIXELS, MAP_PIXELS);
+        let origin = map_slot_origin(slot);
+        self.write_region(queue, rgba, origin, layout);
+        true
+    }
+
+    pub fn set_map_art(
+        &self,
+        queue: &GatedQueue,
+        background: &Image,
+        icons: &Image,
+        border: &Image,
+    ) -> bool {
+        let background = fit_square(background, MAP_PIXELS);
+        let icons = fit_square(icons, MAP_PIXELS);
+        let border = fit_square(border, BORDER_TEXTURE_SIZE);
+        let (Some(background), Some(icons), Some(border)) = (background, icons, border) else {
+            return false;
+        };
+        let small = Region::image(MAP_PIXELS, MAP_PIXELS);
+        self.write_region(queue, &background, MAP_BACKGROUND_ORIGIN, small);
+        self.write_region(queue, &icons, MAP_ICONS_ORIGIN, small);
+        let large = Region::image(BORDER_TEXTURE_SIZE, BORDER_TEXTURE_SIZE);
+        self.write_region(queue, &border, BORDER_ORIGIN, large);
+        true
+    }
+
+    pub fn set_glint(&self, queue: &GatedQueue, image: &Image) -> bool {
+        let fits = image.width == GLINT_SIZE
+            && image.height == GLINT_SIZE
+            && image.rgba.len() == (GLINT_SIZE * GLINT_SIZE * 4) as usize;
+        if !fits {
+            return false;
+        }
+        let layout = Region::image(GLINT_SIZE, GLINT_SIZE);
+        self.write_region(queue, &image.rgba, (0, GLINT_TOP), layout);
+        true
+    }
+
+    pub fn set_armour(&self, queue: &GatedQueue, textures: &[Option<Image>]) {
         for (index, image) in textures.iter().take(ARMOUR_TEXTURES).enumerate() {
             let Some(image) = image else { continue };
             let fits = image.width == ARMOUR_WIDTH
@@ -921,36 +1694,41 @@ impl EntityRenderer {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.world.prepare(device, queue, view_proj, mesh);
+        self.world.prepare(uniforms, arena, view_proj, mesh);
     }
 
     pub fn prepare_gui(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.gui.prepare(device, queue, projection, mesh);
+        self.gui.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn prepare_hand(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.hand.prepare(device, queue, projection, mesh);
+        self.hand.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn has_hand(&self) -> bool {
         !self.hand.is_empty()
+    }
+
+    pub fn reset_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.depth_reset);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -1002,6 +1780,7 @@ mod tests {
             model,
             textured,
             hurt: false,
+            death: 0.0,
             skin: None,
             cape: None,
             layers: SKIN_PARTS_ALL,
@@ -1011,7 +1790,11 @@ mod tests {
     }
 
     fn suit(material: u8, dye: Option<u32>) -> [Option<Armour>; ARMOUR_SLOTS] {
-        [Some(Armour { material, dye }); ARMOUR_SLOTS]
+        [Some(Armour {
+            material,
+            dye,
+            enchanted: false,
+        }); ARMOUR_SLOTS]
     }
 
     fn sword() -> HeldModel {
@@ -1043,6 +1826,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_player_lies_flat_with_the_head_at_the_pillow() {
+        let at = Vec3::new(0.5, 64.6875, 0.5);
+        for (head, axis, sign) in [
+            ([0.0, 1.0], 2, 1.0),
+            ([0.0, -1.0], 2, -1.0),
+            ([1.0, 0.0], 0, 1.0),
+            ([-1.0, 0.0], 0, -1.0),
+        ] {
+            let mut mesh = EntityMesh::default();
+            let mut instance = player(SkinModel::Classic, true);
+            instance.position = at;
+            mesh.player_sleeping(&instance, None, head);
+            let points: Vec<Vec3> = mesh.positions().collect();
+            let along = |p: &Vec3| (p[axis] - at[axis]) * sign;
+            let top = points.iter().map(along).fold(f32::MIN, f32::max);
+            let bottom = points.iter().map(along).fold(f32::MAX, f32::min);
+            assert!(top < 0.2 && top > -0.1, "{head:?} head end {top}");
+            assert!((1.7..2.1).contains(&(top - bottom)), "{head:?} {bottom}");
+            let low = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+            let high = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            assert!(high - low < 0.6, "{head:?} thickness {}", high - low);
+            assert!(low > at.y - 0.4 && high < at.y + 0.4);
+        }
+    }
+
+    #[test]
     fn armour_pieces_add_their_boxes_from_the_armour_rows() {
         let mut plain = EntityMesh::default();
         plain.player(&player(SkinModel::Classic, true));
@@ -1053,6 +1862,7 @@ mod tests {
             armour[slot] = Some(Armour {
                 material: 3,
                 dye: None,
+                enchanted: false,
             });
             mesh.player(&PlayerInstance {
                 armour,
@@ -1074,6 +1884,7 @@ mod tests {
         armour[1] = Some(Armour {
             material: 2,
             dye: None,
+            enchanted: false,
         });
         mesh.player(&PlayerInstance {
             armour,
@@ -1126,6 +1937,32 @@ mod tests {
     }
 
     #[test]
+    fn armour_follows_the_hurt_tint_only_while_the_old_look_asks_for_it() {
+        let hurt_armour = |armour_hurt: bool| {
+            let mut mesh = EntityMesh::default();
+            mesh.set_old_look(false, armour_hurt);
+            mesh.player(&PlayerInstance {
+                armour: suit(2, None),
+                hurt: true,
+                ..player(SkinModel::Classic, true)
+            });
+            let vertices = &mesh.batches[Layer::Model as usize].vertices;
+            let armour = |v: &&EntityVertex| v.uv[1] * SHEET_HEIGHT as f32 >= ARMOUR_TOP as f32;
+            let body = |v: &&EntityVertex| !armour(v);
+            let tinted = |vertices: Vec<&EntityVertex>| {
+                !vertices.is_empty() && vertices.iter().all(|v| v.extra[1] > 0.0)
+            };
+            (
+                tinted(vertices.iter().filter(armour).collect()),
+                tinted(vertices.iter().filter(body).collect()),
+            )
+        };
+        assert_eq!(hurt_armour(true), (true, true));
+        assert_eq!(hurt_armour(false), (false, true));
+        assert!(!EntityMesh::default().armour_hurt);
+    }
+
+    #[test]
     fn unknown_materials_draw_nothing() {
         let mut plain = EntityMesh::default();
         plain.player(&player(SkinModel::Classic, true));
@@ -1142,6 +1979,8 @@ mod tests {
         let model = sword();
         let held = HeldItem {
             model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0, 0.0, 0.0, 1.0]; 5],
         };
         let mut plain = EntityMesh::default();
@@ -1166,10 +2005,38 @@ mod tests {
     }
 
     #[test]
+    fn the_old_held_look_moves_only_the_held_item() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let draw = |old: bool| {
+            let mut mesh = EntityMesh::default();
+            mesh.set_old_look(old, true);
+            mesh.player_held(&player(SkinModel::Classic, true), Some(&held));
+            mesh.batches[Layer::Model as usize]
+                .vertices
+                .iter()
+                .map(|v| v.pos)
+                .collect::<Vec<_>>()
+        };
+        let (new, old) = (draw(false), draw(true));
+        assert_eq!(new.len(), old.len());
+        let split = new.len() - 8;
+        assert_eq!(new[..split], old[..split]);
+        assert_ne!(new[split..], old[split..]);
+    }
+
+    #[test]
     fn a_held_item_follows_the_right_hand() {
         let model = sword();
         let held = HeldItem {
             model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0; 4]; 5],
         };
         let centre = |p: &PlayerInstance| {
@@ -1204,6 +2071,7 @@ mod tests {
             skin: None,
             textured: true,
             sleeve,
+            light: Mat3::IDENTITY,
         };
         let mut mesh = EntityMesh::default();
         mesh.hand_arm(Mat4::IDENTITY, &arm(SkinModel::Classic, false));
@@ -1222,19 +2090,217 @@ mod tests {
         assert_eq!(mesh.quad_count(), 6);
     }
 
+    fn model_colors(mesh: &EntityMesh) -> Vec<[f32; 4]> {
+        mesh.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .map(|v| v.color)
+            .collect()
+    }
+
+    #[test]
+    fn the_lamp_darkens_the_first_person_arm_and_item() {
+        let arm = HandArm {
+            model: SkinModel::Classic,
+            skin: None,
+            textured: true,
+            sleeve: false,
+            light: Mat3::IDENTITY,
+        };
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let mut lit = EntityMesh::default();
+        lit.hand_arm(Mat4::IDENTITY, &arm);
+        lit.hand_item(Mat4::IDENTITY, &held, Mat3::IDENTITY);
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.25, 0.5, 0.125]);
+        dark.hand_arm(Mat4::IDENTITY, &arm);
+        dark.hand_item(Mat4::IDENTITY, &held, Mat3::IDENTITY);
+        let (lit, dark) = (model_colors(&lit), model_colors(&dark));
+        assert_eq!(lit.len(), dark.len());
+        assert!(!lit.is_empty());
+        for (l, d) in lit.iter().zip(&dark) {
+            assert!((d[0] - l[0] * 0.25).abs() < 1e-6);
+            assert!((d[1] - l[1] * 0.5).abs() < 1e-6);
+            assert!((d[2] - l[2] * 0.125).abs() < 1e-6);
+            assert_eq!(d[3], l[3]);
+        }
+    }
+
+    #[test]
+    fn the_lamp_darkens_a_player_with_armour_and_a_held_item() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let instance = PlayerInstance {
+            armour: suit(2, None),
+            ..player(SkinModel::Classic, true)
+        };
+        let mut lit = EntityMesh::default();
+        lit.player_held(&instance, Some(&held));
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.5; 3]);
+        dark.player_held(&instance, Some(&held));
+        let (lit, dark) = (model_colors(&lit), model_colors(&dark));
+        assert_eq!(lit.len(), dark.len());
+        for (l, d) in lit.iter().zip(&dark) {
+            assert!((d[0] - l[0] * 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn the_inventory_preview_and_name_tags_ignore_the_lamp() {
+        let instance = player(SkinModel::Classic, true);
+        let mut lit = EntityMesh::default();
+        lit.inventory_player(&instance, (0.0, 0.0), (0.0, 0.0), 1.0);
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.1; 3]);
+        dark.inventory_player(&instance, (0.0, 0.0), (0.0, 0.0), 1.0);
+        assert_eq!(model_colors(&lit), model_colors(&dark));
+        let mut tag = EntityMesh::default();
+        tag.set_lamp([0.1; 3]);
+        tag.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            10.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        let mut reference = EntityMesh::default();
+        reference.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            10.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        for layer in 0..LAYERS {
+            assert_eq!(
+                tag.batches[layer]
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .collect::<Vec<_>>(),
+                reference.batches[layer]
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_shader_knows_the_sheet_layout() {
+        let wgsl = include_str!("entities.wgsl");
+        assert!(wgsl.contains(&format!("vec2<f32>(1024.0, {}.0)", SHEET_HEIGHT)));
+        assert!(wgsl.contains(&format!("vec2<f32>(0.0, {}.0)", GLINT_TOP)));
+        assert!(wgsl.contains(&format!(
+            "BORDER_ORIGIN: vec2<f32> = vec2<f32>(0.0, {}.0)",
+            BORDER_ORIGIN.1
+        )));
+        assert_eq!(SHEET_WIDTH, 1024);
+    }
+
+    #[test]
+    fn every_map_slot_has_its_own_cell_above_the_border_art() {
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..MAP_SLOTS {
+            let (x, y) = map_slot_origin(slot);
+            assert!(seen.insert((x, y)));
+            assert!(x + MAP_PIXELS <= SHEET_WIDTH);
+            assert!(y >= MAP_TOP && y + MAP_PIXELS <= BORDER_ORIGIN.1);
+        }
+        const { assert!(MAP_SLOTS >= 64) };
+    }
+
+    #[test]
+    fn the_sheet_height_matches_the_shader_constant() {
+        assert_eq!(SHEET_HEIGHT, 5760);
+    }
+
+    #[test]
+    fn held_banner_textures_come_from_the_banner_band_below_the_maps() {
+        let band = BANNER_BAND_TOP as f32;
+        let [_, v] = held_uv(192.0, band + 64.0);
+        assert_eq!((v * SHEET_HEIGHT as f32).round(), (BANNER_TOP + 64) as f32);
+        let [_, v] = held_uv(10.0, 384.0);
+        assert_eq!((v * SHEET_HEIGHT as f32).round(), (GUI_TOP + 384) as f32);
+        const { assert!(BANNER_TOP + BANNER_BAND_HEIGHT == SHEET_HEIGHT) };
+        const { assert!(BANNER_BAND_TOP >= GUI_ATLAS_SIZE) };
+    }
     #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
-        assert_eq!(SHEET_HEIGHT, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(GLINT_TOP, MOB_TOP + MOB_AREA_HEIGHT);
+        assert_eq!(MAP_TOP, GLINT_TOP + GLINT_SIZE);
+        assert_eq!(BANNER_TOP, MAP_TOP + MAP_AREA_HEIGHT);
+        assert_eq!(SHEET_HEIGHT, BANNER_TOP + BANNER_BAND_HEIGHT);
+        assert!(BORDER_ORIGIN.1 + BORDER_TEXTURE_SIZE <= SHEET_HEIGHT);
+        assert!(MAP_ICONS_ORIGIN.0 + MAP_PIXELS <= SHEET_WIDTH);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
+    }
+
+    #[test]
+    fn entity_shader_parses_and_validates() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("entities.wgsl")).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        assert!(module.entry_points.iter().any(|e| e.name == "fs_emissive"));
+    }
+
+    #[test]
+    fn glowing_eyes_ignore_the_lamp_and_shading() {
+        let p = crate::mob_model::MobInstance::new(
+            crate::mob_model::MobKind::Enderman,
+            crate::mob_model::MobLook::default(),
+            glam::Vec3::ZERO,
+        );
+        let mut mesh = EntityMesh::default();
+        mesh.set_lamp([0.2; 3]);
+        mesh.mob(&p);
+        let glow = &mesh.batches[Layer::Emissive as usize].vertices;
+        assert!(!glow.is_empty());
+        assert!(glow.iter().all(|v| v.color == [1.0, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn glint_quads_carry_the_tint_and_fall_back_to_vanilla() {
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y];
+        let mut mesh = EntityMesh::default();
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.5, 0.25, 0.8, 1.0]));
+        mesh.clear();
+        mesh.set_glint_tint([0.1, 0.9, 0.3]);
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.1, 0.9, 0.3, 1.0]));
+        mesh.set_glint_tint([f32::NAN, 0.0, 0.0]);
+        assert_eq!(mesh.glint_tint, GLINT_VANILLA_TINT);
     }
 
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {
         let (x0, y0) = (origin.0 as f32, origin.1 as f32);
         vertices.iter().all(|v| {
             let (x, y) = (v.uv[0] * SHEET_WIDTH as f32, v.uv[1] * SHEET_HEIGHT as f32);
-            (x0..=x0 + width).contains(&x) && (y0..=y0 + height).contains(&y)
+            (x0 - 0.01..=x0 + width + 0.01).contains(&x)
+                && (y0 - 0.01..=y0 + height + 0.01).contains(&y)
         })
     }
 
@@ -1346,6 +2412,74 @@ mod tests {
     }
 
     #[test]
+    fn health_labels_only_use_the_depth_tested_layers() {
+        for sneaking in [false, true] {
+            let mut mesh = EntityMesh::default();
+            mesh.health_label(
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                HealthLabel::Text {
+                    width: 12.0,
+                    glyphs: [(b'1', 0.0), (b'2', 6.0)].into_iter(),
+                },
+                [1.0; 4],
+                sneaking,
+            );
+            mesh.health_label(
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                    3.0,
+                    20.0,
+                    0.0,
+                    hearts::HeartColor::Normal,
+                )),
+                [1.0; 4],
+                sneaking,
+            );
+            for (index, batch) in mesh.batches.iter().enumerate() {
+                let allowed = index == Layer::DepthOnly as usize || index == Layer::Label as usize;
+                assert!(allowed || batch.indices.is_empty(), "layer {index}");
+            }
+            assert!(!mesh.batches[Layer::DepthOnly as usize].indices.is_empty());
+            assert!(!mesh.batches[Layer::Label as usize].indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn heart_coloring_only_tints_filled_normal_icons() {
+        let mut mesh = EntityMesh::default();
+        let colour = [1.0, 0.0, 0.0, 1.0];
+        mesh.health_label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                2.0,
+                2.0,
+                0.0,
+                hearts::HeartColor::Normal,
+            )),
+            colour,
+            false,
+        );
+        let label = &mesh.batches[Layer::Label as usize];
+        assert_eq!(label.vertices.len(), 8);
+        assert!(
+            label.vertices[..4]
+                .iter()
+                .all(|v| v.color == [1.0; 4] && v.extra[0] == 1.0)
+        );
+        assert!(
+            label.vertices[4..]
+                .iter()
+                .all(|v| v.color == colour && v.extra[0] == 2.0)
+        );
+    }
+
+    #[test]
     fn labels_use_vanilla_layers() {
         let glyphs = [(b'H', 0.0), (b' ', 6.0), (b'i', 10.0)];
         let mut mesh = EntityMesh::default();
@@ -1391,6 +2525,81 @@ mod tests {
         assert_eq!(faint.color, [1.0, 0.0, 0.0, LABEL_FAINT_ALPHA]);
         let solid = mesh.batches[Layer::Label as usize].vertices.last().unwrap();
         assert_eq!(solid.color, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn label_lines_are_flat_quads_in_both_passes() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0; 4], false)];
+        let lines = vec![LabelLine {
+            from: 0.0,
+            to: 6.0,
+            y: 8.0,
+            color: [0.0, 1.0, 0.0, 1.0],
+        }];
+        mesh.label_decorated(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            8.0,
+            (glyphs.into_iter(), lines.into_iter()),
+            false,
+        );
+        let s = NAME_TAG_SCALE;
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(solid.len(), 2 * 4);
+        let line = &solid[4..];
+        assert!(line.iter().all(|v| v.color == [0.0, 1.0, 0.0, 1.0]));
+        assert!((line[0].pos[0] - (-4.0 * s)).abs() < 1e-6);
+        assert!((line[1].pos[0] - (2.0 * s)).abs() < 1e-6);
+        assert!((line[0].pos[1] + 8.0 * s).abs() < 1e-6);
+        assert!((line[2].pos[1] + 9.0 * s).abs() < 1e-6);
+        let faint = &mesh.batches[Layer::SeeThrough as usize].vertices;
+        let last = faint.last().unwrap();
+        assert_eq!(last.color, [0.0, 1.0, 0.0, LABEL_FAINT_ALPHA]);
+    }
+
+    #[test]
+    fn italic_label_glyphs_lean_one_pixel_each_way() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0; 4], false), (b'a', 8.0, [1.0; 4], true)];
+        mesh.label_decorated(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            16.0,
+            (glyphs.into_iter(), std::iter::empty()),
+            false,
+        );
+        let s = NAME_TAG_SCALE;
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        let (upright, italic) = (&solid[0..4], &solid[4..8]);
+        assert!((upright[0].pos[0] - upright[3].pos[0]).abs() < 1e-6);
+        assert!((italic[0].pos[0] - s).abs() < 1e-6);
+        assert!((italic[1].pos[0] - (8.0 + 1.0) * s).abs() < 1e-6);
+        assert!((italic[2].pos[0] - (8.0 - 1.0) * s).abs() < 1e-6);
+        assert!((italic[3].pos[0] + s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_half_heart_uses_the_gui_icon_sheet() {
+        let mut mesh = EntityMesh::default();
+        mesh.health_label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                1.0,
+                20.0,
+                0.0,
+                hearts::HeartColor::Normal,
+            )),
+            [1.0; 4],
+            false,
+        );
+        let expected = sheet_uv((0, GUI_TOP), 317.0, 0.0);
+        let hearts = &mesh.batches[Layer::Label as usize].vertices;
+        assert!(hearts.iter().any(|v| v.extra[0] > 0.5 && v.uv == expected));
     }
 
     #[test]

@@ -1,15 +1,16 @@
 use std::f32::consts::PI;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
+use mako_physics::{cos, sin, sqrt_float};
 
 pub const HAND_FOV_DEGREES: f32 = 70.0;
 pub const HAND_NEAR: f32 = 0.05;
 pub const HAND_FAR: f32 = 100.0;
-const PIXEL: f32 = 1.0 / 16.0;
-const ARM_NUDGE: (f32, f32) = (-0.2, -0.12);
+const SWAY_SCALE: f32 = 0.1;
+const MAP_SCALE: f32 = 0.38;
 const BOW_FULL_TICKS: f32 = 20.0;
 const EAT_FADE_START: f32 = 0.8;
-const EAT_EXPONENT: i32 = 27;
+const EAT_EXPONENT: f64 = 27.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum HandUse {
@@ -25,13 +26,30 @@ pub enum HandUse {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HandStyle {
+    pub block_swing: bool,
+    pub old_block: bool,
+    pub old_bow: bool,
+    pub old_rod: bool,
+    pub old_eat: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HandPose {
+    pub style: HandStyle,
     pub lowered: f32,
     pub swing: f32,
-    pub walked: f32,
-    pub bob: f32,
+    pub bobbing: Bobbing,
     pub using: HandUse,
+    pub sway: [f32; 2],
+    pub pitch: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapArms {
+    pub right: Mat4,
+    pub left: Mat4,
 }
 
 pub fn hand_projection(aspect: f32) -> Mat4 {
@@ -59,19 +77,59 @@ fn shift(x: f32, y: f32, z: f32) -> Mat4 {
     Mat4::from_translation(Vec3::new(x, y, z))
 }
 
-pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
-    let (sin, cos) = (walked * PI).sin_cos();
-    shift(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
-        * rot_z(sin * bob * 3.0)
-        * rot_x(((walked * PI - 0.2).cos() * bob).abs() * 5.0)
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Bobbing {
+    pub walked: f32,
+    pub amount: f32,
+    pub tilt: f32,
+}
+
+pub fn bob_matrix(bobbing: Bobbing) -> Mat4 {
+    let Bobbing {
+        walked,
+        amount: bob,
+        tilt,
+    } = bobbing;
+    let phase = -walked * PI;
+    let side = sin(phase) * bob;
+    shift(side * 0.5, -(cos(phase) * bob).abs(), 0.0)
+        * rot_z(side * 3.0)
+        * rot_x((cos(phase - 0.2) * bob).abs() * 5.0)
+        * rot_x(tilt)
+}
+
+pub fn view_roll(degrees: f32) -> Mat4 {
+    if degrees == 0.0 {
+        Mat4::IDENTITY
+    } else {
+        rot_z(degrees)
+    }
+}
+
+pub fn camera_bob(enabled: bool, bobbing: Bobbing) -> Mat4 {
+    if enabled {
+        bob_matrix(bobbing)
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
+// The hand mesh already bakes bob_matrix in, so with bobbing off the hand view
+// is pre-multiplied by its inverse to keep the hand still.
+pub fn hand_bob_correction(enabled: bool, bobbing: Bobbing) -> Mat4 {
+    if enabled {
+        Mat4::IDENTITY
+    } else {
+        bob_matrix(bobbing).inverse()
+    }
 }
 
 fn swing_terms(swing: f32) -> (f32, f32, f32) {
-    let root = swing.max(0.0).sqrt();
+    let root = sqrt_float(swing.max(0.0));
     (
-        (swing * swing * PI).sin(),
-        (root * PI).sin(),
-        (root * PI * 2.0).sin(),
+        sin(swing * swing * PI),
+        sin(root * PI),
+        sin(root * PI * 2.0),
     )
 }
 
@@ -86,13 +144,20 @@ fn item_base(lowered: f32, swing: f32) -> Mat4 {
         * Mat4::from_scale(Vec3::splat(0.4))
 }
 
-fn eat_shake(remaining: f32, total: f32) -> Mat4 {
+fn eat_shake(remaining: f32, total: f32, old: bool) -> Mat4 {
     let fraction = remaining / total.max(1.0);
-    let mut bounce = ((remaining / 4.0) * PI).cos().abs() * 0.1;
+    let mut bounce = cos(remaining / 4.0 * PI).abs() * 0.1;
     if fraction >= EAT_FADE_START {
         bounce = 0.0;
     }
-    let tuck = 1.0 - fraction.powi(EAT_EXPONENT);
+    let tuck = 1.0 - f64::from(fraction).powf(EAT_EXPONENT) as f32;
+    if old {
+        return shift(0.0, bounce, 0.0)
+            * shift(tuck * OLD_EAT_PULL.0, tuck * OLD_EAT_PULL.1, 0.0)
+            * rot_y(tuck * 60.0)
+            * rot_x(tuck * 20.0)
+            * rot_z(tuck * 20.0);
+    }
     shift(0.0, bounce, 0.0)
         * shift(tuck * 0.6, tuck * -0.5, 0.0)
         * rot_y(tuck * 90.0)
@@ -100,8 +165,18 @@ fn eat_shake(remaining: f32, total: f32) -> Mat4 {
         * rot_z(tuck * 30.0)
 }
 
-fn block_pose() -> Mat4 {
-    shift(-0.5, 0.2, 0.0) * rot_y(30.0) * rot_x(-80.0) * rot_y(60.0)
+const OLD_EAT_PULL: (f32, f32) = (0.4, -0.3);
+
+fn block_pose(old: bool) -> Mat4 {
+    if old {
+        shift(-0.2, -0.05, 0.0) * rot_y(20.0) * rot_x(-70.0) * rot_y(50.0)
+    } else {
+        shift(-0.5, 0.2, 0.0) * rot_y(30.0) * rot_x(-80.0) * rot_y(60.0)
+    }
+}
+
+fn rod_pose() -> Mat4 {
+    shift(0.12, 0.04, 0.0) * rot_y(10.0) * rot_z(-8.0)
 }
 
 pub fn bow_pull(drawn: f32) -> f32 {
@@ -109,55 +184,118 @@ pub fn bow_pull(drawn: f32) -> f32 {
     ((f * f + f * 2.0) / 3.0).min(1.0)
 }
 
-fn bow_pose(drawn: f32) -> Mat4 {
+fn bow_pose(drawn: f32, old: bool) -> Mat4 {
+    let drawn = drawn - 1.0;
     let pull = bow_pull(drawn);
-    let mut m = rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0);
+    let mut m = if old {
+        rot_z(-10.0) * rot_y(-8.0) * shift(-0.55, 0.0, 0.0)
+    } else {
+        rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0)
+    };
     if pull > 0.1 {
-        m *= shift(0.0, ((drawn - 0.1) * 1.3).sin() * 0.01 * (pull - 0.1), 0.0);
+        m *= shift(0.0, sin((drawn - 0.1) * 1.3) * (pull - 0.1) * 0.01, 0.0);
     }
-    m * shift(0.0, 0.0, pull * 0.1)
-        * rot_z(-335.0)
+    m *= shift(0.0, 0.0, pull * 0.1);
+    let stretch = Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + pull * 0.2));
+    if !old {
+        return m * stretch;
+    }
+    m * rot_z(-335.0)
         * rot_y(-50.0)
         * shift(0.0, 0.5, 0.0)
-        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + pull * 0.2))
+        * stretch
         * shift(0.0, -0.5, 0.0)
         * rot_y(50.0)
         * rot_z(335.0)
 }
 
+fn map_tilt(pitch: f32) -> f32 {
+    let t = (1.0 - pitch / 45.0 + 0.1).clamp(0.0, 1.0);
+    -(t * PI).cos() * 0.5 + 0.5
+}
+
 impl HandPose {
+    pub fn light(&self, yaw: f32) -> Mat3 {
+        Mat3::from_mat4(bob_matrix(self.bobbing) * rot_x(self.pitch) * rot_y(yaw)).transpose()
+    }
+
     fn bob(&self) -> Mat4 {
-        bob_matrix(self.walked, self.bob)
+        bob_matrix(self.bobbing)
+            * rot_x(self.sway[0] * SWAY_SCALE)
+            * rot_y(self.sway[1] * SWAY_SCALE)
     }
 
     pub fn arm(&self) -> Mat4 {
         let (curve, arc, wave) = swing_terms(self.swing);
         self.bob()
-            * shift(-0.3 * arc, 0.4 * wave, -0.4 * (self.swing * PI).sin())
-            * shift(0.64 + ARM_NUDGE.0, -0.6 + ARM_NUDGE.1, -0.72)
+            * shift(-0.3 * arc, 0.4 * wave, -0.4 * sin(self.swing * PI))
+            * shift(0.64, -0.6, -0.72)
             * shift(0.0, self.lowered * -0.6, 0.0)
             * rot_y(45.0)
             * rot_y(arc * 70.0)
             * rot_z(curve * -20.0)
-            * shift(-PIXEL, 3.6 * PIXEL, 3.5 * PIXEL)
+            * shift(-1.0, 3.6, 3.5)
             * rot_z(120.0)
             * rot_x(200.0)
             * rot_y(-135.0)
-            * shift(5.6 * PIXEL, 0.0, 0.0)
+            * shift(5.6, 0.0, 0.0)
+    }
+
+    fn map_hold(&self) -> Mat4 {
+        let (_, arc, wave) = swing_terms(self.swing);
+        let tilt = map_tilt(self.pitch);
+        self.bob()
+            * shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2)
+            * shift(0.0, 0.04, -0.72)
+            * shift(0.0, self.lowered * -1.2, 0.0)
+            * shift(0.0, tilt * -0.5, 0.0)
+    }
+
+    fn map_frame(&self) -> Mat4 {
+        self.map_hold() * rot_x(map_tilt(self.pitch) * -85.0)
+    }
+
+    pub fn map(&self) -> Mat4 {
+        let (curve, arc, _) = swing_terms(self.swing);
+        self.map_frame()
+            * rot_y(curve * -20.0)
+            * rot_z(arc * -20.0)
+            * rot_x(arc * -80.0)
+            * Mat4::from_scale(Vec3::splat(MAP_SCALE / 64.0))
+            * shift(-64.0, -64.0, 0.0)
+    }
+
+    pub fn map_arms(&self) -> MapArms {
+        let frame = self.map_hold() * rot_y(90.0);
+        MapArms {
+            right: frame * rot_y(54.0) * rot_x(64.0) * rot_z(-62.0) * shift(0.25, -0.85, 0.75),
+            left: frame * rot_y(92.0) * rot_x(45.0) * rot_z(41.0) * shift(-0.3, -1.1, 0.45),
+        }
     }
 
     pub fn item(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
-        let carried = shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2);
+        let swing_offset = shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2);
+        let style = self.style;
         let held = match self.using {
-            HandUse::None => item_base(self.lowered, self.swing),
-            HandUse::Block => item_base(self.lowered, 0.0) * block_pose(),
-            HandUse::Eat { remaining, total } => {
-                item_base(self.lowered, 0.0) * eat_shake(remaining, total)
+            HandUse::None => {
+                let held = swing_offset * item_base(self.lowered, self.swing);
+                if style.old_rod {
+                    held * rod_pose()
+                } else {
+                    held
+                }
             }
-            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn),
+            HandUse::Block if style.block_swing => {
+                swing_offset * item_base(self.lowered, self.swing) * block_pose(style.old_block)
+            }
+            HandUse::Block => item_base(self.lowered, 0.0) * block_pose(style.old_block),
+            HandUse::Eat { remaining, total } => {
+                eat_shake(remaining, total, style.old_eat) * item_base(self.lowered, 0.0)
+            }
+            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn, style.old_bow),
         };
-        self.bob() * carried * held
+        self.bob() * held
     }
 }
 
@@ -165,8 +303,76 @@ impl HandPose {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hand_light_tracks_the_camera_turn_and_walk() {
+        let light = Vec3::new(0.2, 1.0, -0.7).normalize();
+        let turned = HandPose {
+            pitch: 30.0,
+            ..HandPose::default()
+        };
+        let walking = HandPose {
+            bobbing: bobbing(0.31, 0.08),
+            ..HandPose::default()
+        };
+        assert!(
+            (turned.light(45.0).transpose() * light - Vec3::new(-0.285831, 0.9573879, -0.04134032))
+                .length()
+                < 2.0e-6
+        );
+        assert!(
+            (walking.light(0.0).transpose() * light
+                - Vec3::new(0.16449556, 0.80941105, -0.56373304))
+            .length()
+                < 2.0e-6
+        );
+    }
+
+    fn bobbing(walked: f32, amount: f32) -> Bobbing {
+        Bobbing {
+            walked,
+            amount,
+            tilt: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_fall_tilt_pitches_the_view_down_without_moving_it() {
+        let tilt = Bobbing {
+            tilt: 10.0,
+            ..Bobbing::default()
+        };
+        let m = camera_bob(true, tilt);
+        assert!(m.transform_point3(Vec3::ZERO).length() < 1e-6);
+        let ahead = m.transform_vector3(Vec3::NEG_Z);
+        assert!((ahead.y.asin().to_degrees() - 10.0).abs() < 1e-3, "{ahead}");
+        assert_eq!(camera_bob(false, tilt), Mat4::IDENTITY);
+    }
+
     fn at(m: Mat4, p: Vec3) -> Vec3 {
         m.transform_point3(p)
+    }
+
+    #[test]
+    fn sway_turns_the_item_with_the_lag_of_the_view() {
+        let still = at(HandPose::default().item(), Vec3::ZERO);
+        let swayed = at(
+            HandPose {
+                sway: [0.0, 30.0],
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!((swayed - still).length() > 0.01);
+        let none = at(
+            HandPose {
+                sway: [0.0, 0.0],
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert_eq!(none, still);
     }
 
     #[test]
@@ -178,6 +384,46 @@ mod tests {
         );
         let arm = at(HandPose::default().arm(), Vec3::ZERO);
         assert!(arm.x > 0.2 && arm.y < 0.0 && arm.z < 0.0, "{arm}");
+    }
+
+    #[test]
+    fn the_held_map_lies_flat_when_looking_ahead_and_faces_you_when_looking_down() {
+        let ahead = HandPose::default().map();
+        let down = HandPose {
+            pitch: 60.0,
+            ..HandPose::default()
+        }
+        .map();
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        assert!((map_tilt(0.0) - 1.0).abs() < 1e-6);
+        assert!(map_tilt(60.0).abs() < 1e-6);
+        let flat = ahead.transform_vector3(up).normalize();
+        let facing = down.transform_vector3(up).normalize();
+        assert!(flat.y < 0.2 && flat.z < -0.9, "{flat}");
+        assert!(facing.y > 0.99, "{facing}");
+        let centre_ahead = at(ahead, Vec3::new(64.0, 64.0, 0.0));
+        let centre_down = at(down, Vec3::new(64.0, 64.0, 0.0));
+        assert!((centre_ahead.y - centre_down.y + 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_map_is_held_with_both_arms_in_front_of_the_camera() {
+        let rest = HandPose::default();
+        let arms = rest.map_arms();
+        let right = at(arms.right, Vec3::ZERO);
+        let left = at(arms.left, Vec3::ZERO);
+        assert!(right.z < 0.0 && left.z < 0.0, "{right} {left}");
+        assert!((right - left).length() > 0.1, "{right} {left}");
+    }
+
+    #[test]
+    fn the_card_tips_with_the_swing_and_ends_at_rest() {
+        let rest = HandPose::default();
+        let card = |pose: HandPose| at(pose.map(), Vec3::new(64.0, 64.0, 0.0));
+        let swung = HandPose { swing: 0.5, ..rest };
+        assert!((card(swung) - card(rest)).length() > 0.01);
+        let done = HandPose { swing: 1.0, ..rest };
+        assert!((card(done) - card(rest)).length() < 1e-4);
     }
 
     #[test]
@@ -217,6 +463,109 @@ mod tests {
         assert!((end - rest).length() < 1e-3, "{end} {rest}");
     }
 
+    fn blocking(style: HandStyle, swing: f32) -> HandPose {
+        HandPose {
+            style,
+            swing,
+            using: HandUse::Block,
+            ..HandPose::default()
+        }
+    }
+
+    #[test]
+    fn the_default_style_keeps_the_vanilla_poses() {
+        let plain = HandStyle::default();
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let held = |using| HandPose {
+            using,
+            swing: 0.5,
+            ..HandPose::default()
+        };
+        let styled = |using| HandPose {
+            style: plain,
+            ..held(using)
+        };
+        for using in [
+            HandUse::None,
+            HandUse::Block,
+            HandUse::Bow { drawn: 10.0 },
+            HandUse::Eat {
+                remaining: 10.0,
+                total: 32.0,
+            },
+        ] {
+            assert_eq!(at(held(using).item(), tip), at(styled(using).item(), tip));
+        }
+    }
+
+    #[test]
+    fn blocking_ignores_the_swing_unless_block_hit_is_on() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let off = HandStyle::default();
+        let on = HandStyle {
+            block_swing: true,
+            ..off
+        };
+        let rest = at(blocking(on, 0.0).item(), tip);
+        assert_eq!(at(blocking(off, 0.0).item(), tip), rest);
+        let carried_only = at(blocking(off, 0.5).item(), tip);
+        assert!((at(blocking(on, 0.5).item(), tip) - carried_only).length() > 0.1);
+        assert!((at(blocking(on, 0.5).item(), tip) - rest).length() > 0.1);
+        assert!((at(blocking(on, 1.0).item(), tip) - rest).length() < 1e-3);
+    }
+
+    #[test]
+    fn the_old_block_pose_sits_lower_and_further_right() {
+        let new = at(blocking(HandStyle::default(), 0.0).item(), Vec3::ZERO);
+        let old = at(
+            blocking(
+                HandStyle {
+                    old_block: true,
+                    ..HandStyle::default()
+                },
+                0.0,
+            )
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!(old.y < new.y && old.x > new.x, "{old} {new}");
+    }
+
+    #[test]
+    fn old_bow_eating_and_rod_poses_differ_only_with_their_own_flag() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let pose = |style, using| HandPose {
+            style,
+            using,
+            ..HandPose::default()
+        };
+        let bow = HandUse::Bow { drawn: 12.0 };
+        let eat = HandUse::Eat {
+            remaining: 8.0,
+            total: 32.0,
+        };
+        let vanilla = HandStyle::default();
+        let old_bow = HandStyle {
+            old_bow: true,
+            ..vanilla
+        };
+        let old_eat = HandStyle {
+            old_eat: true,
+            ..vanilla
+        };
+        let old_rod = HandStyle {
+            old_rod: true,
+            ..vanilla
+        };
+        let moved = |a: HandPose, b: HandPose| (at(a.item(), tip) - at(b.item(), tip)).length();
+        assert!(moved(pose(old_bow, bow), pose(vanilla, bow)) > 0.05);
+        assert_eq!(moved(pose(old_bow, eat), pose(vanilla, eat)), 0.0);
+        assert!(moved(pose(old_eat, eat), pose(vanilla, eat)) > 0.05);
+        assert_eq!(moved(pose(old_eat, bow), pose(vanilla, bow)), 0.0);
+        assert!(moved(pose(old_rod, HandUse::None), pose(vanilla, HandUse::None)) > 0.02);
+        assert_eq!(moved(pose(old_rod, bow), pose(vanilla, bow)), 0.0);
+    }
+
     #[test]
     fn a_swing_also_moves_the_empty_arm() {
         let rest = at(HandPose::default().arm(), Vec3::ZERO);
@@ -236,15 +585,47 @@ mod tests {
         let still = at(HandPose::default().item(), Vec3::ZERO);
         let walking = at(
             HandPose {
-                walked: 0.25,
-                bob: 0.1,
+                bobbing: bobbing(0.25, 0.1),
                 ..HandPose::default()
             }
             .item(),
             Vec3::ZERO,
         );
         assert!((still - walking).length() > 0.01);
-        assert_eq!(bob_matrix(1.0, 0.0), Mat4::IDENTITY);
+        assert_eq!(bob_matrix(bobbing(1.0, 0.0)), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn view_roll_is_identity_at_zero_and_rolls_around_the_view_axis() {
+        assert_eq!(view_roll(0.0), Mat4::IDENTITY);
+        let turned = view_roll(90.0).transform_point3(Vec3::X);
+        assert!((turned - Vec3::Y).length() < 1e-5, "{turned}");
+        assert!((view_roll(30.0).transform_point3(Vec3::Z) - Vec3::Z).length() < 1e-6);
+    }
+
+    #[test]
+    fn view_bobbing_off_is_identity_and_on_moves_the_view() {
+        assert_eq!(camera_bob(false, bobbing(0.25, 0.1)), Mat4::IDENTITY);
+        assert_eq!(camera_bob(true, bobbing(0.25, 0.0)), Mat4::IDENTITY);
+        let moved = camera_bob(true, bobbing(0.25, 0.1)).transform_point3(Vec3::ZERO);
+        assert!(moved.length() > 0.01, "{moved}");
+    }
+
+    #[test]
+    fn the_hand_correction_cancels_the_baked_bob_when_off() {
+        let bob = Bobbing {
+            tilt: 4.0,
+            ..bobbing(0.25, 0.1)
+        };
+        let cancelled = bob_matrix(bob) * hand_bob_correction(false, bob);
+        for (a, b) in cancelled
+            .to_cols_array()
+            .iter()
+            .zip(Mat4::IDENTITY.to_cols_array())
+        {
+            assert!((a - b).abs() < 1e-5, "{cancelled}");
+        }
+        assert_eq!(hand_bob_correction(true, bob), Mat4::IDENTITY);
     }
 
     #[test]
@@ -305,6 +686,90 @@ mod tests {
         assert_eq!(bow_pull(100.0), 1.0);
         assert_eq!(bow_pull(0.0), 0.0);
         assert!(bow_pull(10.0) > 0.4 && bow_pull(10.0) < 0.5);
+    }
+
+    fn arm_on_screen(pose: &HandPose, aspect: f32, pixel: Vec3) -> Vec3 {
+        use crate::player_model::{PIXEL, PartKind, PlayerPose};
+        use mako_world::SkinModel;
+        let joint = PlayerPose::default()
+            .skeleton(SkinModel::Classic)
+            .joint(PartKind::RightArm)
+            .matrix();
+        hand_projection(aspect).project_point3(at(pose.arm() * joint, pixel * PIXEL))
+    }
+
+    #[test]
+    fn the_empty_arm_rises_from_the_bottom_right_toward_the_centre() {
+        for aspect in [16.0 / 9.0, 4.0 / 3.0, 21.0 / 9.0] {
+            let pose = HandPose::default();
+            let shoulder = arm_on_screen(&pose, aspect, Vec3::new(-1.0, -2.0, 0.0));
+            let hand = arm_on_screen(&pose, aspect, Vec3::new(-1.0, 10.0, 0.0));
+            assert!(shoulder.y < -1.0, "{aspect}: {shoulder}");
+            assert!(shoulder.x > 0.3 && shoulder.x < 1.0, "{aspect}: {shoulder}");
+            assert!(hand.y > -0.8 && hand.y < -0.35, "{aspect}: {hand}");
+            assert!(hand.x > 0.25 && hand.x < 0.8, "{aspect}: {hand}");
+            assert!(hand.x < shoulder.x, "{aspect}: {hand} {shoulder}");
+            assert!(hand.z > 0.0 && hand.z < 1.0, "{aspect}: {hand}");
+        }
+    }
+
+    #[test]
+    fn the_arm_is_as_wide_on_screen_as_in_vanilla() {
+        let pose = HandPose::default();
+        let aspect = 16.0 / 9.0;
+        let a = arm_on_screen(&pose, aspect, Vec3::new(-3.0, 10.0, -2.0));
+        let b = arm_on_screen(&pose, aspect, Vec3::new(1.0, 10.0, -2.0));
+        let width = (a.truncate() - b.truncate()).length() * 0.5;
+        assert!(width > 0.08 && width < 0.2, "{width}");
+    }
+
+    #[test]
+    fn the_held_item_sits_in_the_bottom_right_of_the_hand_view() {
+        let centre =
+            hand_projection(16.0 / 9.0).project_point3(at(HandPose::default().item(), Vec3::ZERO));
+        assert!(centre.x > 0.5 && centre.x < 0.95, "{centre}");
+        assert!(centre.y < -0.7 && centre.y > -1.2, "{centre}");
+    }
+
+    #[test]
+    fn view_bob_stays_small() {
+        let mut most = (0.0f32, 0.0f32, 0.0f32);
+        for step in 0..200 {
+            let walked = step as f32 * 0.01;
+            let m = bob_matrix(bobbing(walked, 0.1));
+            let moved = m.transform_point3(Vec3::ZERO);
+            most.0 = most.0.max(moved.x.abs());
+            most.1 = most.1.max(moved.y.abs());
+            let up = m.transform_vector3(Vec3::Y);
+            most.2 = most.2.max(up.x.abs().asin().to_degrees());
+        }
+        assert!(most.0 <= 0.05 + 1e-6, "{most:?}");
+        assert!(most.1 <= 0.1 + 1e-6, "{most:?}");
+        assert!(most.2 <= 0.3 + 1e-3, "{most:?}");
+    }
+
+    #[test]
+    fn view_bob_follows_negative_walked_distance() {
+        let moved = bob_matrix(bobbing(0.5, 0.1)).transform_point3(Vec3::ZERO);
+        assert!((moved.x + 0.05).abs() < 1e-6, "{moved}");
+        assert!(moved.y.abs() < 1e-6, "{moved}");
+    }
+
+    #[test]
+    fn view_bob_is_applied_in_view_space_so_far_terrain_barely_moves() {
+        let camera = crate::Camera::new(Vec3::new(0.0, 70.0, 0.0), 0.3, -0.2);
+        let aspect = 16.0 / 9.0;
+        let bob = camera_bob(true, bobbing(0.37, 0.1));
+        let plain = camera.view_proj(aspect);
+        let bobbed = camera.view_proj_with(aspect, bob);
+        let far = camera.position + camera.forward() * 200.0;
+        let shift = bobbed.project_point3(far) - plain.project_point3(far);
+        assert!(shift.truncate().length() < 0.02, "{shift}");
+        let near = camera.position + camera.forward() * 0.5 + Vec3::Y * -0.2;
+        let a = plain.project_point3(near);
+        let b = bobbed.project_point3(near);
+        assert!((a.truncate() - b.truncate()).length() < 0.2, "{a} {b}");
+        assert!(b.z > 0.0 && b.z < 1.0, "{b}");
     }
 
     #[test]

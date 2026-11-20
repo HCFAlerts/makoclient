@@ -2,27 +2,77 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mako_assets::BlockAtlas;
+use mako_assets::{Animator, BlockAtlas, Image};
 use mako_world::SectionPos;
-use mako_world::blocks::{render_tables, tint};
+use mako_world::blocks::render_tables;
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
+use crate::atlas::{TileMips, mip_chain};
+use crate::cull::{GpuCull, Record};
 use crate::daylight::FogUniform;
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
-use crate::mesher::{FACE_SLOTS, SectionMesh};
+use crate::gpu_timing::Readback;
+use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
+use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
-use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
+use crate::visibility::{facing_mask, for_each_run};
 
 pub const MAX_TILES: usize = 1024;
-pub const MAX_SECTION_SLOTS: usize = 1 << 16;
+pub const MAX_SECTION_SLOTS: usize = 1 << 18;
+const PALETTE_ENTRIES: u32 = 1 << 23;
 pub const PAGE_VERTICES: u32 = 1 << 22;
 pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
 const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+const REGION_CHUNKS: i32 = 8;
+const TURN_COS: f32 = 0.966;
+
+const fn id_layout(
+    attribute: &'static [wgpu::VertexAttribute; 1],
+) -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: 4,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: attribute,
+    }
+}
+
+const fn id_attribute(location: u32) -> [wgpu::VertexAttribute; 1] {
+    [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 0,
+        shader_location: location,
+    }]
+}
+
+const SECTION_ID: [wgpu::VertexAttribute; 1] = id_attribute(1);
+const TILE_ID: [wgpu::VertexAttribute; 1] = id_attribute(2);
+const SECTION_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&SECTION_ID);
+pub(crate) const TILE_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&TILE_ID);
+
+pub(crate) fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let ids: Vec<u32> = (0..count).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("instance ids"),
+        contents: bytemuck::cast_slice(&ids),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
+fn page_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("section vertices"),
+        size: u64::from(vertices) * VERTEX_SIZE,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
@@ -48,6 +98,55 @@ struct DrawIndexedIndirect {
     first_instance: u32,
 }
 
+struct Region {
+    slots: Vec<u32>,
+    min_y: i32,
+    max_y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Outside,
+    Partial,
+    Inside,
+}
+
+fn region_of(pos: SectionPos) -> (i32, i32) {
+    (
+        pos.x.div_euclid(REGION_CHUNKS),
+        pos.z.div_euclid(REGION_CHUNKS),
+    )
+}
+
+fn region_reach(region: (i32, i32), eye: Vec3, chunks: Option<u32>) -> Reach {
+    let Some(chunks) = chunks else {
+        return Reach::Inside;
+    };
+    let chunks = i64::from(chunks);
+    let span = |index: i32, eye: f32| {
+        let eye = (eye / SECTION_EXTENT).floor() as i64;
+        let low = i64::from(index) * i64::from(REGION_CHUNKS);
+        let high = low + i64::from(REGION_CHUNKS) - 1;
+        let near = if eye < low {
+            low - eye
+        } else if eye > high {
+            eye - high
+        } else {
+            0
+        };
+        (near, (low - eye).abs().max((high - eye).abs()))
+    };
+    let (near_x, far_x) = span(region.0, eye.x);
+    let (near_z, far_z) = span(region.1, eye.z);
+    if near_x.max(near_z) > chunks {
+        Reach::Outside
+    } else if far_x.max(far_z) <= chunks {
+        Reach::Inside
+    } else {
+        Reach::Partial
+    }
+}
+
 struct DrawGroup {
     page: u32,
     offset: u64,
@@ -59,12 +158,12 @@ struct DrawGroup {
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     light: [f32; 4],
+    extra: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct StaticsUniform {
-    tints: [[f32; 4]; tint::COUNT],
     tiles: [[f32; 4]; MAX_TILES],
 }
 
@@ -94,6 +193,7 @@ struct GpuSection {
     page: u32,
     offset: u32,
     len: u32,
+    palette: (u32, u32),
     counts: [u32; 3],
     face_counts: [[u32; FACE_SLOTS]; 3],
 }
@@ -102,36 +202,66 @@ struct GpuSection {
 struct Visible {
     dist: f32,
     slot: u32,
+    page: u32,
     faces: u8,
 }
 
 pub struct WorldRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
+    layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
     fog_buffer: wgpu::Buffer,
+    statics_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
+    palette_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    section_ids: wgpu::Buffer,
+    atlas: BlockAtlas,
+    terrain: TerrainSettings,
     pages: Vec<Page>,
+    spare_page: Option<std::sync::mpsc::Receiver<wgpu::Buffer>>,
+    palettes: FreeList,
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
+    regions: HashMap<(i32, i32), Region>,
+    resident_vertices: u64,
     visible: Vec<Visible>,
+    by_page: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
     render_distance: Option<u32>,
     sun_brightness: f32,
     gamma: f32,
     ambient_light: f32,
+    torch_flicker: f32,
+    night_vision: f32,
+    fullbright: f32,
+    end_light: bool,
+    atlas_texture: wgpu::Texture,
+    atlas_view: wgpu::TextureView,
+    animator: Option<Animator>,
+    tile_mips: TileMips,
     page_vertices: u32,
     multi_draw: bool,
     indirect_buffer: Option<wgpu::Buffer>,
-    indirect_capacity: u64,
+    page_counts: Vec<u32>,
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
+    generation: u64,
+    prepared: Option<(Mat4, Vec3, u64)>,
+    view: Option<Frustum>,
+    ranked_forward: Vec3,
+    view_turns: u64,
+    cull: Option<GpuCull>,
+    gpu_culling: bool,
+    culling_now: bool,
+    translucent: Vec<u32>,
+    translucent_at: Vec<u32>,
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -145,7 +275,7 @@ pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -
     dx.max(dz) <= u64::from(chunks)
 }
 
-fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
+fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
     let tables = render_tables();
     let rect = |name: &str| atlas.tiles.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
     let fallback = rect("stone")
@@ -159,9 +289,24 @@ fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
         .unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let mut out = [fallback; MAX_TILES];
     let mut missing = Vec::new();
-    for (i, name) in tables.texture_names().iter().enumerate().skip(1) {
-        match rect(name) {
-            Some(r) => out[i] = r,
+    let (first_extra, extras) = crate::block_models::installed().map_or((0, &[][..]), |set| {
+        (set.first_extra_tile(), set.extra_textures())
+    });
+    let named = tables
+        .texture_names()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .chain(extras.iter().enumerate().map(|(i, n)| (first_extra + i, n)));
+    for (i, name) in named {
+        let chosen = if !fancy && name.starts_with("leaves_") {
+            rect(&format!("{name}_opaque")).or_else(|| rect(name))
+        } else {
+            rect(name)
+        };
+        match chosen {
+            Some(r) if i < MAX_TILES => out[i] = r,
+            Some(_) => {}
             None => missing.push(name.as_str()),
         }
     }
@@ -175,17 +320,94 @@ fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
     out
 }
 
-fn tint_table() -> [[f32; 4]; tint::COUNT] {
-    let mut out = [[1.0; 4]; tint::COUNT];
-    for (i, c) in tint::COLORS.iter().enumerate() {
-        out[i] = [
-            f32::from(c[0]) / 255.0,
-            f32::from(c[1]) / 255.0,
-            f32::from(c[2]) / 255.0,
-            1.0,
-        ];
+fn write_tile(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    level: u32,
+    x: u32,
+    y: u32,
+    size: u32,
+    rgba: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 4),
+            rows_per_image: Some(size),
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn atlas_view_and_sampler(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    levels: u8,
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::Sampler) {
+    let chain = mip_chain(image, levels);
+    let mip_level_count = chain.len() as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block atlas"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, img) in chain.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &img.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(img.width * 4),
+                rows_per_image: Some(img.height),
+            },
+            wgpu::Extent3d {
+                width: img.width,
+                height: img.height,
+                depth_or_array_layers: 1,
+            },
+        );
     }
-    out
+    let view = texture.create_view(&Default::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("block atlas"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: if mip_level_count > 1 {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        ..Default::default()
+    });
+    (texture, view, sampler)
 }
 
 fn index_data() -> Vec<u32> {
@@ -197,13 +419,58 @@ fn index_data() -> Vec<u32> {
     out
 }
 
+fn world_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    frame: wgpu::BindingResource<'_>,
+    buffers: [&wgpu::Buffer; 4],
+) -> wgpu::BindGroup {
+    let [statics, origins, fog, palettes] = buffers;
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("world"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame,
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: statics.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: origins.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: fog.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: palettes.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 impl WorldRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
         device_type: wgpu::DeviceType,
         multi_draw: bool,
     ) -> Self {
@@ -213,70 +480,41 @@ impl WorldRenderer {
         } else {
             log::info!("chunk draws use the simple per-section path");
         }
+        let cull = (multi_draw && crate::cull::supported(device.features())).then(|| {
+            log::info!("chunk sections are culled on the GPU (two-phase depth pyramid)");
+            GpuCull::new(device)
+        });
         log::info!(
             "chunk vertex pages are {} vertices ({} MiB)",
             page_vertices,
             u64::from(page_vertices) * VERTEX_SIZE / (1024 * 1024)
         );
-        let image = &atlas.image;
-        let extent = wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
-            depth_or_array_layers: 1,
-        };
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("block atlas"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            atlas_texture.as_image_copy(),
-            &image.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            extent,
-        );
-        let atlas_view = atlas_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("nearest"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
+        let terrain = TerrainSettings::default();
+        let (atlas_texture, atlas_view, sampler) =
+            atlas_view_and_sampler(device, queue, &atlas.image, terrain.mipmap_levels);
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("frame"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let fog_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fog"),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let statics = StaticsUniform {
-            tints: tint_table(),
-            tiles: tile_table(atlas),
+            tiles: tile_table(atlas, terrain.fancy),
         };
         let statics_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("statics"),
             contents: bytemuck::bytes_of(&statics),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let origin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section origins"),
             size: (MAX_SECTION_SLOTS * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let palette_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section tints"),
+            size: u64::from(PALETTE_ENTRIES) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -337,38 +575,36 @@ impl WorldRenderer {
                     },
                     count: None,
                 },
-            ],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: statics_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: origin_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: fog_buffer.as_entire_binding(),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
             ],
         });
+        let frame_buffer = uniforms.buffer().clone();
+        let bind_group = world_bind_group(
+            device,
+            &layout,
+            &atlas_view,
+            &sampler,
+            slot_binding(
+                &frame_buffer,
+                Slot::World,
+                std::mem::size_of::<FrameUniform>() as u64,
+            ),
+            [
+                &statics_buffer,
+                &origin_buffer,
+                &fog_buffer,
+                &palette_buffer,
+            ],
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
             bind_group_layouts: &[Some(&layout)],
@@ -383,18 +619,21 @@ impl WorldRenderer {
                     module: &shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_SIZE,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+                        }),
+                        Some(SECTION_ID_LAYOUT),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: cull,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
+                    format: DEPTH_FORMAT,
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
@@ -433,29 +672,117 @@ impl WorldRenderer {
             queue: queue.clone(),
             pipelines,
             bind_group,
+            layout,
             frame_buffer,
             fog_buffer,
+            statics_buffer,
             origin_buffer,
+            palette_buffer,
             index_buffer,
+            section_ids: instance_ids(device, MAX_SECTION_SLOTS as u32),
+            atlas: atlas.clone(),
+            terrain,
             pages: Vec::new(),
+            spare_page: None,
+            palettes: FreeList::new(PALETTE_ENTRIES),
             slots: Vec::new(),
             free_slots: Vec::new(),
             lookup: HashMap::new(),
+            regions: HashMap::new(),
+            resident_vertices: 0,
             visible: Vec::new(),
+            by_page: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
             render_distance: None,
             sun_brightness: 1.0,
             gamma: 0.0,
             ambient_light: 0.0,
+            torch_flicker: 0.0,
+            night_vision: 0.0,
+            fullbright: 0.0,
+            end_light: false,
+            atlas_texture,
+            atlas_view,
+            animator: None,
+            tile_mips: TileMips::default(),
             page_vertices,
             multi_draw,
             indirect_buffer: None,
-            indirect_capacity: 0,
+            page_counts: Vec::new(),
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
+            generation: 0,
+            prepared: None,
+            view: None,
+            ranked_forward: Vec3::ZERO,
+            view_turns: 0,
+            cull,
+            gpu_culling: std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"),
+            culling_now: false,
+            translucent: Vec::new(),
+            translucent_at: Vec::new(),
         }
+    }
+
+    pub fn atlas_view(&self) -> &wgpu::TextureView {
+        &self.atlas_view
+    }
+
+    pub fn light_params(&self) -> [f32; 4] {
+        [
+            self.sun_brightness,
+            self.gamma,
+            self.ambient_light,
+            self.torch_flicker,
+        ]
+    }
+
+    pub fn light_extra(&self) -> [f32; 4] {
+        [
+            f32::from(u8::from(self.end_light)),
+            self.brightening(),
+            self.torch_flicker,
+            0.0,
+        ]
+    }
+
+    pub fn set_animations(&mut self, animator: Animator) {
+        self.animator = (!animator.is_empty()).then_some(animator);
+    }
+
+    pub fn advance_animations(&mut self, seconds: f64) {
+        profiling::scope!("animated textures");
+        let Some(animator) = &mut self.animator else {
+            return;
+        };
+        let texture = &self.atlas_texture;
+        let queue = &self.queue;
+        let levels = texture.mip_level_count();
+        let mips = &mut self.tile_mips;
+        animator.advance(seconds, |update| {
+            write_tile(
+                queue,
+                texture,
+                0,
+                update.x,
+                update.y,
+                update.size,
+                update.rgba,
+            );
+            mips.for_each_level(update.rgba, update.size, levels, |level, size, rgba| {
+                write_tile(
+                    queue,
+                    texture,
+                    level,
+                    update.x >> level,
+                    update.y >> level,
+                    size,
+                    rgba,
+                );
+            });
+        });
     }
 
     pub fn stats(&self) -> WorldStats {
@@ -463,7 +790,12 @@ impl WorldRenderer {
     }
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
+        self.upload_section(pos, &mesh);
+    }
+
+    pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         profiling::scope!("update_section");
+        self.generation += 1;
         self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
             self.drop_resident(pos);
@@ -488,11 +820,27 @@ impl WorldRenderer {
                     }
                 };
                 self.lookup.insert(pos, slot);
+                let region = self.regions.entry(region_of(pos)).or_insert(Region {
+                    slots: Vec::new(),
+                    min_y: pos.y,
+                    max_y: pos.y,
+                });
+                region.slots.push(slot);
+                region.min_y = region.min_y.min(pos.y);
+                region.max_y = region.max_y.max(pos.y);
                 slot
             }
         };
+        let tints = mesh.used_tints();
+        let tint_len = tints.len() as u32;
+        let Some(tint_base) = self.palettes.alloc(tint_len) else {
+            log::warn!("out of tint palette space, dropping {pos:?}");
+            self.drop_resident(pos);
+            return;
+        };
         let Some((page, offset)) = self.allocate(len) else {
             log::warn!("cannot allocate {len} vertices for {pos:?}");
+            self.palettes.free(tint_base, tint_len);
             self.drop_resident(pos);
             return;
         };
@@ -509,21 +857,42 @@ impl WorldRenderer {
         self.queue.write_buffer(
             &self.origin_buffer,
             u64::from(slot) * 16,
-            bytemuck::bytes_of(&[min.x, min.y, min.z, 0.0f32]),
+            bytemuck::bytes_of(&[min.x, min.y, min.z, f32::from_bits(tint_base)]),
         );
+        self.queue.write_buffer(
+            &self.palette_buffer,
+            u64::from(tint_base) * 4,
+            bytemuck::cast_slice(tints),
+        );
+        self.resident_vertices += u64::from(len);
         self.slots[slot as usize] = Some(GpuSection {
             pos,
             min,
             page: page as u32,
             offset,
             len,
+            palette: (tint_base, tint_len),
             counts: mesh.counts,
             face_counts: mesh.face_counts,
         });
+        self.track_section(slot);
+    }
+
+    pub(crate) fn set_atlas(&mut self, atlas: &BlockAtlas) {
+        self.atlas = atlas.clone();
+        self.rebuild_atlas();
+        self.update_tiles();
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
-        self.occlusion_enabled = enabled;
+        if self.occlusion_enabled != enabled {
+            self.occlusion_enabled = enabled;
+            self.generation += 1;
+        }
+    }
+
+    pub fn set_occlusion_refresh(&mut self, refresh: std::time::Duration) {
+        self.occlusion.set_refresh(refresh);
     }
 
     pub fn set_fog(&self, fog: &FogUniform) {
@@ -532,11 +901,50 @@ impl WorldRenderer {
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
-        self.render_distance = chunks;
+        if self.render_distance != chunks {
+            self.render_distance = chunks;
+            self.occlusion.set_view_chunks(chunks);
+            self.generation += 1;
+        }
     }
 
     pub fn set_sun_brightness(&mut self, brightness: f32) {
         self.sun_brightness = brightness.clamp(0.0, 1.0);
+    }
+
+    pub fn lighting(&self) -> crate::daylight::Lighting {
+        crate::daylight::Lighting {
+            sun: self.sun_brightness,
+            gamma: self.gamma,
+            ambient: self.ambient_light,
+            flicker: self.torch_flicker,
+            end: self.end_light,
+            night_vision: self.brightening(),
+        }
+    }
+
+    fn brightening(&self) -> f32 {
+        self.night_vision.max(self.fullbright)
+    }
+
+    pub fn set_night_vision(&mut self, strength: f32) {
+        self.night_vision = strength.clamp(0.0, 1.0);
+    }
+
+    pub fn set_fullbright(&mut self, strength: f32) {
+        self.fullbright = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_torch_flicker(&mut self, flicker: f32) {
+        self.torch_flicker = flicker;
+    }
+
+    pub fn set_end_light(&mut self, end: bool) {
+        self.end_light = end;
     }
 
     pub fn set_gamma(&mut self, gamma: f32) {
@@ -545,6 +953,65 @@ impl WorldRenderer {
 
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.ambient_light = ambient.clamp(0.0, 1.0);
+    }
+
+    pub fn terrain_settings(&self) -> TerrainSettings {
+        self.terrain
+    }
+
+    pub fn set_terrain_settings(&mut self, settings: TerrainSettings) {
+        let settings = TerrainSettings {
+            smooth_lighting: settings.smooth_lighting.min(2),
+            mipmap_levels: settings.mipmap_levels.min(4),
+            ..settings
+        };
+        if settings == self.terrain {
+            return;
+        }
+        let old = self.terrain;
+        self.terrain = settings;
+        if settings.mipmap_levels != old.mipmap_levels {
+            self.rebuild_atlas();
+        }
+        if settings.fancy != old.fancy {
+            self.update_tiles();
+        }
+    }
+
+    fn rebuild_atlas(&mut self) {
+        let (texture, view, sampler) = atlas_view_and_sampler(
+            &self.device,
+            &self.queue,
+            &self.atlas.image,
+            self.terrain.mipmap_levels,
+        );
+        self.bind_group = world_bind_group(
+            &self.device,
+            &self.layout,
+            &view,
+            &sampler,
+            slot_binding(
+                &self.frame_buffer,
+                Slot::World,
+                std::mem::size_of::<FrameUniform>() as u64,
+            ),
+            [
+                &self.statics_buffer,
+                &self.origin_buffer,
+                &self.fog_buffer,
+                &self.palette_buffer,
+            ],
+        );
+        self.atlas_texture = texture;
+        self.atlas_view = view;
+    }
+
+    fn update_tiles(&mut self) {
+        let statics = StaticsUniform {
+            tiles: tile_table(&self.atlas, self.terrain.fancy),
+        };
+        self.queue
+            .write_buffer(&self.statics_buffer, 0, bytemuck::bytes_of(&statics));
     }
 
     pub fn render_distance(&self) -> Option<u32> {
@@ -556,6 +1023,7 @@ impl WorldRenderer {
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.occlusion.clear();
         let resident: Vec<SectionPos> = self.resident_positions().collect();
         for pos in resident {
@@ -564,8 +1032,126 @@ impl WorldRenderer {
     }
 
     pub fn remove_section(&mut self, pos: SectionPos) {
+        self.generation += 1;
         self.occlusion.forget(pos);
         self.drop_resident(pos);
+    }
+
+    fn record(s: &GpuSection) -> Record {
+        let faces: [u32; 3 * FACE_SLOTS] = bytemuck::cast(s.face_counts);
+        Record {
+            min: s.min.to_array(),
+            page: s.page,
+            offset: s.offset,
+            counts: s.counts,
+            faces,
+            pad: [0; 3],
+        }
+    }
+
+    fn track_section(&mut self, slot: u32) {
+        let Some(s) = self.slots[slot as usize] else {
+            return;
+        };
+        if s.counts[2] > 0 {
+            if self.translucent_at.len() <= slot as usize {
+                self.translucent_at.resize(slot as usize + 1, u32::MAX);
+            }
+            self.translucent_at[slot as usize] = self.translucent.len() as u32;
+            self.translucent.push(slot);
+        }
+        let Some(cull) = &mut self.cull else {
+            return;
+        };
+        cull.add_section(&self.queue, slot, s.page, s.counts, s.min);
+        if cull.needs_slots(self.slots.len() as u32) {
+            cull.grow_slots(self.slots.len() as u32);
+            let records: Vec<Record> = self
+                .slots
+                .iter()
+                .map(|s| s.as_ref().map_or_else(Record::default, Self::record))
+                .collect();
+            self.queue
+                .write_buffer(cull.records(), 0, bytemuck::cast_slice(&records));
+        } else {
+            cull.write_record(&self.queue, slot, &Self::record(&s));
+        }
+    }
+
+    fn untrack_translucent(&mut self, slot: u32) {
+        let Some(&at) = self.translucent_at.get(slot as usize) else {
+            return;
+        };
+        if at == u32::MAX {
+            return;
+        }
+        self.translucent_at[slot as usize] = u32::MAX;
+        self.translucent.swap_remove(at as usize);
+        if let Some(&moved) = self.translucent.get(at as usize) {
+            self.translucent_at[moved as usize] = at;
+        }
+    }
+
+    pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
+        if let Some(cull) = &mut self.cull {
+            cull.set_depth(depth, width, height);
+        }
+    }
+
+    pub fn set_gpu_culling(&mut self, enabled: bool) {
+        if self.gpu_culling != enabled {
+            self.gpu_culling = enabled;
+            self.prepared = None;
+        }
+    }
+
+    pub fn culls_on_gpu(&self) -> bool {
+        self.culling_now
+    }
+
+    pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let (true, Some(cull)) = (self.culling_now, &self.cull) {
+            cull.cull_early(encoder);
+        }
+    }
+
+    pub fn cull_late(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<Readback> {
+        match (self.culling_now, &mut self.cull) {
+            (true, Some(cull)) => cull.cull_late(encoder),
+            _ => None,
+        }
+    }
+
+    pub fn draw_late(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw late");
+        self.draw_culled(pass, 0..2, 1);
+    }
+
+    fn draw_culled(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        kinds: std::ops::Range<usize>,
+        phase: u32,
+    ) {
+        let Some(cull) = &self.cull else {
+            return;
+        };
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(1, self.section_ids.slice(..));
+        for kind in kinds {
+            pass.set_pipeline(&self.pipelines[kind]);
+            for (page, command, count, room) in cull.draws(kind, phase) {
+                pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
+                pass.multi_draw_indexed_indirect_count(
+                    &cull.commands,
+                    command,
+                    &cull.counts,
+                    count,
+                    room,
+                );
+            }
+        }
     }
 
     fn drop_resident(&mut self, pos: SectionPos) {
@@ -575,44 +1161,120 @@ impl WorldRenderer {
         self.release_allocation(slot);
         self.slots[slot as usize] = None;
         self.free_slots.push(slot);
+        if let Some(cull) = &self.cull {
+            cull.write_record(&self.queue, slot, &Record::default());
+        }
+        let key = region_of(pos);
+        if let Some(region) = self.regions.get_mut(&key) {
+            region.slots.retain(|s| *s != slot);
+            if region.slots.is_empty() {
+                self.regions.remove(&key);
+            }
+        }
     }
 
     fn release_allocation(&mut self, slot: u32) {
         if let Some(s) = self.slots[slot as usize].take() {
             self.pages[s.page as usize].free.free(s.offset, s.len);
+            self.palettes.free(s.palette.0, s.palette.1);
+            self.resident_vertices -= u64::from(s.len);
+            if let Some(cull) = &mut self.cull {
+                cull.remove_section(&self.queue, slot, s.page, s.counts);
+            }
+            if s.counts[2] > 0 {
+                self.untrack_translucent(slot);
+            }
         }
     }
 
     fn allocate(&mut self, len: u32) -> Option<(usize, u32)> {
-        for (i, page) in self.pages.iter_mut().enumerate() {
-            if let Some(offset) = page.free.alloc(len) {
-                return Some((i, offset));
+        let found = self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, page)| page.free.alloc(len).map(|offset| (i, offset)));
+        let found = match found {
+            Some(found) => Some(found),
+            None if len <= self.page_vertices => {
+                let buffer = self.take_page_buffer();
+                let mut free = FreeList::new(self.page_vertices);
+                let offset = free.alloc(len)?;
+                self.pages.push(Page { buffer, free });
+                Some((self.pages.len() - 1, offset))
             }
-        }
-        if len > self.page_vertices {
-            return None;
-        }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("section vertices"),
-            size: u64::from(self.page_vertices) * VERTEX_SIZE,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut free = FreeList::new(self.page_vertices);
-        let offset = free.alloc(len)?;
-        self.pages.push(Page { buffer, free });
-        Some((self.pages.len() - 1, offset))
+            None => None,
+        };
+        self.keep_spare_page(len);
+        found
     }
 
-    pub fn prepare(&mut self, view_proj: &Mat4, eye: Vec3) {
+    fn keep_spare_page(&mut self, len: u32) {
+        let capacity = self.pages.len() as u64 * u64::from(self.page_vertices);
+        let headroom = capacity.saturating_sub(self.resident_vertices + u64::from(len));
+        if self.spare_page.is_some() || headroom >= u64::from(self.page_vertices / 2) {
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let vertices = self.page_vertices;
+        let spawned = std::thread::Builder::new()
+            .name("vertex page".into())
+            .spawn(move || {
+                let _ = send.send(page_buffer(&device, vertices));
+            });
+        if spawned.is_ok() {
+            self.spare_page = Some(receive);
+        }
+    }
+
+    fn take_page_buffer(&mut self) -> wgpu::Buffer {
+        self.spare_page
+            .take()
+            .and_then(|spare| spare.recv().ok())
+            .unwrap_or_else(|| page_buffer(&self.device, self.page_vertices))
+    }
+
+    pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            light: [self.sun_brightness, self.gamma, self.ambient_light, 0.0],
+            light: [
+                self.sun_brightness,
+                self.gamma,
+                self.ambient_light,
+                self.torch_flicker,
+            ],
+            extra: self.light_extra(),
         };
-        self.queue
-            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
+        self.culling_now = self.gpu_culling && self.cull.as_ref().is_some_and(GpuCull::has_depth);
+        if let (true, Some(cull)) = (self.culling_now, &mut self.cull) {
+            cull.prepare(
+                &self.queue,
+                uniforms,
+                view_proj,
+                frustum.planes(),
+                eye,
+                self.render_distance,
+                self.slots.len() as u32,
+                self.pages.len() as u32,
+                self.occlusion_enabled,
+            );
+        }
+        let key = (*view_proj, eye, self.generation);
+        if self.prepared == Some(key) {
+            if self.culling_now {
+                self.gpu_stats();
+            }
+            return;
+        }
+        self.prepared = Some(key);
+        self.view = Some(frustum);
+        if frustum.forward().dot(self.ranked_forward) < TURN_COS {
+            self.ranked_forward = frustum.forward();
+            self.view_turns += 1;
+        }
         self.visible.clear();
         let reached = if self.occlusion_enabled {
             self.occlusion.flood(eye)
@@ -620,49 +1282,97 @@ impl WorldRenderer {
             None
         };
         let occlusion_active = reached.is_some();
-        let mut resident = 0u64;
-        let mut sections = 0u32;
+        let resident = self.resident_vertices;
+        let sections = self.lookup.len() as u32;
         let mut occluded = 0u32;
-        for (slot, section) in self.slots.iter().enumerate() {
-            let Some(s) = section else { continue };
-            sections += 1;
-            resident += u64::from(s.len);
-            if !within_render_distance(s.pos, eye, self.render_distance) {
-                continue;
-            }
-            if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
-                continue;
-            }
-            if reached.is_some_and(|r| !r.contains(s.pos)) {
-                occluded += 1;
-                continue;
-            }
-            let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-            self.visible.push(Visible {
-                dist: (center - eye).length_squared(),
-                slot: slot as u32,
-                faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-            });
-        }
-        self.visible
-            .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
-
-        let mut draw_calls = 0;
-        let mut quads = 0u64;
-        for v in &self.visible {
-            if let Some(s) = &self.slots[v.slot as usize] {
-                for kind in 0..3 {
-                    let mask = if kind == 1 { ALL_FACES } else { v.faces };
-                    for_each_run(&s.face_counts[kind], mask, |_, len| {
-                        draw_calls += 1;
-                        quads += u64::from(len / 4);
-                    });
+        if self.culling_now {
+            for &slot in &self.translucent {
+                let Some(s) = &self.slots[slot as usize] else {
+                    continue;
+                };
+                if !within_render_distance(s.pos, eye, self.render_distance)
+                    || !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT))
+                    || reached.is_some_and(|r| !r.contains(s.pos))
+                {
+                    continue;
                 }
+                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+                self.visible.push(Visible {
+                    dist: (center - eye).length_squared(),
+                    slot,
+                    page: s.page,
+                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+                });
+            }
+            if occlusion_active && self.occlusion.is_stale() {
+                self.prepared = None;
+            }
+            self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
+            self.build_indirect(2..3);
+            self.gpu_stats();
+            return;
+        }
+        for (&key, region) in &self.regions {
+            let reach = region_reach(key, eye, self.render_distance);
+            if reach == Reach::Outside {
+                continue;
+            }
+            let extent = SECTION_EXTENT * REGION_CHUNKS as f32;
+            let min = Vec3::new(
+                key.0 as f32 * extent,
+                region.min_y as f32 * SECTION_EXTENT,
+                key.1 as f32 * extent,
+            );
+            let max = Vec3::new(
+                min.x + extent,
+                (region.max_y + 1) as f32 * SECTION_EXTENT,
+                min.z + extent,
+            );
+            if !frustum.intersects_aabb(min, max) {
+                continue;
+            }
+            for &slot in &region.slots {
+                let Some(s) = &self.slots[slot as usize] else {
+                    continue;
+                };
+                if reach == Reach::Partial
+                    && !within_render_distance(s.pos, eye, self.render_distance)
+                {
+                    continue;
+                }
+                if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                    continue;
+                }
+                if reached.is_some_and(|r| !r.contains(s.pos)) {
+                    occluded += 1;
+                    continue;
+                }
+                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+                self.visible.push(Visible {
+                    dist: (center - eye).length_squared(),
+                    slot,
+                    page: s.page,
+                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+                });
             }
         }
-        if self.multi_draw {
-            draw_calls = self.build_indirect();
+        if occlusion_active && self.occlusion.is_stale() {
+            self.prepared = None;
         }
+        self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
+        self.sort_by_page();
+
+        let (draw_calls, quads) = if self.multi_draw {
+            let groups = self.build_indirect(0..3);
+            let quads = self
+                .indirect
+                .iter()
+                .map(|draw| u64::from(draw.index_count / 6))
+                .sum();
+            (groups, quads)
+        } else {
+            self.count_direct_draws()
+        };
         self.stats = WorldStats {
             sections,
             resident_vertices: resident,
@@ -675,6 +1385,94 @@ impl WorldRenderer {
             draw_calls,
             drawn_quads: quads,
         };
+    }
+
+    fn gpu_stats(&mut self) {
+        let Some(cull) = &self.cull else {
+            return;
+        };
+        let gpu = cull.stats();
+        let sections = self.lookup.len() as u32;
+        let translucent_quads: u64 = self
+            .indirect
+            .iter()
+            .map(|draw| u64::from(draw.index_count / 6))
+            .sum();
+        self.stats = WorldStats {
+            sections,
+            resident_vertices: self.resident_vertices,
+            pages: self.pages.len() as u32,
+            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
+            visible_sections: gpu.visible,
+            culled_sections: sections.saturating_sub(gpu.visible + gpu.occluded),
+            occluded_sections: gpu.occluded,
+            occlusion_active: self.occlusion_enabled,
+            draw_calls: gpu.draws + self.draw_groups[2].len() as u32,
+            drawn_quads: u64::from(gpu.quads) + translucent_quads,
+        };
+    }
+
+    fn sort_by_page(&mut self) {
+        self.page_counts.clear();
+        self.page_counts.resize(self.pages.len() + 1, 0);
+        for v in &self.visible {
+            self.page_counts[v.page as usize + 1] += 1;
+        }
+        for i in 1..self.page_counts.len() {
+            self.page_counts[i] += self.page_counts[i - 1];
+        }
+        self.by_page.clear();
+        self.by_page.resize(
+            self.visible.len(),
+            Visible {
+                dist: 0.0,
+                slot: 0,
+                page: 0,
+                faces: 0,
+            },
+        );
+        for v in &self.visible {
+            let at = &mut self.page_counts[v.page as usize];
+            self.by_page[*at as usize] = *v;
+            *at += 1;
+        }
+    }
+
+    fn write_indirect(&mut self) {
+        let bytes: &[u8] = bytemuck::cast_slice(&self.indirect);
+        let size = bytes.len() as u64;
+        if self
+            .indirect_buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < size)
+        {
+            self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("chunk draws"),
+                size: size.next_power_of_two().max(1 << 16),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.indirect_buffer {
+            self.queue.write_buffer(buffer, 0, bytes);
+        }
+    }
+
+    fn count_direct_draws(&self) -> (u32, u64) {
+        let mut draw_calls = 0;
+        let mut quads = 0u64;
+        for v in &self.visible {
+            if let Some(s) = &self.slots[v.slot as usize] {
+                for counts in &s.face_counts {
+                    let mask = v.faces;
+                    for_each_run(counts, mask, |_, len| {
+                        draw_calls += 1;
+                        quads += u64::from(len / 4);
+                    });
+                }
+            }
+        }
+        (draw_calls, quads)
     }
 
     fn push_section_draws(&mut self, kind: usize, v: &Visible) {
@@ -695,7 +1493,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = if kind == 1 { ALL_FACES } else { v.faces };
+        let mask = v.faces;
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -710,47 +1508,47 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self) -> u32 {
+    fn build_indirect(&mut self, kinds: std::ops::Range<usize>) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
         }
-        for kind in 0..3 {
+        for kind in kinds {
             if kind == 2 {
                 for i in (0..self.visible.len()).rev() {
                     let v = self.visible[i];
                     self.push_section_draws(kind, &v);
                 }
             } else {
-                for i in 0..self.visible.len() {
-                    let v = self.visible[i];
+                for i in 0..self.by_page.len() {
+                    let v = self.by_page[i];
                     self.push_section_draws(kind, &v);
                 }
             }
         }
-        let bytes = bytemuck::cast_slice(&self.indirect);
-        let size = bytes.len() as u64;
-        if size > 0 {
-            if self.indirect_capacity < size {
-                let capacity = size.next_power_of_two().max(INDIRECT_STRIDE * 64);
-                self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("chunk draws"),
-                    size: capacity,
-                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-                self.indirect_capacity = capacity;
-            }
-            if let Some(buffer) = &self.indirect_buffer {
-                self.queue.write_buffer(buffer, 0, bytes);
-            }
+        if !self.indirect.is_empty() {
+            self.write_indirect();
         }
+
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
     }
 
-    pub fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
-        profiling::scope!("world draw solid");
-        self.draw_kinds(pass, 0..2);
+    pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw opaque");
+        if self.culling_now {
+            self.draw_culled(pass, 0..1, 0);
+            return;
+        }
+        self.draw_kinds(pass, 0..1);
+    }
+
+    pub fn draw_cutout(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw cutout");
+        if self.culling_now {
+            self.draw_culled(pass, 1..2, 0);
+            return;
+        }
+        self.draw_kinds(pass, 1..2);
     }
 
     pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -764,6 +1562,7 @@ impl WorldRenderer {
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(1, self.section_ids.slice(..));
         if self.multi_draw {
             let Some(indirect) = &self.indirect_buffer else {
                 return;
@@ -795,7 +1594,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                let mask = v.faces;
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -807,9 +1606,31 @@ impl WorldRenderer {
             if kind == 2 {
                 self.visible.iter().rev().for_each(&mut draw);
             } else {
-                self.visible.iter().for_each(&mut draw);
+                self.by_page.iter().for_each(&mut draw);
             }
         }
+    }
+
+    pub fn sees(&self, pos: SectionPos) -> bool {
+        let Some(frustum) = &self.view else {
+            return true;
+        };
+        let min = Vec3::new(
+            (pos.x * 16) as f32,
+            (pos.y * 16) as f32,
+            (pos.z * 16) as f32,
+        );
+        frustum.intersects_aabb(min, min + Vec3::splat(SECTION_EXTENT))
+            && !(self.occlusion_enabled && self.occlusion.known_hidden(pos))
+    }
+
+    pub fn view_turns(&self) -> u64 {
+        self.view_turns
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_for_tests(&self) -> wgpu::Device {
+        self.device.clone()
     }
 
     pub fn section_count(&self) -> usize {
@@ -849,12 +1670,14 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let queue = GatedQueue::new(queue, Default::default());
+        let uniforms = FrameUniforms::new(&device);
         WorldRenderer::new(
             &device,
             &queue,
+            &uniforms,
             &crate::checker_atlas(),
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            wgpu::TextureFormat::Depth32Float,
             adapter.get_info().device_type,
             false,
         )
@@ -914,6 +1737,7 @@ mod tests {
                 counts: [4, 0, 0],
                 face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
                 connectivity: Connectivity::OPEN,
+                tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
             },
         );
         assert_eq!(r.section_count(), 1);
@@ -935,7 +1759,68 @@ mod tests {
             counts: [4, 0, 0],
             face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
             connectivity: Connectivity::OPEN,
+            tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
         }
+    }
+
+    #[test]
+    fn gpu_culling_builds_its_shaders_and_tracks_translucent_sections() {
+        let mut r = renderer();
+        r.multi_draw = true;
+        let mut cull = GpuCull::new(&r.device);
+        let depth = r
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 48,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        cull.set_depth(&depth, 64, 48);
+        r.cull = Some(cull);
+        let mut water = quad();
+        water.counts = [4, 0, 4];
+        water.vertices = vec![water.vertices[0]; 8];
+        water.face_counts[2] = [4, 0, 0, 0, 0, 0, 0];
+        r.update_section(pos(0), water.clone());
+        r.update_section(pos(1), water);
+        r.update_section(pos(2), quad());
+        assert_eq!(r.translucent.len(), 2);
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(8.0, 8.0, -40.0);
+        let view = Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+            * Mat4::look_to_rh(eye, Vec3::Z, Vec3::Y);
+        r.prepare(&mut uniforms, &view, eye);
+        assert!(r.culls_on_gpu());
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        r.cull_early(&mut encoder);
+        let _ = r.cull_late(&mut encoder);
+        r.queue.raw().submit([encoder.finish()]);
+        let listed = |r: &WorldRenderer| {
+            r.cull.as_ref().map(|c| {
+                let mut slots = c.listed(0).to_vec();
+                slots.sort_unstable();
+                slots
+            })
+        };
+        assert_eq!(listed(&r), Some(vec![0, 1, 2]));
+        r.remove_section(pos(0));
+        assert_eq!(r.translucent, vec![1]);
+        assert_eq!(r.translucent_at[1], 0);
+        assert_eq!(listed(&r), Some(vec![1, 2]));
+        r.update_section(pos(1), quad());
+        assert_eq!(r.translucent, Vec::<u32>::new());
+        assert_eq!(listed(&r).map(|l| l.len()), Some(2));
     }
 
     #[test]
@@ -971,14 +1856,211 @@ mod tests {
         for x in 0..6 {
             r.update_section(pos(x), quad());
         }
+        let mut uniforms = FrameUniforms::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
+    }
+
+    #[test]
+    fn region_reach_matches_every_chunk_inside_it() {
+        for eye in [
+            Vec3::new(0.5, 70.0, 0.5),
+            Vec3::new(-130.0, 70.0, 260.0),
+            Vec3::new(1000.0, 70.0, -5.0),
+        ] {
+            for chunks in [Some(0), Some(3), Some(12), Some(64), None] {
+                for rx in -12..12 {
+                    for rz in -12..12 {
+                        let inside: Vec<bool> = (0..REGION_CHUNKS)
+                            .flat_map(|dx| (0..REGION_CHUNKS).map(move |dz| (dx, dz)))
+                            .map(|(dx, dz)| {
+                                let pos = SectionPos {
+                                    x: rx * REGION_CHUNKS + dx,
+                                    y: 4,
+                                    z: rz * REGION_CHUNKS + dz,
+                                };
+                                within_render_distance(pos, eye, chunks)
+                            })
+                            .collect();
+                        let expected = if inside.iter().all(|i| *i) {
+                            Reach::Inside
+                        } else if inside.iter().any(|i| *i) {
+                            Reach::Partial
+                        } else {
+                            Reach::Outside
+                        };
+                        assert_eq!(region_reach((rx, rz), eye, chunks), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn region_culling_keeps_exactly_the_sections_a_full_scan_keeps() {
+        let mut r = renderer();
+        r.set_occlusion_culling(false);
+        let mut placed = Vec::new();
+        for x in (-40..40).step_by(3) {
+            for z in (-40..40).step_by(5) {
+                let pos = SectionPos {
+                    x,
+                    y: (x + z).rem_euclid(6),
+                    z,
+                };
+                r.update_section(pos, quad());
+                placed.push(pos);
+            }
+        }
+        for pos in placed.iter().step_by(7) {
+            r.remove_section(*pos);
+        }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(30.0, 40.0, -70.0);
+        for (distance, forward) in [
+            (Some(12), Vec3::X),
+            (Some(30), Vec3::new(-1.0, -0.3, 1.0).normalize()),
+            (None, Vec3::Z),
+        ] {
+            r.set_render_distance(distance);
+            let view = Mat4::perspective_rh(1.2, 1.6, 0.05, 4000.0)
+                * Mat4::look_to_rh(eye, forward, Vec3::Y);
+            r.prepare(&mut uniforms, &view, eye);
+            let frustum = Frustum::from_view_proj(&view);
+            let expected = r
+                .resident_positions()
+                .filter(|pos| within_render_distance(*pos, eye, distance))
+                .filter(|pos| {
+                    let min = Vec3::new(pos.x as f32, pos.y as f32, pos.z as f32) * 16.0;
+                    frustum.intersects_aabb(min, min + Vec3::splat(16.0))
+                })
+                .count();
+            assert!(expected > 0);
+            assert_eq!(r.stats().visible_sections as usize, expected);
+            assert_eq!(r.stats().sections as usize, r.section_count());
+            assert_eq!(r.stats().resident_vertices, 4 * r.section_count() as u64);
+        }
+        for pos in &placed {
+            r.remove_section(*pos);
+        }
+        assert!(r.regions.is_empty());
+        assert_eq!(r.resident_vertices, 0);
+        assert_eq!(r.palettes.used(), 0);
+    }
+
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn prepare_cost_at_render_distance_64() {
+        let mut r = renderer();
+        r.multi_draw = true;
+        r.set_render_distance(Some(64));
+        let mut mesh = quad();
+        mesh.vertices = vec![mesh.vertices[0]; 4 * 9];
+        mesh.counts = [24, 8, 4];
+        mesh.face_counts = [
+            [4, 4, 4, 4, 4, 4, 0],
+            [4, 0, 0, 0, 0, 0, 4],
+            [4, 0, 0, 0, 0, 0, 0],
+        ];
+        for x in -64..=64 {
+            for z in -64..=64 {
+                for y in 2..7 {
+                    r.update_section(SectionPos { x, y, z }, mesh.clone());
+                }
+            }
+        }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(8.0, 90.0, 8.0);
+        let frames = 200;
+        let started = std::time::Instant::now();
+        for i in 0..frames {
+            let yaw = i as f32 * 0.01;
+            let view = Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+                * Mat4::look_to_rh(eye, Vec3::new(yaw.cos(), -0.1, yaw.sin()), Vec3::Y);
+            r.prepare(&mut uniforms, &view, eye);
+        }
+        let stats = r.stats();
+        println!(
+            "{} sections, {} visible, {} draws: prepare {:.0} us per frame",
+            stats.sections,
+            stats.visible_sections,
+            r.indirect.len(),
+            started.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
+        );
+    }
+
+    #[test]
+    fn a_far_render_distance_reaches_far_sections() {
+        let mut r = renderer();
+        r.update_section(pos(0), empty(Connectivity::OPEN));
+        r.update_section(pos(60), empty(Connectivity::OPEN));
+        assert!(!reaches(&mut r, 0, 50));
+        r.set_render_distance(Some(64));
+        assert!(reaches(&mut r, 0, 50));
+    }
+
+    #[test]
+    fn solid_draws_are_grouped_by_vertex_page() {
+        let mut r = renderer();
+        r.page_vertices = 8;
+        r.multi_draw = true;
+        r.set_occlusion_culling(false);
+        for x in [0, 5, 1, 4, 2, 3] {
+            r.update_section(pos(x), quad());
+        }
+        assert_eq!(r.pages.len(), 3);
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
+            * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(r.stats().visible_sections, 6);
+        assert_eq!(r.stats().draw_calls, 3);
+    }
+
+    #[test]
+    fn terrain_settings_clamp_and_rebuild_without_panicking() {
+        let mut r = renderer();
+        assert_eq!(r.terrain_settings(), TerrainSettings::default());
+        r.set_terrain_settings(TerrainSettings {
+            smooth_lighting: 9,
+            mipmap_levels: 9,
+            fancy: false,
+            alternate_blocks: false,
+        });
+        let s = r.terrain_settings();
+        assert_eq!(s.smooth_lighting, 2);
+        assert_eq!(s.mipmap_levels, 4);
+        assert!(!s.fancy);
+        r.set_terrain_settings(TerrainSettings {
+            mipmap_levels: 0,
+            ..s
+        });
+        r.set_terrain_settings(TerrainSettings {
+            mipmap_levels: 4,
+            fancy: true,
+            ..s
+        });
+        r.set_terrain_settings(r.terrain_settings());
+    }
+
+    #[test]
+    fn fast_mode_points_leaves_at_the_opaque_tiles() {
+        let atlas = crate::checker_atlas();
+        let tables = render_tables();
+        let leaf = tables.texture_id("leaves_oak").unwrap() as usize;
+        let fancy = tile_table(&atlas, true);
+        let fast = tile_table(&atlas, false);
+        let cutout = atlas.tiles["leaves_oak"];
+        let opaque = atlas.tiles["leaves_oak_opaque"];
+        assert_eq!(fancy[leaf], [cutout.u0, cutout.v0, cutout.u1, cutout.v1]);
+        assert_eq!(fast[leaf], [opaque.u0, opaque.v0, opaque.u1, opaque.v1]);
+        assert_ne!(fancy[leaf], fast[leaf]);
     }
 }

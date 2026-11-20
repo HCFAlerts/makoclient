@@ -5,6 +5,8 @@ pub enum MusicContext {
     Creative,
     Nether,
     End,
+    EndBoss,
+    Credits,
 }
 
 impl MusicContext {
@@ -15,6 +17,8 @@ impl MusicContext {
             Self::Creative => "music.game.creative",
             Self::Nether => "music.game.nether",
             Self::End => "music.game.end",
+            Self::EndBoss => "music.game.end.dragon",
+            Self::Credits => "music.game.end.credits",
         }
     }
 
@@ -24,6 +28,8 @@ impl MusicContext {
             Self::Game => (600.0, 1200.0),
             Self::Creative | Self::Nether => (60.0, 180.0),
             Self::End => (300.0, 1200.0),
+            Self::EndBoss => (0.0, 0.0),
+            Self::Credits => (4.0, 4.0),
         }
     }
 }
@@ -131,5 +137,20 @@ mod tests {
     fn events_follow_context() {
         assert_eq!(MusicContext::Menu.event(), "music.menu");
         assert_eq!(MusicContext::Creative.event(), "music.game.creative");
+        assert_eq!(MusicContext::EndBoss.event(), "music.game.end.dragon");
+        assert_eq!(MusicContext::Credits.event(), "music.game.end.credits");
+    }
+
+    #[test]
+    fn boss_and_credits_music_start_at_once_or_after_four_seconds() {
+        let mut scheduler = Scheduler::new(0.0);
+        scheduler.set_context(Some(MusicContext::EndBoss), 100.0, 0.7);
+        assert!(scheduler.due(100.0));
+        let mut credits = Scheduler::new(0.0);
+        credits.set_context(Some(MusicContext::Credits), 100.0, 0.3);
+        assert!(credits.due(105.0));
+        credits.track_started(200.0, 0.9);
+        assert!(!credits.due(203.9));
+        assert!(credits.due(204.0));
     }
 }

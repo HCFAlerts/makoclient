@@ -2,6 +2,7 @@ use mako_world::World;
 use mako_world::blocks::block_def;
 use mako_world::sound_type::{self, SoundType};
 
+use crate::fall::{fall_damage, landing_multiplier};
 use crate::math::floor_double;
 use crate::player::Player;
 
@@ -11,7 +12,6 @@ const LANDING_STEP_PITCH: f32 = 0.75;
 const HIT_VOLUME_DIVISOR: f32 = 8.0;
 const HIT_PITCH: f32 = 0.5;
 const BREAK_PITCH: f32 = 0.8;
-const SAFE_FALL_DISTANCE: f32 = 3.0;
 const BIG_FALL: i32 = 4;
 const STEP_DISTANCE_SCALE: f64 = 0.6;
 const FEET_PROBE: f64 = 0.20000000298023224;
@@ -35,7 +35,6 @@ pub struct TickStart {
     pub pos: [f64; 3],
     pub on_ground: bool,
     pub fall_distance: f32,
-    pub motion: [f64; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +44,7 @@ pub struct TickEnd {
     pub sneaking: bool,
     pub in_water: bool,
     pub motion: [f64; 3],
+    pub entry_motion: [f64; 3],
     pub can_fly: bool,
     pub jump_boost: i32,
     pub floor: u16,
@@ -57,7 +57,6 @@ impl TickStart {
             pos: [player.x, player.y, player.z],
             on_ground: player.on_ground,
             fall_distance: player.fall_distance,
-            motion: [player.motion_x, player.motion_y, player.motion_z],
         }
     }
 }
@@ -79,7 +78,8 @@ impl TickEnd {
             on_ground: player.on_ground,
             sneaking: player.sneaking,
             in_water: player.touching_water(world),
-            motion: [player.motion_x, player.motion_y, player.motion_z],
+            motion: player.move_step_motion,
+            entry_motion: player.move_entry_motion,
             can_fly: player.abilities.allow_flying,
             jump_boost: world
                 .effects
@@ -145,7 +145,7 @@ impl Walker {
         out: &mut Vec<Cue>,
     ) {
         self.landing(start, end, out);
-        self.splash(start, end, roll, out);
+        self.splash(end, roll, out);
         if end.on_ground && end.sneaking && start.on_ground {
             return;
         }
@@ -164,7 +164,10 @@ impl Walker {
         self.next_step = (self.step_distance as i32 + 1) as f32;
         if end.in_water {
             let [mx, my, mz] = end.motion;
-            let speed = (mx * mx * 0.2 + my * my + mz * mz * 0.2).sqrt() as f32 * 0.35;
+            let speed =
+                (mx * mx * 0.200_000_002_980_232_24 + my * my + mz * mz * 0.200_000_002_980_232_24)
+                    .sqrt() as f32
+                    * 0.35;
             out.push(Cue {
                 event: "game.player.swim",
                 at: end.pos,
@@ -186,12 +189,16 @@ impl Walker {
         if !end.on_ground || start.fall_distance <= 0.0 || end.can_fly {
             return;
         }
-        let excess = (start.fall_distance - SAFE_FALL_DISTANCE - end.jump_boost as f32).ceil();
-        if excess < 1.0 {
+        let excess = fall_damage(
+            start.fall_distance,
+            end.jump_boost,
+            landing_multiplier(end.floor, end.sneaking),
+        );
+        if excess < 1 {
             return;
         }
         out.push(Cue {
-            event: if excess as i32 > BIG_FALL {
+            event: if excess > BIG_FALL {
                 "game.player.hurt.fall.big"
             } else {
                 "game.player.hurt.fall.small"
@@ -212,20 +219,17 @@ impl Walker {
         }
     }
 
-    fn splash(
-        &mut self,
-        start: &TickStart,
-        end: &TickEnd,
-        roll: &mut dyn FnMut() -> f32,
-        out: &mut Vec<Cue>,
-    ) {
+    fn splash(&mut self, end: &TickEnd, roll: &mut dyn FnMut() -> f32, out: &mut Vec<Cue>) {
         if !self.started {
             self.started = true;
             self.was_in_water = end.in_water;
         }
         if end.in_water && !self.was_in_water {
-            let [mx, my, mz] = start.motion;
-            let speed = (mx * mx * 0.2 + my * my + mz * mz * 0.2).sqrt() as f32 * 0.2;
+            let [mx, my, mz] = end.entry_motion;
+            let speed =
+                (mx * mx * 0.200_000_002_980_232_24 + my * my + mz * mz * 0.200_000_002_980_232_24)
+                    .sqrt() as f32
+                    * 0.2;
             out.push(Cue {
                 event: "game.player.swim.splash",
                 at: end.pos,
@@ -303,6 +307,7 @@ mod tests {
             sneaking: false,
             in_water: false,
             motion: [0.0; 3],
+            entry_motion: [0.0; 3],
             can_fly: false,
             jump_boost: 0,
             floor,
@@ -400,8 +405,8 @@ mod tests {
         let mut end = end_at(0.0, 0);
         end.on_ground = false;
         end.in_water = true;
-        let mut start = start_at(0.0);
-        start.motion = [0.0, -1.0, 0.0];
+        let start = start_at(0.0);
+        end.entry_motion = [0.0, -1.0, 0.0];
         walker.tick(&start, &end, &mut roll(), &mut out);
         walker.tick(&start, &end, &mut roll(), &mut out);
         assert_eq!(out.len(), 1);

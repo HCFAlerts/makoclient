@@ -13,6 +13,13 @@ const ICON_DIRS: [(&str, &str); 2] = [
     ("assets/minecraft/textures/items/", "items/"),
     ("assets/minecraft/textures/blocks/", "blocks/"),
 ];
+const ANIMATED_ICONS: [&str; 2] = ["compass", "clock"];
+const MAX_FRAMES: u32 = 128;
+
+pub fn frame_key(stem: &str, frame: usize) -> String {
+    format!("items/{stem}#{frame}")
+}
+
 const AMBIENT: f32 = 0.4;
 const DIFFUSE: f32 = 0.6;
 const LIGHTS: [[f32; 3]; 2] = [[0.2, 1.0, -0.7], [-0.2, 1.0, 0.7]];
@@ -66,6 +73,11 @@ pub struct ItemModels {
 }
 
 impl ItemModels {
+    pub(crate) fn insert(&mut self, name: &str, model: ItemModel, held: HeldModel) {
+        self.models.insert(name.to_string(), model);
+        self.held.insert(name.to_string(), held);
+    }
+
     pub fn get(&self, name: &str) -> Option<&ItemModel> {
         self.models.get(name)
     }
@@ -128,6 +140,40 @@ pub fn place_icons(
         icons.insert(key, [(x0 + 1) as f32, (y0 + 1) as f32]);
         index += 1;
     }
+    for stem in ANIMATED_ICONS {
+        let path = format!("assets/minecraft/textures/items/{stem}.png");
+        let Ok(bytes) = jar.read(&path) else { continue };
+        let Ok(image) = crate::decode_png(&bytes) else {
+            continue;
+        };
+        if image.width == 0 || image.rgba.len() != (image.width * image.height * 4) as usize {
+            continue;
+        }
+        let frames = (image.height / image.width).min(MAX_FRAMES) as usize;
+        let frame_bytes = (image.width * image.width * 4) as usize;
+        for frame in 0..frames {
+            if index >= cols * rows {
+                log::warn!("gui atlas full, skipping {stem} frames");
+                break;
+            }
+            let Some(pixels) = image
+                .rgba
+                .get(frame * frame_bytes..(frame + 1) * frame_bytes)
+            else {
+                break;
+            };
+            let slice = Image {
+                width: image.width,
+                height: image.width,
+                rgba: pixels.to_vec(),
+            };
+            let x0 = (index % cols) * CELL;
+            let y0 = top + (index / cols) * CELL;
+            blit_padded(rgba, size, &slice, x0, y0);
+            icons.insert(frame_key(stem, frame), [(x0 + 1) as f32, (y0 + 1) as f32]);
+            index += 1;
+        }
+    }
     Ok(icons)
 }
 
@@ -152,13 +198,6 @@ fn blit_padded(dst: &mut [u8], size: u32, src: &Image, x0: u32, y0: u32) {
 }
 
 impl VersionJar {
-    fn entry_names(&self) -> Vec<String> {
-        self.archive
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect()
-    }
-
     pub fn item_models(
         &mut self,
         icons: &HashMap<String, [f32; 2]>,
@@ -260,8 +299,15 @@ impl VersionJar {
         let mut quads = Vec::new();
         let mut held_quads = Vec::new();
         for element in elements {
-            bake_element(element, &textures, icons, &transform, &mut quads);
-            bake_held_element(element, &textures, icons, &mut held_quads);
+            bake_element(
+                element,
+                &textures,
+                icons,
+                &transform,
+                ICON as f32,
+                &mut quads,
+            );
+            bake_held_element(element, &textures, icons, ICON as f32, &mut held_quads);
         }
         quads.sort_by(|a, b| a.1.total_cmp(&b.1));
         let held = HeldModel {
@@ -484,11 +530,12 @@ fn element_rotation(element: &Value, p: Vec3) -> Vec3 {
     [r[0] + origin[0], r[1] + origin[1], r[2] + origin[2]]
 }
 
-fn bake_element(
+pub(crate) fn bake_element(
     element: &Value,
     textures: &HashMap<String, String>,
     icons: &HashMap<String, [f32; 2]>,
     transform: &ItemDisplay,
+    span: f32,
     out: &mut Vec<(GuiQuad, f32)>,
 ) {
     let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
@@ -546,8 +593,8 @@ fn bake_element(
                 3 => (1.0 - t, s),
                 _ => (s, t),
             };
-            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * ICON as f32;
-            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * span;
+            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * span;
             tex[i] = [icon[0] + u, icon[1] + v];
         }
         out.push((
@@ -562,10 +609,11 @@ fn bake_element(
     }
 }
 
-fn bake_held_element(
+pub(crate) fn bake_held_element(
     element: &Value,
     textures: &HashMap<String, String>,
     icons: &HashMap<String, [f32; 2]>,
+    span: f32,
     out: &mut Vec<HeldQuad>,
 ) {
     let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
@@ -615,8 +663,8 @@ fn bake_held_element(
                 3 => (1.0 - t, s),
                 _ => (s, t),
             };
-            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * ICON as f32;
-            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * span;
+            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * span;
             tex[i] = [icon[0] + u, icon[1] + v];
         }
         out.push(HeldQuad {
@@ -821,7 +869,7 @@ mod tests {
     fn held_cubes_keep_all_six_faces_inside_the_unit_block() {
         let (textures, icons) = cube_textures();
         let mut quads = Vec::new();
-        bake_held_element(&cube(), &textures, &icons, &mut quads);
+        bake_held_element(&cube(), &textures, &icons, ICON as f32, &mut quads);
         assert_eq!(quads.len(), 6);
         for q in &quads {
             assert_eq!(q.tint, TINT_NONE);
@@ -884,6 +932,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(None),
+            ICON as f32,
             &mut quads,
         );
         assert_eq!(quads.len(), 3);
@@ -926,6 +975,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(None),
+            ICON as f32,
             &mut plain,
         );
         let turned = serde_json::json!({ "rotation": [0, 90, 0] });
@@ -935,6 +985,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(Some(&turned)),
+            ICON as f32,
             &mut quads,
         );
         assert_eq!(quads.len(), 3);

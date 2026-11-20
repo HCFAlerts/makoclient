@@ -22,6 +22,7 @@ fn hash(name: &str) -> u32 {
 fn is_grey(name: &str) -> bool {
     name == "grass_top"
         || name == "water_still"
+        || name == "water_flow"
         || name == "tallgrass"
         || name == "fern"
         || name == "reeds"
@@ -31,7 +32,7 @@ fn is_grey(name: &str) -> bool {
 }
 
 fn style(name: &str) -> Style {
-    if name == "water_still" {
+    if name == "water_still" || name == "water_flow" {
         Style::Translucent(170)
     } else if name == "ice" || name == "slime" || name.starts_with("glass_") {
         Style::Translucent(140)
@@ -95,13 +96,24 @@ fn pixel(name: &str, x: u32, y: u32) -> [u8; 4] {
     [c[0], c[1], c[2], alpha]
 }
 
+fn cell_pixel(name: &str, x: u32, y: u32) -> [u8; 4] {
+    if let Some(base) = name.strip_suffix("_opaque") {
+        let mut p = pixel(base, x, y);
+        p[3] = 255;
+        p
+    } else {
+        pixel(name, x, y)
+    }
+}
+
 pub fn checker_atlas() -> BlockAtlas {
-    let names: Vec<&str> = render_tables()
-        .texture_names()
-        .iter()
-        .skip(1)
-        .map(String::as_str)
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for name in render_tables().texture_names().iter().skip(1) {
+        names.push(name.clone());
+        if name.starts_with("leaves_") {
+            names.push(format!("{name}_opaque"));
+        }
+    }
     let columns = (names.len() as f32).sqrt().ceil() as u32;
     let rows = (names.len() as u32).div_ceil(columns);
     let width = columns * TILE;
@@ -112,7 +124,7 @@ pub fn checker_atlas() -> BlockAtlas {
         for y in 0..TILE {
             for x in 0..TILE {
                 let at = (((cy * TILE + y) * width + cx * TILE + x) * 4) as usize;
-                rgba[at..at + 4].copy_from_slice(&pixel(name, x, y));
+                rgba[at..at + 4].copy_from_slice(&cell_pixel(name, x, y));
             }
         }
     }
@@ -127,7 +139,7 @@ pub fn checker_atlas() -> BlockAtlas {
                 u1: (cx + 1) as f32 / columns as f32,
                 v1: (cy + 1) as f32 / rows as f32,
             };
-            ((*name).to_owned(), rect)
+            (name.clone(), rect)
         })
         .collect::<HashMap<_, _>>();
     BlockAtlas {
@@ -137,6 +149,109 @@ pub fn checker_atlas() -> BlockAtlas {
             rgba,
         },
         tiles,
+    }
+}
+
+pub fn mip_chain(base: &Image, levels: u8) -> Vec<Image> {
+    let mut chain = vec![base.clone()];
+    let mut current = base.clone();
+    for _ in 0..levels {
+        if current.width <= 1 && current.height <= 1 {
+            break;
+        }
+        current = downsample(&current);
+        chain.push(current.clone());
+    }
+    chain
+}
+
+fn downsample(src: &Image) -> Image {
+    let width = (src.width / 2).max(1);
+    let height = (src.height / 2).max(1);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    downsample_into(&src.rgba, src.width, src.height, &mut rgba);
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn downsample_into(src: &[u8], src_width: u32, src_height: u32, rgba: &mut [u8]) {
+    let width = (src_width / 2).max(1);
+    let height = (src_height / 2).max(1);
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let x = x.min(src_width - 1);
+        let y = y.min(src_height - 1);
+        let i = ((y * src_width + x) * 4) as usize;
+        [src[i], src[i + 1], src[i + 2], src[i + 3]]
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let group = [
+                px(2 * x, 2 * y),
+                px(2 * x + 1, 2 * y),
+                px(2 * x, 2 * y + 1),
+                px(2 * x + 1, 2 * y + 1),
+            ];
+            let sum_a: u32 = group.iter().map(|p| u32::from(p[3])).sum();
+            let mut out = [0u8; 4];
+            out[3] = ((sum_a + 2) / 4).min(255) as u8;
+            for (c, slot) in out.iter_mut().enumerate().take(3) {
+                let weighted: u32 = group
+                    .iter()
+                    .map(|p| u32::from(p[c]) * u32::from(p[3]))
+                    .sum();
+                let plain: u32 = group.iter().map(|p| u32::from(p[c])).sum();
+                let value = (weighted + sum_a / 2)
+                    .checked_div(sum_a)
+                    .unwrap_or((plain + 2) / 4);
+                *slot = value.min(255) as u8;
+            }
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&out);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TileMips {
+    buf: Vec<u8>,
+}
+
+impl TileMips {
+    pub fn for_each_level(
+        &mut self,
+        base: &[u8],
+        size: u32,
+        levels: u32,
+        mut each: impl FnMut(u32, u32, &[u8]),
+    ) {
+        let half = size as usize * size as usize * 4;
+        if self.buf.len() < 2 * half {
+            self.buf.resize(2 * half, 0);
+        }
+        self.buf[..half].copy_from_slice(&base[..half]);
+        let mut side = size;
+        let mut front = 0;
+        for level in 1..levels {
+            if side < 2 {
+                break;
+            }
+            let next = side / 2;
+            let next_len = next as usize * next as usize * 4;
+            let (low, high) = self.buf.split_at_mut(half);
+            let (src, dst) = if front == 0 { (low, high) } else { (high, low) };
+            downsample_into(
+                &src[..side as usize * side as usize * 4],
+                side,
+                side,
+                &mut dst[..next_len],
+            );
+            each(level, next, &dst[..next_len]);
+            front ^= 1;
+            side = next;
+        }
     }
 }
 
@@ -163,5 +278,110 @@ mod tests {
         assert_eq!(pixel("leaves_oak", CELL, 0)[3], 0);
         assert_eq!(pixel("stone", CELL, 0)[3], 255);
         assert_eq!(pixel("water_still", 0, 0)[3], 170);
+    }
+
+    #[test]
+    fn checker_atlas_has_opaque_leaves() {
+        let atlas = checker_atlas();
+        assert!(atlas.tiles.contains_key("leaves_oak"));
+        assert!(atlas.tiles.contains_key("leaves_oak_opaque"));
+        for y in 0..TILE {
+            for x in 0..TILE {
+                assert_eq!(cell_pixel("leaves_oak_opaque", x, y)[3], 255);
+            }
+        }
+        assert_eq!(cell_pixel("leaves_oak", CELL, 0)[3], 0);
+    }
+
+    fn solid_image(size: u32, rgba: [u8; 4]) -> Image {
+        Image {
+            width: size,
+            height: size,
+            rgba: rgba.repeat((size * size) as usize),
+        }
+    }
+
+    #[test]
+    fn tile_mips_match_the_atlas_chain() {
+        let atlas = Image {
+            width: 8,
+            height: 8,
+            rgba: (0..8 * 8 * 4).map(|i| (i * 37 % 251) as u8).collect(),
+        };
+        let mut tile = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                let i = ((y * 8 + x) * 4) as usize;
+                tile.extend_from_slice(&atlas.rgba[i..i + 4]);
+            }
+        }
+        let chain = mip_chain(&atlas, 3);
+        let mut seen = Vec::new();
+        TileMips::default().for_each_level(&tile, 4, 3, |level, size, rgba| {
+            seen.push((level, size, rgba.to_vec()));
+        });
+        assert_eq!(seen.len(), 2);
+        for (level, size, rgba) in seen {
+            let expected = &chain[level as usize];
+            for y in 0..size {
+                for x in 0..size {
+                    for c in 0..4 {
+                        let got = rgba[((y * size + x) * 4 + c) as usize];
+                        let want = expected.rgba[((y * expected.width + x) * 4 + c) as usize];
+                        assert_eq!(got, want, "level {level} at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mip_chain_halves_down_to_one_texel() {
+        let base = solid_image(16, [9, 9, 9, 255]);
+        let chain = mip_chain(&base, 4);
+        let sizes: Vec<u32> = chain.iter().map(|i| i.width).collect();
+        assert_eq!(sizes, vec![16, 8, 4, 2, 1]);
+        assert_eq!(mip_chain(&base, 0).len(), 1);
+        assert_eq!(mip_chain(&base, 8).len(), 5);
+    }
+
+    #[test]
+    fn mip_average_of_four_opaque_texels() {
+        let base = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                10, 0, 0, 255, 20, 0, 0, 255, //
+                30, 0, 0, 255, 40, 0, 0, 255,
+            ],
+        };
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain.len(), 2);
+        assert_eq!((chain[1].width, chain[1].height), (1, 1));
+        assert_eq!(chain[1].rgba, vec![25, 0, 0, 255]);
+    }
+
+    #[test]
+    fn mip_transparent_texels_do_not_darken_edges() {
+        let base = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 255, 255, 255, 0, 0, 0, 0, //
+                255, 255, 255, 255, 255, 255, 255, 255,
+            ],
+        };
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain[1].rgba[3], 191);
+        assert_eq!(chain[1].rgba[0], 255);
+        assert_eq!(chain[1].rgba[1], 255);
+        assert_eq!(chain[1].rgba[2], 255);
+    }
+
+    #[test]
+    fn mip_fully_transparent_group_stays_transparent() {
+        let base = solid_image(2, [7, 8, 9, 0]);
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain[1].rgba, vec![7, 8, 9, 0]);
     }
 }

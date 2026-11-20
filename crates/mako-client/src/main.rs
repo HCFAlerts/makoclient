@@ -1,46 +1,113 @@
+mod achievements;
+mod ambient;
 mod animation;
+mod anvil;
 mod app;
+mod banner_tex;
+mod benchmark;
+mod block_properties;
+mod block_ticks;
+mod book;
+mod border_view;
 mod boss;
 mod bot;
+mod brand;
 mod chat;
+mod chat_item;
 mod chat_view;
+mod chunk_ram;
+mod clipboard;
 mod containers;
+mod cosmetics;
+mod crash;
+mod crash_log;
+mod crosshair;
+mod debug_screen;
 mod demo;
+mod enchant_book;
+mod enchant_ui;
+mod favicon;
 mod font;
+mod fov;
 #[cfg(feature = "frame-log")]
 mod framelog;
+mod framestats;
 mod game_options;
 mod gear;
 mod hand;
 mod headless;
 mod heads;
+mod health_tag;
 mod hud;
 mod hud_mods;
+mod image_clipboard;
 mod input;
 mod items;
 mod keybinds;
+mod lan;
+mod language;
+#[cfg(feature = "frame-log")]
+mod latency;
 mod limiter;
 mod links;
+mod local_windows;
+mod lod_source;
+mod map_view;
 mod menu;
+mod menu_theme;
+mod mobs;
 mod mod_menu;
+mod mod_preview;
 mod mods;
+mod needles;
 mod net;
 mod options;
 mod options_menu;
+mod pack_menu;
+mod packs;
+mod particles;
+mod pickup;
+mod plugin_channels;
+mod projectiles;
+mod sandbox;
+mod saves;
 mod scoreboard_ui;
 mod screenshot;
+mod screenshot_actions;
+mod screenshot_panel;
+mod screenshot_upload;
 mod server_ui;
 mod settings;
+mod sign_editor;
 mod sim;
 mod skins;
+mod smooth_scroll;
 mod snapshot;
 mod sound;
+mod statistics;
+mod stats_data;
+mod store;
+mod survival;
+mod tab_complete;
+mod table_books;
+mod telemetry;
 mod text;
+mod text_field;
+mod tile_view;
 mod titles;
 mod tooltip;
+mod unicode_font;
 mod view;
+mod view_bob;
+mod view_hurt;
+mod visual;
 mod vitals;
+mod wallpaper;
+mod weather;
 mod widgets;
+mod world_screen;
+mod world_sounds;
+mod world_start;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
@@ -57,7 +124,15 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_hal=off,wgpu_core=warn"),
     )
+    .target(env_logger::Target::Pipe(Box::new(crash_log::Tee)))
     .init();
+
+    crash::install();
+
+    #[cfg(feature = "dev")]
+    if std::env::var_os("MAKO_TEST_PANIC").is_some() {
+        panic!("test panic requested by MAKO_TEST_PANIC");
+    }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -67,6 +142,10 @@ fn main() -> Result<()> {
             .and_then(|i| args.get(i + 1))
             .map(String::as_str)
     };
+    telemetry::start(telemetry::Consent {
+        analytics: has("--analytics"),
+        crash_reports: !has("--no-crash-reports"),
+    });
     let session = if has("--session-from-stdin") {
         Some(
             GameSession::read_from(std::io::stdin().lock())
@@ -75,6 +154,23 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let benchmark = has("--benchmark")
+        .then(|| benchmark::Settings::parse(|flag| value(flag).map(String::from), has))
+        .transpose()?;
+    let backend = value("--backend").map(String::from).or_else(|| {
+        benchmark
+            .as_ref()
+            .and_then(|settings| settings.backend.clone())
+    });
+    let backends = backend
+        .map(|name| {
+            let backends = wgpu::Backends::from_comma_list(&name);
+            if backends.is_empty() {
+                bail!("unknown --backend {name}; use dx12, vulkan, metal or gl");
+            }
+            Ok(backends)
+        })
+        .transpose()?;
     if session.is_none() && !OFFLINE_ALLOWED {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
@@ -109,8 +205,14 @@ fn main() -> Result<()> {
 
     if has("--headless") {
         let scenario_name = value("--bot");
-        if connect.is_none() && scenario_name.is_none() {
-            bail!("--headless needs --connect <host[:port]> or --bot <scenario>");
+        let route_path = value("--bot-route");
+        let route = route_path
+            .map(|path| bot::route::Route::load(std::path::Path::new(path)))
+            .transpose()?;
+        if connect.is_none() && scenario_name.is_none() && route.is_none() {
+            bail!(
+                "--headless needs --connect <host[:port]>, --bot <scenario> or --bot-route <file>"
+            );
         }
         let scenario_name = scenario_name.unwrap_or("idle");
         let scenario = bot::Scenario::parse(scenario_name)?;
@@ -118,12 +220,13 @@ fn main() -> Result<()> {
             .map(str::parse)
             .transpose()
             .context("invalid --seconds")?
-            .unwrap_or(15);
+            .unwrap_or(if route.is_some() { 600 } else { 15 });
         return headless::run(&headless::Config {
             target: connect.as_ref(),
             seconds,
             scenario,
-            scenario_name,
+            scenario_name: route_path.unwrap_or(scenario_name),
+            route: route.as_ref(),
         });
     }
 
@@ -147,11 +250,15 @@ fn main() -> Result<()> {
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),
-        vsync: !has("--no-vsync"),
+        vsync: !has("--no-vsync") && benchmark.is_none(),
+        singleplayer: has("--singleplayer") && (OFFLINE_ALLOWED || session.is_some()),
         connect,
         name: name.to_string(),
         capture,
         session,
+        benchmark,
+        backends,
+        record_packets: has("--record-packets"),
     };
 
     let event_loop = EventLoop::new()?;

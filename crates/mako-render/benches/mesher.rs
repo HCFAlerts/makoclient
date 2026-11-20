@@ -1,4 +1,5 @@
 use divan::{Bencher, black_box};
+use mako_render::biome_colors::BiomeColors;
 use mako_render::{Mesher, mesh_sections};
 use mako_world::{BlockState, Column, ColumnPos, SECTION_VOLUME, Section, SectionPos, World};
 
@@ -73,6 +74,22 @@ fn full_random_solid_section(bencher: Bencher) {
 fn terrain_section(bencher: Bencher) {
     let world = world_with(terrain, 1);
     let mut mesher = Mesher::new();
+    bencher.bench_local(|| mesher.mesh_section(black_box(&world), ORIGIN));
+}
+
+#[divan::bench]
+fn terrain_section_with_biome_colors(bencher: Bencher) {
+    let map = || mako_assets::Image {
+        width: 256,
+        height: 256,
+        rgba: (0..256 * 256 * 4).map(|i| (i % 251) as u8).collect(),
+    };
+    let Some(colors) = BiomeColors::from_images(&map(), &map()) else {
+        return;
+    };
+    let colors: &'static BiomeColors = Box::leak(Box::new(colors));
+    let world = world_with(terrain, 1);
+    let mut mesher = Mesher::new().with_biome_colors(colors);
     bencher.bench_local(|| mesher.mesh_section(black_box(&world), ORIGIN));
 }
 

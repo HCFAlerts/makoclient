@@ -90,6 +90,15 @@ pub fn armour_material(item: u16, equipment_slot: usize) -> Option<u8> {
     (index < ARMOUR_ITEMS && index % 4 == piece).then_some((index / 4) as u8)
 }
 
+pub fn always_glints(item: u16, damage: i16) -> bool {
+    match item {
+        322 => damage > 0,
+        373 => damage & 15 != 0,
+        384 | 399 | 403 => true,
+        _ => false,
+    }
+}
+
 pub fn is_sword(id: u16) -> bool {
     matches!(id, 267 | 268 | 272 | 276 | 283)
 }
@@ -705,6 +714,20 @@ const SIMPLE: [&str; 198 + 176 + 12] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_items_glint_without_enchantments() {
+        assert!(always_glints(322, 1));
+        assert!(!always_glints(322, 0));
+        assert!(always_glints(403, 0));
+        assert!(always_glints(384, 0));
+        assert!(always_glints(399, 0));
+        assert!(always_glints(373, 8193));
+        assert!(!always_glints(373, 0));
+        assert!(!always_glints(373, 16));
+        assert!(!always_glints(373, 8192));
+        assert!(!always_glints(276, 0));
+    }
 
     #[test]
     fn table_lines_up_with_ids() {
