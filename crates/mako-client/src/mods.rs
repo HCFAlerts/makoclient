@@ -132,12 +132,8 @@ impl Mods {
         self.config.enabled(id) && self.policy.allows(id)
     }
 
-    pub fn fly_boost(&self, online: bool) -> f32 {
-        let server_allows = !online || self.policy.permits(mako_mods::FLY_BOOST);
-        mako_mods::fly_boost_multiplier(
-            &self.config,
-            self.policy.allows(mako_mods::FLY_BOOST) && server_allows,
-        )
+    pub fn fly_boost(&self) -> f32 {
+        mako_mods::fly_boost_multiplier(&self.config, self.policy.allows(mako_mods::FLY_BOOST))
     }
 
     pub fn nick(&self) -> Option<&str> {
@@ -361,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn fly_boost_is_off_on_servers_until_the_server_allows_it() {
+    fn fly_boost_works_on_servers_until_the_server_disables_it() {
         let mut config = ModConfig::default();
         config.set_enabled(mako_mods::FLY_BOOST, true);
         assert!(config.set_value(
@@ -370,25 +366,24 @@ mod tests {
             mako_mods::SettingValue::Number(3.0)
         ));
         let mut mods = Mods::new(config, None);
-        assert_eq!(mods.fly_boost(false), 3.0);
-        assert_eq!(mods.fly_boost(true), 1.0);
-        mods.receive(
-            control::CHANNEL,
-            br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
-        );
-        assert_eq!(mods.fly_boost(true), 3.0);
+        assert_eq!(mods.fly_boost(), 3.0);
         mods.receive(
             control::CHANNEL,
             br#"{"v":1,"type":"disable","mods":[{"id":"fly_boost","reason":"No."}]}"#,
         );
-        assert_eq!(mods.fly_boost(true), 1.0);
+        assert_eq!(mods.fly_boost(), 1.0);
         mods.receive(
             control::CHANNEL,
             br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
         );
+        assert_eq!(mods.fly_boost(), 3.0);
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Off."}]}"#,
+        );
+        assert_eq!(mods.fly_boost(), 1.0);
         mods.leave_server();
-        assert_eq!(mods.fly_boost(false), 3.0);
-        assert_eq!(mods.fly_boost(true), 1.0);
+        assert_eq!(mods.fly_boost(), 3.0);
     }
 
     #[test]

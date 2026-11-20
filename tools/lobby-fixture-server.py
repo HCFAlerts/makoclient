@@ -7,6 +7,9 @@ It joins one client to a flat world and then spawns:
   - hologram lines (invisible stands with a custom name and always-show name);
   - armor stands holding an iron sword and an apple, dropped items (single, stack of 5 and
     of 40), an item riding an invisible stand, and item frames holding a sword and empty;
+  - hologram lines spawned the way packet-based plugins do it: Spawn Mob with type 30
+    (armor stand), invisible, with a custom name;
+  - an invisible giant holding an emerald, like a fountain decoration;
   - a 3x2 wall of item frames with maps; the first three maps arrive before
     the frames, the rest after;
   - a Resource Pack Send that points to a local HTTP zip built here from our own art.
@@ -43,6 +46,9 @@ ITEM = 2
 IRON_SWORD = 267
 APPLE = 260
 STONE = 1
+EMERALD = 388
+MOB_ARMOR_STAND = 30
+GIANT = 53
 FRAME_Y = 5
 WALL_Z = 12
 COLUMNS, ROWS = 3, 2
@@ -100,8 +106,8 @@ def spawn_object(eid, kind, x, y, z, yaw=0, data=0):
     return frame(0x0E, body)
 
 
-def metadata(eid, entries):
-    body = varint(eid)
+def meta_entries(entries):
+    body = b""
     for index, kind, value in entries:
         body += bytes([(kind << 5) | index])
         if kind == 0:
@@ -110,7 +116,17 @@ def metadata(eid, entries):
             body += string(value)
         elif kind == 5:
             body += value
-    return frame(0x1C, body + b"\x7f")
+    return body + b"\x7f"
+
+
+def metadata(eid, entries):
+    return frame(0x1C, varint(eid) + meta_entries(entries))
+
+
+def spawn_mob(eid, kind, x, y, z, entries):
+    body = varint(eid) + bytes([kind]) + fixed(x) + fixed(y) + fixed(z)
+    body += struct.pack(">bbb", 0, 0, 0) + struct.pack(">hhh", 0, 0, 0)
+    return frame(0x0F, body + meta_entries(entries))
 
 
 def equipment(eid, where, item, damage=0):
@@ -178,6 +194,11 @@ def scene():
     out += stand(3006, 12.5, 6.5, name="Hidden name", always=False)
     for i, (text, y) in enumerate((("§aV2.1 UPDATE!", 5.9), ("§f0 Playing", 5.6), ("§e§lBedWars", 5.3))):
         out += stand(3010 + i, 3.5, 3.5, flags=0, name=text, invisible=True)
+    for i, (text, y) in enumerate((("§6§lPerks & Upgrades", 4.6), ("§7Right click to Open!", 4.3))):
+        entries = [(0, 0, 0x20), (2, 4, text), (3, 0, 1), (10, 0, 0)]
+        out.append(spawn_mob(3020 + i, MOB_ARMOR_STAND, -1.5, y, 4.5, entries))
+    out.append(spawn_mob(3030, GIANT, -6.5, 4, 12.5, [(0, 0, 0x20)]))
+    out.append(equipment(3030, 0, EMERALD))
     return out
 
 

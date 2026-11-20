@@ -11,7 +11,7 @@ use std::time::Duration;
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
     BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, MetaValue,
-    PlayerListUpdate, SKIN_PARTS_ALL, SLOT_HELD, Worn, painting_motive,
+    OBJECT_ARMOR_STAND, PlayerListUpdate, SKIN_PARTS_ALL, SLOT_HELD, Worn, painting_motive,
 };
 
 use crate::chunk::has_sky_light;
@@ -49,6 +49,7 @@ const VIEW_DISTANCE: i8 = 8;
 const LIGHTNING_KIND: u8 = 1;
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
+const MOB_ARMOR_STAND: u8 = 30;
 const MAX_BOSSES: usize = 64;
 const CHAT_ACTION_BAR: i8 = 2;
 
@@ -1108,8 +1109,7 @@ impl ReadLoop {
                 entity: Entity::new(EntityKind::XpOrb { count: p.count }, p.pos, 0, 0),
             })?,
             ClientboundPacket::SpawnMob(p) => {
-                let mut entity =
-                    Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
+                let mut entity = Entity::new(spawned_mob_kind(p.kind), p.pos, p.yaw, p.pitch);
                 entity.head_yaw = p.head_yaw;
                 entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
                 self.emit(ServerEvent::EntitySpawned {
@@ -1332,6 +1332,17 @@ impl ReadLoop {
     }
 }
 
+fn spawned_mob_kind(kind: u8) -> EntityKind {
+    if kind == MOB_ARMOR_STAND {
+        EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            data: 0,
+        }
+    } else {
+        EntityKind::Mob { kind }
+    }
+}
+
 pub fn brand_message() -> Result<serverbound::PluginMessage> {
     let mut data = Vec::new();
     write_string(&mut data, BRAND, 255)?;
@@ -1376,6 +1387,18 @@ mod tests {
         }
         assert_eq!(payloads, [vec![0x01, 9], vec![0x07, 2], vec![0x21, 6]]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn armor_stands_spawned_as_mobs_become_armor_stand_objects() {
+        assert_eq!(
+            spawned_mob_kind(MOB_ARMOR_STAND),
+            EntityKind::Object {
+                kind: OBJECT_ARMOR_STAND,
+                data: 0
+            }
+        );
+        assert_eq!(spawned_mob_kind(53), EntityKind::Mob { kind: 53 });
     }
 
     #[test]

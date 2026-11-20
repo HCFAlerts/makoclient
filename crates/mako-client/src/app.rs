@@ -2345,9 +2345,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        self.sim
-            .player
-            .set_fly_boost(self.mods.fly_boost(self.net.is_some()));
+        self.sim.player.set_fly_boost(self.mods.fly_boost());
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -4286,7 +4284,14 @@ impl App {
             instance.rear = sample.rear;
             instance.shake = sample.shake;
             instance.light = light;
-            mesh.mob(&instance);
+            if !entity.is_invisible() {
+                mesh.mob(&instance);
+            }
+            if let Some(worn) = entity.equipment[SLOT_HELD]
+                && let Some(held) = self.item_icons.held(&worn)
+            {
+                mesh.mob_held(&instance, &held);
+            }
             self.push_mob_label(
                 mesh,
                 *id,
