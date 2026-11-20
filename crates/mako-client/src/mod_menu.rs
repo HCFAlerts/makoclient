@@ -4473,8 +4473,14 @@ impl ModMenu {
         let Some(importer) = self.importer.take() else {
             return;
         };
-        let lines = import_lines(&importer);
+        let mut lines = import_lines(&importer);
+        let pinned = lines.last() == Some(&ImportLine::Apply);
+        if pinned {
+            lines.pop();
+        }
         let step = ROW_H + ROW_GAP;
+        let footer = if pinned { step } else { 0.0 };
+        let list = Rect::new(list.x, list.y, list.w, (list.h - footer).max(0.0));
         let content = (lines.len() as f32 * step - ROW_GAP).max(0.0);
         self.list_scroll.set_max(content - list.h);
         let offset = self.list_scroll.offset();
@@ -4495,6 +4501,10 @@ impl ModMenu {
             self.list_scroll,
             content,
         );
+        if pinned {
+            let rect = Rect::new(list.x, list.y + list.h + ROW_GAP, width, ROW_H);
+            self.draw_import_line(ui, rect, ImportLine::Apply, &importer);
+        }
         self.importer = Some(importer);
     }
 
