@@ -1,12 +1,13 @@
 import { decorate } from "./icons.js";
 import { startScene } from "./scene.js";
 import {
-  CLIENT_ICONS,
   changedIds,
   importErrorMessage,
+  groupSummary,
   importedMessage,
   offerSources,
   offerText,
+  rowModel,
 } from "./import-ui.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -1730,7 +1731,7 @@ const previewImport = {
 const importView = {
   sources: null,
   plans: new Map(),
-  results: new Map(),
+  entries: new Map(),
   dismissed: new Set(),
   busy: false,
 };
@@ -1767,45 +1768,57 @@ function syncImportBusy() {
     control.disabled = importView.busy;
 }
 
+const ACTION_LABELS = {
+  import: (label) => `Import settings from ${label}`,
+  later: (label) => `Hide the ${label} import offer`,
+  undo: (label) => `Undo the ${label} import`,
+  retry: (label) => `Try importing from ${label} again`,
+};
+
 function sourceRow(source) {
-  const result = importView.results.get(source.source);
+  const model = rowModel(source, importView.entries.get(source.source));
   const row = importNode("li", "import-row import-source");
-  row.append(
-    importIcon(CLIENT_ICONS[source.source] ?? "cube", "entry-icon"),
-    importNode(
-      "span",
-      "option-text entry-text",
-      result ? result.message : offerText(source.label),
-    ),
-  );
-  if (result) {
-    if (result.backup) {
-      const undo = importNode("button", "link accent");
-      undo.type = "button";
-      undo.dataset.undo = source.source;
-      undo.setAttribute("aria-label", `Undo the ${source.label} import`);
-      undo.append(importIcon("undo"), "Undo");
-      row.append(undo);
-    }
-    return row;
+  row.dataset.state = model.state;
+  const text = importNode("span", "option-text entry-text");
+  text.append(importNode("span", "", model.text));
+  if (model.summary)
+    text.append(importNode("span", "option-summary", model.summary));
+  row.append(importIcon(model.icon, "entry-icon"), text);
+  for (const action of model.actions) {
+    const control = importNode(
+      "button",
+      action.button ? "btn accent" : action.id === "undo" ? "link accent" : "link",
+    );
+    control.type = "button";
+    control.dataset.act = action.id;
+    control.dataset.source = source.source;
+    if (ACTION_LABELS[action.id])
+      control.setAttribute("aria-label", ACTION_LABELS[action.id](source.label));
+    if (action.icon) control.append(importIcon(action.icon));
+    control.append(action.label);
+    if (action.id === "busy") control.disabled = true;
+    row.append(control);
   }
-  const quick = importNode("button", "btn accent", "Import settings");
-  quick.type = "button";
-  quick.dataset.quick = source.source;
-  quick.setAttribute("aria-label", `Import settings from ${source.label}`);
-  const later = importNode("button", "link", "Not now");
-  later.type = "button";
-  later.dataset.later = source.source;
-  row.append(quick, later);
   return row;
 }
 
 function visibleOffers() {
-  return offerSources(importView.sources ?? [], importView.plans).filter(
-    (source) =>
-      importView.results.has(source.source) ||
-      !importView.dismissed.has(source.source),
+  const offered = new Set(
+    offerSources(importView.sources ?? [], importView.plans).map(
+      (source) => source.source,
+    ),
   );
+  return (importView.sources ?? []).filter(
+    (source) =>
+      importView.entries.has(source.source) ||
+      (offered.has(source.source) && !importView.dismissed.has(source.source)),
+  );
+}
+
+function setImportEntry(source, entry) {
+  if (entry) importView.entries.set(source, entry);
+  else importView.entries.delete(source);
+  renderImportSources();
 }
 
 function renderImportSources() {
@@ -1939,26 +1952,31 @@ async function loadImportSources() {
 async function runImport(source) {
   if (importView.busy) return null;
   importView.busy = true;
-  importStatus("Importing…");
-  syncImportBusy();
+  importStatus("");
+  setImportEntry(source, { kind: "importing" });
   try {
     const plan = await importCall("import_preview", { source });
     const selectedIds = changedIds(plan);
     if (selectedIds.length === 0) {
-      importStatus("Nothing to import. Your settings already match.", "saved");
-      return { message: "Nothing to import. Your settings already match." };
+      const message = "Nothing to import. Your settings already match.";
+      importView.entries.set(source, { kind: "done", message });
+      return { message };
     }
     const result = await importCall("import_apply", { source, selectedIds });
     const message = result.applied.length
       ? importedMessage(plan.label, result.applied.length)
       : "Nothing changed. Your settings already match.";
-    importView.results.set(source, { message, backup: result.backup });
-    importStatus("");
+    importView.entries.set(source, {
+      kind: "done",
+      message,
+      summary: groupSummary(plan, result.applied),
+      backup: result.backup,
+    });
     markImportHint("imported");
     return { message, backup: result.backup };
   } catch (error) {
     const message = importError(error);
-    importStatus(message, "error");
+    importView.entries.set(source, { kind: "error", message });
     return { message, error: true };
   } finally {
     importView.busy = false;
@@ -1970,18 +1988,25 @@ async function runImport(source) {
 async function runImportUndo(backup, source = null) {
   if (importView.busy) return null;
   importView.busy = true;
-  importStatus("Undoing…");
-  syncImportBusy();
-  let message = "Import undone. Your old settings are back.";
+  importStatus("");
+  const previous = source ? importView.entries.get(source) : null;
+  if (source) setImportEntry(source, { kind: "undoing" });
+  let message = "Settings restored";
   let error = false;
   try {
     await importCall("import_undo", { backupId: backup.id });
-    if (source) importView.results.delete(source);
-    importStatus(message, "saved");
+    if (source) {
+      importView.entries.set(source, { kind: "restored" });
+      setTimeout(() => {
+        if (importView.entries.get(source)?.kind === "restored")
+          setImportEntry(source, null);
+      }, 4000);
+    }
   } catch (failure) {
     message = importError(failure);
     error = true;
     importStatus(message, "error");
+    if (source && previous) importView.entries.set(source, previous);
   } finally {
     importView.busy = false;
   }
@@ -1991,17 +2016,24 @@ async function runImportUndo(backup, source = null) {
 }
 
 $("#import-sources").addEventListener("click", (event) => {
-  const quick = event.target.closest("[data-quick]");
-  const undo = event.target.closest("[data-undo]");
-  const later = event.target.closest("[data-later]");
-  if (quick && !quick.disabled) runImport(quick.dataset.quick);
-  else if (undo && !undo.disabled) {
-    const result = importView.results.get(undo.dataset.undo);
-    if (result?.backup) runImportUndo(result.backup, undo.dataset.undo);
-  } else if (later && !later.disabled) {
-    importView.dismissed.add(later.dataset.later);
-    markImportHint("dismissed");
-    renderImportSources();
+  const control = event.target.closest("[data-act]");
+  if (!control || control.disabled) return;
+  const source = control.dataset.source;
+  switch (control.dataset.act) {
+    case "import":
+    case "retry":
+      runImport(source);
+      break;
+    case "undo": {
+      const entry = importView.entries.get(source);
+      if (entry?.backup) runImportUndo(entry.backup, source);
+      break;
+    }
+    case "later":
+      importView.dismissed.add(source);
+      markImportHint("dismissed");
+      renderImportSources();
+      break;
   }
 });
 

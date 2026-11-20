@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   changedIds,
+  groupSummary,
   importErrorMessage,
+  rowModel,
   importedMessage,
   offerSources,
   offerText,
@@ -62,6 +64,64 @@ test("import errors are plain sentences", () => {
   assert.equal(importErrorMessage("Mako Client is running. Close it first."), "Close the game first.");
   assert.equal(importErrorMessage("sign in first, please"), "Sign in first.");
   assert.equal(importErrorMessage("disk full"), "Disk full.");
+});
+
+const lunar = { source: "lunar", label: "Lunar Client", supported: true };
+const labels = (model) => model.actions.map((action) => action.label);
+
+test("offer row has Import settings and Not now", () => {
+  const model = rowModel(lunar, undefined);
+  assert.equal(model.state, "offer");
+  assert.equal(model.icon, "moon");
+  assert.deepEqual(labels(model), ["Import settings", "Not now"]);
+});
+
+test("busy row shows a disabled Importing button", () => {
+  const model = rowModel(lunar, { kind: "importing" });
+  assert.equal(model.state, "importing");
+  assert.deepEqual(labels(model), ["Importing…"]);
+  assert.equal(model.actions[0].id, "busy");
+});
+
+test("success row has a check, the count, the summary and Undo", () => {
+  const model = rowModel(lunar, {
+    kind: "done",
+    message: importedMessage("Lunar Client", 23),
+    summary: groupSummary(
+      {
+        groups: [
+          { group: "video", items: [item("a"), item("b"), item("c")] },
+          { group: "controls", items: [item("d")] },
+          { group: "mods", items: [] },
+          { group: "hud", items: [item("e"), item("f")] },
+        ],
+      },
+      ["a", "b", "c", "d", "e", "f"],
+    ),
+    backup: { id: "x" },
+  });
+  assert.equal(model.state, "done");
+  assert.equal(model.icon, "check");
+  assert.equal(model.text, "Imported 23 settings from Lunar Client");
+  assert.equal(model.summary, "Video 3 · Controls 1 · HUD 2");
+  assert.deepEqual(labels(model), ["Undo"]);
+});
+
+test("error row shows the reason and Try again", () => {
+  const model = rowModel(lunar, { kind: "error", message: "Close the game first." });
+  assert.equal(model.state, "error");
+  assert.equal(model.text, "Close the game first.");
+  assert.deepEqual(labels(model), ["Try again"]);
+});
+
+test("undo shows Undoing then Settings restored with no actions", () => {
+  const undoing = rowModel(lunar, { kind: "undoing" });
+  assert.equal(undoing.text, "Undoing…");
+  assert.deepEqual(undoing.actions, []);
+  const restored = rowModel(lunar, { kind: "restored" });
+  assert.equal(restored.text, "Settings restored");
+  assert.equal(restored.icon, "check");
+  assert.deepEqual(restored.actions, []);
 });
 
 test("launcher markup has only the one-click import controls", () => {

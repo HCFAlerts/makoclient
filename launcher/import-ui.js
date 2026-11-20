@@ -46,3 +46,61 @@ export function offerSources(sources, plans) {
     return !plan || changedIds(plan).length > 0;
   });
 }
+
+const GROUP_NAMES = { video: "Video", controls: "Controls", mods: "Mods", hud: "HUD" };
+
+export function groupSummary(plan, ids) {
+  return plan.groups
+    .map((group) => [
+      GROUP_NAMES[group.group] ?? group.group,
+      group.items.filter((item) => ids.includes(item.id)).length,
+    ])
+    .filter(([, count]) => count > 0)
+    .map(([name, count]) => `${name} ${count}`)
+    .join(" · ");
+}
+
+export function rowModel(source, entry) {
+  const icon = CLIENT_ICONS[source.source] ?? "cube";
+  switch (entry?.kind) {
+    case "importing":
+      return {
+        state: "importing",
+        icon,
+        text: offerText(source.label),
+        summary: "",
+        actions: [{ id: "busy", label: "Importing…", button: true }],
+      };
+    case "done":
+      return {
+        state: "done",
+        icon: "check",
+        text: entry.message,
+        summary: entry.summary ?? "",
+        actions: entry.backup ? [{ id: "undo", label: "Undo", icon: "undo" }] : [],
+      };
+    case "error":
+      return {
+        state: "error",
+        icon: "info",
+        text: entry.message,
+        summary: "",
+        actions: [{ id: "retry", label: "Try again", button: true }],
+      };
+    case "undoing":
+      return { state: "importing", icon: "check", text: "Undoing…", summary: "", actions: [] };
+    case "restored":
+      return { state: "done", icon: "check", text: "Settings restored", summary: "", actions: [] };
+    default:
+      return {
+        state: "offer",
+        icon,
+        text: offerText(source.label),
+        summary: "",
+        actions: [
+          { id: "import", label: "Import settings", button: true },
+          { id: "later", label: "Not now" },
+        ],
+      };
+  }
+}

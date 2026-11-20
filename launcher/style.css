@@ -1887,6 +1887,32 @@ dialog::backdrop {
 .import-source .entry-text {
   flex: 1;
 }
+.import-source:not([data-state="offer"]) {
+  animation: import-state 0.25s var(--ease);
+}
+.import-source[data-state="done"] {
+  background: rgba(69, 212, 131, 0.1);
+  color: var(--text);
+}
+.import-source[data-state="done"] .entry-icon {
+  color: var(--good);
+}
+.import-source[data-state="error"] {
+  background: rgba(255, 107, 120, 0.1);
+  color: #ffc4ca;
+}
+.import-source[data-state="error"] .entry-icon {
+  color: var(--bad);
+}
+.import-source[data-state="importing"] {
+  opacity: 0.8;
+}
+@keyframes import-state {
+  from {
+    opacity: 0;
+    transform: translateY(0.25rem);
+  }
+}
 .import-hint .btn,
 .import-source .btn {
   min-height: 2rem;
