@@ -673,6 +673,13 @@
           <button class="btn" id="quick-setup-cancel" type="button">Cancel</button>
         </div>
       </section>
+      <section data-stage="error" hidden>
+        <p class="quick-setup-warning" id="quick-setup-error" role="alert"></p>
+        <div class="dialog-actions consent-actions">
+          <button class="btn" id="quick-setup-close" type="button">Close</button>
+          <button class="btn accent" id="quick-setup-retry" type="button">Try again</button>
+        </div>
+      </section>
       <section data-stage="done" hidden>
         <ul class="quick-setup-results" id="quick-setup-apis"></ul>
         <p class="quick-setup-choice" id="quick-setup-choice"></p>

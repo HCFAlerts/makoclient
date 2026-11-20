@@ -13,10 +13,11 @@
     "allow-save-preferences",
     "allow-launch-client",
     "allow-launch-singleplayer",
-    "allow-launch-benchmark",
     "allow-sign-in",
     "allow-cancel-sign-in",
     "allow-sign-out",
+    "allow-switch-account",
+    "allow-remove-account",
     "allow-recheck-beta",
     "allow-open-beta-page",
     "allow-stop-client",
@@ -24,6 +25,16 @@
     "allow-read-crash-report",
     "allow-open-crash-report",
     "allow-check-for-updates",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-import-detect",
+    "allow-import-preview",
+    "allow-import-apply",
+    "allow-import-backups",
+    "allow-import-undo",
+    "allow-import-hint",
+    "allow-import-hint-mark",
+    "allow-start-quick-setup",
+    "allow-cancel-quick-setup",
+    "allow-undo-quick-setup"
   ]
 }
