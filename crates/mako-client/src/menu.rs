@@ -1435,10 +1435,14 @@ impl Menu {
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 if let Some(offer) = &self.import_offer {
                     ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.45), 0.0);
-                    let question = offer.split_inclusive('?').next().unwrap_or(offer);
                     let (import_x, _) = Self::offer_buttons_x(w);
                     let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
-                    if let Some(line) = wrap(ui, font, question, max).first() {
+                    let text = if font.rendered_width(ui, offer) <= max {
+                        offer.as_str()
+                    } else {
+                        offer.split_inclusive('?').next().unwrap_or(offer)
+                    };
+                    if let Some(line) = wrap(ui, font, text, max).first() {
                         font.draw(
                             ui,
                             OFFER_MARGIN,
