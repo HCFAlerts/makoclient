@@ -161,7 +161,7 @@ fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ApplyError> 
     Ok(Some(bytes))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::other("the path has no file name"));
     };

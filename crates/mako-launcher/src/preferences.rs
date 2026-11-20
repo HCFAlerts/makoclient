@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use mako_import::HintState;
 use serde::{Deserialize, Serialize};
 
 use crate::account::DEV_BUILD;
@@ -54,6 +55,7 @@ pub struct Preferences {
     pub graphics_api: Option<GraphicsApi>,
     pub graphics_failures: u8,
     pub quick_setup_offered: bool,
+    pub import_hint: HintState,
 }
 
 impl Default for Preferences {
@@ -71,6 +73,7 @@ impl Default for Preferences {
             graphics_api: None,
             graphics_failures: 0,
             quick_setup_offered: false,
+            import_hint: HintState::Open,
         }
     }
 }
@@ -372,6 +375,27 @@ mod tests {
             assert_eq!(loaded.analytics, analytics);
             assert!(!loaded.crash_reports);
         }
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn import_hint_defaults_open_and_persists() -> Result<()> {
+        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
+        assert_eq!(old.import_hint, HintState::Open);
+        assert!(serde_json::from_str::<Preferences>(r#"{"import_hint":"later"}"#).is_err());
+        let directory =
+            std::env::temp_dir().join(format!("mako-import-hint-{}", std::process::id()));
+        let path = directory.join("preferences.json");
+        for import_hint in [HintState::Dismissed, HintState::Imported] {
+            let preferences = Preferences {
+                import_hint,
+                ..Preferences::default()
+            };
+            save(&path, &preferences)?;
+            assert_eq!(load(&path)?.import_hint, import_hint);
+        }
+        assert!(fs::read_to_string(&path)?.contains(r#""import_hint": "imported""#));
         fs::remove_dir_all(directory)?;
         Ok(())
     }
