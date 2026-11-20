@@ -11,6 +11,7 @@ Reference: OG Feather Client (2023–2024). The founder considers it the best cl
 - Fast: the in-game UI is drawn by our own wgpu UI, no web view in game.
 - No ads, no pop-ups. The store lives in the menu only.
 - Offer, never force. Optional features (settings import, quick setup, tips) are offered once at most, can always be skipped, and stay reachable from Settings or the menu at any time. Nothing optional blocks Play or appears during a game. A player who only wants to play just plays.
+- One click where possible. Every common task (import settings, apply a setup, join a server, turn a mod on) takes the fewest clicks we can make it: one click with good defaults, details only for those who open them. Count the clicks in every new flow and cut them.
 
 ## Tokens
 
