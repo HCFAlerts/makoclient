@@ -26,6 +26,7 @@ mod debug_screen;
 mod demo;
 mod enchant_book;
 mod enchant_ui;
+mod environment;
 mod favicon;
 mod font;
 mod fov;

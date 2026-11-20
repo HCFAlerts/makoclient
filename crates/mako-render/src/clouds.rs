@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::daylight::{Dimension, Environment, FOG_START_FRACTION, brightness, horizon_glow};
+use crate::daylight::{Dimension, Environment, brightness, horizon_glow};
 use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::queue_gate::GatedQueue;
 
@@ -423,7 +423,7 @@ impl CloudRenderer {
             view_proj: (*view_proj * Mat4::from_translation(eye)).to_cols_array_2d(),
             color: [color[0], color[1], color[2], ALPHA],
             fog: [env.fog[0], env.fog[1], env.fog[2], env.far],
-            offset: [origin.x, origin.y, origin.z, env.far * FOG_START_FRACTION],
+            offset: [origin.x, origin.y, origin.z, env.far * env.fog_start],
         };
         uniforms.set(Slot::Clouds, bytemuck::bytes_of(&uniform));
     }

@@ -2983,9 +2983,13 @@ impl App {
         let (sky, block) = self.world.entity_light(x, y, z);
         let (sky, ambient) = match self.dimension {
             Dimension::Overworld => {
-                let angle = celestial_angle(self.day.time());
+                let look = crate::environment::Look::read(&self.mods);
+                let angle = celestial_angle(look.time(self.day.time()));
                 (
-                    sky.saturating_sub(skylight_subtracted(angle, self.weather.view())),
+                    sky.saturating_sub(skylight_subtracted(
+                        angle,
+                        look.weather(self.weather.view()),
+                    )),
                     0.0,
                 )
             }
@@ -2996,9 +3000,11 @@ impl App {
     }
 
     fn sky_state(&self) -> SkyState {
+        let look = crate::environment::Look::read(&self.mods);
         let mut state = SkyState {
-            time: self.day.time(),
+            time: look.time(self.day.time()),
             dimension: self.dimension,
+            fog_start: look.fog_start,
             ..SkyState::default()
         };
         if !self.in_game {
@@ -3037,7 +3043,7 @@ impl App {
             return;
         };
         let overworld = self.dimension == Dimension::Overworld;
-        let view = self.weather.view();
+        let view = crate::environment::Look::read(&self.mods).weather(self.weather.view());
         gfx.renderer.set_cloud_weather(view.rain, view.thunder);
         gfx.renderer.set_weather(view);
         if self.weather.take_bolts_dirty() {
@@ -5923,8 +5929,9 @@ impl App {
             gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_torch_flicker(self.torch_flicker.value());
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
-            gfx.renderer
-                .set_cloud_settings(cloud_settings(&self.game_options));
+            let mut clouds = cloud_settings(&self.game_options);
+            clouds.enabled &= !crate::environment::Look::read(&self.mods).hide_clouds;
+            gfx.renderer.set_cloud_settings(clouds);
             let blurred = self.in_game;
             let wanted = self
                 .mods
