@@ -135,9 +135,6 @@
           <button class="link accent" id="import-hint-undo" type="button" hidden>
             <span data-icon="undo"></span>Undo
           </button>
-          <button class="link" id="import-hint-choose" type="button">
-            Choose what to import
-          </button>
           <button class="link" id="import-hint-dismiss" type="button">
             Not now
           </button>
@@ -520,51 +517,17 @@
           <div class="setting-head">
             <span id="import-heading">Import from another client</span>
             <small
-              >Bring over keybinds, video settings, mods and HUD positions.
-              Your current settings are backed up first</small
+              >One click. Your current settings are backed up first</small
             >
           </div>
           <ul class="import-list" id="import-sources" aria-label="Clients found"></ul>
           <p class="account-empty" id="import-empty" hidden>
             No other client found on this computer.
           </p>
-          <div class="import-preview" id="import-preview" hidden>
-            <div class="import-list" id="import-groups"></div>
-            <button
-              class="link"
-              id="import-unchanged"
-              type="button"
-              aria-expanded="false"
-            ></button>
-            <button
-              class="link"
-              id="import-unmapped-toggle"
-              type="button"
-              aria-expanded="false"
-              aria-controls="import-unmapped"
-            ></button>
-            <ul class="import-list" id="import-unmapped" hidden></ul>
-            <div class="setting-control">
-              <button class="btn accent" id="import-apply" type="button"></button>
-            </div>
-          </div>
-          <div class="setting-control">
-            <small class="import-status" id="import-status" role="status"></small>
-            <button class="link accent" id="import-undo-last" type="button" hidden>
-              <span data-icon="undo"></span>Undo
-            </button>
-            <button class="link" id="import-rescan" type="button">
-              <span data-icon="refresh"></span>Check again
-            </button>
-          </div>
-          <div class="import-backups" id="import-backups-section" hidden>
-            <span class="option-name" id="import-backups-heading">Previous imports</span>
-            <ul
-              class="import-list"
-              id="import-backups"
-              aria-labelledby="import-backups-heading"
-            ></ul>
-          </div>
+          <small class="import-status" id="import-status" role="status"></small>
+          <small class="import-note">
+            Choose items and see past imports in the game: Mods → Settings → Import.
+          </small>
         </section>
       </section>
     </main>
@@ -768,24 +731,6 @@
       <div class="dialog-actions consent-actions">
         <button class="btn" id="crash-open" type="button">Open report</button>
         <button class="btn accent" id="crash-copy" type="button" autofocus>Copy report</button>
-      </div>
-    </dialog>
-    <dialog
-      id="import-undo-dialog"
-      aria-labelledby="import-undo-title"
-      aria-describedby="import-undo-text"
-    >
-      <div class="dialog-heading">
-        <h2 id="import-undo-title">Undo this import?</h2>
-      </div>
-      <p class="dialog-description" id="import-undo-text"></p>
-      <div class="dialog-actions consent-actions">
-        <button class="btn" id="import-undo-cancel" type="button" autofocus>
-          Keep it
-        </button>
-        <button class="btn accent" id="import-undo-confirm" type="button">
-          Undo import
-        </button>
       </div>
     </dialog>
     <dialog id="instance-dialog" aria-labelledby="instance-title">
