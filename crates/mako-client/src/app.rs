@@ -533,7 +533,7 @@ fn fullscreen_mode(window: &Window, mode: FullscreenMode) -> Fullscreen {
 }
 
 fn draw_quick_setup_overlay(
-    ui: &mut Ui,
+    ui: &mut mako_render::Ui,
     font: &BitmapFont,
     settings: &crate::benchmark::Settings,
     gui_width: f32,
