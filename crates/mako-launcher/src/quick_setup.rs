@@ -854,11 +854,13 @@ mod tests {
 
     #[test]
     fn max_performance_never_goes_below_the_playable_floors() {
-        assert!(MIN_RENDER_DISTANCE >= 8);
-        assert!(MIN_SMOOTH_LIGHTING >= 1);
-        assert!(MAX_PERFORMANCE.render_distance >= MIN_RENDER_DISTANCE);
-        assert!(MAX_PERFORMANCE.smooth_lighting >= MIN_SMOOTH_LIGHTING);
-        assert!(LIGHTEST.render_distance < MIN_RENDER_DISTANCE);
+        const {
+            assert!(MIN_RENDER_DISTANCE >= 8);
+            assert!(MIN_SMOOTH_LIGHTING >= 1);
+            assert!(MAX_PERFORMANCE.render_distance >= MIN_RENDER_DISTANCE);
+            assert!(MAX_PERFORMANCE.smooth_lighting >= MIN_SMOOTH_LIGHTING);
+            assert!(LIGHTEST.render_distance < MIN_RENDER_DISTANCE);
+        }
         let offered = [A];
         assert_eq!(
             plan(Mode::Max, &offered, &[], Some(60)),
