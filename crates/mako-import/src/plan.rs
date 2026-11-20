@@ -1,4 +1,4 @@
-use mako_mods::{ModConfig, Placement, SettingValue, format_color};
+use mako_mods::{ModConfig, Placement, SettingKind, SettingValue, format_color};
 use serde::Serialize;
 
 use crate::merge::{option_value, same_value};
@@ -48,13 +48,31 @@ impl Group {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemValue {
-    Text { text: String },
-    Switch { on: bool },
-    Number { number: f32 },
-    Choice { index: usize },
-    Key { codes: Vec<i32> },
-    Color { rgba: String },
-    Placement { x: f32, y: f32, scale: f32 },
+    Text {
+        text: String,
+        shown: String,
+    },
+    Switch {
+        on: bool,
+    },
+    Number {
+        number: f32,
+    },
+    Choice {
+        index: usize,
+        name: Option<&'static str>,
+    },
+    Key {
+        codes: Vec<i32>,
+    },
+    Color {
+        rgba: String,
+    },
+    Placement {
+        x: f32,
+        y: f32,
+        scale: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,15 +192,56 @@ fn option_item_value(key: &str, value: &str) -> ItemValue {
         },
         _ => ItemValue::Text {
             text: value.trim().to_string(),
+            shown: option_shown(key, value.trim()),
         },
     }
 }
 
-fn setting_item_value(value: SettingValue) -> ItemValue {
+fn percent(value: f32) -> i32 {
+    (value * 100.0) as i32
+}
+
+fn option_shown(key: &str, value: &str) -> String {
+    let number = value
+        .parse::<f32>()
+        .ok()
+        .filter(|number| number.is_finite());
+    match (key, number, value) {
+        ("fov", Some(fov), _) => format!("{}°", fov as i32),
+        ("renderDistance", Some(chunks), _) => format!("{} chunks", chunks as i32),
+        ("gamma", Some(gamma), _) if gamma <= 0.0 => "Moody".into(),
+        ("gamma", Some(gamma), _) if gamma >= 1.0 => "Bright".into(),
+        ("gamma", Some(gamma), _) => format!("+{}%", percent(gamma)),
+        ("mouseSensitivity", Some(sensitivity), _) => format!("{}%", percent(sensitivity * 2.0)),
+        ("maxFps", Some(fps), _) if fps >= 260.0 => "Unlimited".into(),
+        ("maxFps", Some(fps), _) => format!("{} FPS", fps as i32),
+        ("guiScale", Some(scale), _) => match scale as i32 {
+            1 => "Small",
+            2 => "Normal",
+            3 => "Large",
+            _ => "Auto",
+        }
+        .into(),
+        ("fancyGraphics", _, "true") => "Fancy".into(),
+        ("fancyGraphics", _, "false") => "Fast".into(),
+        (_, _, "true") => "On".into(),
+        (_, _, "false") => "Off".into(),
+        (_, Some(number), _) => format!("{}", (number * 100.0).round() / 100.0),
+        _ => value.to_string(),
+    }
+}
+
+fn setting_item_value(value: SettingValue, kind: SettingKind) -> ItemValue {
     match value {
         SettingValue::Bool(on) => ItemValue::Switch { on },
         SettingValue::Number(number) => ItemValue::Number { number },
-        SettingValue::Choice(index) => ItemValue::Choice { index },
+        SettingValue::Choice(index) => ItemValue::Choice {
+            index,
+            name: match kind {
+                SettingKind::Choice { options, .. } => options.get(index).copied(),
+                _ => None,
+            },
+        },
         SettingValue::Key(bind) => ItemValue::Key {
             codes: bind.codes().collect(),
         },
@@ -292,7 +351,11 @@ fn mod_items(report: &ImportReport, config: &ModConfig, items: &mut Vec<PlanItem
                 group,
                 format!("{}: {}", info.name, def.label),
                 Action::Setting { id, key, value },
-                |config| config.value(id, key).map(setting_item_value),
+                |config| {
+                    config
+                        .value(id, key)
+                        .map(|value| setting_item_value(value, def.kind))
+                },
             ));
         }
         if let Some(placement) = change.placement
@@ -333,5 +396,54 @@ pub(crate) fn build(report: &ImportReport, options: &str, config: &ModConfig) ->
         minecraft_version: report.minecraft_version.clone(),
         groups,
         unmapped: report.unmapped.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_values_read_like_the_game() {
+        let cases = [
+            ("fov", "95.0", "95°"),
+            ("renderDistance", "8", "8 chunks"),
+            ("gamma", "0.0", "Moody"),
+            ("gamma", "1.0", "Bright"),
+            ("gamma", "0.5", "+50%"),
+            ("mouseSensitivity", "0.5", "100%"),
+            ("maxFps", "260", "Unlimited"),
+            ("maxFps", "144", "144 FPS"),
+            ("guiScale", "0", "Auto"),
+            ("fancyGraphics", "false", "Fast"),
+            ("bobView", "true", "On"),
+            ("chatOpacity", "0.123", "0.12"),
+            ("lang", "en_US", "en_US"),
+        ];
+        for (key, value, shown) in cases {
+            assert_eq!(option_shown(key, value), shown, "{key}");
+        }
+    }
+
+    #[test]
+    fn choices_carry_the_option_name() {
+        let kind = SettingKind::Choice {
+            options: &["Compass", "Degrees"],
+            default: 0,
+        };
+        assert_eq!(
+            setting_item_value(SettingValue::Choice(1), kind),
+            ItemValue::Choice {
+                index: 1,
+                name: Some("Degrees")
+            }
+        );
+        assert_eq!(
+            setting_item_value(SettingValue::Choice(5), kind),
+            ItemValue::Choice {
+                index: 5,
+                name: None
+            }
+        );
     }
 }

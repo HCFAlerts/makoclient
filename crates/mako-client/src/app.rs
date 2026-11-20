@@ -29,8 +29,8 @@ use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
     Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
     MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgb, rgba,
+    StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections, name_tag_anchor,
+    rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -202,7 +202,7 @@ pub struct Options {
     pub capture: Option<Capture>,
     pub session: Option<mako_auth::GameSession>,
     pub benchmark: Option<crate::benchmark::Settings>,
-    pub backends: Option<wgpu::Backends>,
+    pub backends: Vec<wgpu::Backends>,
     pub record_packets: bool,
 }
 
@@ -937,21 +937,7 @@ impl App {
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let mut game_options = GameOptions::load(options_path().as_deref());
         if let Some(benchmark) = &options.benchmark {
-            if let Some(far) = benchmark.far {
-                game_options.far_distance = far;
-            }
-            if let Some(chunks) = benchmark.render_distance {
-                game_options.render_distance = chunks;
-            }
-            if let Some(chunks) = benchmark.exact {
-                game_options.exact_distance = chunks;
-            }
-            if let Some(detail) = benchmark.far_detail {
-                game_options.far_detail = detail;
-            }
-            if let Some(fancy) = benchmark.fancy_graphics {
-                game_options.fancy_graphics = fancy;
-            }
+            benchmark.apply(&mut game_options);
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
@@ -1191,11 +1177,8 @@ impl App {
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
-        let candidates = self
-            .options
-            .backends
-            .map_or_else(backend_candidates, |backends| vec![backends]);
-        for backends in candidates {
+        let candidates = self.options.backends.clone();
+        for (attempt, &backends) in candidates.iter().enumerate() {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
@@ -1221,6 +1204,13 @@ impl App {
                 refresh_millihertz(&window),
             )) {
                 Ok(renderer) => {
+                    if attempt > 0 {
+                        log::warn!(
+                            "graphics fell back to {:?} because {:?} did not start",
+                            renderer.adapter_info().backend,
+                            candidates[0]
+                        );
+                    }
                     opened = Some(renderer);
                     break;
                 }
@@ -1586,7 +1576,12 @@ impl App {
 
     fn fail_benchmark(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
         log::error!("benchmark failed: {error:#}");
-        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}")) {
+        let result = self
+            .options
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.result.as_deref());
+        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}"), result) {
             log::warn!("{write:#}");
         }
         self.error = Some(error);
@@ -3935,6 +3930,7 @@ impl App {
             sprint,
             sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
+            block: None,
             sample: false,
         };
         let outcome = match event {
@@ -4173,6 +4169,16 @@ impl App {
             log::warn!("{error:#}");
             self.tab_completion.reset();
         }
+    }
+
+    fn hud_block_info(&mut self) -> Option<mako_world::ItemStack> {
+        if !self.mods.active(mako_mods::BLOCK_INFO) {
+            return None;
+        }
+        let block = self.looked_at_block()?;
+        let state = self.world.block(block.x, block.y, block.z);
+        let (item, damage) = mako_inventory::items::pick_block_item(state.id(), state.meta())?;
+        Some(mako_world::ItemStack::new(item, 1, damage))
     }
 
     fn looked_at_block(&mut self) -> Option<Position> {
@@ -6030,6 +6036,10 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let looked_at = self.hud_block_info();
+        let looked_at_name = looked_at
+            .as_ref()
+            .map(|stack| crate::tooltip::display_name(stack, &self.lang));
         let day = self.hud_day();
         let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
@@ -6214,6 +6224,7 @@ impl App {
             sprint,
             sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
+            block: looked_at.as_ref().zip(looked_at_name.as_deref()),
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
@@ -6518,6 +6529,9 @@ impl ApplicationHandler for App {
                 if self.options.singleplayer {
                     self.enter_default_world();
                 }
+            }
+            Err(error) if self.options.benchmark.is_some() => {
+                self.fail_benchmark(event_loop, error);
             }
             Err(error) => {
                 self.error = Some(error);
@@ -6932,6 +6946,7 @@ fn finish_benchmark(
         far_distance: options.far_distance,
         far_detail: options.far_detail,
         fancy_graphics: options.fancy_graphics,
+        smooth_lighting: options.smooth_lighting,
         summary,
         world: renderer.world().stats(),
         far: renderer.lod_stats(),
@@ -7208,7 +7223,7 @@ mod tests {
             capture: None,
             session: None,
             benchmark: None,
-            backends: None,
+            backends: mako_render::backend_candidates(),
             record_packets: false,
         });
         app.game_options = GameOptions::default();

@@ -127,6 +127,21 @@
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
+        <div class="notice import-hint" id="import-hint" role="status" hidden>
+          <span id="import-hint-text"></span>
+          <button class="btn accent" id="import-hint-open" type="button">
+            Import settings
+          </button>
+          <button class="link accent" id="import-hint-undo" type="button" hidden>
+            <span data-icon="undo"></span>Undo
+          </button>
+          <button class="link" id="import-hint-choose" type="button">
+            Choose what to import
+          </button>
+          <button class="link" id="import-hint-dismiss" type="button">
+            Not now
+          </button>
+        </div>
         <div class="banner" data-art="ocean" data-focus="240,116" data-top="60">
           <div class="scene-clip" aria-hidden="true">
             <canvas class="scene" id="scene"></canvas>
@@ -394,6 +409,30 @@
               >
             </div>
           </fieldset>
+          <h2 class="settings-group" id="video-heading">Video</h2>
+          <div class="setting-card quick-setup-card">
+            <div class="setting-head">
+              <span>Optimize for your PC</span>
+              <small id="quick-setup-summary">Find the fastest graphics API and the best settings for this PC. About 30 seconds</small>
+            </div>
+            <div class="update-check-row">
+              <button class="btn accent" id="open-quick-setup" type="button">
+                <span data-icon="sliders"></span>Optimize
+              </button>
+              <button class="btn" id="quick-setup-not-working" type="button" hidden>
+                Not working?
+              </button>
+            </div>
+          </div>
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="graphics-api">Graphics API</label>
+              <small>Automatic picks a safe default. Quick setup sets this for you</small>
+            </div>
+            <select id="graphics-api" class="select">
+              <option value="">Automatic</option>
+            </select>
+          </div>
           <h2 class="settings-group" id="privacy-heading">Privacy</h2>
           <label class="setting-card" for="crash-reports">
             <div class="setting-head">
@@ -458,6 +497,60 @@
             </dl>
           </section>
         </form>
+        <section
+          class="setting-card import"
+          id="import-section"
+          aria-labelledby="import-heading"
+        >
+          <div class="setting-head">
+            <span id="import-heading">Import from another client</span>
+            <small
+              >Bring over keybinds, video settings, mods and HUD positions.
+              Your current settings are backed up first</small
+            >
+          </div>
+          <ul class="import-list" id="import-sources" aria-label="Clients found"></ul>
+          <p class="account-empty" id="import-empty" hidden>
+            No other client found on this computer.
+          </p>
+          <div class="import-preview" id="import-preview" hidden>
+            <div class="import-list" id="import-groups"></div>
+            <button
+              class="link"
+              id="import-unchanged"
+              type="button"
+              aria-expanded="false"
+            ></button>
+            <button
+              class="link"
+              id="import-unmapped-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="import-unmapped"
+            ></button>
+            <ul class="import-list" id="import-unmapped" hidden></ul>
+            <div class="setting-control">
+              <button class="btn accent" id="import-apply" type="button"></button>
+            </div>
+          </div>
+          <div class="setting-control">
+            <small class="import-status" id="import-status" role="status"></small>
+            <button class="link accent" id="import-undo-last" type="button" hidden>
+              <span data-icon="undo"></span>Undo
+            </button>
+            <button class="link" id="import-rescan" type="button">
+              <span data-icon="refresh"></span>Check again
+            </button>
+          </div>
+          <div class="import-backups" id="import-backups-section" hidden>
+            <span class="option-name" id="import-backups-heading">Previous imports</span>
+            <ul
+              class="import-list"
+              id="import-backups"
+              aria-labelledby="import-backups-heading"
+            ></ul>
+          </div>
+        </section>
       </section>
     </main>
     <footer>
@@ -547,6 +640,48 @@
         </button>
       </div>
     </dialog>
+    <dialog id="quick-setup-dialog" class="quick-setup" aria-labelledby="quick-setup-title">
+      <div class="quick-setup-mark" aria-hidden="true">
+        <img src="assets/mark.svg" alt="" />
+      </div>
+      <h2 id="quick-setup-title">Optimize for your PC</h2>
+      <section data-stage="intro">
+        <p class="dialog-description">
+          Mako tests each graphics API and a few video settings, then keeps the
+          best-looking ones that stay smooth. It takes about 30 seconds and
+          opens a game window a few times.
+        </p>
+        <p class="quick-setup-warning" id="quick-setup-battery" hidden>
+          Your laptop is on battery. Plug in the charger first, or the results
+          will be too low.
+        </p>
+        <label class="quick-setup-target" for="quick-setup-target">
+          <span>Target FPS</span>
+          <select id="quick-setup-target" class="select">
+            <option value="">Auto (2× your monitor)</option>
+          </select>
+        </label>
+        <div class="dialog-actions consent-actions">
+          <button class="btn" id="quick-setup-later" type="button">Later</button>
+          <button class="btn accent" id="quick-setup-start" type="button" autofocus>Start</button>
+        </div>
+      </section>
+      <section data-stage="running" hidden>
+        <p class="dialog-description" id="quick-setup-step" role="status">Starting…</p>
+        <div class="quick-setup-bar" aria-hidden="true"><span id="quick-setup-fill"></span></div>
+        <div class="dialog-actions">
+          <button class="btn" id="quick-setup-cancel" type="button">Cancel</button>
+        </div>
+      </section>
+      <section data-stage="done" hidden>
+        <ul class="quick-setup-results" id="quick-setup-apis"></ul>
+        <p class="quick-setup-choice" id="quick-setup-choice"></p>
+        <div class="dialog-actions consent-actions">
+          <button class="btn" id="quick-setup-undo" type="button">Undo</button>
+          <button class="btn accent" id="quick-setup-done" type="button">Done</button>
+        </div>
+      </section>
+    </dialog>
     <dialog id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-text">
       <div class="dialog-heading">
         <h2 id="consent-title">Help improve Mako</h2>
@@ -557,7 +692,8 @@
           statistics include your game version, operating system, graphics
           card, FPS, play time and a random install ID. Benchmark results
           include your CPU, RAM, graphics card, screen resolution and the
-          benchmark numbers, and are sent automatically when you run one.
+          benchmark numbers, and are sent automatically when you run one or
+          Quick setup.
         </p>
         <p class="dialog-description">
           We never receive your name, account, IP address, servers or chat. You
@@ -610,6 +746,24 @@
       <div class="dialog-actions consent-actions">
         <button class="btn" id="crash-open" type="button">Open report</button>
         <button class="btn accent" id="crash-copy" type="button" autofocus>Copy report</button>
+      </div>
+    </dialog>
+    <dialog
+      id="import-undo-dialog"
+      aria-labelledby="import-undo-title"
+      aria-describedby="import-undo-text"
+    >
+      <div class="dialog-heading">
+        <h2 id="import-undo-title">Undo this import?</h2>
+      </div>
+      <p class="dialog-description" id="import-undo-text"></p>
+      <div class="dialog-actions consent-actions">
+        <button class="btn" id="import-undo-cancel" type="button" autofocus>
+          Keep it
+        </button>
+        <button class="btn accent" id="import-undo-confirm" type="button">
+          Undo import
+        </button>
       </div>
     </dialog>
     <dialog id="instance-dialog" aria-labelledby="instance-title">

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mako_import::{Applied, Backup, Client, Env, ImportPlan, Install, Player, Support};
+use mako_import::{Applied, Backup, Client, Env, HintState, ImportPlan, Install, Player, Support};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -57,12 +57,25 @@ pub fn apply(
 ) -> Result<Applied, String> {
     let mut plan = preview(source, player)?;
     plan.select_only(selected);
-    mako_import::apply(&plan, &config_dir()?, player, client_running)
-        .map_err(|error| error.to_string())
+    let dir = config_dir()?;
+    let applied = mako_import::apply(&plan, &dir, player, client_running)
+        .map_err(|error| error.to_string())?;
+    if applied.backup.is_some() {
+        let _ = mako_import::mark_hint(&dir, HintState::Imported);
+    }
+    Ok(applied)
 }
 
 pub fn backups() -> Result<Vec<Backup>, String> {
     mako_import::list_backups(&config_dir()?).map_err(|error| error.to_string())
+}
+
+pub fn hint() -> HintState {
+    config_dir().map_or(HintState::Shown, |dir| mako_import::load_hint(&dir))
+}
+
+pub fn mark_hint(state: HintState) -> Result<(), String> {
+    mako_import::mark_hint(&config_dir()?, state).map_err(|error| error.to_string())
 }
 
 pub fn undo(backup_id: &str, client_running: bool) -> Result<Backup, String> {

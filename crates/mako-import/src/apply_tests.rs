@@ -95,8 +95,20 @@ fn the_diff_shows_current_and_imported_values() {
     );
     let fov = plan.item("option:fov").unwrap();
     assert_eq!(fov.label, "FOV");
-    assert_eq!(fov.current, Some(ItemValue::Text { text: "70".into() }));
-    assert_eq!(fov.imported, ItemValue::Text { text: "95".into() });
+    assert_eq!(
+        fov.current,
+        Some(ItemValue::Text {
+            text: "70".into(),
+            shown: "70°".into()
+        })
+    );
+    assert_eq!(
+        fov.imported,
+        ItemValue::Text {
+            text: "95".into(),
+            shown: "95°".into()
+        }
+    );
     assert!(fov.selected && !fov.unchanged);
     assert!(plan.item("option:renderDistance").unwrap().unchanged);
     assert_eq!(plan.item("option:gamma").unwrap().current, None);
@@ -128,8 +140,8 @@ fn the_diff_shows_current_and_imported_values() {
             "id": "option:fov",
             "group": "video",
             "label": "FOV",
-            "current": {"kind": "text", "text": "70"},
-            "imported": {"kind": "text", "text": "95"},
+            "current": {"kind": "text", "text": "70", "shown": "70°"},
+            "imported": {"kind": "text", "text": "95", "shown": "95°"},
             "selected": true,
             "unchanged": false,
             "best_effort": false,

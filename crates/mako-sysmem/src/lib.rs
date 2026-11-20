@@ -1,4 +1,5 @@
 pub mod background;
+pub mod power;
 pub mod threads;
 #[cfg(windows)]
 mod windows;

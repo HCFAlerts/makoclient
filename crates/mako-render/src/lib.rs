@@ -59,7 +59,8 @@ pub use entities::{
 };
 pub use frustum::Frustum;
 pub use gpu::{
-    Presented, RenderError, RenderTimings, Renderer, Screenshot, backend_candidates, instance_flags,
+    Presented, RenderError, RenderTimings, Renderer, Screenshot, backend_candidates,
+    backend_candidates_preferring, instance_flags,
 };
 pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
 pub use lod::LodStats;

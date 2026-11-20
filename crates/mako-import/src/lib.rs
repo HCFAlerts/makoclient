@@ -2,6 +2,7 @@ mod apply;
 mod detect;
 mod env;
 mod feather;
+mod hint;
 mod hud;
 mod keys;
 mod lunar;
@@ -29,6 +30,7 @@ pub use apply::{
 };
 pub use detect::detect;
 pub use env::Env;
+pub use hint::{HINT_FILE, HintState, load_hint, mark_hint};
 pub use plan::{Group, ImportPlan, ItemValue, PlanGroup, PlanItem};
 pub use report::{Client, ImportReport, Install, ModChange, Reason, Support, Unmapped};
 

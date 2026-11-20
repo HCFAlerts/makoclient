@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use mako_import::HintState;
 use serde::{Deserialize, Serialize};
 
 use crate::account::DEV_BUILD;
@@ -11,6 +12,33 @@ use crate::update::Channel;
 use crate::versions;
 
 const MAX_CONFIG_BYTES: u64 = 65536;
+pub const GRAPHICS_FAILURE_LIMIT: u8 = 2;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsApi {
+    Dx12,
+    Vulkan,
+    Gl,
+}
+
+impl GraphicsApi {
+    pub fn offered() -> &'static [Self] {
+        if cfg!(windows) {
+            &[Self::Dx12, Self::Vulkan]
+        } else {
+            &[Self::Vulkan, Self::Gl]
+        }
+    }
+
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Dx12 => "dx12",
+            Self::Vulkan => "vulkan",
+            Self::Gl => "gl",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -24,6 +52,10 @@ pub struct Preferences {
     pub enabled_mods: Vec<ModKey>,
     pub analytics: Option<bool>,
     pub crash_reports: bool,
+    pub graphics_api: Option<GraphicsApi>,
+    pub graphics_failures: u8,
+    pub quick_setup_offered: bool,
+    pub import_hint: HintState,
 }
 
 impl Default for Preferences {
@@ -38,6 +70,10 @@ impl Default for Preferences {
             enabled_mods: Vec::new(),
             analytics: None,
             crash_reports: true,
+            graphics_api: None,
+            graphics_failures: 0,
+            quick_setup_offered: false,
+            import_hint: HintState::Open,
         }
     }
 }
@@ -60,7 +96,31 @@ impl Preferences {
                 bail!("Mods are not available yet.");
             }
         }
+        if self
+            .graphics_api
+            .is_some_and(|api| !GraphicsApi::offered().contains(&api))
+        {
+            bail!("This graphics API is not available on this system.");
+        }
         Ok(())
+    }
+
+    pub fn record_session(&mut self, failed: bool) -> bool {
+        if self.graphics_api.is_none() {
+            self.graphics_failures = 0;
+            return false;
+        }
+        if !failed {
+            self.graphics_failures = 0;
+            return false;
+        }
+        self.graphics_failures = self.graphics_failures.saturating_add(1);
+        if self.graphics_failures < GRAPHICS_FAILURE_LIMIT {
+            return false;
+        }
+        self.graphics_api = None;
+        self.graphics_failures = 0;
+        true
     }
 
     pub fn keep_dev_only(&mut self, dev_build: bool) {
@@ -81,6 +141,15 @@ impl Preferences {
             }
         }
         self.enabled_mods = kept;
+        if self
+            .graphics_api
+            .is_some_and(|api| !GraphicsApi::offered().contains(&api))
+        {
+            self.graphics_api = None;
+        }
+        if self.graphics_api.is_none() {
+            self.graphics_failures = 0;
+        }
     }
 }
 pub fn load(path: &Path) -> Result<Preferences> {
@@ -252,6 +321,40 @@ mod tests {
     }
 
     #[test]
+    fn a_graphics_api_that_keeps_crashing_goes_back_to_automatic() {
+        let api = GraphicsApi::offered()[0];
+        let mut preferences = Preferences {
+            graphics_api: Some(api),
+            ..Preferences::default()
+        };
+        assert!(!preferences.record_session(true));
+        assert!(!preferences.record_session(false));
+        assert_eq!(preferences.graphics_failures, 0);
+        assert!(!preferences.record_session(true));
+        assert!(preferences.record_session(true));
+        assert_eq!(preferences.graphics_api, None);
+        assert_eq!(preferences.graphics_failures, 0);
+        assert!(!preferences.record_session(true));
+        assert_eq!(preferences.graphics_failures, 0);
+    }
+
+    #[test]
+    fn graphics_apis_from_other_systems_fall_back_to_automatic() -> Result<()> {
+        let foreign = if cfg!(windows) { "gl" } else { "dx12" };
+        let mut preferences = Preferences {
+            graphics_api: serde_json::from_str(&format!("\"{foreign}\""))?,
+            ..Preferences::default()
+        };
+        assert!(preferences.validate().is_err());
+        preferences.settle();
+        assert_eq!(preferences.graphics_api, None);
+        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
+        assert_eq!(old.graphics_api, None);
+        assert!(serde_json::from_str::<Preferences>(r#"{"graphics_api":"metal"}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn privacy_choices_default_to_unasked_and_crash_reports_on() -> Result<()> {
         let defaults = Preferences::default();
         assert_eq!(defaults.analytics, None);
@@ -272,6 +375,27 @@ mod tests {
             assert_eq!(loaded.analytics, analytics);
             assert!(!loaded.crash_reports);
         }
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn import_hint_defaults_open_and_persists() -> Result<()> {
+        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
+        assert_eq!(old.import_hint, HintState::Open);
+        assert!(serde_json::from_str::<Preferences>(r#"{"import_hint":"later"}"#).is_err());
+        let directory =
+            std::env::temp_dir().join(format!("mako-import-hint-{}", std::process::id()));
+        let path = directory.join("preferences.json");
+        for import_hint in [HintState::Dismissed, HintState::Imported] {
+            let preferences = Preferences {
+                import_hint,
+                ..Preferences::default()
+            };
+            save(&path, &preferences)?;
+            assert_eq!(load(&path)?.import_hint, import_hint);
+        }
+        assert!(fs::read_to_string(&path)?.contains(r#""import_hint": "imported""#));
         fs::remove_dir_all(directory)?;
         Ok(())
     }

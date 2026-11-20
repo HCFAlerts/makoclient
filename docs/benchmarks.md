@@ -525,7 +525,8 @@ Change: the 7x7 chunks around the player are generated on several threads when t
 ### Benchmark mode
 
 ```
-mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs] [--far <chunks>] [--far-detail low|high] [--graphics fast|fancy]
+mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs] [--far <chunks>]
+    [--far-detail low|high] [--render-distance <2-64>] [--exact <2-64>] [--view x,z,yaw,pitch,lift] [--graphics fast|fancy] [--smooth-lighting off|min|max] [--result <file.json>]
 ```
 
 The launcher has a **Benchmark** button next to Singleplayer that starts the same run with the defaults. Like singleplayer it needs a signed-in account that owns Java Edition (the Dev build also runs it offline).
@@ -533,7 +534,8 @@ The launcher has a **Benchmark** button next to Singleplayer that starts the sam
 - Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged. `--far <chunks>` sets Far Terrain for this run only (0 is off, up to 10000); without it the player's own Far Terrain option is used. The JSON records `scene.far_distance` and a `far_terrain` block (resident and drawn tiles, triangles, draw calls, GPU bytes). `--far-detail` and `--graphics` override Far Detail and Graphics (Fast makes leaves opaque, like vanilla) for this run; the JSON records `scene.far_detail` and `scene.graphics`. `result.phases` holds the CPU time per frame stage (game tick, HUD, UI, mesh, acquire, uploads, draw building, submit, present, GPU wait, title, input, finish), the same table the client prints to stderr.
 - Output: a summary on stdout (in the launcher's client log) and a JSON file `<config>/benchmark/results/benchmark-<unix time>.json` (on Windows `%APPDATA%\mako-client\benchmark\results`). The file has the version, build hash (when `MAKO_BUILD_HASH` was set at build time), seed, average FPS, 1 % and 0.1 % lows, p99 and worst frame, a frame time histogram, frames for every second, presents per second, GPU name, vendor id, driver, backend, present mode, resolution, window mode, CPU name and the number of logical CPUs.
 - FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
-- Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.
+- Quick setup flags (#333): `--render-distance`, `--graphics` and `--smooth-lighting` override the player's options for this run only (nothing is saved). `--result` writes the JSON (and the screenshot as `.png` next to it) to that path instead of the results folder; a run that fails to start writes `{"error": ...}` there. The JSON also records `scene.graphics`, `scene.smooth_lighting`, `ram_gb` and `refresh_hz`. Without a sign-in, a release build still runs the benchmark but caps warm-up plus measurement at 30 s, so Quick setup works before the first sign-in.
+- Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark` and then uses only that API. `--prefer-backend <api>` (what the launcher passes for a saved API) tries that API first and falls back to the default order.
 - Linux: a bare Xorg session without a compositor is the fastest path (Immediate). XWayland also offers Immediate. Native Wayland only offers Immediate when the compositor has `wp_tearing_control_v1`; without it the client uses Mailbox with the present pacer (see above). On Windows a borderless fullscreen window can get independent flip (direct scan-out) while a normal window is composed by DWM; check the present path with PresentMon when comparing numbers.
 
 ## GPU timing per section and GPU cuts (2026-11-15, issue #169)
@@ -961,3 +963,15 @@ Founder laptop: AMD Ryzen 5 PRO 5650U with Radeon (RADV Renoir), GNOME Wayland, 
 
 The entity build phase (named `build: hud` in the frame stats, but it holds all entity, mob, shadow and particle work) spent 2.4 ms per frame in `push_mobs`: about 200 mobs per frame, all past 64 blocks. With the CPU work gone the frame became GPU bound, and the old rule (draw off screen while the present thread is busy) left only 80 of 315 frames on screen. Terrain cutout (leaves) is now the largest GPU cost on this laptop (1.6 of 3.1 ms).
 
+
+## First real Quick setup run (2026-11-20, #333)
+
+Founder's laptop (Ryzen 5 PRO 5650U, Vega 7, Fedora GNOME Wayland, 60 Hz), release client, the launcher's Quick setup runner driven from a temporary test (no launcher window). The CPU was still capped at 2.3 GHz after a battery phase, so the FPS are lower than normal.
+
+| Step | API | Settings | Present mode | FPS | 1 % low |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Vulkan | render distance 12, Fancy, smooth lighting max | Mailbox | 253 | 112 |
+| 2 | OpenGL | same | Fifo (vsync) | 60 | 45 |
+| 3 | Vulkan | render distance 16 | Mailbox | 183 | 61 |
+
+Result: Vulkan, render distance 16 (target 120 = 2× 60 Hz). The whole run took **18 s** including three world starts (about 1–1.5 s each). OpenGL on Wayland only offers Fifo, so it is capped at the refresh rate; that is what a player on OpenGL would get too, so the comparison is fair. The OpenGL run saves no screenshot, so the blank-screen check does not apply to it.

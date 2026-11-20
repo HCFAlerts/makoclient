@@ -35,7 +35,13 @@ const defaults = {
   enabled_mods: [],
   analytics: null,
   crash_reports: true,
+  graphics_api: null,
+  graphics_failures: 0,
+  quick_setup_offered: false,
+  import_hint: "open",
 };
+
+const API_NAMES = { dx12: "DirectX 12", vulkan: "Vulkan", gl: "OpenGL" };
 
 const previewCatalogue = {
   versions: [
@@ -163,6 +169,7 @@ function fillSettings(includeName = true) {
   $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
   $("#analytics").checked = preferences.analytics === true;
+  $("#graphics-api").value = preferences.graphics_api ?? "";
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
@@ -1042,7 +1049,12 @@ $("#close-instance").addEventListener("click", () =>
 );
 
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog === accountDrawer || dialog.id === "consent-dialog") continue;
+  if (
+    dialog === accountDrawer ||
+    dialog.id === "consent-dialog" ||
+    dialog.id === "quick-setup-dialog"
+  )
+    continue;
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
   });
@@ -1142,6 +1154,8 @@ const consent = $("#consent-dialog");
 function answerConsent(analytics) {
   consent.close();
   saveSetting("analytics", analytics, "usage statistics and benchmark results");
+  if (!state.preferences.quick_setup_offered && state.client_available)
+    openQuickSetup();
 }
 $("#consent-allow").addEventListener("click", () => answerConsent(true));
 $("#consent-decline").addEventListener("click", () => answerConsent(false));
@@ -1223,6 +1237,177 @@ $("#settings-form").addEventListener("submit", (event) => {
   savePlayerName();
 });
 
+function quickSetup() {
+  return (
+    state?.quick_setup ?? {
+      progress: { state: "idle" },
+      can_undo: false,
+      on_battery: false,
+      apis: ["vulkan", "gl"],
+      targets: [240, 500, 1000],
+    }
+  );
+}
+
+function quickSetupRunning() {
+  return quickSetup().progress.state === "running";
+}
+
+const quickDialog = $("#quick-setup-dialog");
+let quickStage = "intro";
+
+function setQuickStage(stage) {
+  quickStage = stage;
+  quickDialog.dataset.stage = stage;
+  for (const section of quickDialog.querySelectorAll("section[data-stage]"))
+    section.hidden = section.dataset.stage !== stage;
+}
+
+function fillQuickSetupChoices() {
+  const info = quickSetup();
+  const api = $("#graphics-api");
+  for (const option of [...api.options].slice(1)) option.remove();
+  for (const id of info.apis) api.add(new Option(API_NAMES[id] ?? id, id));
+  api.value = state?.preferences.graphics_api ?? "";
+  const target = $("#quick-setup-target");
+  for (const option of [...target.options].slice(1)) option.remove();
+  for (const fps of info.targets) target.add(new Option(`${fps} FPS`, fps));
+}
+
+function describeVideo(video) {
+  const parts = [
+    `render distance ${video.render_distance}`,
+    video.fancy ? "Fancy" : "Fast",
+  ];
+  parts.push(
+    ["smooth lighting off", "smooth lighting min", "smooth lighting max"][
+      video.smooth_lighting
+    ] ?? "",
+  );
+  return parts.filter(Boolean).join(", ");
+}
+
+function renderQuickSetup() {
+  const info = quickSetup();
+  const progress = info.progress;
+  $("#quick-setup-not-working").hidden = !info.can_undo;
+  $("#open-quick-setup").disabled =
+    quickSetupRunning() || state?.session.running || !state?.client_available;
+  $("#quick-setup-battery").hidden = !info.on_battery;
+  if (!quickDialog.open) return;
+  if (progress.state === "running") {
+    setQuickStage("running");
+    const total = Math.max(progress.total, 1);
+    $("#quick-setup-fill").style.width = `${Math.round((progress.done / total) * 100)}%`;
+    $("#quick-setup-step").textContent =
+      `Testing ${API_NAMES[progress.api] ?? progress.api}… step ${progress.done + 1} of ${total}`;
+  } else if (progress.state === "finished" && quickStage === "running") {
+    renderQuickResult(progress);
+    setQuickStage("done");
+  } else if (progress.state === "failed" && quickStage === "running") {
+    setQuickStage("intro");
+    notice(`Quick setup failed. ${progress.message}`, true);
+  } else if (progress.state === "cancelled" && quickStage === "running") {
+    setQuickStage("intro");
+  }
+}
+
+function renderQuickResult(report) {
+  const list = $("#quick-setup-apis");
+  list.replaceChildren();
+  const best = new Map();
+  for (const run of report.runs) {
+    const current = best.get(run.api);
+    if (!current || (run.outcome === "ok" && run.fps > current.fps))
+      best.set(run.api, run);
+  }
+  for (const [api, run] of best) {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = API_NAMES[api] ?? api;
+    const value = document.createElement("span");
+    value.textContent =
+      run.outcome === "ok"
+        ? `${Math.round(run.fps)} FPS`
+        : { crashed: "Crashed", timeout: "Did not start", failed: "Not working" }[
+            run.outcome
+          ];
+    if (run.outcome !== "ok") item.dataset.failed = "";
+    if (report.choice?.api === api) item.dataset.best = "";
+    item.append(name, value);
+    list.append(item);
+  }
+  const choice = report.choice;
+  $("#quick-setup-choice").textContent = !choice
+    ? "No graphics API worked on this PC. Nothing was changed."
+    : report.applied
+      ? `Set to ${API_NAMES[choice.api] ?? choice.api}, ${describeVideo(choice.video)}. Target ${report.target_fps} FPS.`
+      : "The settings could not be saved. Nothing was changed.";
+  $("#quick-setup-undo").hidden = !report.applied;
+}
+
+function openQuickSetup() {
+  if (!state) return;
+  fillQuickSetupChoices();
+  setQuickStage(quickSetupRunning() ? "running" : "intro");
+  renderQuickSetup();
+  quickDialog.showModal();
+}
+
+async function quickAction(command, args = {}) {
+  if (preview) return;
+  try {
+    state = await invoke(command, args);
+    stateVersion += 1;
+    fillSettings(false);
+    renderQuickSetup();
+  } catch (error) {
+    notice(errorText(error), true);
+  }
+}
+
+function markQuickSetupOffered() {
+  if (state && !state.preferences.quick_setup_offered)
+    saveSetting("quick_setup_offered", true, "the Quick setup choice");
+}
+
+$("#open-quick-setup").addEventListener("click", openQuickSetup);
+$("#quick-setup-later").addEventListener("click", () => {
+  markQuickSetupOffered();
+  quickDialog.close();
+});
+$("#quick-setup-start").addEventListener("click", async () => {
+  markQuickSetupOffered();
+  await settingsWrites;
+  const target = Number($("#quick-setup-target").value) || null;
+  setQuickStage("running");
+  $("#quick-setup-fill").style.width = "0";
+  $("#quick-setup-step").textContent = "Starting…";
+  await quickAction("start_quick_setup", { target });
+  if (!quickSetupRunning() && quickSetup().progress.state !== "finished")
+    setQuickStage("intro");
+});
+$("#quick-setup-cancel").addEventListener("click", () =>
+  quickAction("cancel_quick_setup"),
+);
+$("#quick-setup-done").addEventListener("click", () => quickDialog.close());
+$("#quick-setup-undo").addEventListener("click", async () => {
+  await quickAction("undo_quick_setup");
+  quickDialog.close();
+  notify("Your previous graphics settings are back.");
+});
+$("#quick-setup-not-working").addEventListener("click", async () => {
+  await quickAction("undo_quick_setup");
+  notify("Your previous graphics settings are back.");
+});
+quickDialog.addEventListener("cancel", (event) => {
+  if (quickSetupRunning()) event.preventDefault();
+  else markQuickSetupOffered();
+});
+$("#graphics-api").addEventListener("change", (event) => {
+  saveSetting("graphics_api", event.target.value || null, "the graphics API");
+});
+
 async function refresh() {
   if (preview || actionPending() || polling) return;
   polling = true;
@@ -1242,6 +1427,17 @@ async function refresh() {
     state.client_available = fresh.client_available;
     state.update = fresh.update;
     state.account = fresh.account;
+    const wasRunning = quickSetupRunning();
+    state.quick_setup = fresh.quick_setup;
+    if (wasRunning && !quickSetupRunning() && !savingSettings) {
+      state.preferences = fresh.preferences;
+      fillSettings(false);
+    }
+    if (fresh.warning && fresh.warning !== state.warning) {
+      state.warning = fresh.warning;
+      notice(fresh.warning, true);
+    }
+    renderQuickSetup();
     if (pollFailed) {
       pollFailed = false;
       notice(state.warning, Boolean(state.warning));
@@ -1271,6 +1467,13 @@ function previewState() {
       crash: session === "crashed" ? previewCrash.name : null,
     },
     warning: null,
+    quick_setup: {
+      progress: { state: "idle" },
+      can_undo: false,
+      on_battery: previewOptions.has("battery"),
+      apis: ["vulkan", "gl"],
+      targets: [240, 500, 1000],
+    },
     update: {
       enabled: false,
       can_install: false,
@@ -1296,12 +1499,907 @@ function previewState() {
   };
 }
 
+const IMPORT_GROUPS = {
+  video: ["Video", "monitor"],
+  controls: ["Controls", "keyboard"],
+  mods: ["Mods", "blocks"],
+  hud: ["HUD", "layout"],
+};
+const IMPORT_CLIENTS = {
+  lunar: ["Lunar", "moon"],
+  feather: ["Feather", "quill"],
+  dawn: ["Dawn", "sunrise"],
+  badlion: ["Badlion", "shield"],
+  vanilla: ["Minecraft", "cube"],
+};
+const IMPORT_REASONS = {
+  no_mako_mod: "No Mako mod yet",
+  no_equivalent: "Mako has no matching setting",
+  not_allowed: "Not allowed in Mako",
+  needs_check: "Needs a check before we can import it",
+  key_codes_unknown: "The key could not be read",
+  key_binds_skipped: "Keybinds from this client are not imported yet",
+  reserved_key: "That key is used by Mako",
+  not_supported_yet: "Not supported yet",
+  too_large: "The file is too large",
+  unreadable: "The file could not be read",
+  refused: "Skipped to keep your account safe",
+  bad_format: "The file format is not known",
+};
+const KEY_NAMES = (() => {
+  const names = {
+    1: "Esc", 12: "-", 13: "=", 14: "Backspace", 15: "Tab", 26: "[", 27: "]",
+    28: "Enter", 29: "Left Ctrl", 39: ";", 40: "'", 41: "`", 42: "Left Shift",
+    43: "\\", 51: ",", 52: ".", 53: "/", 54: "Right Shift", 55: "Numpad *",
+    56: "Left Alt", 57: "Space", 58: "Caps Lock", 69: "Num Lock",
+    70: "Scroll Lock", 74: "Numpad -", 78: "Numpad +", 83: "Numpad .",
+    87: "F11", 88: "F12", 156: "Numpad Enter", 157: "Right Ctrl",
+    181: "Numpad /", 184: "Right Alt", 199: "Home", 200: "Up", 201: "Page Up",
+    203: "Left", 205: "Right", 207: "End", 208: "Down", 209: "Page Down",
+    210: "Insert", 211: "Delete", 219: "Left Meta", 220: "Right Meta",
+    [-100]: "Left click", [-99]: "Right click", [-98]: "Middle click",
+  };
+  [..."1234567890"].forEach((key, index) => (names[2 + index] = key));
+  for (const [start, row] of [[16, "QWERTYUIOP"], [30, "ASDFGHJKL"], [44, "ZXCVBNM"]])
+    [...row].forEach((key, index) => (names[start + index] = key));
+  for (let index = 0; index < 10; index += 1) names[59 + index] = `F${index + 1}`;
+  for (const [code, key] of [[71, 7], [72, 8], [73, 9], [75, 4], [76, 5], [77, 6], [79, 1], [80, 2], [81, 3], [82, 0]])
+    names[code] = `Numpad ${key}`;
+  return names;
+})();
+const importView = {
+  sources: null,
+  source: null,
+  plan: null,
+  selected: new Set(),
+  open: new Set(),
+  showUnchanged: false,
+  showUnmapped: false,
+  busy: false,
+  applying: false,
+  backups: [],
+  lastBackup: null,
+  undoTarget: null,
+};
+const previewImport = {
+  applied: new Set(),
+  backups: [],
+  sources() {
+    if (previewOptions.get("import") === "none") return [];
+    return [
+      { source: "lunar", label: "Lunar Client", profile: "default", minecraft_version: "1.8.9", supported: true },
+      { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: null, supported: false },
+      { source: "vanilla", label: "Minecraft", profile: null, minecraft_version: "1.8.9", supported: true },
+    ];
+  },
+  plan(source) {
+    const item = (id, group, label, current, imported, best_effort = false) => {
+      const done = previewImport.applied.has(id);
+      return {
+        id, group, label, imported, best_effort, selected: true,
+        current: done ? imported : current,
+        unchanged: done || JSON.stringify(current) === JSON.stringify(imported),
+      };
+    };
+    const text = (value, shown) => ({ kind: "text", text: value, shown });
+    const key = (...codes) => ({ kind: "key", codes });
+    const place = (x, y, scale) => ({ kind: "placement", x, y, scale });
+    const groups = [
+      ["video", [
+        item("option:fov", "video", "FOV", text("70.0", "70°"), text("95.0", "95°")),
+        item("option:renderDistance", "video", "Render distance", text("12", "12 chunks"), text("8", "8 chunks")),
+        item("option:gamma", "video", "Brightness", null, text("1.0", "Bright")),
+        item("option:enableVsync", "video", "VSync", text("true", "On"), text("true", "On")),
+      ]],
+      ["controls", [
+        item("key:key.drop", "controls", "key.drop", key(16), key(45)),
+        item("key:key.jump", "controls", "key.jump", key(57), key(57)),
+        item("option:mouseSensitivity", "controls", "Mouse sensitivity", text("0.5", "100%"), text("0.42", "84%")),
+        item("mod:zoom:key", "controls", "Zoom: Key", key(46), key(29)),
+      ]],
+      ["mods", [
+        item("mod:keystrokes", "mods", "Keystrokes", { kind: "switch", on: false }, { kind: "switch", on: true }),
+        item("mod:block_outline:color", "mods", "Block outline: Color", { kind: "color", rgba: "#000000ff" }, { kind: "color", rgba: "#ff3355cc" }),
+        item("mod:direction:style", "mods", "Direction: Style", { kind: "choice", index: 0, name: "Compass" }, { kind: "choice", index: 2, name: "Degrees" }),
+      ]],
+      ["hud", [
+        item("hud:keystrokes", "hud", "Keystrokes", null, place(0.02, 0.1, 1), true),
+        item("hud:cps", "hud", "CPS", place(0.5, 0.5, 1), place(0.02, 0.24, 1.25), true),
+      ]],
+    ];
+    return {
+      source,
+      label: source === "vanilla" ? "Minecraft" : "Lunar Client",
+      profile: source === "vanilla" ? null : "default",
+      minecraft_version: "1.8.9",
+      groups: groups.map(([group, items]) => ({ group, items })),
+      unmapped: [
+        { item: "Hitboxes", reason: { kind: "not_allowed" } },
+        { item: "Waypoints", reason: { kind: "no_mako_mod" } },
+        { item: "Custom crosshair", reason: { kind: "needs_check", mod: "crosshair" } },
+        { item: "accounts.json", reason: { kind: "refused" } },
+      ],
+    };
+  },
+  call(command, args = {}) {
+    const fail = previewOptions.get("import");
+    if (command === "import_detect") return this.sources();
+    if (command === "import_backups") return [...this.backups];
+    if (command === "import_hint") return previewOptions.get("hint") ?? "open";
+    if (command === "import_hint_mark") return null;
+    if (command === "import_preview") {
+      if (fail === "signin")
+        throw "Sign in first, so the import knows which player to set up.";
+      return this.plan(args.source);
+    }
+    if (fail === "running") throw "Mako Client is running. Close it first.";
+    if (command === "import_apply") {
+      const plan = this.plan(args.source);
+      const created = new Date().toISOString();
+      const backup = {
+        id: `${created.replace(/[-:]|\.\d+/g, "")}-${args.source}`,
+        source: args.source,
+        label: plan.label,
+        profile: plan.profile,
+        created,
+        files: ["options.txt"],
+        items: [...args.selectedIds],
+      };
+      args.selectedIds.forEach((id) => this.applied.add(id));
+      this.backups.unshift(backup);
+      return { backup, applied: [...args.selectedIds] };
+    }
+    if (command === "import_undo") {
+      const backup = this.backups.find((entry) => entry.id === args.backupId);
+      if (!backup) throw "the backup does not exist";
+      this.backups = this.backups.filter((entry) => entry !== backup);
+      backup.items.forEach((id) => this.applied.delete(id));
+      return backup;
+    }
+    throw `Unknown command ${command}`;
+  },
+};
+
+function importNode(tag, className = "", text = null) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== null) node.textContent = text;
+  return node;
+}
+
+function importIcon(name, className = "") {
+  const node = importNode("span", className);
+  node.dataset.icon = name;
+  return node;
+}
+
+async function importCall(command, args) {
+  if (preview) return previewImport.call(command, args);
+  return invoke(command, args);
+}
+
+function importError(error) {
+  const text = errorText(error);
+  if (/another settings import/i.test(text))
+    return "Another import is still running. Wait for it to finish.";
+  if (/is running\. close it first/i.test(text)) return "Close the game first.";
+  if (/^sign in first/i.test(text)) return "Sign in first.";
+  if (/backup does not exist/i.test(text)) return "That backup is gone.";
+  if (/backup is damaged/i.test(text))
+    return "That backup is damaged and cannot be restored.";
+  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+function importStatus(message, tone = "", backup = null) {
+  $("#import-status").textContent = message;
+  $("#import-status").dataset.tone = tone;
+  importView.lastBackup = backup;
+  $("#import-undo-last").hidden = !backup;
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function importTime(created) {
+  const date = new Date(created);
+  return Number.isNaN(date.getTime())
+    ? created
+    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function roundNumber(number) {
+  return String(Math.round(number * 100) / 100);
+}
+
+function keyName(code) {
+  return KEY_NAMES[code] ?? (code < 0 ? `Mouse ${code + 101}` : `Key ${code}`);
+}
+
+function placementText({ x, y, scale }) {
+  const third = (value) => (value < 1 / 3 ? 0 : value < 2 / 3 ? 1 : 2);
+  const row = ["Top", "Middle", "Bottom"][third(y)];
+  const column = ["left", "center", "right"][third(x)];
+  const place =
+    row === "Middle" && column === "center" ? "Center" : `${row} ${column}`;
+  return Math.abs(scale - 1) < 0.005
+    ? place
+    : `${place} · ${roundNumber(scale)}×`;
+}
+
+function valueNodes(value) {
+  if (!value) return ["default"];
+  switch (value.kind) {
+    case "text":
+      return [value.shown ?? value.text];
+    case "switch":
+      return [value.on ? "On" : "Off"];
+    case "number":
+      return [roundNumber(value.number)];
+    case "choice":
+      return [value.name ?? `Option ${value.index + 1}`];
+    case "key":
+      return [value.codes.length ? value.codes.map(keyName).join(" + ") : "None"];
+    case "color": {
+      const swatch = importNode("span", "import-swatch");
+      swatch.style.background = value.rgba;
+      const alpha = parseInt(value.rgba.slice(7, 9) || "ff", 16);
+      const hex = value.rgba.slice(0, 7).toUpperCase();
+      return [
+        swatch,
+        alpha < 255 ? `${hex} ${Math.round((alpha / 255) * 100)}%` : hex,
+      ];
+    }
+    case "placement":
+      return [placementText(value)];
+    default:
+      return [""];
+  }
+}
+
+function itemLabel(item) {
+  if (!item.id.startsWith("key:")) return item.label;
+  const words = item.label
+    .replace(/^key\./, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/\./g, " ")
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function planItems() {
+  return importView.plan?.groups.flatMap((group) => group.items) ?? [];
+}
+
+function selectedImportIds() {
+  return planItems()
+    .filter((item) => !item.unchanged && importView.selected.has(item.id))
+    .map((item) => item.id);
+}
+
+function syncImportBusy() {
+  for (const control of document.querySelectorAll(
+    "#import-section button, #import-section input",
+  ))
+    control.disabled = importView.busy || control.dataset.fixed === "true";
+}
+
+function sourceRow(source) {
+  const item = importNode("li", "import-row import-source");
+  item.setAttribute(
+    "aria-current",
+    String(importView.source === source.source),
+  );
+  const text = importNode("span", "option-text entry-text");
+  const details = [
+    source.profile && `Profile ${source.profile}`,
+    source.minecraft_version && `Minecraft ${source.minecraft_version}`,
+  ].filter(Boolean);
+  text.append(
+    importNode("span", "option-name", source.label),
+    importNode("span", "option-summary", details.join(" · ") || "Settings found"),
+  );
+  item.append(
+    importIcon(IMPORT_CLIENTS[source.source]?.[1] ?? "cube", "entry-icon"),
+    text,
+  );
+  if (!source.supported) {
+    item.append(importNode("span", "option-state", "Not supported yet"));
+    return item;
+  }
+  const choose = importNode("button", "link", "Choose what to import");
+  choose.type = "button";
+  choose.dataset.choose = source.source;
+  choose.setAttribute("aria-label", `Choose what to import from ${source.label}`);
+  const quick = importNode("button", "btn accent", "Import settings");
+  quick.type = "button";
+  quick.dataset.quick = source.source;
+  quick.setAttribute("aria-label", `Import settings from ${source.label}`);
+  item.append(choose, quick);
+  return item;
+}
+
+function renderImportSources() {
+  const sources = importView.sources ?? [];
+  $("#import-empty").hidden = importView.sources === null || sources.length > 0;
+  $("#import-sources").replaceChildren(...sources.map(sourceRow));
+  decorate($("#import-sources"));
+  syncImportBusy();
+}
+
+function itemRow(item) {
+  const row = document.createElement("li");
+  row.dataset.unchanged = String(item.unchanged);
+  row.hidden = item.unchanged && !importView.showUnchanged;
+  const label = importNode("label", "import-row");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.dataset.id = item.id;
+  box.dataset.fixed = String(item.unchanged);
+  box.checked = !item.unchanged && importView.selected.has(item.id);
+  box.setAttribute("aria-label", itemLabel(item));
+  const text = importNode("span", "option-text entry-text");
+  text.append(importNode("span", "", itemLabel(item)));
+  if (item.unchanged)
+    text.append(importNode("span", "option-summary", "Already the same"));
+  else if (item.best_effort)
+    text.append(
+      importNode(
+        "span",
+        "option-summary",
+        "Best effort. Fine-tune it in the HUD editor",
+      ),
+    );
+  const value = importNode("span", "import-value");
+  if (item.unchanged) value.append(...valueNodes(item.imported));
+  else {
+    const after = document.createElement("b");
+    after.append(...valueNodes(item.imported));
+    value.append(...valueNodes(item.current), " → ", after);
+  }
+  label.append(box, text, value);
+  row.append(label);
+  return row;
+}
+
+function groupBlock(group) {
+  const [name, icon] = IMPORT_GROUPS[group.group] ?? [group.group, "info"];
+  const open = importView.open.has(group.group);
+  const block = document.createElement("div");
+  const head = importNode("div", "import-row");
+  const all = document.createElement("input");
+  all.type = "checkbox";
+  all.dataset.groupAll = group.group;
+  all.setAttribute("aria-label", `Import all ${name} changes`);
+  const toggle = importNode("button", "import-toggle");
+  toggle.type = "button";
+  toggle.dataset.toggle = group.group;
+  toggle.setAttribute("aria-controls", `import-group-${group.group}`);
+  toggle.setAttribute("aria-expanded", String(open));
+  const count = importNode("span", "option-summary");
+  count.dataset.count = group.group;
+  toggle.append(
+    importIcon(icon, "entry-icon"),
+    importNode("span", "entry-text", name),
+    count,
+    importIcon("chevron"),
+  );
+  head.append(all, toggle);
+  const list = importNode("ul", "import-list");
+  list.id = `import-group-${group.group}`;
+  list.hidden = !open;
+  list.append(...group.items.map(itemRow));
+  block.append(head, list);
+  return block;
+}
+
+function unmappedRow(entry) {
+  const row = importNode("li", "import-row");
+  const text = importNode("span", "option-text entry-text");
+  text.append(
+    importNode("span", "", entry.item),
+    importNode(
+      "span",
+      "option-summary",
+      IMPORT_REASONS[entry.reason?.kind] ?? "Not imported",
+    ),
+  );
+  row.append(importIcon("info", "entry-icon"), text);
+  return row;
+}
+
+function buildImportPlan() {
+  const plan = importView.plan;
+  $("#import-preview").hidden = !plan;
+  if (!plan) return;
+  $("#import-groups").replaceChildren(...plan.groups.map(groupBlock));
+  $("#import-unmapped").replaceChildren(...plan.unmapped.map(unmappedRow));
+  decorate($("#import-preview"));
+  syncImportPlan();
+}
+
+function syncImportPlan() {
+  const plan = importView.plan;
+  if (plan) {
+    for (const group of plan.groups) {
+      const changed = group.items.filter((item) => !item.unchanged);
+      const picked = changed.filter((item) =>
+        importView.selected.has(item.id),
+      ).length;
+      const all = document.querySelector(`[data-group-all="${group.group}"]`);
+      all.checked = changed.length > 0 && picked === changed.length;
+      all.indeterminate = picked > 0 && picked < changed.length;
+      all.dataset.fixed = String(changed.length === 0);
+      const count = changed.length
+        ? `${picked} of ${changed.length}`
+        : "No changes";
+      document.querySelector(`[data-count="${group.group}"]`).textContent =
+        count;
+      document
+        .querySelector(`[data-toggle="${group.group}"]`)
+        .setAttribute(
+          "aria-label",
+          `${IMPORT_GROUPS[group.group]?.[0] ?? group.group}, ${count}`,
+        );
+    }
+    const unchanged = planItems().filter((item) => item.unchanged).length;
+    const showUnchanged = $("#import-unchanged");
+    showUnchanged.hidden = unchanged === 0;
+    showUnchanged.textContent = `${importView.showUnchanged ? "Hide" : "Show"} unchanged (${unchanged})`;
+    showUnchanged.setAttribute("aria-expanded", String(importView.showUnchanged));
+    const unmapped = plan.unmapped.length;
+    const showUnmapped = $("#import-unmapped-toggle");
+    showUnmapped.hidden = unmapped === 0;
+    showUnmapped.textContent = `Not imported (${unmapped})`;
+    showUnmapped.setAttribute("aria-expanded", String(importView.showUnmapped));
+    $("#import-unmapped").hidden = !importView.showUnmapped || unmapped === 0;
+    const total = selectedImportIds().length;
+    const apply = $("#import-apply");
+    apply.dataset.fixed = String(total === 0);
+    apply.textContent = importView.applying
+      ? "Importing…"
+      : total
+        ? `Apply ${plural(total, "change")}`
+        : "Nothing to apply";
+  }
+  syncImportBusy();
+}
+
+function renderImportBackups() {
+  const backups = importView.backups;
+  $("#import-backups-section").hidden = backups.length === 0;
+  $("#import-backups").replaceChildren(
+    ...backups.map((backup) => {
+      const row = importNode("li", "import-row");
+      const time = importTime(backup.created);
+      const text = importNode("span", "option-text entry-text");
+      text.append(
+        importNode(
+          "span",
+          "",
+          backup.profile ? `${backup.label} · ${backup.profile}` : backup.label,
+        ),
+        importNode(
+          "span",
+          "option-summary",
+          `${time} · ${plural(backup.items.length, "setting")}`,
+        ),
+      );
+      const undo = importNode("button", "link");
+      undo.type = "button";
+      undo.dataset.backup = backup.id;
+      undo.setAttribute(
+        "aria-label",
+        `Undo the ${backup.label} import from ${time}`,
+      );
+      undo.append(importIcon("undo"), "Undo");
+      row.append(
+        importIcon(IMPORT_CLIENTS[backup.source]?.[1] ?? "cube", "entry-icon"),
+        text,
+        undo,
+      );
+      return row;
+    }),
+  );
+  decorate($("#import-backups"));
+  syncImportBusy();
+}
+
+const importHint = {
+  result: null,
+  backup: null,
+  source: null,
+  shown: false,
+  closed: false,
+  checking: false,
+  signedIn: null,
+};
+
+function importHintBlocked() {
+  return (
+    !state ||
+    document.body.dataset.page !== "play" ||
+    Boolean(document.querySelector("dialog[open]")) ||
+    pending === "launch" ||
+    launchAfterSignIn ||
+    state.session.running
+  );
+}
+
+function renderImportHint() {
+  const source = importHint.source;
+  const result = importHint.result;
+  const show =
+    (Boolean(result) || (Boolean(source) && !importHint.closed)) &&
+    !importHintBlocked();
+  $("#import-hint").hidden = !show;
+  if (!show) return;
+  const working = Boolean(result) && !result.error && !result.backup && importView.busy;
+  $("#import-hint").classList.toggle("error", Boolean(result?.error));
+  $("#import-hint-text").textContent = result
+    ? result.message
+    : `Coming from ${source.label}? Import your settings and play like you always do, with better FPS.`;
+  $("#import-hint-open").hidden = Boolean(result);
+  $("#import-hint-choose").hidden = Boolean(result);
+  $("#import-hint-undo").hidden = !importHint.backup;
+  $("#import-hint-dismiss").textContent = result ? "Done" : "Not now";
+  for (const button of $("#import-hint").querySelectorAll("button"))
+    button.disabled = working;
+  if (result) return;
+  if (!importHint.shown) {
+    importHint.shown = true;
+    markImportHint("shown");
+  }
+}
+
+async function evaluateImportHint() {
+  if (importHint.source || importHint.closed || importHint.checking || !state)
+    return;
+  importHint.signedIn = signedIn();
+  if (state.preferences.import_hint !== "open") return;
+  const candidate = (importView.sources ?? []).find(
+    (source) => source.supported && source.source !== "vanilla",
+  );
+  if (!candidate) return;
+  importHint.checking = true;
+  try {
+    const saved = await importCall("import_hint");
+    if (saved !== "open") {
+      importHint.closed = true;
+      markImportHint(saved);
+      return;
+    }
+    const plan = await importCall("import_preview", { source: candidate.source });
+    if (plan.groups.some((group) => group.items.some((item) => !item.unchanged)))
+      importHint.source = candidate;
+  } catch {
+    importHint.source = null;
+  } finally {
+    importHint.checking = false;
+  }
+  renderImportHint();
+}
+
+function markImportHint(value) {
+  if (value !== "shown") {
+    importHint.closed = true;
+    $("#import-hint").hidden = true;
+  }
+  if (!state) return;
+  const current = state.preferences.import_hint;
+  if (current === value || current === "imported" || value === "open") return;
+  importCall("import_hint_mark", { state: value }).catch(() => {});
+  settingsWrites = settingsWrites
+    .then(() => save({ ...state.preferences, import_hint: value }))
+    .catch((error) => notice(errorText(error), true));
+}
+
+async function loadImportSources() {
+  if (importView.busy) return;
+  importView.busy = true;
+  syncImportBusy();
+  if (importView.sources === null) importStatus("Looking for other clients…");
+  try {
+    importView.sources = await importCall("import_detect");
+    if (importView.sources.length === 0 || !importView.plan) importStatus("");
+  } catch (error) {
+    importView.sources = importView.sources ?? [];
+    importStatus(importError(error), "error");
+  } finally {
+    importView.busy = false;
+    renderImportSources();
+    evaluateImportHint();
+    syncImportPlan();
+  }
+}
+
+async function loadImportBackups() {
+  try {
+    importView.backups = await importCall("import_backups");
+  } catch {
+    importView.backups = [];
+  }
+  renderImportBackups();
+}
+
+function setImportPlan(plan) {
+  importView.plan = plan;
+  importView.selected = new Set(
+    plan.groups
+      .flatMap((group) => group.items)
+      .filter((item) => item.selected && !item.unchanged)
+      .map((item) => item.id),
+  );
+  if (importView.open.size === 0 && plan.groups[0])
+    importView.open.add(plan.groups[0].group);
+}
+
+async function openImportPreview(source) {
+  if (importView.busy) return;
+  if (importView.source !== source) {
+    importView.open.clear();
+    importView.showUnchanged = false;
+    importView.showUnmapped = false;
+  }
+  importView.source = source;
+  importView.plan = null;
+  importView.busy = true;
+  importStatus("Reading settings…");
+  buildImportPlan();
+  renderImportSources();
+  try {
+    setImportPlan(await importCall("import_preview", { source }));
+    importStatus("");
+  } catch (error) {
+    importStatus(importError(error), "error");
+  } finally {
+    importView.busy = false;
+    buildImportPlan();
+    renderImportSources();
+  }
+}
+
+async function reloadImport() {
+  const source = importView.source;
+  const [plan] = await Promise.allSettled([
+    source ? importCall("import_preview", { source }) : null,
+    loadImportBackups(),
+  ]);
+  if (plan.status === "fulfilled" && plan.value) {
+    setImportPlan(plan.value);
+    buildImportPlan();
+  }
+}
+
+function appliedSummary(plan, ids) {
+  const counts = plan.groups
+    .map((group) => [
+      IMPORT_GROUPS[group.group]?.[0] ?? group.group,
+      group.items.filter((item) => ids.includes(item.id)).length,
+    ])
+    .filter(([, count]) => count > 0)
+    .map(([name, count]) => `${count} ${name === "HUD" ? name : name.toLowerCase()}`);
+  return `Imported ${plural(ids.length, "setting")} from ${plan.label}: ${counts.join(", ")}.`;
+}
+
+$("#import-sources").addEventListener("click", (event) => {
+  const choose = event.target.closest("[data-choose]");
+  const quick = event.target.closest("[data-quick]");
+  if (choose && !choose.disabled) openImportPreview(choose.dataset.choose);
+  else if (quick && !quick.disabled) runImport(quick.dataset.quick);
+});
+$("#import-groups").addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.dataset.id) {
+    if (target.checked) importView.selected.add(target.dataset.id);
+    else importView.selected.delete(target.dataset.id);
+  } else if (target.dataset.groupAll) {
+    const group = importView.plan.groups.find(
+      (entry) => entry.group === target.dataset.groupAll,
+    );
+    for (const item of group.items.filter((entry) => !entry.unchanged)) {
+      if (target.checked) importView.selected.add(item.id);
+      else importView.selected.delete(item.id);
+      const box = document.querySelector(`[data-id="${CSS.escape(item.id)}"]`);
+      if (box) box.checked = target.checked;
+    }
+  }
+  syncImportPlan();
+});
+$("#import-groups").addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-toggle]");
+  if (!toggle) return;
+  const group = toggle.dataset.toggle;
+  const open = !importView.open.has(group);
+  if (open) importView.open.add(group);
+  else importView.open.delete(group);
+  toggle.setAttribute("aria-expanded", String(open));
+  $(`#import-group-${group}`).hidden = !open;
+});
+$("#import-unchanged").addEventListener("click", () => {
+  importView.showUnchanged = !importView.showUnchanged;
+  for (const row of document.querySelectorAll(
+    '#import-groups li[data-unchanged="true"]',
+  ))
+    row.hidden = !importView.showUnchanged;
+  syncImportPlan();
+});
+$("#import-unmapped-toggle").addEventListener("click", () => {
+  importView.showUnmapped = !importView.showUnmapped;
+  syncImportPlan();
+});
+function changedIds(plan) {
+  return plan.groups
+    .flatMap((group) => group.items)
+    .filter((item) => item.selected && !item.unchanged)
+    .map((item) => item.id);
+}
+
+async function runImport(source, chosen = null) {
+  if (importView.busy) return null;
+  importView.busy = true;
+  importView.applying = true;
+  importStatus("Importing…");
+  syncImportPlan();
+  try {
+    const plan =
+      chosen ?? (await importCall("import_preview", { source }));
+    const selectedIds = chosen ? selectedImportIds() : changedIds(plan);
+    if (selectedIds.length === 0) {
+      importStatus("Nothing to import. Your settings already match.", "saved");
+      return { message: "Nothing to import. Your settings already match." };
+    }
+    const result = await importCall("import_apply", { source, selectedIds });
+    const message = result.applied.length
+      ? appliedSummary(plan, result.applied)
+      : "Nothing changed. Your settings already match.";
+    importStatus(message, "saved", result.backup);
+    markImportHint("imported");
+    await reloadImport();
+    return { message, backup: result.backup };
+  } catch (error) {
+    const message = importError(error);
+    importStatus(message, "error");
+    return { message, error: true };
+  } finally {
+    importView.busy = false;
+    importView.applying = false;
+    syncImportPlan();
+  }
+}
+
+$("#import-apply").addEventListener("click", () => {
+  if (importView.plan) runImport(importView.plan.source, importView.plan);
+});
+$("#import-rescan").addEventListener("click", () => {
+  loadImportSources();
+  loadImportBackups();
+});
+
+const importUndoDialog = $("#import-undo-dialog");
+function confirmImportUndo(backup) {
+  if (!backup || importView.busy) return;
+  importView.undoTarget = backup;
+  $("#import-undo-text").textContent = `This puts back the settings you had before the ${backup.label} import on ${importTime(backup.created)}. Changes made after it are lost.`;
+  importUndoDialog.showModal();
+}
+async function runImportUndo(backup) {
+  if (importView.busy) return null;
+  importView.busy = true;
+  importStatus("Undoing…");
+  syncImportPlan();
+  let message = "Import undone. Your old settings are back.";
+  let error = false;
+  try {
+    await importCall("import_undo", { backupId: backup.id });
+    importStatus(message, "saved");
+  } catch (failure) {
+    message = importError(failure);
+    error = true;
+    importStatus(message, "error");
+  } finally {
+    await reloadImport();
+    importView.busy = false;
+    syncImportPlan();
+  }
+  return { message, error };
+}
+$("#import-undo-last").addEventListener("click", () => {
+  if (importView.lastBackup) runImportUndo(importView.lastBackup);
+});
+$("#import-backups").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-backup]");
+  if (button)
+    confirmImportUndo(
+      importView.backups.find((backup) => backup.id === button.dataset.backup),
+    );
+});
+$("#import-undo-cancel").addEventListener("click", () =>
+  importUndoDialog.close(),
+);
+$("#import-undo-confirm").addEventListener("click", () => {
+  const backup = importView.undoTarget;
+  importUndoDialog.close();
+  importView.undoTarget = null;
+  if (backup) runImportUndo(backup);
+});
+function showHintResult(result, backup = null) {
+  importHint.result = result;
+  importHint.backup = backup;
+  renderImportHint();
+}
+$("#import-hint-open").addEventListener("click", async () => {
+  const source = importHint.source;
+  if (!source) return;
+  markImportHint("dismissed");
+  showHintResult({ message: "Importing…" });
+  const result = (await runImport(source.source)) ?? {
+    message: "Another import is still running. Wait for it to finish.",
+    error: true,
+  };
+  showHintResult(result, result.backup ?? null);
+});
+$("#import-hint-undo").addEventListener("click", async () => {
+  const backup = importHint.backup;
+  if (!backup) return;
+  showHintResult({ message: "Undoing…" });
+  const result = (await runImportUndo(backup)) ?? {
+    message: "Another import is still running. Wait for it to finish.",
+    error: true,
+  };
+  showHintResult(result, result.error ? backup : null);
+});
+$("#import-hint-dismiss").addEventListener("click", () => {
+  if (importHint.result) showHintResult(null);
+  markImportHint("dismissed");
+});
+$("#import-hint-choose").addEventListener("click", () => {
+  const source = importHint.source;
+  showHintResult(null);
+  markImportHint("dismissed");
+  page("settings");
+  $("#import-section").scrollIntoView({ block: "start" });
+  if (source && importView.source !== source.source)
+    openImportPreview(source.source);
+});
+for (const button of document.querySelectorAll('[data-page="settings"]'))
+  button.addEventListener("click", () => {
+    const found = (importView.sources ?? []).some(
+      (source) => source.supported && source.source !== "vanilla",
+    );
+    if (found || importHint.shown) markImportHint("dismissed");
+    loadImportSources();
+    loadImportBackups();
+  });
+for (const dialog of document.querySelectorAll("dialog"))
+  dialog.addEventListener("close", () => setTimeout(renderImportHint));
+for (const button of document.querySelectorAll('[data-page="play"]'))
+  button.addEventListener("click", () => setTimeout(renderImportHint));
+
+function startImport() {
+  loadImportSources();
+  loadImportBackups();
+  setInterval(() => {
+    if (document.hidden) return;
+    renderImportHint();
+    if (!importHint.source && importHint.signedIn !== signedIn())
+      evaluateImportHint();
+  }, STATE_POLL);
+}
+
 try {
   state = preview ? previewState() : await invoke("get_state");
   if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
+  fillQuickSetupChoices();
+  fillSettings();
+  renderQuickSetup();
+  startImport();
   if (state.preferences.analytics == null) consent.showModal();
+  else if (!state.preferences.quick_setup_offered && state.client_available)
+    openQuickSetup();
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";

@@ -41,7 +41,7 @@ async fn wait_for_exit(mut running: impl FnMut() -> bool, tick: Duration) {
     }
 }
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Session {
     pub running: bool,
     pub exit_code: Option<i32>,
@@ -57,6 +57,7 @@ pub struct ClientProcess {
     crash_dir: Option<PathBuf>,
     crash_report: Option<PathBuf>,
     previous_report: Option<PathBuf>,
+    ended: Option<Session>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,10 @@ pub fn arguments(
     }
     if !preferences.crash_reports {
         args.push("--no-crash-reports".into());
+    }
+    if let Some(api) = preferences.graphics_api {
+        args.push("--prefer-backend".into());
+        args.push(api.flag().into());
     }
     match start {
         Start::Multiplayer => {}
@@ -138,8 +143,14 @@ impl ClientProcess {
                     .map(|name| name.to_string_lossy().into_owned()),
             };
             self.child = None;
+            self.ended = Some(self.session.clone());
         }
         Ok(self.session.clone())
+    }
+
+    pub fn take_ended(&mut self) -> Result<Option<Session>> {
+        self.status()?;
+        Ok(self.ended.take())
     }
 
     fn start(&mut self, command: &mut Command, session: Option<&GameSession>) -> Result<Session> {
@@ -152,6 +163,7 @@ impl ClientProcess {
             Stdio::null()
         });
         self.crash_report = None;
+        self.ended = None;
         self.previous_report = self
             .crash_dir
             .as_deref()
@@ -295,6 +307,8 @@ mod tests {
             assert!(!session.running);
             assert_eq!(session.exit_code, Some(code));
             assert_eq!(session.failed, code != 0);
+            assert_eq!(client.take_ended()?, Some(session));
+            assert_eq!(client.take_ended()?, None);
         }
         Ok(())
     }
@@ -415,6 +429,13 @@ mod tests {
         assert_eq!(
             arguments(&preferences, None, Start::Singleplayer)?,
             singleplayer
+        );
+        preferences.graphics_api = Some(crate::preferences::GraphicsApi::offered()[0]);
+        let args = arguments(&preferences, None, Start::Multiplayer)?;
+        let flag = args.iter().position(|arg| arg == "--prefer-backend");
+        assert_eq!(
+            flag.and_then(|i| args.get(i + 1)).map(String::as_str),
+            Some(crate::preferences::GraphicsApi::offered()[0].flag())
         );
         preferences.game_version = "1.21.11".into();
         assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
