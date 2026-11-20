@@ -3368,7 +3368,7 @@ impl ModMenu {
                 p.y + (HEADER_H - logo_h) / 2.0,
             ),
             RAIL_BRAND,
-            true,
+            open > 0.0,
             self.palette.brand,
         );
 
