@@ -65,7 +65,7 @@ fn live_apply_changes_memory_and_backs_up_the_memory_state() {
         "fov:60\n"
     );
     assert!(!tmp.0.join("mods").join("offline-MakoDev.json").exists());
-    assert_eq!(list_backups(&tmp.0).unwrap(), [backup.clone()]);
+    assert_eq!(list_backups(&tmp.0).unwrap(), std::slice::from_ref(&backup));
 
     std::fs::write(tmp.0.join("options.txt"), &options).unwrap();
     std::fs::create_dir_all(tmp.0.join("mods")).unwrap();

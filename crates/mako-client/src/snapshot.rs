@@ -596,6 +596,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" => Some(ModPage::Store),
+        "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
             Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
                 |info| name.strip_prefix("mod-") == Some(info.id),
@@ -687,6 +688,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         }
         if let Some(section) = name.strip_prefix("settings-") {
             menu.show_section(section);
+        }
+        if name.starts_with("import") {
+            menu.show_section("Import");
+            menu.set_importer(crate::importer::Importer::scene(name));
         }
         menu
     });
@@ -2837,7 +2842,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if panorama_ready {
         renderer.set_panorama(true, PANORAMA_SCENE_SECONDS);
     }
-    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura"))
+    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura" | "title-import"))
         || (scene.name == Some("title-panorama") && !panorama_ready)
     {
         load_wallpaper(
@@ -3034,14 +3039,19 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "servers" | "servers-drag" | "servers-hover"
-        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
-        | "worlds-delete"),
+        name @ ("title" | "title-sakura" | "title-import" | "servers" | "servers-drag"
+        | "servers-hover" | "title-panorama" | "servers-panorama" | "worlds"
+        | "worlds-create" | "worlds-delete"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
         title.set_panorama(panorama_ready);
+        if name == "title-import" {
+            title.set_import_offer(Some(
+                crate::importer::OFFER.replace("{label}", "Lunar Client"),
+            ));
+        }
         if name.starts_with("servers") {
             servers_scene(
                 &mut title,

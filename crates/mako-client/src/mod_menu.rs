@@ -1,6 +1,7 @@
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
+use mako_import::HintState;
 use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
@@ -15,6 +16,7 @@ use crate::brand;
 use crate::crosshair::Crosshair;
 use crate::game_options::{GameOptions, Slider};
 use crate::hud_mods::{self, HudFrame};
+use crate::importer::{self, Importer, Status};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
 use crate::mod_preview::{self, HealthPreview};
@@ -218,6 +220,7 @@ enum Glyph {
     Chat,
     Shield,
     Gear,
+    Import,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -235,12 +238,13 @@ enum Section {
     Performance,
     Cosmetics,
     Hud,
+    Import,
     Chat,
     Privacy,
     Developer,
 }
 
-const SECTIONS: [(Section, &str, &str, Glyph); 7] = [
+const SECTIONS: [(Section, &str, &str, Glyph); 8] = [
     (
         Section::General,
         "General",
@@ -264,6 +268,12 @@ const SECTIONS: [(Section, &str, &str, Glyph); 7] = [
         "HUD",
         "The HUD editor and the layout",
         Glyph::Hud,
+    ),
+    (
+        Section::Import,
+        "Import",
+        "Settings from another client",
+        Glyph::Import,
     ),
     (Section::Chat, "Chat", "How the chat looks", Glyph::Chat),
     (
@@ -483,7 +493,7 @@ fn section_rows(section: Section) -> &'static [Row] {
             Row::Cycle(Cycle::ExactDistance),
             Row::Cycle(Cycle::FarDetail),
         ],
-        Section::Cosmetics => &[],
+        Section::Cosmetics | Section::Import => &[],
         Section::Chat => &[
             Row::Cycle(Cycle::ChatVisibility),
             Row::Flag(Flag::ChatColors),
@@ -543,6 +553,18 @@ enum Hit {
     SidebarPin,
     Drawer,
     Help(Help),
+    ImportQuick(usize),
+    ImportChoose(usize),
+    ImportItem(usize),
+    ImportGroup(usize),
+    ImportApply,
+    ImportBack,
+    ImportUndo(usize),
+    ImportUndoLast,
+    ImportHud,
+    ImportUnchanged,
+    ImportUnmapped,
+    ImportRescan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -643,6 +665,18 @@ impl Hit {
                 | Self::Flag(_)
                 | Self::Cycle(..)
                 | Self::Section(_)
+                | Self::ImportQuick(_)
+                | Self::ImportChoose(_)
+                | Self::ImportItem(_)
+                | Self::ImportGroup(_)
+                | Self::ImportApply
+                | Self::ImportBack
+                | Self::ImportUndo(_)
+                | Self::ImportUndoLast
+                | Self::ImportHud
+                | Self::ImportUnchanged
+                | Self::ImportUnmapped
+                | Self::ImportRescan
         )
     }
 }
@@ -858,6 +892,7 @@ pub struct ModMenu {
     capture: Option<(usize, usize, KeyCapture)>,
     nick_edit: Option<Field>,
     from_editor: bool,
+    importer: Option<Importer>,
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -1324,6 +1359,14 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
             .map(|(x, y)| p(x, y));
             poly(ui, &shape, w, color);
         }
+        Glyph::Import => {
+            ui.line(p(0.0, -0.95), p(0.0, 0.35), w, color);
+            ui.line(p(-0.45, -0.1), p(0.0, 0.35), w, color);
+            ui.line(p(0.45, -0.1), p(0.0, 0.35), w, color);
+            ui.line(p(-0.95, 0.2), p(-0.95, 0.9), w, color);
+            ui.line(p(-0.95, 0.9), p(0.95, 0.9), w, color);
+            ui.line(p(0.95, 0.9), p(0.95, 0.2), w, color);
+        }
     }
 }
 
@@ -1560,6 +1603,76 @@ fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ImportLine {
+    Status,
+    Source(usize),
+    Empty,
+    Backups,
+    Backup(usize),
+    Header,
+    Group(usize),
+    Item(usize),
+    Toggle(Hit, usize),
+    Unmapped(usize),
+    Apply,
+}
+
+fn import_lines(importer: &Importer) -> Vec<ImportLine> {
+    let mut lines = Vec::new();
+    if importer.status != Status::Idle {
+        lines.push(ImportLine::Status);
+    }
+    let Some(plan) = &importer.plan else {
+        if importer.scanned && importer.sources.is_empty() {
+            lines.push(ImportLine::Empty);
+        }
+        lines.extend((0..importer.sources.len()).map(ImportLine::Source));
+        if !importer.backups.is_empty() {
+            lines.push(ImportLine::Backups);
+            lines.extend((0..importer.backups.len()).map(ImportLine::Backup));
+        }
+        return lines;
+    };
+    lines.push(ImportLine::Header);
+    let mut flat = 0;
+    let mut unchanged = 0;
+    for (g, group) in plan.groups.iter().enumerate() {
+        lines.push(ImportLine::Group(g));
+        for item in &group.items {
+            if item.unchanged {
+                unchanged += 1;
+            }
+            if !item.unchanged || importer.show_unchanged {
+                lines.push(ImportLine::Item(flat));
+            }
+            flat += 1;
+        }
+    }
+    if unchanged > 0 {
+        lines.push(ImportLine::Toggle(Hit::ImportUnchanged, unchanged));
+    }
+    if !plan.unmapped.is_empty() {
+        lines.push(ImportLine::Toggle(Hit::ImportUnmapped, plan.unmapped.len()));
+        if importer.show_unmapped {
+            lines.extend((0..plan.unmapped.len()).map(ImportLine::Unmapped));
+        }
+    }
+    lines.push(ImportLine::Apply);
+    lines
+}
+
+fn import_time(created: &str) -> String {
+    created
+        .parse::<jiff::Timestamp>()
+        .map(|time| {
+            time.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%b %-d, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| created.to_string())
+}
+
 impl Default for ModMenu {
     fn default() -> Self {
         Self::new()
@@ -1619,6 +1732,7 @@ impl ModMenu {
             capture: None,
             nick_edit: None,
             from_editor: false,
+            importer: None,
         }
     }
 
@@ -1674,10 +1788,51 @@ impl ModMenu {
     fn select_section(&mut self, section: usize) {
         self.section = section.min(SECTIONS.len() - 1);
         self.list_scroll.reset();
+        if SECTIONS[self.section].0 == Section::Import
+            && let Some(importer) = &mut self.importer
+        {
+            importer.mark_hint(HintState::Dismissed);
+            importer.scan();
+        }
     }
 
     pub fn pin_sidebar(&mut self, pinned: bool) {
         self.drawer_pinned = pinned;
+    }
+
+    pub fn set_importer(&mut self, importer: Importer) {
+        self.importer = Some(importer);
+    }
+
+    pub fn importer_mut(&mut self) -> Option<&mut Importer> {
+        self.importer.as_mut()
+    }
+
+    pub fn open_import(&mut self) {
+        self.open(Page::Settings);
+        self.show_section("Import");
+    }
+
+    pub fn quick_import(&mut self, source: usize, mods: &Mods) {
+        let options = self.game.to_text();
+        if let Some(importer) = &mut self.importer {
+            importer.quick(source, &options, &mods.config);
+        }
+    }
+
+    pub fn poll_import(&mut self, mods: &mut Mods) {
+        let Some(live) = self.importer.as_mut().and_then(Importer::poll) else {
+            return;
+        };
+        if let Some(text) = live.options {
+            self.game = GameOptions::parse(&text);
+            self.game_changed = true;
+            self.pending_save = true;
+        }
+        if let Some(config) = live.config {
+            mods.config = config;
+            mods.changed();
+        }
     }
 
     fn remember(&mut self, id: &'static str, before: Option<Placement>) {
@@ -2817,6 +2972,18 @@ impl ModMenu {
                     .set_crosshair_pixels(Some(CrosshairPixels::default()));
                 mods.changed();
             }
+            Hit::ImportHud => self.show(Page::HudEditor),
+            Hit::ImportQuick(_)
+            | Hit::ImportChoose(_)
+            | Hit::ImportItem(_)
+            | Hit::ImportGroup(_)
+            | Hit::ImportApply
+            | Hit::ImportBack
+            | Hit::ImportUndo(_)
+            | Hit::ImportUndoLast
+            | Hit::ImportUnchanged
+            | Hit::ImportUnmapped
+            | Hit::ImportRescan => self.import_action(hit, mods),
         }
         outcome
     }
@@ -4229,6 +4396,10 @@ impl ModMenu {
         let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
         self.list_scroll.set_max(content - list.h);
         let offset = self.list_scroll.offset();
+        if section == Section::Import && !self.themes_only {
+            self.draw_import(ui, list);
+            return;
+        }
         if rows.is_empty() {
             crate::cosmetics::draw(ui, list, &self.palette);
         }
@@ -4248,6 +4419,311 @@ impl ModMenu {
             self.list_scroll,
             content,
         );
+    }
+
+    fn import_action(&mut self, hit: Hit, mods: &Mods) {
+        let options = self.game.to_text();
+        let Some(importer) = &mut self.importer else {
+            return;
+        };
+        match hit {
+            Hit::ImportQuick(n) => importer.quick(n, &options, &mods.config),
+            Hit::ImportChoose(n) => importer.choose(n, &options, &mods.config),
+            Hit::ImportItem(n) => {
+                let id = importer
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.items().nth(n))
+                    .map(|item| item.id.clone());
+                if let Some(id) = id {
+                    importer.toggle_item(&id);
+                }
+            }
+            Hit::ImportGroup(n) => importer.toggle_group(n),
+            Hit::ImportApply => importer.apply_chosen(&options, &mods.config),
+            Hit::ImportBack => importer.close_plan(),
+            Hit::ImportUndo(n) => {
+                if let Some(id) = importer.backups.get(n).map(|backup| backup.id.clone()) {
+                    importer.undo(&id);
+                }
+            }
+            Hit::ImportUndoLast => {
+                if let Some(id) = importer
+                    .last_backup
+                    .as_ref()
+                    .map(|backup| backup.id.clone())
+                {
+                    importer.undo(&id);
+                }
+            }
+            Hit::ImportUnchanged => importer.show_unchanged = !importer.show_unchanged,
+            Hit::ImportUnmapped => importer.show_unmapped = !importer.show_unmapped,
+            Hit::ImportRescan => importer.scan(),
+            _ => {}
+        }
+        if matches!(
+            hit,
+            Hit::ImportQuick(_) | Hit::ImportChoose(_) | Hit::ImportApply | Hit::ImportBack
+        ) {
+            self.list_scroll.reset();
+        }
+    }
+
+    fn draw_import(&mut self, ui: &mut Ui, list: Rect) {
+        let Some(importer) = self.importer.take() else {
+            return;
+        };
+        let lines = import_lines(&importer);
+        let step = ROW_H + ROW_GAP;
+        let content = (lines.len() as f32 * step - ROW_GAP).max(0.0);
+        self.list_scroll.set_max(content - list.h);
+        let offset = self.list_scroll.offset();
+        let width = list.w - 8.0;
+        self.set_clip(ui, Some(list));
+        for (n, &line) in lines.iter().enumerate() {
+            let y = list.y + n as f32 * step - offset;
+            if y + ROW_H < list.y || y > list.y + list.h {
+                continue;
+            }
+            let rect = Rect::new(list.x, y, width, ROW_H);
+            self.draw_import_line(ui, rect, line, &importer);
+        }
+        self.set_clip(ui, None);
+        self.scrollbar(
+            ui,
+            Rect::new(list.x + list.w - 2.5, list.y, 2.5, list.h),
+            self.list_scroll,
+            content,
+        );
+        self.importer = Some(importer);
+    }
+
+    fn import_right(ui: &mut Ui, rect: Rect, buttons: &[(Hit, &str, bool)]) -> f32 {
+        let mut right = rect.x + rect.w - 8.0;
+        for &(_, label, _) in buttons {
+            right -= LABEL.width(ui, label) + 16.0 + 6.0;
+        }
+        right
+    }
+
+    fn import_buttons(&mut self, ui: &mut Ui, rect: Rect, buttons: &[(Hit, &str, bool)]) {
+        let mut right = rect.x + rect.w - 8.0;
+        for &(hit, label, primary) in buttons {
+            let w = LABEL.width(ui, label) + 16.0;
+            let button = Rect::new(right - w, rect.y + (rect.h - 15.0) / 2.0, w, 15.0);
+            self.button(ui, button, hit, label, primary);
+            right = button.x - 6.0;
+        }
+    }
+
+    fn import_text(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        right: f32,
+        (label, hint): (&str, &str),
+        color: Color,
+    ) {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 5.0);
+        let max = (right - rect.x - 18.0).max(0.0);
+        let label = fit(ui, label, 6.0, Weight::Regular, max);
+        if hint.is_empty() {
+            let ty = rect.y + (rect.h - ui.line_height(6.0)) / 2.0;
+            ui.text(rect.x + 10.0, ty, &label, 6.0, Weight::Regular, color);
+            return;
+        }
+        let top = rect.y + (rect.h - ui.line_height(6.0) - ui.line_height(5.0) + 1.0) / 2.0;
+        ui.text(rect.x + 10.0, top, &label, 6.0, Weight::Regular, color);
+        let hint = fit(ui, hint, 5.0, Weight::Regular, max);
+        let below = top + ui.line_height(6.0) - 1.0;
+        let muted = self.palette.muted;
+        ui.text(rect.x + 10.0, below, &hint, 5.0, Weight::Regular, muted);
+    }
+
+    fn draw_import_line(&mut self, ui: &mut Ui, rect: Rect, line: ImportLine, importer: &Importer) {
+        let white = rgb(TEXT);
+        match line {
+            ImportLine::Status => {
+                let (text, color) = match &importer.status {
+                    Status::Working(text) => ((*text).to_string(), self.palette.muted),
+                    Status::Done(text) => (text.clone(), white),
+                    Status::Failed(text) => (text.clone(), rgb(DANGER)),
+                    Status::Idle => (String::new(), white),
+                };
+                let mut buttons = Vec::new();
+                if importer.last_backup.is_some() {
+                    buttons.push((Hit::ImportUndoLast, "Undo", false));
+                }
+                if importer.hud_changed {
+                    buttons.push((Hit::ImportHud, "Open HUD editor", false));
+                }
+                let right = Self::import_right(ui, rect, &buttons);
+                let (label, hint) = text.split_once(": ").unwrap_or((text.as_str(), ""));
+                self.import_text(ui, rect, right, (label, hint), color);
+                if !buttons.is_empty() {
+                    self.import_buttons(ui, rect, &buttons);
+                }
+            }
+            ImportLine::Source(i) => {
+                let Some(source) = importer.sources.get(i) else {
+                    return;
+                };
+                if source.supported() {
+                    let buttons = [
+                        (Hit::ImportQuick(i), "Import settings", true),
+                        (Hit::ImportChoose(i), "Choose what to import", false),
+                    ];
+                    let right = Self::import_right(ui, rect, &buttons);
+                    self.import_text(ui, rect, right, (source.label(), &source.detail), white);
+                    self.import_buttons(ui, rect, &buttons);
+                } else {
+                    let note = "Not supported yet";
+                    let w = ui.text_width(note, 5.0, Weight::SemiBold);
+                    let right = rect.x + rect.w - 8.0 - w;
+                    self.import_text(ui, rect, right, (source.label(), &source.detail), white);
+                    let ty = rect.y + (rect.h - ui.line_height(5.0)) / 2.0;
+                    let muted = self.palette.muted;
+                    ui.text(right, ty, note, 5.0, Weight::SemiBold, muted);
+                }
+            }
+            ImportLine::Empty => {
+                let buttons = [(Hit::ImportRescan, "Check again", false)];
+                let right = Self::import_right(ui, rect, &buttons);
+                let text = (
+                    "No other client found on this computer",
+                    "Lunar Client, Feather Client and Dawn are found by themselves",
+                );
+                self.import_text(ui, rect, right, text, white);
+                self.import_buttons(ui, rect, &buttons);
+            }
+            ImportLine::Backups => {
+                self.section(
+                    ui,
+                    (rect.x, rect.y + rect.h - 12.0),
+                    rect.w,
+                    "Previous imports",
+                );
+            }
+            ImportLine::Backup(i) => {
+                let Some(backup) = importer.backups.get(i) else {
+                    return;
+                };
+                let buttons = [(Hit::ImportUndo(i), "Undo", false)];
+                let right = Self::import_right(ui, rect, &buttons);
+                let label = match &backup.profile {
+                    Some(profile) => format!("{} · {profile}", backup.label),
+                    None => backup.label.clone(),
+                };
+                let count = backup.items.len();
+                let noun = if count == 1 { "setting" } else { "settings" };
+                let hint = format!("{} · {count} {noun}", import_time(&backup.created));
+                self.import_text(ui, rect, right, (&label, &hint), white);
+                self.import_buttons(ui, rect, &buttons);
+            }
+            ImportLine::Header => {
+                let Some(plan) = &importer.plan else {
+                    return;
+                };
+                let buttons = [(Hit::ImportBack, "Back", false)];
+                let right = Self::import_right(ui, rect, &buttons);
+                let title = format!("Choose what to import from {}", plan.label);
+                self.import_text(
+                    ui,
+                    rect,
+                    right,
+                    (&title, "Switch off what you want to keep"),
+                    white,
+                );
+                self.import_buttons(ui, rect, &buttons);
+            }
+            ImportLine::Group(g) => {
+                let Some(group) = importer.plan.as_ref().and_then(|plan| plan.groups.get(g)) else {
+                    return;
+                };
+                let (picked, total) = importer.group_state(g);
+                let hint = if total == 0 {
+                    "No changes".to_string()
+                } else {
+                    format!("{picked} of {total}")
+                };
+                let switch = Self::right_control(rect, SWITCH_W, SWITCH_H);
+                self.import_text(
+                    ui,
+                    rect,
+                    switch.x,
+                    (importer::group_name(group.group), &hint),
+                    white,
+                );
+                if total > 0 {
+                    self.toggle(ui, switch, Hit::ImportGroup(g), picked == total);
+                }
+            }
+            ImportLine::Item(n) => {
+                let Some(item) = importer.plan.as_ref().and_then(|plan| plan.items().nth(n)) else {
+                    return;
+                };
+                let row = Rect::new(rect.x + 8.0, rect.y, rect.w - 8.0, rect.h);
+                let label = importer::item_label(&item.id, &item.label);
+                let imported = importer::value_text(Some(&item.imported));
+                let mut hint = if item.unchanged {
+                    format!("Already the same: {imported}")
+                } else {
+                    format!(
+                        "{} → {imported}",
+                        importer::value_text(item.current.as_ref())
+                    )
+                };
+                if item.best_effort {
+                    hint.push_str(" · best effort");
+                }
+                let switch = Self::right_control(row, SWITCH_W, SWITCH_H);
+                let swatch = importer::color_of(Some(&item.imported));
+                let right = if swatch.is_some() {
+                    switch.x - 16.0
+                } else {
+                    switch.x
+                };
+                self.import_text(ui, row, right, (&label, &hint), white);
+                if let Some(color) = swatch {
+                    let at = Rect::new(switch.x - 14.0, row.y + (row.h - 9.0) / 2.0, 9.0, 9.0);
+                    ui.rect(at.x, at.y, at.w, at.h, rgba_color(color), 2.0);
+                    ui.stroke(at.x, at.y, at.w, at.h, self.palette.divider, 2.0, 0.6);
+                }
+                if !item.unchanged {
+                    let on = importer.selected.contains(&item.id);
+                    self.toggle(ui, switch, Hit::ImportItem(n), on);
+                }
+            }
+            ImportLine::Toggle(hit, count) => {
+                let label = match (hit, importer.show_unchanged, importer.show_unmapped) {
+                    (Hit::ImportUnchanged, true, _) => format!("Hide unchanged ({count})"),
+                    (Hit::ImportUnchanged, false, _) => format!("Show unchanged ({count})"),
+                    (_, _, true) => format!("Hide not imported ({count})"),
+                    _ => format!("Not imported ({count})"),
+                };
+                let w = LABEL.width(ui, &label) + 16.0;
+                let button = Rect::new(rect.x, rect.y + (rect.h - 15.0) / 2.0, w, 15.0);
+                self.button(ui, button, hit, &label, false);
+            }
+            ImportLine::Unmapped(i) => {
+                let Some(entry) = importer.plan.as_ref().and_then(|plan| plan.unmapped.get(i))
+                else {
+                    return;
+                };
+                let row = Rect::new(rect.x + 8.0, rect.y, rect.w - 8.0, rect.h);
+                let text = (entry.item.as_str(), importer::reason_text(entry.reason));
+                self.import_text(ui, row, row.x + row.w, text, self.palette.muted);
+            }
+            ImportLine::Apply => {
+                let count = importer.selected_count();
+                let label = match count {
+                    0 => "Nothing to apply".to_string(),
+                    1 => "Apply 1 change".to_string(),
+                    n => format!("Apply {n} changes"),
+                };
+                self.import_buttons(ui, rect, &[(Hit::ImportApply, &label, true)]);
+            }
+        }
     }
 
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
@@ -6122,6 +6598,37 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         let drawer_right = menu.rail.x + menu.rail.w;
         assert!(left_edge(&menu, is_card) >= drawer_right);
+    }
+
+    #[test]
+    fn import_section_offers_one_click_and_a_detailed_plan() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        menu.show_section("Import");
+        menu.set_importer(Importer::scene("import"));
+        draw(&mut menu, &mods, &fixture);
+        let has = |menu: &ModMenu, hit: Hit| menu.hits.iter().any(|&(_, h)| h == hit);
+        assert!(has(&menu, Hit::ImportQuick(0)));
+        assert!(has(&menu, Hit::ImportChoose(0)));
+        assert!(!has(&menu, Hit::ImportQuick(1)));
+        assert!(has(&menu, Hit::ImportUndo(0)));
+
+        click(&mut menu, &mut mods, &fixture, Hit::ImportChoose(0));
+        draw(&mut menu, &mods, &fixture);
+        assert!(has(&menu, Hit::ImportApply));
+        assert!(has(&menu, Hit::ImportGroup(0)));
+        let before = menu.importer.as_ref().map_or(0, Importer::selected_count);
+        assert!(before > 0);
+        click(&mut menu, &mut mods, &fixture, Hit::ImportItem(0));
+        let after = menu.importer.as_ref().map_or(0, Importer::selected_count);
+        assert_eq!(after + 1, before);
+
+        click(&mut menu, &mut mods, &fixture, Hit::ImportBack);
+        draw(&mut menu, &mods, &fixture);
+        assert!(has(&menu, Hit::ImportQuick(0)));
+        assert!(!has(&menu, Hit::ImportApply));
     }
 
     #[test]

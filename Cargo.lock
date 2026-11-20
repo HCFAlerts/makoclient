@@ -3235,6 +3235,7 @@ dependencies = [
  "mako-assets",
  "mako-audio",
  "mako-auth",
+ "mako-import",
  "mako-integrated-server",
  "mako-inventory",
  "mako-mods",
