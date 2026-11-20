@@ -1,14 +1,21 @@
+mod apply;
 mod detect;
 mod env;
 mod feather;
 mod hud;
 mod keys;
 mod lunar;
+mod merge;
 mod mods;
 mod options;
+mod plan;
 mod reader;
 mod report;
+mod stamp;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod apply_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
@@ -16,8 +23,13 @@ mod tests;
 #[allow(clippy::unwrap_used)]
 mod testutil;
 
+pub use apply::{
+    Applied, ApplyError, BACKUP_DIR, Backup, MAX_BACKUPS, Player, apply, list_backups, preview,
+    undo,
+};
 pub use detect::detect;
 pub use env::Env;
+pub use plan::{Group, ImportPlan, ItemValue, PlanGroup, PlanItem};
 pub use report::{Client, ImportReport, Install, ModChange, Reason, Support, Unmapped};
 
 use options::KeyMode;

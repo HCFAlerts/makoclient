@@ -3279,6 +3279,7 @@ name = "mako-import"
 version = "0.1.0"
 dependencies = [
  "mako-mods",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -3316,6 +3317,8 @@ dependencies = [
  "keyring",
  "mako-assets",
  "mako-auth",
+ "mako-import",
+ "mako-mods",
  "serde",
  "serde_json",
  "tauri",

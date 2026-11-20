@@ -4,6 +4,7 @@ mod account;
 mod beta;
 mod client_log;
 mod crash;
+mod import;
 mod keychain;
 mod mods;
 mod preferences;
@@ -33,6 +34,7 @@ struct Launcher {
     updated_to: Option<String>,
     process: ClientProcess,
     launch_in_progress: bool,
+    import_in_progress: bool,
     updates: Arc<Updates>,
     accounts: Arc<Accounts>,
 }
@@ -151,6 +153,9 @@ async fn start_client(
         }
         if launcher.launch_in_progress || launcher.process.status()?.running {
             anyhow::bail!("The client is already starting or running.");
+        }
+        if launcher.import_in_progress {
+            anyhow::bail!("Wait for the settings import to finish.");
         }
         launcher.launch_in_progress = true;
         Ok(launcher.accounts.clone())
@@ -299,6 +304,93 @@ fn open_crash_report(state: State<'_, Mutex<Launcher>>) -> std::result::Result<(
         let path = crash_report_path(launcher)?;
         crash::open_report(&path).context("Could not open the crash report.")
     })
+}
+
+const IMPORT_STOPPED: &str = "The settings import stopped unexpectedly.";
+
+fn import_player(launcher: &Launcher) -> Result<mako_import::Player> {
+    if let Some((uuid, name)) = launcher.accounts.active_player() {
+        return Ok(mako_import::Player {
+            uuid: Some(uuid),
+            name,
+        });
+    }
+    if account::DEV_BUILD {
+        return Ok(mako_import::Player {
+            uuid: None,
+            name: launcher.preferences.player_name.clone(),
+        });
+    }
+    anyhow::bail!("Sign in first, so the import knows which player to set up.")
+}
+
+fn begin_import(launcher: &mut Launcher) -> Result<bool> {
+    if launcher.import_in_progress {
+        anyhow::bail!("Another settings import is still running.");
+    }
+    let running = launcher.launch_in_progress || launcher.process.status()?.running;
+    launcher.import_in_progress = !running;
+    Ok(running)
+}
+
+fn end_import(state: &State<'_, Mutex<Launcher>>) {
+    if let Ok(mut launcher) = state.lock() {
+        launcher.import_in_progress = false;
+    }
+}
+
+async fn run_import<T: Send + 'static>(
+    work: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
+) -> std::result::Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| IMPORT_STOPPED.to_string())
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn import_detect() -> std::result::Result<Vec<import::Source>, String> {
+    run_import(|| Ok(import::detect())).await
+}
+
+#[tauri::command]
+async fn import_preview(
+    state: State<'_, Mutex<Launcher>>,
+    source: String,
+) -> std::result::Result<mako_import::ImportPlan, String> {
+    let player = with_launcher(state, |launcher| import_player(launcher))?;
+    run_import(move || import::preview(&source, &player)).await
+}
+
+#[tauri::command]
+async fn import_apply(
+    state: State<'_, Mutex<Launcher>>,
+    source: String,
+    selected_ids: Vec<String>,
+) -> std::result::Result<mako_import::Applied, String> {
+    let (player, running) = with_launcher(state.clone(), |launcher| {
+        let player = import_player(launcher)?;
+        Ok((player, begin_import(launcher)?))
+    })?;
+    let result = run_import(move || import::apply(&source, &selected_ids, &player, running)).await;
+    end_import(&state);
+    result
+}
+
+#[tauri::command]
+async fn import_backups() -> std::result::Result<Vec<mako_import::Backup>, String> {
+    run_import(import::backups).await
+}
+
+#[tauri::command]
+async fn import_undo(
+    state: State<'_, Mutex<Launcher>>,
+    backup_id: String,
+) -> std::result::Result<mako_import::Backup, String> {
+    let running = with_launcher(state.clone(), begin_import)?;
+    let result = run_import(move || import::undo(&backup_id, running)).await;
+    end_import(&state);
+    result
 }
 
 fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
@@ -488,6 +580,7 @@ fn main() -> Result<()> {
                 updated_to,
                 process: ClientProcess::with_crash_dir(crash::reports_dir()),
                 launch_in_progress: false,
+                import_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
             }));
@@ -497,7 +590,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, import_detect, import_preview, import_apply, import_backups, import_undo])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

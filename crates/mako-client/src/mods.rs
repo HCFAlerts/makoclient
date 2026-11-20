@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use mako_mods::{
     BUILTIN, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT, ServerPolicy,
-    SneakToggle, SprintToggle, Stopwatch, Zoom, control,
+    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -15,7 +15,6 @@ use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
 use crate::visual::Visual;
 
-const MAX_NAME_CHARS: usize = 16;
 const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy)]
@@ -65,28 +64,6 @@ impl ProcessMemory {
 pub struct Potions {
     timers: Vec<Timer>,
     lines: Vec<PotionLine>,
-}
-
-pub fn player_file(uuid: Option<&str>, name: &str) -> String {
-    let hex: String = uuid
-        .unwrap_or_default()
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    if hex.len() == 32 {
-        return format!("{hex}.json");
-    }
-    let clean: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .take(MAX_NAME_CHARS)
-        .collect();
-    if clean.is_empty() {
-        "offline-player.json".to_string()
-    } else {
-        format!("offline-{clean}.json")
-    }
 }
 
 pub fn mods_path(uuid: Option<&str>, name: &str) -> Option<PathBuf> {
@@ -285,24 +262,6 @@ impl Potions {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn player_files_are_safe_names() {
-        assert_eq!(
-            player_file(Some("069A79F4-44E9-4726-A5BE-FCA90E38AAF5"), "Notch"),
-            "069a79f444e94726a5befca90e38aaf5.json"
-        );
-        assert_eq!(player_file(None, "MakoDev"), "offline-MakoDev.json");
-        assert_eq!(
-            player_file(Some("short"), "../../evil"),
-            "offline-evil.json"
-        );
-        assert_eq!(player_file(None, "..."), "offline-player.json");
-        assert_eq!(
-            player_file(None, &"a".repeat(40)),
-            format!("offline-{}.json", "a".repeat(16))
-        );
-    }
 
     #[test]
     fn server_rules_lock_mods_and_end_freelook() {
