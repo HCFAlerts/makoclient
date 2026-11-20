@@ -209,6 +209,7 @@ pub struct Job {
     pub work_dir: PathBuf,
     pub target: Option<u32>,
     pub crash_reports: bool,
+    pub minecraft_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -327,6 +328,9 @@ impl QuickSetup {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(dir) = &job.minecraft_dir {
+            command.env("MAKO_MINECRAFT_DIR", dir);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

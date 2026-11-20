@@ -207,6 +207,21 @@
             </div>
           </div>
           <div class="hero-corner start">
+            <div class="launch-status files-status" id="files-status" hidden>
+              <span id="files-text" aria-live="polite"></span>
+              <button id="files-retry" class="files-retry" type="button" hidden>
+                Retry
+              </button>
+              <button
+                id="files-cancel"
+                class="status-stop"
+                type="button"
+                aria-label="Cancel download"
+                title="Cancel download"
+              >
+                <span data-icon="stop"></span>
+              </button>
+            </div>
             <div class="launch-status" id="launch-status" hidden>
               <span id="session-status" aria-live="polite"></span>
               <button

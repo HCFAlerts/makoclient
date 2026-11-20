@@ -26,6 +26,8 @@
     "allow-open-crash-report",
     "allow-check-for-updates",
     "allow-install-update",
+    "allow-ensure-game-files",
+    "allow-cancel-download",
     "allow-import-detect",
     "allow-import-preview",
     "allow-import-apply",

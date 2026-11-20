@@ -6,6 +6,7 @@ mod acl_tests;
 mod beta;
 mod client_log;
 mod crash;
+mod download;
 mod import;
 mod keychain;
 mod mods;
@@ -41,6 +42,15 @@ struct Launcher {
     updates: Arc<Updates>,
     accounts: Arc<Accounts>,
     quick_setup: Arc<quick_setup::QuickSetup>,
+    downloader: Arc<download::VersionInstaller>,
+    minecraft_dir: PathBuf,
+    game_files_ready: bool,
+}
+
+#[derive(Serialize)]
+struct GameFilesView {
+    ready: bool,
+    progress: download::Progress,
 }
 
 #[derive(Serialize)]
@@ -67,6 +77,7 @@ struct Snapshot {
     update: update::View,
     account: account::View,
     quick_setup: QuickSetupView,
+    game_files: GameFilesView,
 }
 
 #[derive(Serialize)]
@@ -97,7 +108,15 @@ impl Launcher {
                 apis: preferences::GraphicsApi::offered(),
                 targets: quick_setup::TARGETS,
             },
+            game_files: GameFilesView {
+                ready: self.game_files_ready,
+                progress: self.downloader.progress(),
+            },
         })
+    }
+
+    fn needs_game_files(&self) -> bool {
+        !(account::DEV_BUILD && self.preferences.checker)
     }
 }
 
@@ -190,6 +209,10 @@ fn start_quick_setup(
             work_dir,
             target,
             crash_reports: launcher.preferences.crash_reports,
+            minecraft_dir: match resolve_game_files(&launcher.minecraft_dir) {
+                download::GameFiles::Own(dir) => Some(dir),
+                _ => None,
+            },
         };
         let handle = app.clone();
         launcher.quick_setup.start(job, move |report, machine| {
@@ -310,27 +333,75 @@ async fn start_client(
         if launcher.quick_setup.running() {
             anyhow::bail!("Wait for Quick setup to finish.");
         }
+        if launcher.downloader.running() {
+            anyhow::bail!("Wait for the Minecraft files to finish downloading.");
+        }
         launcher.launch_in_progress = true;
-        Ok(launcher.accounts.clone())
+        Ok((launcher.accounts.clone(), launcher.minecraft_dir.clone()))
     })?;
-    let session = tauri::async_runtime::spawn_blocking(move || accounts.launch_session())
-        .await
-        .map_err(|_| "Could not check the sign-in.".to_string())
-        .and_then(|session| session);
+    let (accounts, own_dir) = accounts;
+    let (session, files) = tauri::async_runtime::spawn_blocking(move || {
+        (accounts.launch_session(), resolve_game_files(&own_dir))
+    })
+    .await
+    .map_err(|_| "Could not check the sign-in.".to_string())?;
     let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
+        let minecraft_dir = match files {
+            download::GameFiles::Own(dir) => Some(dir),
+            download::GameFiles::Existing => None,
+            download::GameFiles::Missing if !launcher.needs_game_files() => None,
+            download::GameFiles::Missing => anyhow::bail!(
+                "The Minecraft 1.8.9 files are missing. Press Play again to download them."
+            ),
+        };
         let args = process::arguments(&launcher.preferences, session.as_ref(), start)?;
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
             &args,
             session.as_ref(),
+            minecraft_dir.as_deref(),
         )?;
         launcher.snapshot()
     })?;
     process::hide_until_exit(&app, client_running);
     Ok(snapshot)
+}
+
+fn resolve_game_files(own_dir: &std::path::Path) -> download::GameFiles {
+    let existing = mako_assets::MinecraftDir::locate().ok();
+    download::resolve(existing.as_ref(), own_dir)
+}
+
+#[tauri::command]
+async fn ensure_game_files(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    let own_dir = with_launcher(state.clone(), |launcher| Ok(launcher.minecraft_dir.clone()))?;
+    let files = {
+        let own_dir = own_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || resolve_game_files(&own_dir))
+            .await
+            .map_err(|_| "Could not check the Minecraft files.".to_string())?
+    };
+    with_launcher(state, |launcher| {
+        let missing = files == download::GameFiles::Missing && launcher.needs_game_files();
+        launcher.game_files_ready = !missing;
+        if missing && !launcher.downloader.running() {
+            launcher
+                .downloader
+                .start(own_dir, mako_assets::GAME_VERSION.to_string())?;
+        }
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn cancel_download(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.downloader.cancel();
+        launcher.snapshot()
+    })
 }
 
 #[tauri::command]
@@ -707,6 +778,7 @@ fn main() -> Result<()> {
                     }
                 }
             };
+            let minecraft_dir = config_path.with_file_name("minecraft");
             let settings = update_settings(app);
             let current_version = app.package_info().version.to_string();
             let updated_to = update::take_install_confirmation(
@@ -747,6 +819,9 @@ fn main() -> Result<()> {
                 updates,
                 accounts: accounts.clone(),
                 quick_setup: Arc::default(),
+                downloader: Arc::default(),
+                minecraft_dir,
+                game_files_ready: false,
             }));
             if updates_enabled {
                 spawn_update_scheduler(app.handle().clone());
@@ -754,7 +829,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, import_detect, import_preview, import_apply, import_backups, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, cancel_download, import_detect, import_preview, import_apply, import_backups, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }
