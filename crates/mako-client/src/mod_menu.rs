@@ -4260,7 +4260,7 @@ impl ModMenu {
                 let seg = Self::right_control(rect, 96.0, 14.0);
                 let themes = MenuTheme::ALL.map(|theme| {
                     let label = match theme {
-                        MenuTheme::Default => "Dark",
+                        MenuTheme::Default => "Mako",
                         MenuTheme::Sakura => "Sakura",
                     };
                     (Hit::Theme(theme), label, mods.config.menu_theme == theme)
