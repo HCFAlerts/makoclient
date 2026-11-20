@@ -4679,7 +4679,7 @@ impl ModMenu {
                     format!("Already the same: {imported}")
                 } else {
                     format!(
-                        "{} → {imported}",
+                        "{} » {imported}",
                         importer::value_text(item.current.as_ref())
                     )
                 };

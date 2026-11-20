@@ -38,9 +38,10 @@ const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
 const DEV_WORLD: bool = cfg!(any(debug_assertions, feature = "dev"));
-const OFFER_BUTTONS_Y: f32 = 26.0;
-const OFFER_BRAND_HALF: f32 = 18.0;
-const OFFER_TEXT_W: f32 = 360.0;
+const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
+const OFFER_IMPORT_W: f32 = 90.0;
+const OFFER_LATER_W: f32 = 50.0;
+const OFFER_MARGIN: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -424,9 +425,9 @@ impl Menu {
         self.import_offer = offer;
     }
 
-    fn offer_fits(&self, h: f32) -> bool {
-        self.import_offer.is_some()
-            && h / 4.0 - OFFER_BRAND_HALF >= OFFER_BUTTONS_Y + BUTTON_H + 2.0
+    fn offer_buttons_x(w: f32) -> (f32, f32) {
+        let later = w - OFFER_MARGIN - OFFER_LATER_W;
+        (later - 2.0 - OFFER_IMPORT_W, later)
     }
 
     fn connected_entry(&mut self) -> Option<&mut ServerEntry> {
@@ -840,20 +841,21 @@ impl Menu {
                     true,
                     Action::Quit,
                 ));
-                if self.offer_fits(h) {
-                    let y = OFFER_BUTTONS_Y;
+                if self.import_offer.is_some() {
+                    let y = (OFFER_BANNER_H - BUTTON_H) / 2.0;
+                    let (import_x, later_x) = Self::offer_buttons_x(w);
                     items.push(item(
-                        cx - 100.0,
+                        import_x,
                         y,
-                        98.0,
+                        OFFER_IMPORT_W,
                         "Import settings",
                         true,
                         Action::ImportNow,
                     ));
                     items.push(item(
-                        cx + 2.0,
+                        later_x,
                         y,
-                        98.0,
+                        OFFER_LATER_W,
                         "Not now",
                         true,
                         Action::ImportLater,
@@ -1431,20 +1433,19 @@ impl Menu {
                 let shadow = crate::brand::Colors::flat(mako_render::rgba(0, 0.55));
                 crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
-                if self.offer_fits(h)
-                    && let Some(offer) = &self.import_offer
-                {
-                    ui.rect(
-                        0.0,
-                        0.0,
-                        w,
-                        OFFER_BUTTONS_Y + BUTTON_H + 4.0,
-                        mako_render::rgba(0, 0.45),
-                        0.0,
-                    );
-                    let lines = wrap(ui, font, offer, OFFER_TEXT_W.min(w - 16.0));
-                    for (n, line) in lines.iter().take(2).enumerate() {
-                        font.draw_centered(ui, w / 2.0, 4.0 + n as f32 * 10.0, line, rgb(WHITE));
+                if let Some(offer) = &self.import_offer {
+                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.45), 0.0);
+                    let question = offer.split_inclusive('?').next().unwrap_or(offer);
+                    let (import_x, _) = Self::offer_buttons_x(w);
+                    let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
+                    if let Some(line) = wrap(ui, font, question, max).first() {
+                        font.draw(
+                            ui,
+                            OFFER_MARGIN,
+                            (OFFER_BANNER_H - 8.0) / 2.0,
+                            line,
+                            rgb(WHITE),
+                        );
                     }
                 }
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
@@ -2152,15 +2153,23 @@ mod tests {
     }
 
     #[test]
-    fn the_import_offer_sits_above_the_logo_and_closes_after_one_click() {
+    fn the_import_offer_is_a_top_banner_that_always_fits_and_closes_after_one_click() {
         let size = (480.0, 270.0);
         let mut m = menu();
         assert!(!has_label(&m, size, "Import settings"));
         m.set_import_offer(Some("Coming from Lunar Client?".into()));
-        assert!(!has_label(&m, (427.0, 240.0), "Import settings"));
-        let items = m.items(size);
-        let import = items.iter().find(|i| i.label == "Import settings");
-        assert!(import.is_some_and(|i| i.rect.y + BUTTON_H <= size.1 / 4.0 - OFFER_BRAND_HALF));
+        for size in [
+            (320.0, 180.0),
+            (427.0, 240.0),
+            (640.0, 360.0),
+            (480.0, 270.0),
+        ] {
+            let items = m.items(size);
+            let import = items.iter().find(|i| i.label == "Import settings");
+            let later = items.iter().find(|i| i.label == "Not now");
+            assert!(import.is_some_and(|i| i.rect.y + BUTTON_H <= OFFER_BANNER_H));
+            assert!(later.is_some_and(|i| i.rect.x + i.rect.w <= size.0));
+        }
         assert!(has_label(&m, size, "Not now"));
         assert_eq!(
             click_label(&mut m, size, "Import settings"),
