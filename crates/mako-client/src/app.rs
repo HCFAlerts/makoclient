@@ -1339,7 +1339,7 @@ impl App {
         let options = &self.game_options;
         gfx.renderer.set_vsync(self.options.vsync && options.vsync);
         gfx.renderer
-            .set_render_distance(Some(u32::from(options.render_distance)));
+            .set_render_distance(Some(u32::from(self.view_chunks())));
         gfx.renderer.set_brightness(options.gamma);
         apply_video_options(&mut gfx.renderer, options);
         let want_fs = options.fullscreen || self.frame_stats.as_ref().is_some_and(|s| s.fullscreen);
@@ -1637,11 +1637,12 @@ impl App {
         let resume = meta.player.filter(|_| !player_data.dead);
         let terrain = Terrain::with_generator(meta.seed, meta.generator);
         let surface = Arc::new(WorldSurface::new(terrain, &store));
-        let (session, world, spawn) = sandbox::open(
-            terrain,
-            store,
-            resume.map(|player| [player.x, player.y, player.z]),
-        );
+        let view = self.options.benchmark.as_ref().and_then(|b| b.view);
+        let start = match view {
+            Some(view) => Some(benchmark_start(&terrain, view)),
+            None => resume.map(|player| [player.x, player.y, player.z]),
+        };
+        let (session, world, spawn) = sandbox::open(terrain, store, start);
         self.reset_world();
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
@@ -1658,7 +1659,10 @@ impl App {
         self.sandbox = Some(session);
         self.world_save = Some(save);
         self.world_pause_saved = false;
-        let (yaw, pitch) = resume.map_or((0.0, 0.0), |p| (p.yaw, p.pitch));
+        let (yaw, pitch) = match view {
+            Some(view) => (view.yaw, view.pitch),
+            None => resume.map_or((0.0, 0.0), |p| (p.yaw, p.pitch)),
+        };
         self.sim.spawn(spawn[0], spawn[1], spawn[2], yaw, pitch);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
@@ -1697,6 +1701,9 @@ impl App {
         }
         self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
         self.set_local_gamemode(mode);
+        if view.is_some_and(|view| view.lift > 0.0) {
+            self.sim.player.abilities.flying = true;
+        }
         let mut timer = crate::world_start::WorldStart::new(started);
         timer.opened(Instant::now());
         self.world_start = Some(timer);
@@ -2890,18 +2897,35 @@ impl App {
         Ok(())
     }
 
+    fn view_chunks(&self) -> u8 {
+        if self.sandbox.is_some() {
+            self.game_options.singleplayer_view()
+        } else {
+            self.game_options.render_distance
+        }
+    }
+
     fn sync_far_distance(&mut self) {
+        let view = self.view_chunks();
         let Some(gfx) = &mut self.gfx else {
             return;
         };
+        gfx.renderer.set_render_distance(Some(u32::from(view)));
         let far = self
             .sandbox
             .as_ref()
             .zip(self.game_options.far_chunks())
             .map(|(session, chunks)| (chunks, session.lod_near_chunks()));
         match far {
-            Some((chunks, near)) => gfx.renderer.set_far_distance(Some(chunks), near),
-            None => gfx.renderer.set_far_distance(None, 0),
+            Some((chunks, near)) => gfx.renderer.set_far_distance(
+                Some(chunks),
+                near,
+                u32::from(view),
+                self.game_options.far_detail,
+            ),
+            None => gfx
+                .renderer
+                .set_far_distance(None, 0, 0, mako_render::FarDetail::High),
         }
     }
 
@@ -2922,7 +2946,7 @@ impl App {
     fn poll_practice(&mut self) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
-        let view = self.game_options.render_distance;
+        let view = self.game_options.singleplayer_view();
         let look = self.practice_look();
         let Some(session) = self.sandbox.as_mut() else {
             return;
@@ -2993,10 +3017,7 @@ impl App {
             return 1.0;
         }
         let feet = self.own_position().map(|v| v.floor() as i32);
-        eye_fog_target(
-            self.brightness_at(feet),
-            u32::from(self.game_options.render_distance),
-        )
+        eye_fog_target(self.brightness_at(feet), u32::from(self.view_chunks()))
     }
 
     fn water_view(&self, sky: &SkyState) -> Option<mako_render::water_overlay::WaterView> {
@@ -5339,7 +5360,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let reach = f64::from(self.game_options.render_distance) * 16.0;
+        let reach = f64::from(self.view_chunks()) * 16.0;
         let eye = [f64::from(camera.position.x), f64::from(camera.position.z)];
         let scroll = border_view::scroll(now, self.session_started_at);
         let walls = border_view::walls(&self.world.border, eye, reach, now, scroll);
@@ -5972,9 +5993,10 @@ impl App {
 
         self.cinematic_frame();
 
+        let view = self.view_chunks();
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
-            survival.set_view_distance(self.game_options.render_distance);
+            survival.set_view_distance(view);
         }
         if self.in_game && !world_paused {
             match &self.survival {
@@ -6450,6 +6472,10 @@ impl App {
                     timer.front_ready(now);
                 }
             }
+            if gfx.renderer.far_terrain_active() {
+                let far = gfx.renderer.lod_stats();
+                timer.far_frame(now, far.coverage, far.settled);
+            }
             let ready =
                 self.mesh_queue.is_empty() && self.sandbox.as_ref().is_none_or(Practice::settled);
             timer.frame(now, ready);
@@ -6922,6 +6948,16 @@ impl ApplicationHandler for App {
     }
 }
 
+fn benchmark_start(terrain: &Terrain, view: crate::benchmark::View) -> [f64; 3] {
+    let (x, z) = (view.x.floor() as i32, view.z.floor() as i32);
+    let column = terrain.chunk(x.div_euclid(16), z.div_euclid(16));
+    let top = (0..256)
+        .rev()
+        .find(|&y| column.get(x, y, z) != 0)
+        .unwrap_or(64);
+    [view.x, f64::from(top) + 1.0 + view.lift, view.z]
+}
+
 fn finish_benchmark(
     settings: Option<&crate::benchmark::Settings>,
     stats: &crate::framestats::FrameStats,
@@ -6942,8 +6978,9 @@ fn finish_benchmark(
         size: renderer.size(),
         fullscreen: window.fullscreen().is_some(),
         refresh_millihertz: refresh_millihertz(window),
-        render_distance: options.render_distance,
+        render_distance: options.singleplayer_view(),
         far_distance: options.far_distance,
+        far_detail: options.far_detail,
         fancy_graphics: options.fancy_graphics,
         smooth_lighting: options.smooth_lighting,
         summary,

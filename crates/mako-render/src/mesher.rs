@@ -128,7 +128,7 @@ fn position_random(x: i32, y: i32, z: i32) -> i64 {
         .wrapping_add(h.wrapping_mul(11))
 }
 
-fn variant_rotation(x: i32, y: i32, z: i32) -> u32 {
+pub(crate) fn variant_rotation(x: i32, y: i32, z: i32) -> u32 {
     ((position_random(x, y, z) >> 16) as i32).unsigned_abs() % 4
 }
 

@@ -34,3 +34,4 @@ pub use save::{
 };
 pub use server::IntegratedServerHandle;
 pub use worldgen::trees::{AXIS_Y, TreePart, TreeShape, build as grow_tree};
+pub use worldgen::{CrownColumn, Forest};

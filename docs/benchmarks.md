@@ -526,12 +526,12 @@ Change: the 7x7 chunks around the player are generated on several threads when t
 
 ```
 mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs] [--far <chunks>]
-    [--render-distance <2-64>] [--graphics fast|fancy] [--smooth-lighting off|min|max] [--result <file.json>]
+    [--far-detail low|high] [--render-distance <2-64>] [--exact <2-64>] [--view x,z,yaw,pitch,lift] [--graphics fast|fancy] [--smooth-lighting off|min|max] [--result <file.json>]
 ```
 
 The launcher has a **Benchmark** button next to Singleplayer that starts the same run with the defaults. Like singleplayer it needs a signed-in account that owns Java Edition (the Dev build also runs it offline).
 
-- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged. `--far <chunks>` sets Far Terrain for this run only (0 is off, up to 10000); without it the player's own Far Terrain option is used. The JSON records `scene.far_distance` and a `far_terrain` block (resident and drawn tiles, triangles, draw calls, GPU bytes).
+- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged. `--far <chunks>` sets Far Terrain for this run only (0 is off, up to 10000); without it the player's own Far Terrain option is used. The JSON records `scene.far_distance` and a `far_terrain` block (resident and drawn tiles, triangles, draw calls, GPU bytes). `--far-detail` and `--graphics` override Far Detail and Graphics (Fast makes leaves opaque, like vanilla) for this run; the JSON records `scene.far_detail` and `scene.graphics`. `result.phases` holds the CPU time per frame stage (game tick, HUD, UI, mesh, acquire, uploads, draw building, submit, present, GPU wait, title, input, finish), the same table the client prints to stderr.
 - Output: a summary on stdout (in the launcher's client log) and a JSON file `<config>/benchmark/results/benchmark-<unix time>.json` (on Windows `%APPDATA%\mako-client\benchmark\results`). The file has the version, build hash (when `MAKO_BUILD_HASH` was set at build time), seed, average FPS, 1 % and 0.1 % lows, p99 and worst frame, a frame time histogram, frames for every second, presents per second, GPU name, vendor id, driver, backend, present mode, resolution, window mode, CPU name and the number of logical CPUs.
 - FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
 - Quick setup flags (#333): `--render-distance`, `--graphics` and `--smooth-lighting` override the player's options for this run only (nothing is saved). `--result` writes the JSON (and the screenshot as `.png` next to it) to that path instead of the results folder; a run that fails to start writes `{"error": ...}` there. The JSON also records `scene.graphics`, `scene.smooth_lighting`, `ram_gb` and `refresh_hz`. Without a sign-in, a release build still runs the benchmark but caps warm-up plus measurement at 30 s, so Quick setup works before the first sign-in.
@@ -906,6 +906,51 @@ After the run the launcher shows exactly what will be sent and sends only after 
 
 The result goes to `https://bench.makoclient.com/v1/result` as JSON. The Worker checks the exact schema, stores one row per result in the EU D1 database `mako-bench-eu`, and answers with an id. Its code, deploy steps and the viewer `tools/bench-results.ps1` are in [services/bench-worker](../services/bench-worker/README.md). The data handling is described in [05-security.md](05-security.md#benchmark-results).
 
+## Far horizon: exact chunks near, far terrain beyond (2026-11-19, issue #215 step 3)
+
+`mako-client --benchmark --no-mobs --size 2560x1440 --seconds 20 --warmup 20` (round 1: warm-up 12 s), window, RX 6650 XT, D3D12, Ryzen 7 5800X. "Main" is `origin/main` at 513a0d86, everything else is `perf/215-far-horizon`. `eNfM` = `--exact N --far M` (Exact Chunks N, Far Terrain M chunks). Config copy of the founder's options (FOV 110, no VSync). Round 3 and 4 ran on a quiet PC (no cargo or rustc running); rounds 1 and 2 had 2 to 8 compiler processes from other work running, so their load times are slow and noisy. RAM is the peak working set, VRAM the peak dedicated GPU memory of the process. GPU is the GPU time per frame from the timestamp queries; "far" is the far terrain part of it.
+
+| Run | FPS | 1 % low | p99 / worst frame | GPU / far | Radius 8 | Full view | Far 95 % in view | Far settled | RAM / VRAM |
+|---|---|---|---|---|---|---|---|---|---|
+| main RD 32 | 1314, 1170 | 273, 264 | 3.1-3.6 / 4.9-29 ms | 0.69-0.80 ms | 435-572 ms | 3.07-3.68 s | - | - | 1.0-1.2 GB / 0.95 GB |
+| branch RD 32 (far off) | 1328, 1319 | 311, 278 | 3.2-3.3 / 3.4-24 ms | 0.70 ms | 536-843 ms | 3.15-3.54 s | - | - | 1.3 GB / 0.95 GB |
+| main RD 64 | 804, 805 | 188, 188 | 5.1 / 6.3-6.7 ms | 1.15-1.23 ms | 416-587 ms | 9.6-11.1 s | - | - | 2.0 GB / 2.3 GB |
+| branch RD 64 (far off) | 818 | 193 | 5.0 / 5.7 ms | 1.14 ms | 425-620 ms | 9.6-9.7 s | - | - | 2.0 GB / 2.3 GB |
+| e12f1024 | 1687, 1740, 1678 | 350-401 | 2.4-2.6 / 2.9-17.6 ms | 0.54 / 0.04 ms | 336-352 ms | 0.60-0.63 s | 0.46-0.63 s | 0.74-1.10 s | 0.6-0.7 GB / 0.38 GB |
+| e16f64 | 1694, 1693, 2016* | 345-383 | 2.4-2.6 / 4.3-9.1 ms | 0.43-0.54 / 0.02-0.03 ms | 506-540 ms | 0.85-0.97 s | 0.42-0.50 s | 0.69-0.81 s | 0.73-0.86 GB / 0.48 GB |
+| e16f128 | 1629, 1648, 1676 | 370-379 | 2.5-2.6 / 3.2-6.4 ms | 0.55-0.57 / 0.03 ms | 520-577 ms | 0.88-0.97 s | 0.49-0.58 s | 0.73-0.98 s | 0.68-0.78 GB / 0.48 GB |
+| e16f1024 | 1583, 1653, 1628, 1856* | 232-430 | 2.2-2.8 / 2.9-8.4 ms | 0.49-0.58 / 0.03-0.04 ms | 499-556 ms | 0.86-0.93 s | 0.61-0.81 s | 0.87-1.16 s | 0.77-0.88 GB / 0.48 GB |
+| e24f1024 | 1418, 1416, 1414 | 317-336 | 2.9-3.1 / 3.5-6.4 ms | 0.64-0.66 / 0.03 ms | 664-732 ms | 1.68-2.13 s | 0.64-0.71 s | 1.26-1.42 s | 0.8-1.05 GB / 0.67 GB |
+| e32f1024 | 1223, 1180, 1211, 1200 | 271-287 | 3.4-3.6 / 4.0-7.6 ms | 0.76-0.82 / 0.03-0.04 ms | 648-775 ms | 2.97-3.31 s | 0.62-0.82 s | 1.31-1.56 s | 1.0-1.3 GB / 0.95 GB |
+
+\* The benchmark spawn view is not fixed yet: in some runs the camera ends up a little lower or turned (drawn sections 975 or 703 instead of 677, 7581 instead of 3513 at RD 64), so a few FPS values are from a different view. Compare rows by the drawn quad count in the JSON.
+
+Pass gates from #215 (quiet rounds): radius 8 at Exact 16 is 506-556 ms (gate 0.55 s: at the limit; Exact 12 is 337 ms); 95 % of the far terrain in view after 0.42-0.50 s (far 64, gate 1.0 s) and 0.49-0.58 s (far 128, gate 1.5 s), also 0.61-0.81 s at far 1024; far pass 0.02-0.04 ms GPU (gate 1.0 ms, and going from far 64 to far 1024 adds 0.02 ms); p99 2.2-3.6 ms (gate 8.3 ms); worst frame 2.9-17.6 ms (gate 33 ms). Far terrain uses 4.7-7.9 MB of GPU memory.
+
+Compared with full detail: Exact 16 with far 1024 chunks runs at 1630-1690 FPS against 805-818 FPS at render distance 64 (2.0x, GPU 0.56 instead of 1.15-1.23 ms), shows terrain to 1024 chunks instead of 64, has the full view after 0.87-0.93 s instead of 9.6 s and uses 0.8 GB RAM and 0.48 GB VRAM instead of 2.0 GB and 2.3 GB.
+
+Default Exact Chunks stays 16: it keeps the real-chunk radius that PvP servers send, the full view is ready in under 1 s and FPS is within 3 % of Exact 12. Radius 8 at Exact 16 is right at the 0.55 s gate on a quiet PC; if it proves too slow on weaker PCs, 12 is the fallback (337 ms).
+
+Pixels: the spawn view at render distance 16 with far terrain off is pixel-identical between main and the branch (0 of 3,686,400 pixels differ), so the exact chunks render as before. RD 32 and RD 64 frames are not comparable across runs because of the moving benchmark camera (two runs of the same build differ as much as main against the branch). Horizon views (`--view 0,0,yaw,8,60`, Exact 16, far 1024) show the ocean, mountains and forests to the horizon; the first set showed a seam in snowy biomes (white snow in real chunks, green far terrain), fixed by snow and ice on cold far columns. Turning the camera while far tiles still load was not measured in a turning run.
+
+### Blocky far terrain (2026-11-19, founder feedback "does not look like Minecraft")
+
+The smooth heightfield was replaced by block columns: flat tops at whole block heights, vertical walls with surface, filler and stone bands, Minecraft face shading, 1-block cells right at the exact chunks (Exact Chunks 16), real block textures on 1- and 2-block cells and blocky trees (floating leaf boxes and log trunks near the player, solid leaf-over-log columns further out). Not measured on a GPU yet; the founder stopped local builds and benchmarks. Estimates from the plan and the mesher, to be replaced by a run on the PC:
+
+| Item | Heightfield (measured above) | Blocks (estimate, needs a GPU run) |
+|---|---|---|
+| Tiles per plan, Exact 16 / far 1024 | about 300 | about 600 (bigger near rings around the 240-block hole) |
+| Cells per plan | about 115,000 | about 320,000 (1-block band 36-60 blocks wide, 2-block cells to about 336, 4-block to about 576 blocks) |
+| Surface samples per plan | about 1.8 M | about 2.5 M (+40 %, 1 sample per 1-block cell, 4 per 2- and 4-block cell) |
+| Drawn primitives | 2 triangles per cell | about 2 quads per cell after merging equal neighbours (tops, walls, crown boxes), 2 triangles each |
+| GPU memory | 4.7-7.9 MB | quad buffer about 30 MB reserved at far 1024 (16 bytes per quad), plus a 4-level copy of the block atlas (a few MB) |
+| Far pass GPU | 0.02-0.04 ms | expected well under 0.5 ms: about 2-3x the primitives, and textured fragments on the nearest rings only (gate 1.0 ms) |
+| Far 95 % in view | 0.61-0.81 s | needs a run; the extra samples are mostly near rings that are queued first in the view cone (gate 1.0 s) |
+| p99 / worst frame | 2.2-3.6 / 2.9-17.6 ms | needs a run; uploads stay at 24 tiles per frame (gates 8.3 / 33 ms) |
+
+Exact chunks are drawn after the far terrain with a depth reset, as before, so pixels covered by real chunks do not change; this needs the pixel check on the PC (`--view` spawn at render distance 16 with far off, and the horizon views).
+
+Screenshots without the PC: `mako-client --screenshot out.png --size 1600x900 --scene horizon-seam` (also `horizon-ground`, `horizon-forest`, `horizon-mountains`, `horizon-ocean`) loads Exact Chunks 16 around a found spot of seed 0, builds far terrain to 512 chunks and saves one frame. The opt-in workflow "Horizon shots" (add the label `horizon-shots` to a pull request) runs them on the self-hosted runner with lavapipe and uploads the PNGs as a 7-day artifact. The runner has lavapipe (Ubuntu 24.04) and a Minecraft 1.8.9 install, so the shots use the real block textures; they are never committed. First run (run 44518796871): seam, ground, forest and ocean views render in about 5 s each; the seam between exact chunks and 1-block far cells is hard to find in the shots.
 ## Laptop FPS: mob render distance and busy present (2026-11-20)
 
 Founder laptop: AMD Ryzen 5 PRO 5650U with Radeon (RADV Renoir), GNOME Wayland, 1280x720, `--benchmark --seconds 8 --warmup 12`, same fast release build (no LTO) for both columns. The CPU was capped at 2.3 GHz during these runs (`scaling_max_freq`), so CPU numbers are higher than they need to be.

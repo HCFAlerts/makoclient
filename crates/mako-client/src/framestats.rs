@@ -136,6 +136,16 @@ pub struct Summary {
     pub frames_per_second: Vec<usize>,
     pub gpu: Option<GpuSummary>,
     pub threads: Vec<ThreadSummary>,
+    pub phases: Vec<PhaseSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PhaseSummary {
+    pub name: &'static str,
+    pub mean_ms: f64,
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+    pub share_percent: f64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -505,6 +515,7 @@ impl FrameStats {
             frames_per_second: per_second,
             gpu: None,
             threads: thread_summaries(),
+            phases: Vec::new(),
         });
         let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);
@@ -531,21 +542,29 @@ impl FrameStats {
             "{:<12} {:>9} {:>9} {:>9} {:>7}  (finish runs on the encode thread, submit and present on the render thread)",
             "stage", "mean ms", "p50 ms", "p99 ms", "share"
         );
+        let mut phases = Vec::with_capacity(PHASES.len());
         for (name, samples) in PHASES.iter().zip(&mut self.phases) {
             if samples.is_empty() {
                 continue;
             }
             samples.sort_by(f32::total_cmp);
-            let at = |q: f64| samples[((samples.len() - 1) as f64 * q) as usize];
+            let at = |q: f64| f64::from(samples[((samples.len() - 1) as f64 * q) as usize]);
             let sum: f64 = samples.iter().map(|&ms| f64::from(ms)).sum();
+            let phase = PhaseSummary {
+                name,
+                mean_ms: sum / samples.len() as f64,
+                p50_ms: at(0.5),
+                p99_ms: at(0.99),
+                share_percent: sum * 100.0 / total,
+            };
             eprintln!(
                 "{:<12} {:>9.4} {:>9.4} {:>9.4} {:>6.1}%",
-                name,
-                sum / samples.len() as f64,
-                at(0.5),
-                at(0.99),
-                sum * 100.0 / total,
+                phase.name, phase.mean_ms, phase.p50_ms, phase.p99_ms, phase.share_percent,
             );
+            phases.push(phase);
+        }
+        if let Some(summary) = &mut self.summary {
+            summary.phases = phases;
         }
     }
 }

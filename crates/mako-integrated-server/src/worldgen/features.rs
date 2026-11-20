@@ -246,6 +246,32 @@ fn tree_for(biome: u8, roll: f32) -> Option<(f32, TreeShape)> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Forest {
+    pub cover: f32,
+    pub height: i32,
+    pub state: u16,
+}
+
+pub fn forest(biome: u8) -> Option<Forest> {
+    let (rate, shape) = tree_for(biome, 0.5)?;
+    let (height, area) = match shape {
+        TreeShape::SmallOak | TreeShape::Acacia => (6, 22.0),
+        TreeShape::Birch | TreeShape::SwampOak => (7, 22.0),
+        TreeShape::SmallJungle | TreeShape::DarkOak => (8, 26.0),
+        TreeShape::Spruce => (9, 18.0),
+        TreeShape::Pine => (10, 12.0),
+        TreeShape::FancyOak => (11, 50.0),
+        TreeShape::BigJungle => (25, 80.0),
+    };
+    let trees = (rate * TREE_DENSITY).min(0.95 * TREE_TRIES as f32);
+    Some(Forest {
+        cover: 1.0 - (-trees * area / 256.0).exp(),
+        height,
+        state: shape.state(TreePart::Leaves),
+    })
+}
+
 fn replaceable(id: u16) -> bool {
     id == AIR || is_plant(id) || id == SNOW_LAYER || id == VINE
 }
@@ -275,35 +301,39 @@ fn plant_tree(blocks: &mut Blocks, shape: TreeShape, seed: u64, at: [i32; 3]) {
     });
 }
 
-fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
-    let (cx, cz) = (blocks.cx, blocks.cz);
+struct Candidate {
+    x: i32,
+    z: i32,
+    priority: u32,
+    room: i32,
+    shape: TreeShape,
+    seed: u64,
+    biome: u8,
+}
+
+fn lakes_around(salt: u32, cx: i32, cz: i32, span: i32) -> Vec<Lake> {
     let mut lakes = Vec::new();
-    for sz in cz - 2..=cz + 2 {
-        for sx in cx - 2..=cx + 2 {
-            if let Some(lake) = Lake::roll(ctx.g.salt, sx, sz, false) {
+    for sz in cz - span..=cz + span {
+        for sx in cx - span..=cx + span {
+            if let Some(lake) = Lake::roll(salt, sx, sz, false) {
                 lakes.push(lake);
             }
         }
     }
-    struct Candidate {
-        x: i32,
-        z: i32,
-        priority: u32,
-        room: i32,
-        shape: TreeShape,
-        seed: u64,
-        biome: u8,
-    }
-    let mut candidates: Vec<Candidate> = Vec::new();
-    for sz in cz - 2..=cz + 2 {
-        for sx in cx - 2..=cx + 2 {
-            let mut rng = Rng::at(ctx.g.salt, sx, sz, 50);
+    lakes
+}
+
+fn candidates_around(g: &Gen, cx: i32, cz: i32, span: i32) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    for sz in cz - span..=cz + span {
+        for sx in cx - span..=cx + span {
+            let mut rng = Rng::at(g.salt, sx, sz, 50);
             for _ in 0..TREE_TRIES {
                 let x = sx * 16 + rng.below(16) as i32;
                 let z = sz * 16 + rng.below(16) as i32;
                 let (accept, roll) = (rng.unit(), rng.unit());
                 let seed = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
-                let biome = ctx.g.biome(x as f32, z as f32);
+                let biome = g.biome(x as f32, z as f32);
                 let Some((rate, shape)) = tree_for(biome, roll) else {
                     continue;
                 };
@@ -318,7 +348,7 @@ fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
                 let priority = super::noise::mix(
                     (x as u32).wrapping_mul(0x9E37_79B1)
                         ^ (z as u32).wrapping_mul(0x85EB_CA77)
-                        ^ ctx.g.salt,
+                        ^ g.salt,
                 );
                 candidates.push(Candidate {
                     x,
@@ -332,14 +362,88 @@ fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
             }
         }
     }
+    candidates
+}
+
+fn beaten(c: &Candidate, all: &[Candidate]) -> bool {
+    all.iter().any(|o| {
+        (o.x, o.z) != (c.x, c.z)
+            && (o.x - c.x).abs() <= c.room
+            && (o.z - c.z).abs() <= c.room
+            && (o.priority, o.x, o.z) > (c.priority, c.x, c.z)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrownColumn {
+    pub x: i32,
+    pub z: i32,
+    pub top: i32,
+    pub state: u16,
+    pub leaves_from: Option<i32>,
+    pub log: Option<u16>,
+}
+
+pub fn crowns(g: &Gen, cx: i32, cz: i32, ground: impl Fn(i32, i32) -> i32) -> Vec<CrownColumn> {
+    let lakes = lakes_around(g.salt, cx, cz, 1);
+    let candidates = candidates_around(g, cx, cz, 1);
+    let mut out: Vec<CrownColumn> = Vec::new();
     for c in &candidates {
-        let beaten = candidates.iter().any(|o| {
-            (o.x, o.z) != (c.x, c.z)
-                && (o.x - c.x).abs() <= c.room
-                && (o.z - c.z).abs() <= c.room
-                && (o.priority, o.x, o.z) > (c.priority, c.x, c.z)
+        if c.x.div_euclid(16) != cx
+            || c.z.div_euclid(16) != cz
+            || beaten(c, &candidates)
+            || lakes.iter().any(|lake| lake.covers_ground(c.x, c.z))
+        {
+            continue;
+        }
+        let top = ground(c.x, c.z);
+        if !(SEA - 1..=140).contains(&top) {
+            continue;
+        }
+        if !matches!(surface::top_block(g, c.biome, top, c.x, c.z), GRASS | DIRT) {
+            continue;
+        }
+        let first = out.len();
+        trees::build(c.shape, c.seed, |off, part| {
+            if !matches!(part, TreePart::Log(_) | TreePart::Leaves) {
+                return;
+            }
+            let (x, y, z) = (c.x + off[0], top + off[1], c.z + off[2]);
+            let state = c.shape.state(part);
+            let is_log = matches!(part, TreePart::Log(_));
+            let log = (is_log && off[1] <= 1).then_some(state);
+            let leaves = (!is_log).then_some(y);
+            let Some(column) = out[first..].iter_mut().find(|col| col.x == x && col.z == z) else {
+                out.push(CrownColumn {
+                    x,
+                    z,
+                    top: y,
+                    state,
+                    leaves_from: leaves,
+                    log,
+                });
+                return;
+            };
+            if y > column.top {
+                column.top = y;
+                column.state = state;
+            }
+            column.log = column.log.or(log);
+            column.leaves_from = match (column.leaves_from, leaves) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
         });
-        if beaten
+    }
+    out
+}
+
+fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
+    let (cx, cz) = (blocks.cx, blocks.cz);
+    let lakes = lakes_around(ctx.g.salt, cx, cz, 2);
+    let candidates = candidates_around(ctx.g, cx, cz, 2);
+    for c in &candidates {
+        if beaten(c, &candidates)
             || gap(blocks, c.x, c.z) > c.shape.reach()
             || lakes.iter().any(|lake| lake.covers_ground(c.x, c.z))
         {

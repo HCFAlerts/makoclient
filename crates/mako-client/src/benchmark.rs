@@ -19,7 +19,7 @@ const CREATED_MS: i64 = 0;
 const MAX_FAR_CHUNKS: u16 = 10_000;
 const MAX_SECONDS_WITHOUT_SIGN_IN: u64 = 30;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub seconds: u64,
     pub warmup: u64,
@@ -29,9 +29,45 @@ pub struct Settings {
     pub mobs: bool,
     pub far: Option<u16>,
     pub render_distance: Option<u8>,
+    pub exact: Option<u8>,
+    pub far_detail: Option<mako_render::FarDetail>,
     pub fancy_graphics: Option<bool>,
     pub smooth_lighting: Option<SmoothLighting>,
     pub result: Option<PathBuf>,
+    pub view: Option<View>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub x: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub lift: f64,
+}
+
+impl View {
+    fn parse(text: &str) -> Option<Self> {
+        let parts: Vec<f64> = text
+            .split(',')
+            .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<_>>()?;
+        let [x, z, yaw, pitch, lift] = parts[..] else {
+            return None;
+        };
+        let inside = |v: f64, limit: f64| v.abs() <= limit;
+        (inside(x, 3.0e7)
+            && inside(z, 3.0e7)
+            && inside(pitch, 90.0)
+            && (0.0..=200.0).contains(&lift))
+        .then_some(Self {
+            x,
+            z,
+            yaw: yaw as f32,
+            pitch: pitch as f32,
+            lift,
+        })
+    }
 }
 
 impl Settings {
@@ -63,12 +99,23 @@ impl Settings {
                     })
             })
             .transpose()?;
-        let render_distance = value("--render-distance")
-            .map(|v| {
-                v.parse::<u8>()
-                    .ok()
-                    .filter(|chunks| (2..=64).contains(chunks))
-                    .context("--render-distance must be a number of chunks from 2 to 64")
+        let chunks = |flag: &str, max: u8| -> Result<Option<u8>> {
+            value(flag)
+                .map(|v| {
+                    v.parse::<u8>()
+                        .ok()
+                        .filter(|chunks| (2..=max).contains(chunks))
+                        .with_context(|| {
+                            format!("{flag} must be a number of chunks from 2 to {max}")
+                        })
+                })
+                .transpose()
+        };
+        let far_detail = value("--far-detail")
+            .map(|v| match v.as_str() {
+                "low" => Ok(mako_render::FarDetail::Low),
+                "high" => Ok(mako_render::FarDetail::High),
+                _ => bail!("--far-detail must be low or high"),
             })
             .transpose()?;
         let fancy_graphics = value("--graphics")
@@ -77,6 +124,9 @@ impl Settings {
                 "fancy" => Ok(true),
                 _ => bail!("--graphics must be fast or fancy"),
             })
+            .transpose()?;
+        let view = value("--view")
+            .map(|v| View::parse(&v).context("--view must look like x,z,yaw,pitch,lift"))
             .transpose()?;
         let smooth_lighting = value("--smooth-lighting")
             .map(|v| match v.as_str() {
@@ -94,10 +144,13 @@ impl Settings {
             backend: value("--backend"),
             mobs: !has("--no-mobs"),
             far,
-            render_distance,
+            render_distance: chunks("--render-distance", 64)?,
+            exact: chunks("--exact", 64)?,
+            far_detail,
             fancy_graphics,
             smooth_lighting,
             result: value("--result").map(PathBuf::from),
+            view,
         })
     }
 
@@ -107,6 +160,12 @@ impl Settings {
         }
         if let Some(chunks) = self.render_distance {
             options.render_distance = chunks;
+        }
+        if let Some(chunks) = self.exact {
+            options.exact_distance = chunks;
+        }
+        if let Some(detail) = self.far_detail {
+            options.far_detail = detail;
         }
         if let Some(fancy) = self.fancy_graphics {
             options.fancy_graphics = fancy;
@@ -201,6 +260,7 @@ pub struct Run<'a> {
     pub refresh_millihertz: Option<u32>,
     pub render_distance: u8,
     pub far_distance: u16,
+    pub far_detail: mako_render::FarDetail,
     pub fancy_graphics: bool,
     pub smooth_lighting: SmoothLighting,
     pub summary: &'a Summary,
@@ -224,6 +284,10 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "render_distance": run.render_distance,
             "far_distance": run.far_distance,
             "graphics": if run.fancy_graphics { "fancy" } else { "fast" },
+            "far_detail": match run.far_detail {
+                mako_render::FarDetail::Low => "low",
+                mako_render::FarDetail::High => "high",
+            },
             "smooth_lighting": run.smooth_lighting as u8,
             "mobs": run.settings.mobs,
             "warmup_seconds": run.settings.warmup,
@@ -274,6 +338,8 @@ fn start_json(start: Option<Report>) -> serde_json::Value {
     }
     out.insert("front_ms".into(), json!(start.front.map(ms)));
     out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
+    out.insert("far_95_ms".into(), json!(start.far_covered.map(ms)));
+    out.insert("far_settled_ms".into(), json!(start.far_settled.map(ms)));
     out.insert(
         "load_frames".into(),
         start.load.map_or(serde_json::Value::Null, |load| {
@@ -305,6 +371,12 @@ fn start_line(start: &Report) -> String {
         Some(at) => format!("full view ready after {:.0} ms", ms(at)),
         None => "full view not ready".into(),
     });
+    if let Some(at) = start.far_covered {
+        parts.push(format!("far terrain 95 % in view after {:.0} ms", ms(at)));
+    }
+    if let Some(at) = start.far_settled {
+        parts.push(format!("far terrain settled after {:.0} ms", ms(at)));
+    }
     if let Some(load) = start.load {
         parts.push(format!(
             "{} load frames: median {:.1} ms, 99th percentile {:.1} ms, worst {:.1} ms",
@@ -599,6 +671,8 @@ mod tests {
             front: Some(std::time::Duration::from_millis(900)),
             terrain: None,
             load: None,
+            far_covered: None,
+            far_settled: None,
         };
         assert_eq!(
             start_line(&start),
@@ -617,6 +691,53 @@ mod tests {
         assert_eq!(settings(&["--far", "0"]).unwrap().far, Some(0));
         assert!(settings(&["--far", "10001"]).is_err());
         assert!(settings(&["--far", "far"]).is_err());
+        assert_eq!(
+            settings(&["--far-detail", "low"]).unwrap().far_detail,
+            Some(mako_render::FarDetail::Low)
+        );
+        assert_eq!(settings(&[]).unwrap().far_detail, None);
+        assert!(settings(&["--far-detail", "medium"]).is_err());
+        assert_eq!(
+            settings(&["--graphics", "fast"]).unwrap().fancy_graphics,
+            Some(false)
+        );
+        assert!(settings(&["--graphics", "ugly"]).is_err());
+    }
+
+    #[test]
+    fn distances_and_the_camera_can_be_set_for_a_run() {
+        let s = settings(&[
+            "--render-distance",
+            "32",
+            "--exact",
+            "16",
+            "--view",
+            "100.5,-2000,90,-10,40",
+        ])
+        .unwrap();
+        assert_eq!(s.render_distance, Some(32));
+        assert_eq!(s.exact, Some(16));
+        assert_eq!(
+            s.view,
+            Some(View {
+                x: 100.5,
+                z: -2000.0,
+                yaw: 90.0,
+                pitch: -10.0,
+                lift: 40.0
+            })
+        );
+        let defaults = settings(&[]).unwrap();
+        assert_eq!(
+            (defaults.render_distance, defaults.exact, defaults.view),
+            (None, None, None)
+        );
+        assert!(settings(&["--render-distance", "65"]).is_err());
+        assert!(settings(&["--exact", "1"]).is_err());
+        assert!(settings(&["--view", "1,2,3,4"]).is_err());
+        assert!(settings(&["--view", "1,2,3,95,0"]).is_err());
+        assert!(settings(&["--view", "1,2,3,4,-1"]).is_err());
+        assert!(settings(&["--view", "1,2,NaN,4,0"]).is_err());
     }
 
     #[test]

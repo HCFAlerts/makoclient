@@ -21,8 +21,8 @@ use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
 use crate::lod::{LodRenderer, LodStats};
-use crate::lod_layout::{LodConfig, lod_cull_projection, lod_projection};
-use crate::lod_mesh::SurfaceSource;
+use crate::lod_layout::{FarDetail, LodConfig, lod_cull_projection, lod_projection};
+use crate::lod_mesh::{LodPalette, SurfaceSource};
 use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
@@ -725,7 +725,8 @@ impl Renderer {
         particles.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
         let tiles = TileRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
+        let mut lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
+        lod.set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         world.set_depth(&depth_view, config.width, config.height);
@@ -842,15 +843,27 @@ impl Renderer {
         self.lod.set_source(source);
     }
 
-    pub fn set_far_distance(&mut self, chunks: Option<u32>, near_chunks: u32) {
+    pub fn set_far_distance(
+        &mut self,
+        chunks: Option<u32>,
+        near_chunks: u32,
+        exact_chunks: u32,
+        detail: FarDetail,
+    ) {
         self.lod.set_config(chunks.map(|chunks| LodConfig {
             chunks,
             near_chunks,
+            exact_chunks,
+            detail,
         }));
     }
 
     pub fn lod_stats(&self) -> LodStats {
         self.lod.stats()
+    }
+
+    pub fn far_terrain_active(&self) -> bool {
+        self.sky_state.dimension == Dimension::Overworld && self.lod.active_chunks().is_some()
     }
 
     pub fn settle_lod(&mut self, camera: &Camera, timeout: Duration) -> bool {
@@ -952,6 +965,8 @@ impl Renderer {
             return Err(RenderError::InvalidAtlas);
         }
         self.world.set_atlas(atlas);
+        self.lod
+            .set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
         self.particles
             .set_atlas(&self.device, self.world.atlas_view());
         self.cracks = CrackRenderer::new(
@@ -1438,7 +1453,14 @@ impl Renderer {
             .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
         let lod_draw = match far_chunks {
             Some(chunks) => {
-                self.lod.update(&self.device, &self.queue, camera.position);
+                let half_fov = ((camera.fov_y * 0.5).tan() * aspect).atan();
+                self.lod.update(
+                    &self.device,
+                    &self.queue,
+                    camera.position,
+                    camera.forward(),
+                    half_fov,
+                );
                 let reach = chunks as f32 * 16.0 * 1.5;
                 self.lod.prepare(
                     &self.queue,

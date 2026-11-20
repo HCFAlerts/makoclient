@@ -1,6 +1,6 @@
 use crate::chunk::ChunkColumn;
 use crate::legacy_terrain::LegacyTerrain;
-use crate::worldgen::TerrainV2;
+use crate::worldgen::{CrownColumn, Forest, TerrainV2};
 
 pub const GENERATOR_VERSION: u32 = 2;
 
@@ -71,6 +71,27 @@ impl Terrain {
         match &self.engine {
             Engine::First(_) => None,
             Engine::Second(terrain) => Some(terrain.biomes(cx, cz)),
+        }
+    }
+
+    pub fn crowns(&self, cx: i32, cz: i32) -> Vec<CrownColumn> {
+        match &self.engine {
+            Engine::First(_) => Vec::new(),
+            Engine::Second(terrain) => terrain.crowns(cx, cz),
+        }
+    }
+
+    pub fn forest(&self, biome: u8) -> Option<Forest> {
+        match self.engine {
+            Engine::First(_) => None,
+            Engine::Second(_) => crate::worldgen::forest(biome),
+        }
+    }
+
+    pub fn snow_at(&self, biome: u8, y: i32) -> bool {
+        match self.engine {
+            Engine::First(_) => false,
+            Engine::Second(_) => crate::worldgen::cold_at(biome, y),
         }
     }
 

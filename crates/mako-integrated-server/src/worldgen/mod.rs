@@ -11,8 +11,10 @@ pub mod trees;
 use crate::chunk::ChunkColumn;
 use crate::overworld::Surface;
 use blocks::{Blocks, DIRT, GRASS, GRAVEL, MYCELIUM, SAND, SANDSTONE, SNOW_LAYER, id_of, is_plant};
+pub use climate::cold_at;
 use climate::{EXTREME_HILLS, EXTREME_HILLS_PLUS, Gen, SEA, is_water_biome};
 use features::Ctx;
+pub use features::{CrownColumn, Forest, forest};
 use shape::Region;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,12 @@ impl TerrainV2 {
 
     pub fn biomes(&self, cx: i32, cz: i32) -> Box<[u8; 256]> {
         Box::new(biome_map(&Gen::new(self.salt), cx, cz))
+    }
+
+    pub fn crowns(&self, cx: i32, cz: i32) -> Vec<CrownColumn> {
+        features::crowns(&Gen::new(self.salt), cx, cz, |x, z| {
+            self.surface(x, z).height
+        })
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> ChunkColumn {

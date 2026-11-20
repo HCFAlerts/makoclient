@@ -9,17 +9,29 @@ use crate::arena::FreeList;
 use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
 use crate::lod_cache::{LodCache, LodWorkers};
-use crate::lod_layout::{LodConfig, RING_HALF_TILES, TileKey, plan, ring_center_tile, ring_count};
-use crate::lod_mesh::{
-    LodVertex, MAX_TILE_VERTICES, SurfaceSource, TileMesh, VERTEX_SIZE, full_layout, skirt_drop,
-};
+use crate::lod_layout::Rect;
+use crate::lod_layout::{LodConfig, TileKey, plan, ring_center_tile};
+use crate::lod_mesh::{LodPalette, QUAD_SIZE, SurfaceSource, TileMesh, included_cells};
 use crate::queue_gate::GatedQueue;
 
 const UPLOADS_PER_FRAME: usize = 24;
-const WORKER_THREADS: usize = 2;
+const VIEW_MARGIN: f32 = 0.15;
+const RERANK_TURN: f32 = 0.26;
+const UNKNOWN_LOW: f32 = -64.0;
+const UNKNOWN_HIGH: f32 = 320.0;
+const MIN_WORKERS: usize = 2;
+const MAX_WORKERS: usize = 4;
 const PLANS_RESIDENT: u32 = 2;
+const PLAN_SHARE: f64 = 1.5;
+const QUADS_PER_CELL: f64 = 3.0;
+const QUADS_PER_VOXEL_CELL: f64 = 4.0;
+const MIN_QUADS: u64 = 1 << 16;
+const MAX_QUADS: u64 = 1 << 24;
+const SLOT_MARGIN: u32 = 64;
+const LOADING_NEAR: u32 = 3;
+const ATLAS_LEVELS: u8 = 4;
 const TILE_DATA_SIZE: u64 = std::mem::size_of::<TileData>() as u64;
-const INDIRECT_SIZE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+const INDIRECT_SIZE: u64 = std::mem::size_of::<DrawIndirect>() as u64;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -35,82 +47,95 @@ struct LodUniform {
 struct TileData {
     origin: [i32; 2],
     cell: f32,
-    skirt: f32,
+    pad: f32,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
-struct DrawIndexedIndirect {
-    index_count: u32,
+struct DrawIndirect {
+    vertex_count: u32,
     instance_count: u32,
-    first_index: u32,
-    base_vertex: i32,
+    first_vertex: u32,
     first_instance: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LodCapacity {
     pub slots: u32,
-    pub vertex_bytes: u64,
-    pub index_bytes: u64,
-    pub tile_bytes: u64,
-    pub cut_indices: u32,
+    pub quads: u32,
 }
 
 impl LodCapacity {
-    pub fn for_chunks(chunks: u32) -> Self {
-        let distance = LodConfig {
-            chunks,
-            near_chunks: 0,
+    pub fn for_config(config: &LodConfig) -> Self {
+        let (mut tiles, mut weight) = (0usize, 0.0f64);
+        let exact = config.exact_chunks.max(config.near_chunks);
+        for near_chunks in [LOADING_NEAR, exact.saturating_sub(1), exact] {
+            let keys = plan(
+                &LodConfig {
+                    near_chunks,
+                    ..*config
+                },
+                0,
+                0,
+            );
+            tiles = tiles.max(keys.len());
+            weight = weight.max(
+                keys.iter()
+                    .map(|key| {
+                        let per_cell = if key.voxel {
+                            QUADS_PER_VOXEL_CELL
+                        } else {
+                            QUADS_PER_CELL
+                        };
+                        f64::from(included_cells(key)) * per_cell
+                    })
+                    .sum(),
+            );
         }
-        .distance();
-        let per_ring = (2 * RING_HALF_TILES * 2 * RING_HALF_TILES) as u32;
-        let slots = PLANS_RESIDENT * per_ring * u32::from(ring_count(distance));
-        let full = full_layout().indices.len() as u32;
-        let cut_indices = slots * (full / 2);
+        let quads = ((weight * PLAN_SHARE) as u64).clamp(MIN_QUADS, MAX_QUADS);
+        let slots = (tiles as u32)
+            .saturating_mul(PLANS_RESIDENT)
+            .saturating_add(SLOT_MARGIN)
+            .min(u32::from(u16::MAX));
         Self {
             slots,
-            vertex_bytes: u64::from(slots) * MAX_TILE_VERTICES as u64 * VERTEX_SIZE,
-            index_bytes: u64::from(full + cut_indices) * 2,
-            tile_bytes: u64::from(slots) * TILE_DATA_SIZE,
-            cut_indices,
+            quads: quads as u32,
         }
     }
 
     pub fn total_bytes(&self) -> u64 {
-        self.vertex_bytes + self.index_bytes + self.tile_bytes
+        u64::from(self.quads) * QUAD_SIZE + u64::from(self.slots) * (TILE_DATA_SIZE + INDIRECT_SIZE)
     }
 }
 
 #[derive(Debug)]
 struct Pools {
     slots: Vec<u32>,
-    indices: FreeList,
+    quads: FreeList,
 }
 
 #[derive(Debug)]
 struct Allocation {
     pools: Arc<Mutex<Pools>>,
     slot: u32,
-    indices: Option<(u32, u32)>,
+    quads: Option<(u32, u32)>,
 }
 
 impl Drop for Allocation {
     fn drop(&mut self) {
         if let Ok(mut pools) = self.pools.lock() {
             pools.slots.push(self.slot);
-            if let Some((offset, len)) = self.indices {
-                pools.indices.free(offset, len);
+            if let Some((offset, len)) = self.quads {
+                pools.quads.free(offset, len);
             }
         }
     }
 }
 
 struct GpuTile {
-    alloc: Allocation,
-    first_index: u32,
-    index_count: u32,
-    vertex_count: u64,
+    _alloc: Allocation,
+    first_quad: u32,
+    quad_count: u32,
     min_y: f32,
     max_y: f32,
 }
@@ -122,10 +147,12 @@ pub struct LodStats {
     pub drawn_triangles: u64,
     pub draw_calls: u32,
     pub gpu_bytes: u64,
-    pub vertices: u64,
+    pub quads: u64,
     pub built_tiles: u64,
     pub build_time: Duration,
     pub retargets: u64,
+    pub coverage: f32,
+    pub settled: bool,
 }
 
 struct LodGpu {
@@ -134,12 +161,64 @@ struct LodGpu {
     fog: wgpu::Buffer,
     tile_data: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    vertices: wgpu::Buffer,
-    ids: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    quads: wgpu::Buffer,
     indirect: Option<wgpu::Buffer>,
     capacity: LodCapacity,
+    atlas_bytes: u64,
+    _atlas: wgpu::Texture,
     pools: Arc<Mutex<Pools>>,
+}
+
+fn atlas_texture(
+    device: &wgpu::Device,
+    queue: &GatedQueue,
+    palette: Option<&LodPalette>,
+) -> (wgpu::Texture, u64) {
+    let white = mako_assets::Image {
+        width: 1,
+        height: 1,
+        rgba: vec![255; 4],
+    };
+    let image = palette.and_then(LodPalette::atlas).unwrap_or(&white);
+    let chain = crate::atlas::mip_chain(image, ATLAS_LEVELS);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lod atlas"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: chain.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = 0u64;
+    for (level, img) in chain.iter().enumerate() {
+        bytes += img.rgba.len() as u64;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &img.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(img.width * 4),
+                rows_per_image: Some(img.height),
+            },
+            wgpu::Extent3d {
+                width: img.width,
+                height: img.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    (texture, bytes)
 }
 
 impl LodGpu {
@@ -150,6 +229,7 @@ impl LodGpu {
         capacity: LodCapacity,
         multi_draw: bool,
         fog_uniform: &FogUniform,
+        palette: Option<&LodPalette>,
     ) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lod uniform"),
@@ -164,24 +244,37 @@ impl LodGpu {
         });
         let tile_data = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lod tiles"),
-            size: capacity.tile_bytes.max(TILE_DATA_SIZE),
+            size: u64::from(capacity.slots.max(1)) * TILE_DATA_SIZE,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lod vertices"),
-            size: capacity.vertex_bytes.max(VERTEX_SIZE),
+        let quads = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lod quads"),
+            size: u64::from(capacity.quads.max(1)) * QUAD_SIZE,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let ids = crate::world_renderer::instance_ids(device, capacity.slots.max(1));
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lod indices"),
-            size: capacity.index_bytes,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let mut material_data: Vec<[[f32; 4]; 3]> =
+            palette.map_or_else(Vec::new, |p| p.materials().to_vec());
+        if material_data.is_empty() {
+            material_data.push([[0.0; 4]; 3]);
+        }
+        let materials = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lod materials"),
+            contents: bytemuck::cast_slice(&material_data),
+            usage: wgpu::BufferUsages::STORAGE,
         });
-        queue.write_buffer(&indices, 0, bytemuck::cast_slice(&full_layout().indices));
+        let (atlas, atlas_bytes) = atlas_texture(device, queue, palette);
+        let atlas_view = atlas.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lod atlas"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let indirect = multi_draw.then(|| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("lod draws"),
@@ -219,6 +312,25 @@ impl LodGpu {
                     wgpu::ShaderStages::VERTEX,
                     buffer(wgpu::BufferBindingType::Storage { read_only: true }),
                 ),
+                entry(
+                    3,
+                    wgpu::ShaderStages::FRAGMENT,
+                    buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                ),
+                entry(
+                    4,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    5,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -237,6 +349,18 @@ impl LodGpu {
                     binding: 2,
                     resource: tile_data.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: materials.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -252,14 +376,17 @@ impl LodGpu {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint8x4, 1 => Unorm8x4],
-                    }),
-                    Some(crate::world_renderer::TILE_ID_LAYOUT),
-                ],
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: QUAD_SIZE,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Uint8x4,
+                        1 => Uint16x2,
+                        2 => Unorm8x4,
+                        3 => Uint16x2,
+                        4 => Uint8x4,
+                    ],
+                })],
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -285,7 +412,7 @@ impl LodGpu {
         });
         let pools = Pools {
             slots: (0..capacity.slots).rev().collect(),
-            indices: FreeList::new(capacity.cut_indices),
+            quads: FreeList::new(capacity.quads),
         };
         Self {
             pipeline,
@@ -293,63 +420,53 @@ impl LodGpu {
             fog,
             tile_data,
             bind_group,
-            vertices,
-            ids,
-            indices,
+            quads,
             indirect,
             capacity,
+            atlas_bytes,
+            _atlas: atlas,
             pools: Arc::new(Mutex::new(pools)),
         }
     }
 
-    fn upload(&self, queue: &GatedQueue, key: &TileKey, mesh: TileMesh) -> Option<GpuTile> {
-        if mesh.vertices.len() > MAX_TILE_VERTICES {
-            return None;
-        }
-        let full = full_layout().indices.len() as u32;
-        let cut = mesh.indices.as_deref().filter(|list| !list.is_empty());
-        let (slot, indices) = {
+    fn upload(&self, queue: &GatedQueue, key: &TileKey, mut mesh: TileMesh) -> Option<GpuTile> {
+        let count = u32::try_from(mesh.quads.len()).ok()?;
+        let (slot, quads) = {
             let mut pools = self.pools.lock().ok()?;
             let slot = pools.slots.pop()?;
-            let indices = match cut {
-                Some(list) => match pools.indices.alloc(list.len() as u32) {
-                    Some(offset) => Some((offset, list.len() as u32)),
+            let quads = if count == 0 {
+                None
+            } else {
+                match pools.quads.alloc(count) {
+                    Some(offset) => Some((offset, count)),
                     None => {
                         pools.slots.push(slot);
                         return None;
                     }
-                },
-                None => None,
+                }
             };
-            (slot, indices)
+            (slot, quads)
         };
         let alloc = Allocation {
             pools: self.pools.clone(),
             slot,
-            indices,
+            quads,
         };
-        queue.write_buffer(
-            &self.vertices,
-            u64::from(slot) * MAX_TILE_VERTICES as u64 * VERTEX_SIZE,
-            bytemuck::cast_slice::<LodVertex, u8>(&mesh.vertices),
-        );
-        let (first_index, index_count) = match (indices, cut) {
-            (Some((offset, len)), Some(list)) => {
-                queue.write_buffer(
-                    &self.indices,
-                    u64::from(full + offset) * 2,
-                    bytemuck::cast_slice(list),
-                );
-                (full + offset, len)
+        if let Some((offset, _)) = quads {
+            for quad in &mut mesh.quads {
+                quad.material[1] = slot as u16;
             }
-            _ if mesh.indices.is_some() => (0, 0),
-            _ => (0, full),
-        };
+            queue.write_buffer(
+                &self.quads,
+                u64::from(offset) * QUAD_SIZE,
+                bytemuck::cast_slice(&mesh.quads),
+            );
+        }
         let (ox, oz) = key.origin();
         let data = TileData {
             origin: [ox, oz],
             cell: key.cell() as f32,
-            skirt: skirt_drop(key.ring),
+            pad: 0.0,
         };
         queue.write_buffer(
             &self.tile_data,
@@ -357,13 +474,16 @@ impl LodGpu {
             bytemuck::bytes_of(&data),
         );
         Some(GpuTile {
-            alloc,
-            first_index,
-            index_count,
-            vertex_count: mesh.vertices.len() as u64,
+            _alloc: alloc,
+            first_quad: quads.map_or(0, |(offset, _)| offset),
+            quad_count: count,
             min_y: mesh.min_y,
             max_y: mesh.max_y,
         })
+    }
+
+    fn total_bytes(&self) -> u64 {
+        self.capacity.total_bytes() + self.atlas_bytes
     }
 }
 
@@ -375,10 +495,12 @@ pub struct LodRenderer {
     cache: LodCache<GpuTile>,
     workers: Option<LodWorkers>,
     source: Option<Arc<dyn SurfaceSource>>,
+    palette: Option<Arc<LodPalette>>,
     config: Option<LodConfig>,
     anchor: Option<(i32, i32)>,
-    draws: Vec<DrawIndexedIndirect>,
-    uploaded: Vec<DrawIndexedIndirect>,
+    ranked_toward: Option<f32>,
+    draws: Vec<DrawIndirect>,
+    uploaded: Vec<DrawIndirect>,
     starved: bool,
     stats: LodStats,
 }
@@ -397,8 +519,10 @@ impl LodRenderer {
             cache: LodCache::default(),
             workers: None,
             source: None,
+            palette: None,
             config: None,
             anchor: None,
+            ranked_toward: None,
             draws: Vec::new(),
             uploaded: Vec::new(),
             starved: false,
@@ -411,14 +535,18 @@ impl LodRenderer {
         self.restart();
     }
 
+    pub fn set_palette(&mut self, palette: Option<Arc<LodPalette>>) {
+        self.palette = palette;
+        self.restart();
+    }
+
     pub fn set_config(&mut self, config: Option<LodConfig>) {
         if self.config == config {
             return;
         }
-        let same_distance = self
-            .config
-            .zip(config)
-            .is_some_and(|(a, b)| a.chunks == b.chunks);
+        let same_distance = self.config.zip(config).is_some_and(|(a, b)| {
+            a.chunks == b.chunks && a.exact_chunks == b.exact_chunks && a.detail == b.detail
+        });
         self.config = config;
         if same_distance {
             self.anchor = None;
@@ -432,12 +560,18 @@ impl LodRenderer {
         self.cache.clear();
         self.gpu = None;
         self.anchor = None;
+        self.ranked_toward = None;
         self.draws.clear();
         self.uploaded.clear();
         self.starved = false;
         self.stats = LodStats::default();
         if let (Some(source), Some(_)) = (&self.source, &self.config) {
-            self.workers = Some(LodWorkers::spawn(source.clone(), WORKER_THREADS));
+            let threads = (mako_sysmem::background::budget() / 3).clamp(MIN_WORKERS, MAX_WORKERS);
+            self.workers = Some(LodWorkers::spawn(
+                source.clone(),
+                self.palette.clone(),
+                threads,
+            ));
         }
     }
 
@@ -463,27 +597,52 @@ impl LodRenderer {
         }
     }
 
-    pub fn update(&mut self, device: &wgpu::Device, queue: &GatedQueue, camera: Vec3) {
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GatedQueue,
+        camera: Vec3,
+        forward: Vec3,
+        half_fov: f32,
+    ) {
         let (Some(config), Some(workers)) = (self.config, &self.workers) else {
             return;
         };
+        let toward = forward.z.atan2(forward.x);
         let gpu = self.gpu.get_or_insert_with(|| {
             LodGpu::new(
                 device,
                 queue,
                 self.formats,
-                LodCapacity::for_chunks(config.chunks),
+                LodCapacity::for_config(&config),
                 self.multi_draw,
                 &self.fog,
+                self.palette.as_deref(),
             )
         });
         let cam_x = camera.x.floor() as i32;
         let cam_z = camera.z.floor() as i32;
         let anchor = ring_center_tile(0, cam_x, cam_z);
+        let turned = self
+            .ranked_toward
+            .is_some_and(|last| angle_between(last, toward) > RERANK_TURN);
         if self.anchor != Some(anchor) {
             self.anchor = Some(anchor);
             self.stats.retargets += 1;
-            let missing = self.cache.retarget(plan(&config, cam_x, cam_z));
+            let mut missing = self.cache.retarget(plan(&config, cam_x, cam_z));
+            rank_visible_first(&mut missing, camera, toward, half_fov);
+            self.ranked_toward = Some(toward);
+            workers.replace_queue(missing);
+        } else if turned && !self.cache.is_complete() {
+            let mut missing: Vec<TileKey> = self
+                .cache
+                .target()
+                .iter()
+                .filter(|key| self.cache.is_ready(key).is_none())
+                .copied()
+                .collect();
+            rank_visible_first(&mut missing, camera, toward, half_fov);
+            self.ranked_toward = Some(toward);
             workers.replace_queue(missing);
         }
         let mut changed = false;
@@ -505,8 +664,12 @@ impl LodRenderer {
         changed |= self.cache.commit();
         if changed {
             self.stats.resident_tiles = self.cache.resident();
-            self.stats.gpu_bytes = gpu.capacity.total_bytes();
-            self.stats.vertices = self.cache.tiles().map(|tile| tile.vertex_count).sum();
+            self.stats.gpu_bytes = gpu.total_bytes();
+            self.stats.quads = self
+                .cache
+                .tiles()
+                .map(|tile| u64::from(tile.quad_count))
+                .sum();
         }
     }
 
@@ -519,7 +682,7 @@ impl LodRenderer {
     ) -> bool {
         let started = Instant::now();
         loop {
-            self.update(device, queue, camera);
+            self.update(device, queue, camera, Vec3::NEG_Z, std::f32::consts::PI);
             if self.cache.is_complete() && self.anchor.is_some() {
                 return true;
             }
@@ -546,7 +709,7 @@ impl LodRenderer {
         let cam = camera.as_dvec3();
         let mut triangles = 0u64;
         for (key, tile) in self.cache.drawn() {
-            if tile.index_count == 0 {
+            if tile.quad_count == 0 {
                 continue;
             }
             let (ox, oz) = key.origin();
@@ -558,15 +721,13 @@ impl LodRenderer {
             if !frustum.intersects_aabb(min, max) {
                 continue;
             }
-            let slot = tile.alloc.slot;
-            self.draws.push(DrawIndexedIndirect {
-                index_count: tile.index_count,
-                instance_count: 1,
-                first_index: tile.first_index,
-                base_vertex: (slot as usize * MAX_TILE_VERTICES) as i32,
-                first_instance: slot,
+            self.draws.push(DrawIndirect {
+                vertex_count: 6,
+                instance_count: tile.quad_count,
+                first_vertex: 0,
+                first_instance: tile.first_quad,
             });
-            triangles += u64::from(tile.index_count / 3);
+            triangles += u64::from(tile.quad_count) * 2;
         }
         let (block_x, block_z) = (camera.x.floor(), camera.z.floor());
         let uniform = LodUniform {
@@ -598,8 +759,46 @@ impl LodRenderer {
             },
             built_tiles,
             build_time,
+            coverage: self.coverage(&frustum, camera),
+            settled: self.cache.is_complete() && self.anchor.is_some(),
             ..self.stats
         };
+    }
+
+    fn coverage(&self, frustum: &Frustum, camera: Vec3) -> f32 {
+        if self.cache.is_complete() {
+            return 1.0;
+        }
+        let cam = camera.as_dvec3();
+        let (mut covered, mut total) = (0.0f64, 0.0f64);
+        for key in self.cache.target() {
+            let (ox, oz) = key.origin();
+            let size = f64::from(key.size());
+            let rel_x = f64::from(ox) - cam.x;
+            let rel_z = f64::from(oz) - cam.z;
+            let ready = self.cache.is_ready(key);
+            let (low, high) = ready.map_or((UNKNOWN_LOW, UNKNOWN_HIGH), |t| (t.min_y, t.max_y));
+            let min = Vec3::new(rel_x as f32, low - camera.y, rel_z as f32);
+            let max = Vec3::new(
+                (rel_x + size) as f32,
+                high - camera.y,
+                (rel_z + size) as f32,
+            );
+            if !frustum.intersects_aabb(min, max) {
+                continue;
+            }
+            let distance = (rel_x + size / 2.0).hypot(rel_z + size / 2.0).max(size);
+            let weight = (size / distance).powi(2);
+            total += weight;
+            if ready.is_some() {
+                covered += weight;
+            }
+        }
+        if total > 0.0 {
+            (covered / total) as f32
+        } else {
+            1.0
+        }
     }
 
     pub fn has_tiles(&self) -> bool {
@@ -615,19 +814,14 @@ impl LodRenderer {
         }
         pass.set_pipeline(&gpu.pipeline);
         pass.set_bind_group(0, &gpu.bind_group, &[]);
-        pass.set_vertex_buffer(0, gpu.vertices.slice(..));
-        pass.set_vertex_buffer(1, gpu.ids.slice(..));
-        pass.set_index_buffer(gpu.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.set_vertex_buffer(0, gpu.quads.slice(..));
         match &gpu.indirect {
-            Some(indirect) => {
-                pass.multi_draw_indexed_indirect(indirect, 0, self.draws.len() as u32)
-            }
+            Some(indirect) => pass.multi_draw_indirect(indirect, 0, self.draws.len() as u32),
             None => {
                 for draw in &self.draws {
-                    pass.draw_indexed(
-                        draw.first_index..draw.first_index + draw.index_count,
-                        draw.base_vertex,
-                        draw.first_instance..draw.first_instance + 1,
+                    pass.draw(
+                        0..draw.vertex_count,
+                        draw.first_instance..draw.first_instance + draw.instance_count,
                     );
                 }
             }
@@ -635,12 +829,52 @@ impl LodRenderer {
     }
 }
 
+fn wrap(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+fn angle_between(a: f32, b: f32) -> f32 {
+    wrap(a - b).abs()
+}
+
+fn in_view(rect: &Rect, camera: Vec3, toward: f32, half_fov: f32) -> bool {
+    let (cx, cz) = (f64::from(camera.x), f64::from(camera.z));
+    let inside = |low: i32, high: i32, at: f64| f64::from(low) <= at && at <= f64::from(high);
+    if inside(rect.min_x, rect.max_x, cx) && inside(rect.min_z, rect.max_z, cz) {
+        return true;
+    }
+    let angle = |x: i32, z: i32| ((f64::from(z) - cz).atan2(f64::from(x) - cx)) as f32;
+    let centre = angle(
+        rect.min_x / 2 + rect.max_x / 2,
+        rect.min_z / 2 + rect.max_z / 2,
+    );
+    let (mut low, mut high) = (0.0f32, 0.0f32);
+    for (x, z) in [
+        (rect.min_x, rect.min_z),
+        (rect.max_x, rect.min_z),
+        (rect.min_x, rect.max_z),
+        (rect.max_x, rect.max_z),
+    ] {
+        let offset = wrap(angle(x, z) - centre);
+        low = low.min(offset);
+        high = high.max(offset);
+    }
+    let reach = half_fov + VIEW_MARGIN;
+    let look = wrap(toward - centre);
+    look >= low - reach && look <= high + reach
+}
+
+fn rank_visible_first(keys: &mut [TileKey], camera: Vec3, toward: f32, half_fov: f32) {
+    keys.sort_by_cached_key(|key| !in_view(&key.rect(), camera, toward, half_fov));
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::lod_layout::{lod_cull_projection, lod_projection};
+    use crate::lod_layout::{FarDetail, lod_cull_projection, lod_projection};
     use crate::lod_mesh::SurfaceSample;
 
     struct Hills;
@@ -653,6 +887,7 @@ mod tests {
                 data: 0,
                 biome: 1,
                 water_level: None,
+                canopy: None,
             }
         }
     }
@@ -687,6 +922,8 @@ mod tests {
         Some(LodConfig {
             chunks,
             near_chunks: 3,
+            exact_chunks: 3,
+            detail: FarDetail::High,
         })
     }
 
@@ -708,14 +945,14 @@ mod tests {
         let (device, queue) = device();
         let mut lod = renderer(true);
         lod.set_source(Some(Arc::new(Hills)));
-        lod.update(&device, &queue, Vec3::ZERO);
+        lod.update(&device, &queue, Vec3::ZERO, Vec3::NEG_Z, 1.0);
         look(&mut lod, &queue, Vec3::ZERO, 1000.0);
         lod.set_fog(&queue, &FogUniform::disabled());
         assert!(!lod.has_gpu_resources());
         assert!(!lod.has_tiles());
         assert_eq!(lod.stats(), LodStats::default());
         lod.set_config(config(64));
-        lod.update(&device, &queue, Vec3::ZERO);
+        lod.update(&device, &queue, Vec3::ZERO, Vec3::NEG_Z, 1.0);
         assert!(lod.has_gpu_resources());
         lod.set_config(None);
         assert!(!lod.has_gpu_resources());
@@ -730,7 +967,13 @@ mod tests {
         let mut lod = renderer(true);
         lod.set_source(Some(Arc::new(Hills)));
         lod.set_config(config(256));
-        lod.update(&device, &queue, Vec3::new(100.5, 70.0, 100.5));
+        lod.update(
+            &device,
+            &queue,
+            Vec3::new(100.5, 70.0, 100.5),
+            Vec3::NEG_Z,
+            1.0,
+        );
         assert_eq!(lod.stats().retargets, 1);
         for step in 0..50 {
             let t = step as f32 / 50.0;
@@ -738,10 +981,18 @@ mod tests {
                 &device,
                 &queue,
                 Vec3::new(96.0 + 23.9 * t, 70.0 + 100.0 * t, 119.9 - 23.0 * t),
+                Vec3::NEG_Z,
+                1.0,
             );
         }
         assert_eq!(lod.stats().retargets, 1);
-        lod.update(&device, &queue, Vec3::new(120.0, 70.0, 100.0));
+        lod.update(
+            &device,
+            &queue,
+            Vec3::new(120.0, 70.0, 100.0),
+            Vec3::NEG_Z,
+            1.0,
+        );
         assert_eq!(lod.stats().retargets, 2);
     }
 
@@ -760,12 +1011,65 @@ mod tests {
             assert!(stats.drawn_tiles < stats.resident_tiles as u32, "{stats:?}");
             assert_eq!(stats.draw_calls, 1);
             assert!(lod.has_tiles());
-            let slots: HashSet<u32> = lod.draws.iter().map(|d| d.first_instance).collect();
-            assert_eq!(slots.len(), lod.draws.len());
-            let capacity = LodCapacity::for_chunks(chunks);
-            assert!(slots.iter().all(|slot| *slot < capacity.slots));
-            assert_eq!(stats.gpu_bytes, capacity.total_bytes());
+            let starts: HashSet<u32> = lod.draws.iter().map(|d| d.first_instance).collect();
+            assert_eq!(starts.len(), lod.draws.len());
+            let capacity = LodCapacity::for_config(&config(chunks).unwrap());
+            assert!(
+                lod.draws.iter().all(|d| d.vertex_count == 6
+                    && d.first_instance + d.instance_count <= capacity.quads)
+            );
+            assert!(stats.gpu_bytes > capacity.total_bytes());
+            assert!(stats.quads > 0);
         }
+    }
+
+    #[test]
+    fn tiles_in_the_view_cone_are_queued_first() {
+        use std::f32::consts::PI;
+        let rect = |x, z| Rect {
+            min_x: x,
+            min_z: z,
+            max_x: x + 24,
+            max_z: z + 24,
+        };
+        assert!(in_view(&rect(100, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(!in_view(&rect(-200, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(in_view(&rect(-12, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(!in_view(&rect(0, 500), Vec3::ZERO, 0.0, 0.6));
+        assert!(in_view(&rect(-300, -13), Vec3::ZERO, PI, 0.6));
+        assert!(in_view(&rect(-300, -13), Vec3::ZERO, -PI + 0.01, 0.6));
+        let cfg = config(1024).unwrap();
+        let mut keys = plan(&cfg, 0, 0);
+        rank_visible_first(&mut keys, Vec3::ZERO, PI / 2.0, 0.8);
+        let seen: Vec<bool> = keys
+            .iter()
+            .map(|key| in_view(&key.rect(), Vec3::ZERO, PI / 2.0, 0.8))
+            .collect();
+        let first_hidden = seen.iter().position(|v| !v).unwrap();
+        assert!(first_hidden > 0);
+        assert!(seen[first_hidden..].iter().all(|v| !v));
+        assert!(
+            keys[..first_hidden]
+                .windows(2)
+                .all(|w| w[0].ring <= w[1].ring)
+        );
+    }
+
+    #[test]
+    fn coverage_grows_to_one_when_the_far_terrain_settles() {
+        let (device, queue) = device();
+        let camera = Vec3::new(0.5, 80.0, 0.5);
+        let mut lod = renderer(true);
+        lod.set_source(Some(Arc::new(Hills)));
+        lod.set_config(config(256));
+        lod.update(&device, &queue, camera, Vec3::NEG_Z, 1.0);
+        look(&mut lod, &queue, camera, 256.0 * 16.0 * 1.5);
+        assert!(lod.stats().coverage < 1.0);
+        assert!(!lod.stats().settled);
+        assert!(lod.settle(&device, &queue, camera, Duration::from_secs(300)));
+        look(&mut lod, &queue, camera, 256.0 * 16.0 * 1.5);
+        assert_eq!(lod.stats().coverage, 1.0);
+        assert!(lod.stats().settled);
     }
 
     #[test]
@@ -784,14 +1088,28 @@ mod tests {
 
     #[test]
     fn the_1024_chunk_buffers_stay_small() {
-        let capacity = LodCapacity::for_chunks(1024);
-        assert_eq!(capacity.slots, 720);
-        assert_eq!(
-            capacity.vertex_bytes,
-            720 * MAX_TILE_VERTICES as u64 * VERTEX_SIZE
+        let capacity = LodCapacity::for_config(&LodConfig {
+            chunks: 1024,
+            near_chunks: 16,
+            exact_chunks: 16,
+            detail: FarDetail::High,
+        });
+        let exact_16 = plan(
+            &LodConfig {
+                chunks: 1024,
+                near_chunks: 16,
+                exact_chunks: 16,
+                detail: FarDetail::High,
+            },
+            0,
+            0,
         );
-        assert!(capacity.total_bytes() < 12 << 20, "{capacity:?}");
-        assert!(LodCapacity::for_chunks(10_000).total_bytes() < 16 << 20);
-        assert_eq!(VERTEX_SIZE, 8);
+        assert!(
+            capacity.slots as usize >= 2 * exact_16.len(),
+            "{capacity:?}"
+        );
+        assert!(capacity.total_bytes() < 128 << 20, "{capacity:?}");
+        assert!(LodCapacity::for_config(&config(10_000).unwrap()).total_bytes() < 160 << 20);
+        assert_eq!(QUAD_SIZE, 20);
     }
 }

@@ -453,3 +453,133 @@ fn small_surface_holes_from_the_carver_open_into_caves() {
     }
     assert!(pits > 0);
 }
+
+#[test]
+fn far_tree_crowns_stand_where_the_generator_puts_trees() {
+    let terrain = TerrainV2::new(crate::legacy_terrain::LegacyTerrain::new(1_808_009).salt());
+    let (mut hits, mut crowns_seen, mut real_trees) = (0, 0, 0);
+    for i in 0..24 {
+        let (cx, cz) = (i * 7 - 90, i * 5 - 40);
+        let column = terrain.chunk(cx, cz);
+        let mut tops = std::collections::HashMap::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                for crown in terrain.crowns(cx + dx, cz + dz) {
+                    let top = tops.entry((crown.x, crown.z)).or_insert(crown.top);
+                    *top = (*top).max(crown.top);
+                }
+            }
+        }
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                let top = (0..256)
+                    .rev()
+                    .find(|&y| column.get(x, y, z) != 0)
+                    .unwrap_or(0);
+                let wood = matches!(id_of(column.get(x, top, z)), 17 | 18 | 161 | 162);
+                real_trees += usize::from(wood);
+                if tops.contains_key(&(x, z)) {
+                    crowns_seen += 1;
+                    hits += usize::from(wood);
+                }
+            }
+        }
+    }
+    assert!(real_trees > 200, "{real_trees}");
+    assert!(hits * 10 >= crowns_seen * 7, "{hits} of {crowns_seen}");
+    assert!(hits * 10 >= real_trees * 7, "{hits} of {real_trees}");
+}
+
+#[test]
+fn forest_cover_is_dense_in_forests_and_thin_on_plains() {
+    use climate::{DESERT, FOREST, PLAINS};
+    let forest = super::forest(FOREST).unwrap();
+    let plains = super::forest(PLAINS).unwrap();
+    assert!(forest.cover > 0.7 && forest.cover < 1.0, "{forest:?}");
+    assert!(plains.cover < 0.1, "{plains:?}");
+    assert!(super::forest(DESERT).is_none());
+    assert_eq!(forest.state >> 4, 18);
+}
+
+#[test]
+#[ignore]
+fn far_surface_error_and_cost() {
+    let terrain = TerrainV2::new(crate::legacy_terrain::LegacyTerrain::new(1_808_009).salt());
+    let g = Gen::new(terrain.salt);
+    let mut errors = Vec::new();
+    let mut tree_cols = 0;
+    let mut total = 0;
+    for i in 0..60 {
+        let (cx, cz) = (i * 7 - 200, i * 13 - 300);
+        let column = terrain.chunk(cx, cz);
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                let s = terrain.surface(x, z);
+                let mut top = 255;
+                while top > 0 {
+                    let id = id_of(column.get(x, top, z));
+                    if id != 0
+                        && !matches!(id, 8 | 9 | 18 | 161 | 17 | 162 | 106 | 78)
+                        && !blocks::is_plant(id)
+                    {
+                        break;
+                    }
+                    top -= 1;
+                }
+                let mut any = 255;
+                while any > 0 && column.get(x, any, z) == 0 {
+                    any -= 1;
+                }
+                if matches!(id_of(column.get(x, any, z)), 18 | 161 | 17 | 162) {
+                    tree_cols += 1;
+                }
+                total += 1;
+                errors.push((s.height - top).abs());
+            }
+        }
+    }
+    errors.sort_unstable();
+    let mean = errors.iter().sum::<i32>() as f64 / errors.len() as f64;
+    println!(
+        "height error mean {mean:.2} median {} p90 {} p99 {} max {}; tree columns {tree_cols}/{total}",
+        errors[errors.len() / 2],
+        errors[errors.len() * 9 / 10],
+        errors[errors.len() * 99 / 100],
+        errors[errors.len() - 1]
+    );
+    let t = std::time::Instant::now();
+    let mut sink = 0i64;
+    for i in 0..100_000 {
+        sink += i64::from(terrain.surface(i * 37, i * 11).height);
+    }
+    println!(
+        "surface {:.2} us",
+        t.elapsed().as_secs_f64() * 1e6 / 100_000.0
+    );
+    let t = std::time::Instant::now();
+    for i in 0..100_000 {
+        sink += i64::from(g.biome((i * 37) as f32, (i * 11) as f32));
+    }
+    println!(
+        "biome {:.2} us",
+        t.elapsed().as_secs_f64() * 1e6 / 100_000.0
+    );
+    let t = std::time::Instant::now();
+    for i in 0..200 {
+        sink += terrain.crowns(i * 3 - 300, i - 100).len() as i64;
+    }
+    println!(
+        "crowns {:.3} ms per chunk",
+        t.elapsed().as_secs_f64() * 1e3 / 200.0
+    );
+    let t = std::time::Instant::now();
+    for i in 0..50 {
+        sink += i64::from(terrain.chunk(i, 9).cx());
+    }
+    println!(
+        "chunk {:.2} ms {sink}",
+        t.elapsed().as_secs_f64() * 1e3 / 50.0
+    );
+}

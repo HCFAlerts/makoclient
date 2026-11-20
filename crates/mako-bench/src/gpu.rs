@@ -161,7 +161,8 @@ impl Run<'_> {
         let mut lod_setup = Value::Null;
         if let Some(chunks) = self.settings.far {
             renderer.set_lod_source(Some(Arc::new(crate::terrain::Surface)));
-            renderer.set_far_distance(Some(chunks), (self.settings.radius as f32 * 0.4) as u32);
+            let near = (self.settings.radius as f32 * 0.4) as u32;
+            renderer.set_far_distance(Some(chunks), near, near, mako_render::FarDetail::High);
             let camera = camera_at(
                 0,
                 WARMUP_FRAMES + self.settings.frames,
@@ -403,7 +404,7 @@ pub fn run(
         "lod": app.lod_end.map(|lod| json!({
             "resident_tiles": lod.resident_tiles,
             "gpu_mb": lod.gpu_bytes as f64 / 1048576.0,
-            "vertices": lod.vertices,
+            "quads": lod.quads,
             "avg_drawn_tiles": app.lod_drawn as f64 / stats_frames,
             "avg_drawn_triangles": app.lod_triangles as f64 / stats_frames,
             "built_tiles": lod.built_tiles,
