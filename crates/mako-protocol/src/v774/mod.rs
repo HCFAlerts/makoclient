@@ -5,9 +5,11 @@ pub mod configuration;
 pub mod entities;
 pub mod hud;
 pub mod login;
+pub mod metadata;
 pub mod nbt;
 pub mod play;
 pub mod session;
+pub mod slot;
 
 pub use session::{
     ConfiguredSession, ConnectOptions, GameProfile, PlayEvent, PlaySession, SessionIo, connect,

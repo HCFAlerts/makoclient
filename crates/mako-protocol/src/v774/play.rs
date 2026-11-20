@@ -102,14 +102,14 @@ impl GlobalPos {
         BlockPos::from_packed(self.position)
     }
 
-    fn read(r: &mut &[u8]) -> Result<Self> {
+    pub(super) fn read(r: &mut &[u8]) -> Result<Self> {
         Ok(Self {
             dimension: read_string(r, MAX_STRING_CHARS)?,
             position: read_i64(r)?,
         })
     }
 
-    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         write_string(out, &self.dimension, MAX_STRING_CHARS)?;
         write_i64(out, self.position);
         Ok(())
@@ -816,6 +816,8 @@ pub mod clientbound {
 
     use super::super::entities::clientbound as entity_cb;
     use super::super::hud::clientbound as hud_cb;
+    use super::super::metadata::clientbound as meta_cb;
+    use super::super::slot::clientbound as slot_cb;
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum PlayPacket {
@@ -833,6 +835,10 @@ pub mod clientbound {
         ChunkData(Box<ChunkData>),
         ClearTitles(hud_cb::ClearTitles),
         CloseContainer(entity_cb::CloseContainer),
+        ContainerSetContent(Box<slot_cb::ContainerSetContent>),
+        ContainerSetData(slot_cb::ContainerSetData),
+        ContainerSetSlot(Box<slot_cb::ContainerSetSlot>),
+        Cooldown(slot_cb::Cooldown),
         DamageEvent(Box<hud_cb::DamageEvent>),
         DeleteChat(hud_cb::DeleteChat),
         Disconnect(Disconnect),
@@ -872,14 +878,18 @@ pub mod clientbound {
         SetCamera(hud_cb::SetCamera),
         SetChunkCacheCenter(SetChunkCacheCenter),
         SetChunkCacheRadius(SetChunkCacheRadius),
+        SetCursorItem(Box<slot_cb::SetCursorItem>),
         SetDefaultSpawnPosition(Box<SetDefaultSpawnPosition>),
         SetDisplayObjective(hud_cb::SetDisplayObjective),
+        SetEntityData(meta_cb::SetEntityData),
         SetEntityMotion(entity_cb::SetEntityMotion),
+        SetEquipment(slot_cb::SetEquipment),
         SetExperience(SetExperience),
         SetHealth(SetHealth),
         SetHeldSlot(SetHeldSlot),
         SetObjective(Box<hud_cb::SetObjective>),
         SetPassengers(entity_cb::SetPassengers),
+        SetPlayerInventory(Box<slot_cb::SetPlayerInventory>),
         SetPlayerTeam(Box<hud_cb::SetPlayerTeam>),
         SetScore(Box<hud_cb::SetScore>),
         SetSimulationDistance(SetSimulationDistance),
@@ -942,6 +952,16 @@ pub mod clientbound {
             entity_cb::CloseContainer::ID => {
                 PlayPacket::CloseContainer(entity_cb::CloseContainer::decode(payload)?)
             }
+            slot_cb::ContainerSetContent::ID => PlayPacket::ContainerSetContent(Box::new(
+                slot_cb::ContainerSetContent::decode(payload)?,
+            )),
+            slot_cb::ContainerSetData::ID => {
+                PlayPacket::ContainerSetData(slot_cb::ContainerSetData::decode(payload)?)
+            }
+            slot_cb::ContainerSetSlot::ID => {
+                PlayPacket::ContainerSetSlot(Box::new(slot_cb::ContainerSetSlot::decode(payload)?))
+            }
+            slot_cb::Cooldown::ID => PlayPacket::Cooldown(slot_cb::Cooldown::decode(payload)?),
             hud_cb::DamageEvent::ID => {
                 PlayPacket::DamageEvent(Box::new(hud_cb::DamageEvent::decode(payload)?))
             }
@@ -1039,14 +1059,23 @@ pub mod clientbound {
             SetChunkCacheRadius::ID => {
                 PlayPacket::SetChunkCacheRadius(SetChunkCacheRadius::decode(payload)?)
             }
+            slot_cb::SetCursorItem::ID => {
+                PlayPacket::SetCursorItem(Box::new(slot_cb::SetCursorItem::decode(payload)?))
+            }
             SetDefaultSpawnPosition::ID => PlayPacket::SetDefaultSpawnPosition(Box::new(
                 SetDefaultSpawnPosition::decode(payload)?,
             )),
             hud_cb::SetDisplayObjective::ID => {
                 PlayPacket::SetDisplayObjective(hud_cb::SetDisplayObjective::decode(payload)?)
             }
+            meta_cb::SetEntityData::ID => {
+                PlayPacket::SetEntityData(meta_cb::SetEntityData::decode(payload)?)
+            }
             entity_cb::SetEntityMotion::ID => {
                 PlayPacket::SetEntityMotion(entity_cb::SetEntityMotion::decode(payload)?)
+            }
+            slot_cb::SetEquipment::ID => {
+                PlayPacket::SetEquipment(slot_cb::SetEquipment::decode(payload)?)
             }
             SetExperience::ID => PlayPacket::SetExperience(SetExperience::decode(payload)?),
             SetHealth::ID => PlayPacket::SetHealth(SetHealth::decode(payload)?),
@@ -1057,6 +1086,9 @@ pub mod clientbound {
             entity_cb::SetPassengers::ID => {
                 PlayPacket::SetPassengers(entity_cb::SetPassengers::decode(payload)?)
             }
+            slot_cb::SetPlayerInventory::ID => PlayPacket::SetPlayerInventory(Box::new(
+                slot_cb::SetPlayerInventory::decode(payload)?,
+            )),
             hud_cb::SetPlayerTeam::ID => {
                 PlayPacket::SetPlayerTeam(Box::new(hud_cb::SetPlayerTeam::decode(payload)?))
             }
