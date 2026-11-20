@@ -9,6 +9,7 @@ const DETAIL_DISTANCE: i32 = 384;
 const BAND_TILES: i32 = 1;
 pub const VOXEL_RINGS: u8 = 2;
 const VOXEL_PAST_EXACT: i32 = 144;
+const VOXEL_PAST_EXACT_LOW: i32 = 48;
 const VOXEL_REACH: i32 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,11 +84,19 @@ impl TileKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FarDetail {
+    Low,
+    #[default]
+    High,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LodConfig {
     pub chunks: u32,
     pub near_chunks: u32,
     pub exact_chunks: u32,
+    pub detail: FarDetail,
 }
 
 impl LodConfig {
@@ -100,10 +109,13 @@ impl LodConfig {
     }
 
     fn detail_reach(&self, ring: u8) -> i32 {
-        let exact = i32::try_from(self.exact()).unwrap_or(i32::MAX / 64) * 16 + VOXEL_PAST_EXACT;
-        match ring {
-            0 => exact,
-            1 => VOXEL_REACH.max(exact + 2 * (TILE_CELLS << 1)),
+        let exact = i32::try_from(self.exact()).unwrap_or(i32::MAX / 64) * 16;
+        match (self.detail, ring) {
+            (FarDetail::Low, 0 | 1) => exact + VOXEL_PAST_EXACT_LOW,
+            (FarDetail::High, 0) => exact + VOXEL_PAST_EXACT,
+            (FarDetail::High, 1) => {
+                VOXEL_REACH.max(exact + VOXEL_PAST_EXACT + 2 * (TILE_CELLS << 1))
+            }
             _ => 0,
         }
     }
@@ -277,6 +289,7 @@ mod tests {
             chunks,
             near_chunks: 3,
             exact_chunks: 3,
+            detail: FarDetail::High,
         }
     }
 
@@ -321,6 +334,7 @@ mod tests {
                 chunks: 1024,
                 near_chunks: 16,
                 exact_chunks: 16,
+                detail: FarDetail::High,
             };
             let keys = plan(&cfg, cam_x, cam_z);
             let owner = |x: i32, z: i32| {
@@ -362,7 +376,52 @@ mod tests {
                 chunks: 600,
                 near_chunks,
                 exact_chunks: near_chunks,
+                detail: FarDetail::High,
             });
+        }
+    }
+
+    #[test]
+    fn low_detail_keeps_voxel_tiles_near_the_exact_chunks() {
+        for near_chunks in [8, 16] {
+            rings_cover_the_plane_once(LodConfig {
+                chunks: 600,
+                near_chunks,
+                exact_chunks: near_chunks,
+                detail: FarDetail::Low,
+            });
+        }
+        for (cam_x, cam_z) in [(0, 0), (37, -500), (-1234, 98765)] {
+            let high = LodConfig {
+                chunks: 32,
+                near_chunks: 8,
+                exact_chunks: 8,
+                detail: FarDetail::High,
+            };
+            let low = LodConfig {
+                detail: FarDetail::Low,
+                ..high
+            };
+            let voxel_tiles = |cfg: &LodConfig| {
+                plan(cfg, cam_x, cam_z)
+                    .iter()
+                    .filter(|key| key.voxel)
+                    .count()
+            };
+            assert!(voxel_tiles(&low) * 2 < voxel_tiles(&high));
+            let owner = |cfg: &LodConfig, x: i32, z: i32| {
+                *plan(cfg, cam_x, cam_z)
+                    .iter()
+                    .find(|key| key.rect().contains_point(x, z) && !key.excludes(x, z))
+                    .unwrap_or_else(|| panic!("{x},{z} is not covered"))
+            };
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (x, z) = (cam_x + dx * 140, cam_z + dz * 140);
+                assert!(owner(&low, x, z).voxel);
+                let (x, z) = (cam_x + dx * 400, cam_z + dz * 400);
+                assert!(!owner(&low, x, z).voxel);
+                assert!(owner(&high, x, z).voxel);
+            }
         }
     }
 
@@ -388,6 +447,7 @@ mod tests {
                 chunks: 1024,
                 near_chunks: 16,
                 exact_chunks: 16,
+                detail: FarDetail::High,
             };
             let hole = near_hole(cfg.near_chunks, cam_x, cam_z).unwrap();
             let keys = plan(&cfg, cam_x, cam_z);

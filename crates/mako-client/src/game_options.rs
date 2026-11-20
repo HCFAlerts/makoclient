@@ -1,6 +1,8 @@
 use std::io::Write;
 use std::path::Path;
 
+use mako_render::FarDetail;
+
 use crate::keybinds::{Action, Bind, KeyBinds};
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -310,6 +312,7 @@ pub struct GameOptions {
     pub render_distance: u8,
     pub far_distance: u16,
     pub exact_distance: u8,
+    pub far_detail: FarDetail,
     pub max_fps: u32,
     pub chunk_cache_mib: u32,
     pub vsync: bool,
@@ -355,6 +358,7 @@ impl Default for GameOptions {
             render_distance: 12,
             far_distance: 0,
             exact_distance: DEFAULT_EXACT_DISTANCE,
+            far_detail: FarDetail::High,
             max_fps: 120,
             chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
@@ -620,6 +624,20 @@ impl GameOptions {
             .unwrap_or(EXACT_DISTANCES[0]);
     }
 
+    pub fn far_detail_label(&self) -> String {
+        match self.far_detail {
+            FarDetail::Low => "Far Detail: Low".into(),
+            FarDetail::High => "Far Detail: High".into(),
+        }
+    }
+
+    pub fn cycle_far_detail(&mut self) {
+        self.far_detail = match self.far_detail {
+            FarDetail::Low => FarDetail::High,
+            FarDetail::High => FarDetail::Low,
+        };
+    }
+
     pub fn singleplayer_view(&self) -> u8 {
         if self.far_distance > 0 {
             self.exact_distance
@@ -783,6 +801,11 @@ impl GameOptions {
                     self.exact_distance = clamp_exact_distance(v);
                 }
             }
+            "makoFarDetail" => match value.trim() {
+                "low" => self.far_detail = FarDetail::Low,
+                "high" => self.far_detail = FarDetail::High,
+                _ => {}
+            },
             "makoChunkCacheMiB" => {
                 if let Ok(v) = value.trim().parse::<u32>() {
                     self.chunk_cache_mib = v.min(crate::chunk_ram::MAX_CAP_MIB);
@@ -987,6 +1010,11 @@ impl GameOptions {
         line("renderDistance", self.render_distance.to_string());
         line("makoFarDistance", self.far_distance.to_string());
         line("makoExactDistance", self.exact_distance.to_string());
+        let detail = match self.far_detail {
+            FarDetail::Low => "low",
+            FarDetail::High => "high",
+        };
+        line("makoFarDetail", detail.to_string());
         line("maxFps", self.max_fps.to_string());
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
@@ -1273,6 +1301,24 @@ mod tests {
             10_000
         );
         assert_eq!(GameOptions::parse("makoFarDistance:oops").far_distance, 0);
+    }
+
+    #[test]
+    fn far_detail_cycles_and_survives_a_save() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.far_detail_label(), "Far Detail: High");
+        options.cycle_far_detail();
+        assert_eq!(options.far_detail, FarDetail::Low);
+        assert_eq!(
+            GameOptions::parse(&options.to_text()).far_detail,
+            FarDetail::Low
+        );
+        options.cycle_far_detail();
+        assert_eq!(options.far_detail, FarDetail::High);
+        assert_eq!(
+            GameOptions::parse("makoFarDetail:oops").far_detail,
+            FarDetail::High
+        );
     }
 
     #[test]

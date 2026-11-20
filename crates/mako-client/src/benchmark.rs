@@ -28,6 +28,7 @@ pub struct Settings {
     pub far: Option<u16>,
     pub render_distance: Option<u8>,
     pub exact: Option<u8>,
+    pub far_detail: Option<mako_render::FarDetail>,
     pub view: Option<View>,
 }
 
@@ -105,6 +106,13 @@ impl Settings {
                 })
                 .transpose()
         };
+        let far_detail = value("--far-detail")
+            .map(|v| match v.as_str() {
+                "low" => Ok(mako_render::FarDetail::Low),
+                "high" => Ok(mako_render::FarDetail::High),
+                _ => bail!("--far-detail must be low or high"),
+            })
+            .transpose()?;
         let view = value("--view")
             .map(|v| View::parse(&v).context("--view must look like x,z,yaw,pitch,lift"))
             .transpose()?;
@@ -118,6 +126,7 @@ impl Settings {
             far,
             render_distance: chunks("--render-distance", 64)?,
             exact: chunks("--exact", 64)?,
+            far_detail,
             view,
         })
     }
@@ -202,6 +211,7 @@ pub struct Run<'a> {
     pub refresh_millihertz: Option<u32>,
     pub render_distance: u8,
     pub far_distance: u16,
+    pub far_detail: mako_render::FarDetail,
     pub summary: &'a Summary,
     pub world: mako_render::world_renderer::WorldStats,
     pub far: mako_render::LodStats,
@@ -222,6 +232,10 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "position": "world spawn, looking south, level",
             "render_distance": run.render_distance,
             "far_distance": run.far_distance,
+            "far_detail": match run.far_detail {
+                mako_render::FarDetail::Low => "low",
+                mako_render::FarDetail::High => "high",
+            },
             "mobs": run.settings.mobs,
             "warmup_seconds": run.settings.warmup,
             "measured_seconds": run.settings.seconds,
@@ -613,6 +627,12 @@ mod tests {
         assert_eq!(settings(&["--far", "0"]).unwrap().far, Some(0));
         assert!(settings(&["--far", "10001"]).is_err());
         assert!(settings(&["--far", "far"]).is_err());
+        assert_eq!(
+            settings(&["--far-detail", "low"]).unwrap().far_detail,
+            Some(mako_render::FarDetail::Low)
+        );
+        assert_eq!(settings(&[]).unwrap().far_detail, None);
+        assert!(settings(&["--far-detail", "medium"]).is_err());
     }
 
     #[test]
