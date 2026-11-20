@@ -46,6 +46,7 @@ pub struct SkyState {
     pub look: [f32; 3],
     pub fog_brightness: f32,
     pub eye_y: f32,
+    pub fog_start: f32,
 }
 
 impl Default for SkyState {
@@ -62,6 +63,7 @@ impl Default for SkyState {
             look: [0.0, 0.0, -1.0],
             fog_brightness: 1.0,
             eye_y: 64.0,
+            fog_start: FOG_START_FRACTION,
         }
     }
 }
@@ -399,6 +401,7 @@ pub struct Environment {
     pub weather: WeatherView,
     pub shape: FogShape,
     pub bodies_hidden: bool,
+    pub fog_start: f32,
 }
 
 impl Environment {
@@ -480,6 +483,7 @@ impl Environment {
             },
             shape,
             bodies_hidden: hidden,
+            fog_start: state.fog_start.clamp(FOG_START_FRACTION, 0.99),
         }
     }
 
@@ -497,7 +501,7 @@ impl Environment {
 
     pub fn fog_uniform_to(&self, eye: Vec3, far: f32) -> FogUniform {
         match self.shape {
-            FogShape::Distance => FogUniform::new(self.fog, eye, far * FOG_START_FRACTION, far),
+            FogShape::Distance => FogUniform::new(self.fog, eye, far * self.fog_start, far),
             FogShape::Exponential(density) => FogUniform::exponential(self.fog, eye, density),
             FogShape::Linear { start, end } => FogUniform::new(self.fog, eye, start, end),
         }

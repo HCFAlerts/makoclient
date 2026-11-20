@@ -38,6 +38,7 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
         mako_mods::MOTION_BLUR => (110.0, 36.0),
         mako_mods::FULLBRIGHT => (116.0, 46.0),
         mako_mods::GLINT_COLOR => (40.0, 18.0),
+        mako_mods::TNT_COUNTDOWN => (90.0, 48.0),
         _ => return None,
     })
 }
@@ -52,6 +53,7 @@ pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f3
         mako_mods::MOTION_BLUR => motion_blur(&mut p, mods),
         mako_mods::FULLBRIGHT => fullbright(&mut p, mods),
         mako_mods::GLINT_COLOR => glint(&mut p, mods),
+        mako_mods::TNT_COUNTDOWN => tnt(&mut p),
         _ => {}
     }
 }
@@ -324,6 +326,24 @@ fn fullbright(p: &mut Painter, mods: &Mods) {
     p.label(88.0, 38.0, "On");
 }
 
+fn tnt(p: &mut Painter) {
+    let side = 24.0;
+    for (i, fuse) in [70.0, 30.0, 10.0].into_iter().enumerate() {
+        let cx = 15.0 + i as f32 * 30.0;
+        let mut text = String::new();
+        let color = crate::tnt_timer::label(fuse, &mut text);
+        p.tag(cx, 4.0, &[(text, color)]);
+        p.block(cx - side / 2.0, 18.0, side, Some(0xdbdbdb), 0xdb2f1f);
+        p.rect(
+            cx - side / 2.0,
+            18.0 + side * 0.4,
+            side,
+            side * 0.2,
+            rgb(0xf0f0f0),
+        );
+    }
+}
+
 fn glint(p: &mut Painter, mods: &Mods) {
     let id = mako_mods::GLINT_COLOR;
     let strength = number(mods, id, "strength", 100.0);
@@ -384,6 +404,7 @@ mod tests {
             mako_mods::MOTION_BLUR,
             mako_mods::FULLBRIGHT,
             mako_mods::GLINT_COLOR,
+            mako_mods::TNT_COUNTDOWN,
         ] {
             assert!(mako_mods::find(id).is_some(), "{id}");
             assert!(size(id).is_some(), "{id}");
