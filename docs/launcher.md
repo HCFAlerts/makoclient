@@ -404,7 +404,7 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 
 ## Settings import commands: 2026-11-20
 
-Backend for importing settings from other clients (#332, [plan](plans/2026-11-20-client-importer.md)). No page uses them yet; the UI is step 3. The file work runs on a blocking thread. The Mako config folder is `mako_mods::config_dir()`, the same rule as the game (`MAKO_CONFIG_DIR`, then `%APPDATA%/mako-client`, then XDG). Errors are plain strings, like the other commands.
+Backend for importing settings from other clients (#332, [plan](plans/2026-11-20-client-importer.md)). The Settings page uses them (see "Settings import UI" below). The file work runs on a blocking thread. The Mako config folder is `mako_mods::config_dir()`, the same rule as the game (`MAKO_CONFIG_DIR`, then `%APPDATA%/mako-client`, then XDG). Errors are plain strings, like the other commands.
 
 | Command | Arguments (JS) | Returns |
 | --- | --- | --- |
@@ -419,3 +419,17 @@ Backend for importing settings from other clients (#332, [plan](plans/2026-11-20
 - Apply rebuilds the plan from the files on disk, then keeps only `selectedIds`, so the UI never sends values, only ids.
 - The mod file belongs to the signed-in account (uuid). The Dev build without sign-in uses the offline player name, like the game. Normal builds without sign-in get "Sign in first".
 - Apply and Undo refuse while the game runs or starts. While they run, Play is refused with "Wait for the settings import to finish".
+
+## Settings import UI: 2026-11-20
+
+Step 3 of #332. All code is in its own blocks: `launcher/app.js` (from `IMPORT_GROUPS` to `startImport`), the `#import-section` card and `#import-undo-dialog` in `launcher/index.html`, `#import-hint` on the Play page, and the last block of `launcher/style.css`.
+
+- **Settings, "Import from another client"** (`#import-section`, after the settings form). The launcher runs `import_detect` at start and each time Settings opens, and lists each client (`#import-sources`) with its icon, profile and Minecraft version. Badlion shows "Not supported yet" and is disabled. No client: "No other client found on this computer." (`#import-empty`). "Check again" scans again.
+- **Preview** (`#import-preview`). Picking a client calls `import_preview`. Each group (Video, Controls, Mods, HUD) has a select-all switch (mixed when only some are on), a count such as "3 of 4" and a button that opens or closes it (`aria-expanded`). Each row has a switch, the label and `current → imported`. `current: null` shows "default". Values: text (`true`/`false` as On/Off, numbers rounded), switch On/Off, number, choice "Option n", keys by name (LWJGL 2 codes, mouse buttons as clicks), color swatch with hex and alpha, placement as `x%, y%, scale×`. Unchanged items are hidden behind "Show unchanged (n)". HUD items say "Best effort". `unmapped` items are in a closed "Not imported (n)" list with the reason in plain words.
+- **Apply.** The button says "Apply n changes" and sends exactly the selected, changed ids. While it runs, every import control is disabled and the status says "Importing…". After success the status (`#import-status`, `role="status"`) lists what was imported per group, with an Undo button. Errors are shown in plain words: "Close the game first.", "Sign in first.", "Another import is still running."
+- **Previous imports** (`#import-backups`): time, client, profile and item count from `import_backups`, each with Undo. Undo asks first in `#import-undo-dialog` (the consent dialog style), then calls `import_undo`.
+- **First-start hint** (`#import-hint`, Play page, notice style): "Found your Lunar settings. Import them?" with Import (opens Settings and the preview) and Dismiss. It shows while the preference `import_hint` is `open` and a supported client is found (another client first, then vanilla Minecraft). Dismiss stores `dismissed`; a successful import stores `imported`. `import_hint` uses serde default, so old preference files still load. No new command: it is saved with `save_preferences`.
+- **Icons** (`launcher/icons.js`): `monitor`, `keyboard`, `blocks`, `layout` for the groups; generic shapes for clients (`moon` Lunar, `quill` Feather, `sunrise` Dawn, `shield` Badlion, `cube` Minecraft), never their logos; `undo`.
+- **Browser preview fixtures:** a Lunar, Badlion and Minecraft install with items in all four groups. `?import=none` for the empty state, `?import=running` for "Close the game first", `?import=signin` for "Sign in first".
+- Not built or clicked through yet; screenshots and the founder's OK come before merge.
+- Still missing: Badlion import (needs a sample file), Lunar crosshair codes, Feather key codes, and an import card in quick setup after #336 merges.
