@@ -56,6 +56,11 @@ BEGIN { since_s = (since == "") ? -1 : secs(since) }
       if (samples == 1 || off > maxoff) maxoff = off
     }
   }
+  if (check == "AntiKB" && match(tail_part, /o: -?[0-9]*\.?[0-9]+/)) {
+    kbv = substr(tail_part, RSTART + 3, RLENGTH - 3) + 0
+    if (kb_n == 0 || kbv > kb_max) kb_max = kbv
+    kb_n++
+  }
   if (total <= first) { gsub(/[^\x20-\x7E]+/, ">", line); firstlines[total] = line }
 }
 END {
@@ -69,6 +74,7 @@ END {
   print ""
   if (samples > 0) printf "simulation offset: max %.6f, avg %.6f (%d samples)\n", maxoff, sum / samples, samples
   else print "simulation offset: no Simulation flags"
+  if (kb_n > 0) printf "antikb offset: max %.6f (%d samples)\n", kb_max, kb_n
   print ""
   print "first " first " flag lines:"
   for (i = 1; i <= total && i <= first; i++) print "  " firstlines[i]

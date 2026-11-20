@@ -8,6 +8,7 @@ name=Bot
 target_name=Target
 keep_running=0
 skip_world=0
+grim_channel=release
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -18,7 +19,8 @@ while [[ $# -gt 0 ]]; do
     --target-name) target_name="$2"; shift 2 ;;
     --keep-running) keep_running=1; shift ;;
     --skip-world) skip_world=1; shift ;;
-    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--target-name NAME] [--keep-running] [--skip-world]" >&2; exit 2 ;;
+    --grim-channel) grim_channel="$2"; shift 2 ;;
+    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--target-name NAME] [--keep-running] [--skip-world] [--grim-channel release|alpha]" >&2; exit 2 ;;
   esac
 done
 
@@ -44,7 +46,7 @@ server_running() {
 
 started_here=0
 if ! server_running; then
-  "$root/tools/grim-server.sh" --background --port "$port"
+  "$root/tools/grim-server.sh" --background --port "$port" --grim-channel "$grim_channel"
   started_here=1
 fi
 
@@ -87,6 +89,21 @@ report_of() {
   echo "${flags:-0}|$checks"
 }
 
+known_false_positive() {
+  local scenario="$1" bot_flags="$2" tgt_flags="$3" checks="$4" report="$5" item name count sim=0 kb=0
+  [[ "$scenario" == kb-web && "$tgt_flags" == 0 && "$bot_flags" -gt 0 ]] || return 1
+  for item in $checks; do
+    name="${item%%=*}"; count="${item#*=}"
+    case "$name" in
+      Simulation) sim="$count" ;;
+      AntiKB) kb="$count" ;;
+      *) return 1 ;;
+    esac
+  done
+  (( sim <= 6 && kb <= 1 && sim + kb == bot_flags )) || return 1
+  awk '/^(simulation|antikb) offset: max / { if ($4 + 0 > 0.03) bad = 1 } END { exit bad }' "$report"
+}
+
 exit_code=0
 rows=()
 for scenario in "${scenarios[@]}"; do
@@ -126,7 +143,11 @@ for scenario in "${scenarios[@]}"; do
   if [[ "$client_exit" != 0 ]]; then
     status="CLIENT_ERROR"; exit_code=2
   elif (( bot_flags + tgt_flags > 0 )); then
-    status="FLAGGED"; [[ "$exit_code" -lt 1 ]] && exit_code=1
+    if known_false_positive "$scenario" "$bot_flags" "$tgt_flags" "$bot_checks" "$runs/$scenario.report.txt"; then
+      status="KNOWN (Grim #522)"
+    else
+      status="FLAGGED"; [[ "$exit_code" -lt 1 ]] && exit_code=1
+    fi
   else
     status="clean"
   fi
@@ -139,5 +160,21 @@ echo
   printf '%s\n' "${rows[@]}"
 } | column -t -s '|'
 echo
+for row in "${rows[@]}"; do
+  IFS='|' read -r scenario status _ <<< "$row"
+  [[ "$status" == FLAGGED || "$status" == KNOWN* ]] || continue
+  for report in "$runs/$scenario.report.txt" "$runs/$scenario.target-report.txt"; do
+    if [[ -f "$report" ]] && grep -q '^flags: [1-9]' "$report"; then
+      echo "== $(basename "$report")"
+      cat "$report"
+      echo
+    fi
+  done
+  if [[ -f "$runs/$scenario.client.log" ]]; then
+    echo "== $scenario.client.log, knockback lines"
+    grep -a 'knockback at route tick' "$runs/$scenario.client.log" | head -n 300 || true
+    echo
+  fi
+done
 echo "per-scenario client logs and reports: $runs"
 exit "$exit_code"
