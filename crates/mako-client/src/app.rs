@@ -3909,6 +3909,7 @@ impl App {
             sprint,
             sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
+            block: None,
             sample: false,
         };
         let outcome = match event {
@@ -4147,6 +4148,16 @@ impl App {
             log::warn!("{error:#}");
             self.tab_completion.reset();
         }
+    }
+
+    fn hud_block_info(&mut self) -> Option<mako_world::ItemStack> {
+        if !self.mods.active(mako_mods::BLOCK_INFO) {
+            return None;
+        }
+        let block = self.looked_at_block()?;
+        let state = self.world.block(block.x, block.y, block.z);
+        let (item, damage) = mako_inventory::items::pick_block_item(state.id(), state.meta())?;
+        Some(mako_world::ItemStack::new(item, 1, damage))
     }
 
     fn looked_at_block(&mut self) -> Option<Position> {
@@ -6003,6 +6014,10 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let looked_at = self.hud_block_info();
+        let looked_at_name = looked_at
+            .as_ref()
+            .map(|stack| crate::tooltip::display_name(stack, &self.lang));
         let day = self.hud_day();
         let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
@@ -6187,6 +6202,7 @@ impl App {
             sprint,
             sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
+            block: looked_at.as_ref().zip(looked_at_name.as_deref()),
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {

@@ -75,6 +75,7 @@ pub struct HudFrame<'a> {
     pub sprint: SprintState,
     pub sneak_toggled: bool,
     pub potions: &'a [PotionLine],
+    pub block: Option<(&'a ItemStack, &'a str)>,
     pub sample: bool,
 }
 
@@ -580,6 +581,20 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             )?;
             p.text(0.0, 0.0, time, p.ink);
         }
+        mako_mods::BLOCK_INFO => {
+            let sample = ItemStack::new(2, 1, 0);
+            let (stack, name) = match frame.block {
+                Some(block) => block,
+                None if frame.sample => (&sample, "Grass Block"),
+                None => return None,
+            };
+            if config.flag(id, "icon") {
+                p.item(0.0, 0.0, stack);
+                p.text(19.0, 4.0, name, p.ink);
+            } else {
+                p.text(0.0, 0.0, name, p.ink);
+            }
+        }
         mako_mods::SERVER_ADDRESS => {
             let text = match frame.server {
                 Some(server) => server,
@@ -1014,6 +1029,7 @@ mod tests {
             sprint: SprintState::Idle,
             sneak_toggled: false,
             potions: &[],
+            block: None,
             sample,
         }
     }
@@ -1147,6 +1163,29 @@ mod tests {
         live.ender_pearl = None;
         live.golden_apple = None;
         assert_eq!(element_size(mako_mods::COOLDOWNS, &config, &live), None);
+    }
+
+    #[test]
+    fn block_info_shows_only_while_a_block_is_targeted() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(element_size(mako_mods::BLOCK_INFO, &config, &live), None);
+        let stone = ItemStack::new(1, 1, 0);
+        live.block = Some((&stone, "Stone"));
+        let with_icon = element_size(mako_mods::BLOCK_INFO, &config, &live).unwrap();
+        assert!(config.set_value(
+            mako_mods::BLOCK_INFO,
+            "icon",
+            mako_mods::SettingValue::Bool(false),
+        ));
+        let text_only = element_size(mako_mods::BLOCK_INFO, &config, &live).unwrap();
+        assert!(with_icon.0 > text_only.0);
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        assert!(element_size(mako_mods::BLOCK_INFO, &config, &sample).is_some());
     }
 
     #[test]
