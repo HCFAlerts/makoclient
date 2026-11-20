@@ -36,7 +36,7 @@ One Cargo workspace. One job per crate.
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. (Today in `mako-protocol`: `client` and `crypto`.) |
 | `mako-auth` | Login: Microsoft browser sign-in with PKCE or device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Also the backend login to `account.makoclient.com` (`backend.rs`: config, session-server login, `/v1/me`). Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Holds the 1.8.9 block model (id and meta). (Planned name was `mako-core`.) |
-| `mako-world-v774` | The 1.21.11 world, kept apart from `mako-world` (decision 2026-11-20): `u32` block state ids, per-dimension minimum y and height, compact sections, filled from `mako-protocol::v774::chunk`. |
+| `mako-world-v774` | The 1.21.11 world, kept apart from `mako-world` (decision 2026-11-20): `u32` block state ids, 4×4×4 biome sections, nibble sky/block light sections, block entities, per-dimension minimum y and height, incremental block/section/light updates, compact sections filled from `mako-protocol::v774`, and runtime `BlockRegistry` parsed from `reports/blocks.json`. |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-particles` | Particle simulation (motion, collision, lifetime, colour, sprite) and the render batch fill. Tick rules are fitted from oracle recordings and checked by `mako-difftest/tests/particles_189.rs`. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |

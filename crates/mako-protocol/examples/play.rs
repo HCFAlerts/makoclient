@@ -67,7 +67,27 @@ fn main() -> ExitCode {
                 println!("{}: {text}", if action_bar { "action bar" } else { "chat" });
             }
             Ok(PlayEvent::ChunkBatch(size)) => chunks += size,
+            Ok(PlayEvent::Respawn(r)) => {
+                dimension_type = r.spawn.dimension_type;
+                println!("respawn: dimension {}", r.spawn.dimension);
+            }
             Ok(PlayEvent::Reconfigured) => println!("reconfigured"),
+            Ok(
+                PlayEvent::BlockUpdate(_)
+                | PlayEvent::SectionBlocksUpdate(_)
+                | PlayEvent::LightUpdate(_)
+                | PlayEvent::BlockEntity(_)
+                | PlayEvent::ChunkCenter { .. }
+                | PlayEvent::ViewDistance(_)
+                | PlayEvent::SimulationDistance(_)
+                | PlayEvent::SpawnPosition(_)
+                | PlayEvent::Time(_)
+                | PlayEvent::GameEvent(_)
+                | PlayEvent::Abilities(_)
+                | PlayEvent::Health(_)
+                | PlayEvent::Experience(_)
+                | PlayEvent::HeldSlot(_),
+            ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {
                 println!("ended: {e}");
