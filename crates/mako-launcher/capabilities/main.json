@@ -31,7 +31,6 @@
     "allow-import-detect",
     "allow-import-preview",
     "allow-import-apply",
-    "allow-import-backups",
     "allow-import-undo",
     "allow-import-hint",
     "allow-import-hint-mark",
