@@ -19,14 +19,17 @@ mod stamp;
 mod apply_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+mod live_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod testutil;
 
 pub use apply::{
-    Applied, ApplyError, BACKUP_DIR, Backup, MAX_BACKUPS, Player, apply, list_backups, preview,
-    undo,
+    Applied, ApplyError, BACKUP_DIR, Backup, LiveApplied, MAX_BACKUPS, Player, Restored, apply,
+    apply_live, list_backups, preview, preview_live, undo, undo_live,
 };
 pub use detect::detect;
 pub use env::Env;
