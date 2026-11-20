@@ -29,6 +29,7 @@ pub struct Settings {
     pub render_distance: Option<u8>,
     pub exact: Option<u8>,
     pub far_detail: Option<mako_render::FarDetail>,
+    pub fancy_graphics: Option<bool>,
     pub view: Option<View>,
 }
 
@@ -113,6 +114,13 @@ impl Settings {
                 _ => bail!("--far-detail must be low or high"),
             })
             .transpose()?;
+        let fancy_graphics = value("--graphics")
+            .map(|v| match v.as_str() {
+                "fast" => Ok(false),
+                "fancy" => Ok(true),
+                _ => bail!("--graphics must be fast or fancy"),
+            })
+            .transpose()?;
         let view = value("--view")
             .map(|v| View::parse(&v).context("--view must look like x,z,yaw,pitch,lift"))
             .transpose()?;
@@ -127,6 +135,7 @@ impl Settings {
             render_distance: chunks("--render-distance", 64)?,
             exact: chunks("--exact", 64)?,
             far_detail,
+            fancy_graphics,
             view,
         })
     }
@@ -212,6 +221,7 @@ pub struct Run<'a> {
     pub render_distance: u8,
     pub far_distance: u16,
     pub far_detail: mako_render::FarDetail,
+    pub fancy_graphics: bool,
     pub summary: &'a Summary,
     pub world: mako_render::world_renderer::WorldStats,
     pub far: mako_render::LodStats,
@@ -232,6 +242,7 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "position": "world spawn, looking south, level",
             "render_distance": run.render_distance,
             "far_distance": run.far_distance,
+            "graphics": if run.fancy_graphics { "fancy" } else { "fast" },
             "far_detail": match run.far_detail {
                 mako_render::FarDetail::Low => "low",
                 mako_render::FarDetail::High => "high",
@@ -633,6 +644,11 @@ mod tests {
         );
         assert_eq!(settings(&[]).unwrap().far_detail, None);
         assert!(settings(&["--far-detail", "medium"]).is_err());
+        assert_eq!(
+            settings(&["--graphics", "fast"]).unwrap().fancy_graphics,
+            Some(false)
+        );
+        assert!(settings(&["--graphics", "ugly"]).is_err());
     }
 
     #[test]
