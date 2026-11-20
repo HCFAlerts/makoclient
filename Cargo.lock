@@ -3275,6 +3275,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-import"
+version = "0.1.0"
+dependencies = [
+ "mako-mods",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mako-integrated-server"
 version = "0.1.0"
 dependencies = [

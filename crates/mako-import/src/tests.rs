@@ -1,0 +1,587 @@
+use mako_mods::{KeyBind, SettingValue};
+use serde_json::json;
+
+use crate::testutil::TempDir;
+use crate::{
+    Client, Env, ImportReport, Install, ModChange, Reason, Support, Unmapped, detect, import,
+};
+
+const PROFILES: &str = r#"[
+    {"name":"default","displayName":"Default","active":false,"default":true},
+    {"name":"pvp","displayName":"PvP","active":true,"default":false}
+]"#;
+
+fn find(tmp: &TempDir, client: Client) -> Install {
+    detect(&tmp.env())
+        .into_iter()
+        .find(|install| install.client == client)
+        .unwrap()
+}
+
+fn run(tmp: &TempDir, client: Client) -> ImportReport {
+    import(&find(tmp, client))
+}
+
+fn change<'a>(report: &'a ImportReport, id: &str) -> Option<&'a ModChange> {
+    report.mod_changes.iter().find(|change| change.id == id)
+}
+
+fn listed(report: &ImportReport, item: &str, reason: Reason) -> bool {
+    report
+        .unmapped
+        .iter()
+        .any(|u| u.item == item && u.reason == reason)
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-5
+}
+
+fn lunar_fixture(tmp: &TempDir, pvp_mods: &str) {
+    tmp.write(".lunarclient/settings/game/profile_manager.json", PROFILES);
+    tmp.write(".lunarclient/settings/game/pvp/mods.json", pvp_mods);
+}
+
+#[test]
+fn lunar_imports_the_active_profile_only() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", PROFILES);
+    tmp.write(
+        ".lunarclient/settings/game/default/mods.json",
+        r#"{"version":40,"CPS":{"enabled":true}}"#,
+    );
+    tmp.write(
+        ".lunarclient/settings/game/pvp/mods.json",
+        r#"{"version":40,"FPS":{"enabled":true,"x":70.0,"y":46.0,"position":"topLeft"}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.client, Client::Lunar);
+    assert_eq!(report.profile.as_deref(), Some("pvp"));
+    assert!(change(&report, mako_mods::CPS).is_none());
+    let fps = change(&report, mako_mods::FPS).unwrap();
+    assert_eq!(fps.enabled, Some(true));
+    let placement = fps.placement.unwrap();
+    assert!(near(placement.x, 70.0 / 480.0));
+    assert!(near(placement.y, 46.0 / 270.0));
+    assert_eq!(placement.scale, 1.0);
+}
+
+#[test]
+fn lunar_falls_back_to_the_default_profile_when_none_is_active() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".lunarclient/settings/game/profile_manager.json",
+        r#"[{"name":"main","active":false,"default":true}]"#,
+    );
+    tmp.write(
+        ".lunarclient/settings/game/main/mods.json",
+        r#"{"PING":{"enabled":true}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.profile.as_deref(), Some("main"));
+    assert_eq!(
+        change(&report, mako_mods::PING).unwrap().enabled,
+        Some(true)
+    );
+}
+
+#[test]
+fn both_anchor_spellings_give_the_same_placement() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{
+            "CPS":{"enabled":true,"x":-10.0,"y":20.0,"position":"topRight"},
+            "PING":{"enabled":true,"x":-10.0,"y":20.0,"position":"top_right"},
+            "ARMORSTATUS":{"enabled":true,"x":0.0,"y":0.0,"position":"middleCenter"},
+            "COORDINATES":{"enabled":true,"x":0.0,"y":0.0,"position":"middle_center"}
+        }"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let place = |id| change(&report, id).unwrap().placement.unwrap();
+    for id in [mako_mods::CPS, mako_mods::PING] {
+        assert!(near(place(id).x, 470.0 / 480.0), "{id}");
+        assert!(near(place(id).y, 20.0 / 270.0), "{id}");
+    }
+    for id in [mako_mods::ARMOR_STATUS, mako_mods::COORDINATES] {
+        assert!(near(place(id).x, 0.5), "{id}");
+        assert!(near(place(id).y, 0.5), "{id}");
+    }
+}
+
+#[test]
+fn a_missing_enabled_value_means_not_changed() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{
+            "FPS":{"x":5.0,"y":5.0,"position":"topLeft"},
+            "KEYSTROKES":{"enabled":false},
+            "CPS":{}
+        }"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let fps = change(&report, mako_mods::FPS).unwrap();
+    assert_eq!(fps.enabled, None);
+    assert!(fps.placement.is_some());
+    assert_eq!(
+        change(&report, mako_mods::KEYSTROKES).unwrap().enabled,
+        Some(false)
+    );
+    assert!(change(&report, mako_mods::CPS).is_none());
+}
+
+#[test]
+fn positions_outside_the_screen_are_clamped() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"FPS":{"enabled":true,"x":9999.0,"y":-500.0,"position":"topLeft"}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let placement = change(&report, mako_mods::FPS).unwrap().placement.unwrap();
+    assert_eq!((placement.x, placement.y), (1.0, 0.0));
+}
+
+#[test]
+fn toggle_sneak_feeds_both_toggle_mods_but_places_only_the_sprint_one() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"TOGGLE_SNEAK":{"enabled":true,"x":1.0,"y":1.0,"position":"topLeft"},
+            "GLINT_COLORIZER":{"enabled":false},"SHINY_POTS":{"enabled":true},
+            "CROSSHAIR":{"enabled":true,"customCrosshair":"LCCH-1-abc"}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let sprint = change(&report, mako_mods::TOGGLE_SPRINT).unwrap();
+    let sneak = change(&report, mako_mods::TOGGLE_SNEAK).unwrap();
+    assert_eq!(sprint.enabled, Some(true));
+    assert!(sprint.placement.is_some());
+    assert_eq!(sneak.enabled, Some(true));
+    assert!(sneak.placement.is_none());
+    assert_eq!(
+        change(&report, mako_mods::GLINT_COLOR).unwrap().enabled,
+        Some(true)
+    );
+    assert_eq!(
+        change(&report, mako_mods::CUSTOM_CROSSHAIR)
+            .unwrap()
+            .enabled,
+        Some(true)
+    );
+}
+
+#[test]
+fn forbidden_mods_are_never_enabled_and_unknown_ones_are_listed() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{
+            "REACH_DISPLAY":{"enabled":true},
+            "HITBOX":{"enabled":true,"x":1.0,"y":1.0,"position":"topLeft"},
+            "MINIMAP":{"enabled":true},
+            "SOME_NEW_MOD":{"enabled":true},
+            "OFF_MOD":{"enabled":false},
+            "KEYSTROKE_KEY_W":{"x":1.0,"y":1.0,"position":"topLeft"},
+            "ARMORSTATUS_HELMET_CHILD":{"enabled":true,"x":1.0,"y":2.0,"position":"topLeft"},
+            "LIGHTING":{"enabled":true},
+            "FPS":{"enabled":true}
+        }"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let ids: Vec<&str> = report.mod_changes.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [mako_mods::FPS]);
+    assert!(listed(&report, "REACH_DISPLAY", Reason::NotAllowed));
+    assert!(listed(&report, "HITBOX", Reason::NotAllowed));
+    assert!(listed(&report, "MINIMAP", Reason::NotAllowed));
+    assert!(listed(&report, "SOME_NEW_MOD", Reason::NoMakoMod));
+    assert!(listed(
+        &report,
+        "LIGHTING",
+        Reason::NeedsCheck(mako_mods::FULLBRIGHT)
+    ));
+    for hidden in ["OFF_MOD", "KEYSTROKE_KEY_W", "ARMORSTATUS_HELMET_CHILD"] {
+        assert!(
+            !report.unmapped.iter().any(|u| u.item == hidden),
+            "{hidden}"
+        );
+    }
+}
+
+#[test]
+fn lunar_options_and_mod_keys_are_converted() {
+    let tmp = TempDir::new();
+    lunar_fixture(&tmp, "{}");
+    tmp.write(
+        ".lunarclient/profiles/1.8/options.txt",
+        "fov:90.0\nkey_key.forward:key.keyboard.w\nkey_key.attack:key.mouse.left\nrenderDistance:10\n",
+    );
+    tmp.write(
+        ".lunarclient/profiles/1.8/optionsLC.txt",
+        r#"{"fov":"100.0","key_key.jump":"key.keyboard.space","key_Zoom Key":"key.keyboard.z","key_Freelook":"key.mouse.4","key_Other Key":"key.keyboard.k","key_Unbound":"key.keyboard.unknown"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        report.option_lines,
+        [
+            "fov:100",
+            "key_key.forward:17",
+            "key_key.attack:-100",
+            "renderDistance:10",
+            "key_key.jump:57",
+        ]
+    );
+    let zoom = change(&report, mako_mods::ZOOM).unwrap();
+    assert_eq!(zoom.enabled, None);
+    assert_eq!(
+        zoom.settings,
+        [("key", SettingValue::Key(KeyBind::single(44)))]
+    );
+    let freelook = change(&report, mako_mods::FREELOOK).unwrap();
+    assert_eq!(
+        freelook.settings,
+        [("key", SettingValue::Key(KeyBind::single(-97)))]
+    );
+    assert!(listed(&report, "key_Other Key", Reason::NoEquivalent));
+    assert!(!report.unmapped.iter().any(|u| u.item == "key_Unbound"));
+}
+
+#[test]
+fn oversized_and_broken_files_are_skipped_not_fatal() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", PROFILES);
+    tmp.write(
+        ".lunarclient/settings/game/pvp/mods.json",
+        &" ".repeat((1 << 20) + 1),
+    );
+    tmp.write(".lunarclient/profiles/1.8/optionsLC.txt", "{oops");
+    tmp.write(".lunarclient/profiles/1.8/options.txt", "fov:80\n");
+    let report = run(&tmp, Client::Lunar);
+    assert!(report.mod_changes.is_empty());
+    assert!(listed(
+        &report,
+        "settings/game/pvp/mods.json",
+        Reason::TooLarge
+    ));
+    assert!(listed(
+        &report,
+        "profiles/1.8/optionsLC.txt",
+        Reason::BadFormat
+    ));
+    assert_eq!(report.option_lines, ["fov:80"]);
+
+    let broken = TempDir::new();
+    broken.write(
+        ".lunarclient/settings/game/profile_manager.json",
+        "not json",
+    );
+    let report = run(&broken, Client::Lunar);
+    assert_eq!(report.profile, None);
+    assert!(listed(
+        &report,
+        "settings/game/profile_manager.json",
+        Reason::BadFormat
+    ));
+}
+
+#[test]
+fn a_bad_profile_name_never_leaves_the_game_folder() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".lunarclient/settings/game/profile_manager.json",
+        r#"[{"name":"../../..","active":true}]"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.profile, None);
+    assert!(report.mod_changes.is_empty());
+}
+
+fn feather_fixture(tmp: &TempDir, game: &str) {
+    let settings = json!({ "mcPath": tmp.0.join(game).to_str().unwrap() }).to_string();
+    tmp.write(".feather/settings.json", &settings);
+    tmp.write(
+        &format!("{game}/feather/configuration/current.profile"),
+        "fight\n",
+    );
+    tmp.write(
+        &format!("{game}/feather/configuration/profiles/fight.json"),
+        r#"{
+            "fps":{"enabled":"true","hudAnchor":"top_right","hudRelativeX":"-10","hudRelativeY":"4","hudScale":"1.5"},
+            "keystrokes":{"enabled":"false","keyOpenGui":"74","name":"x"},
+            "reachDisplay":{"enabled":"true"},
+            "hitbox":{"enabled":"true"},
+            "perspective":{"enabled":"true"},
+            "toggleSprint":{"enabled":"true"},
+            "weirdMod":{"enabled":"true"},
+            "cps":{"hudAnchor":"nowhere","hudRelativeX":"1","hudRelativeY":"1"}
+        }"#,
+    );
+    tmp.write(
+        &format!("{game}/feather/mc_options_v2.txt"),
+        "fov:90\nkey_key.forward:key.keyboard.up\nkey_key.jump:57\n",
+    );
+}
+
+#[test]
+fn feather_reads_string_values_from_the_selected_profile() {
+    let tmp = TempDir::new();
+    feather_fixture(&tmp, "game");
+    let install = find(&tmp, Client::Feather);
+    assert_eq!(install.game_dir, tmp.0.join("game"));
+    let report = import(&install);
+    assert_eq!(report.profile.as_deref(), Some("fight"));
+    let fps = change(&report, mako_mods::FPS).unwrap();
+    assert_eq!(fps.enabled, Some(true));
+    let placement = fps.placement.unwrap();
+    assert!(near(placement.x, 470.0 / 480.0));
+    assert!(near(placement.y, 4.0 / 270.0));
+    assert_eq!(placement.scale, 1.5);
+    assert_eq!(
+        change(&report, mako_mods::KEYSTROKES).unwrap().enabled,
+        Some(false)
+    );
+    assert!(change(&report, mako_mods::CPS).is_none());
+    assert!(change(&report, mako_mods::TOGGLE_SPRINT).is_some());
+    assert!(change(&report, mako_mods::FREELOOK).is_none());
+    assert!(listed(&report, "reachDisplay", Reason::NotAllowed));
+    assert!(listed(&report, "hitbox", Reason::NotAllowed));
+    assert!(listed(
+        &report,
+        "perspective",
+        Reason::NeedsCheck(mako_mods::FREELOOK)
+    ));
+    assert!(listed(
+        &report,
+        "toggleSprint",
+        Reason::NeedsCheck(mako_mods::TOGGLE_SNEAK)
+    ));
+    assert!(listed(&report, "weirdMod", Reason::NoMakoMod));
+    assert!(listed(
+        &report,
+        "keystrokes.keyOpenGui",
+        Reason::KeyCodesUnknown
+    ));
+    assert_eq!(report.option_lines, ["fov:90", "key_key.forward:200"]);
+    assert!(listed(&report, "key_key.jump", Reason::KeyCodesUnknown));
+}
+
+#[test]
+fn feather_without_a_current_profile_uses_default_and_the_standard_folder() {
+    let tmp = TempDir::new();
+    tmp.write(".feather/launcher.log", "");
+    tmp.write(
+        ".minecraft/feather/configuration/profiles/default.json",
+        r#"{"ping":{"enabled":"true"}}"#,
+    );
+    let install = find(&tmp, Client::Feather);
+    assert_eq!(install.game_dir, tmp.0.join(".minecraft"));
+    let report = import(&install);
+    assert_eq!(report.profile.as_deref(), Some("default"));
+    assert_eq!(
+        change(&report, mako_mods::PING).unwrap().enabled,
+        Some(true)
+    );
+}
+
+fn dawn_profile(tmp: &TempDir, id: &str, version: &str) {
+    tmp.write(
+        &format!(".dawn/profiles/{id}/profile.json"),
+        &json!({
+            "schemaVersion": 3,
+            "profile": {
+                "id": id,
+                "kind": "Custom",
+                "name": id,
+                "minecraftVersion": version,
+                "loader": {"kind": "Fabric", "version": "0.16.14"}
+            }
+        })
+        .to_string(),
+    );
+}
+
+#[test]
+fn dawn_top_level_version_is_still_read() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".dawn/profiles/old/profile.json",
+        r#"{"minecraftVersion":"1.8.9"}"#,
+    );
+    let install = find(&tmp, Client::Dawn);
+    assert_eq!(install.minecraft_version.as_deref(), Some("1.8.9"));
+}
+
+#[test]
+fn dawn_prefers_a_1_8_9_profile_even_when_a_newer_one_exists() {
+    let tmp = TempDir::new();
+    dawn_profile(&tmp, "a-old", "1.8.9");
+    dawn_profile(&tmp, "z-new", "1.21.11");
+    let install = find(&tmp, Client::Dawn);
+    assert_eq!(install.profile.as_deref(), Some("a-old"));
+    assert_eq!(install.minecraft_version.as_deref(), Some("1.8.9"));
+    assert_eq!(
+        install.game_dir,
+        tmp.0.join(".dawn/profiles/a-old/.minecraft")
+    );
+    tmp.write(
+        ".dawn/profiles/a-old/.minecraft/feather/configuration/profiles/default.json",
+        r#"{"fps":{"enabled":"true"}}"#,
+    );
+    tmp.write(
+        ".dawn/profiles/a-old/.minecraft/feather/mc_options_v2.txt",
+        "key_key.forward:key.keyboard.w\n",
+    );
+    let report = import(&install);
+    assert_eq!(report.profile.as_deref(), Some("a-old"));
+    assert_eq!(report.option_lines, ["key_key.forward:17"]);
+    assert!(change(&report, mako_mods::FPS).is_some());
+}
+
+#[test]
+fn dawn_other_versions_import_video_and_mods_but_no_key_binds() {
+    let tmp = TempDir::new();
+    dawn_profile(&tmp, "only", "1.21.11");
+    tmp.write(
+        ".dawn/profiles/only/.minecraft/feather/configuration/profiles/default.json",
+        r#"{"cps":{"enabled":"true"}}"#,
+    );
+    tmp.write(
+        ".dawn/profiles/only/.minecraft/options.txt",
+        "fov:80\nkey_key.forward:key.keyboard.w\n",
+    );
+    let report = run(&tmp, Client::Dawn);
+    assert_eq!(report.option_lines, ["fov:80"]);
+    assert!(listed(&report, "key binds", Reason::KeyBindsSkipped));
+    assert_eq!(change(&report, mako_mods::CPS).unwrap().enabled, Some(true));
+}
+
+#[test]
+fn badlion_is_detected_but_not_supported_yet() {
+    let tmp = TempDir::new();
+    tmp.write(".minecraft/bac/settings.txt", "anything");
+    let install = find(&tmp, Client::Badlion);
+    assert_eq!(install.support, Support::NotSupportedYet);
+    let report = import(&install);
+    assert!(report.option_lines.is_empty() && report.mod_changes.is_empty());
+    assert_eq!(
+        report.unmapped,
+        [Unmapped {
+            item: "Badlion Client".to_string(),
+            reason: Reason::NotSupportedYet
+        }]
+    );
+}
+
+#[test]
+fn vanilla_options_keep_lwjgl2_codes_and_convert_names() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".minecraft/options.txt",
+        "fov:90.0\nkey_key.jump:57\nkey_key.sneak:54\nkey_key.chat:key.keyboard.t\nrenderDistance:8\nunknown:1\n",
+    );
+    let report = run(&tmp, Client::Vanilla);
+    assert_eq!(
+        report.option_lines,
+        [
+            "fov:90",
+            "key_key.jump:57",
+            "key_key.chat:20",
+            "renderDistance:8"
+        ]
+    );
+    assert!(listed(&report, "key_key.sneak", Reason::ReservedKey));
+    assert!(report.mod_changes.is_empty());
+}
+
+#[test]
+fn detect_finds_every_client_in_a_fixed_order() {
+    let tmp = TempDir::new();
+    assert!(detect(&tmp.env()).is_empty());
+    assert!(detect(&Env::default()).is_empty());
+    tmp.write(".lunarclient/settings/game/profile_manager.json", "[]");
+    tmp.write(".feather/settings.json", "{}");
+    dawn_profile(&tmp, "p1", "1.8.9");
+    tmp.write(".minecraft/bac/x.txt", "");
+    tmp.write(".minecraft/options.txt", "fov:70\n");
+    let clients: Vec<Client> = detect(&tmp.env())
+        .iter()
+        .map(|install| install.client)
+        .collect();
+    assert_eq!(
+        clients,
+        [
+            Client::Lunar,
+            Client::Feather,
+            Client::Dawn,
+            Client::Badlion,
+            Client::Vanilla
+        ]
+    );
+}
+
+#[test]
+fn the_vanilla_folder_can_be_overridden() {
+    let tmp = TempDir::new();
+    tmp.write("custom/options.txt", "fov:70\n");
+    let env = Env {
+        home: None,
+        appdata: None,
+        minecraft_dir: Some(tmp.0.join("custom")),
+    };
+    let found = detect(&env);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].client, Client::Vanilla);
+}
+
+#[test]
+fn env_reads_the_usual_variables() {
+    let env = Env::from_vars(|key| match key {
+        "HOME" | "USERPROFILE" => Some("/home/x".into()),
+        "APPDATA" => Some("/appdata".into()),
+        "MAKO_MINECRAFT_DIR" => Some("".into()),
+        _ => None,
+    });
+    assert_eq!(env.home.as_deref(), Some(std::path::Path::new("/home/x")));
+    assert_eq!(
+        env.appdata.as_deref(),
+        Some(std::path::Path::new("/appdata"))
+    );
+    assert_eq!(env.minecraft_dir, None);
+}
+
+#[test]
+fn account_files_are_never_opened() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"FPS":{"enabled":true,"x":1.0,"y":1.0,"position":"topLeft"}}"#,
+    );
+    tmp.write(".lunarclient/profiles/1.8/options.txt", "fov:80\n");
+    feather_fixture(&tmp, "game");
+    dawn_profile(&tmp, "p1", "1.8.9");
+    tmp.write(".minecraft/options.txt", "fov:70\n");
+
+    let collect =
+        |tmp: &TempDir| -> Vec<ImportReport> { detect(&tmp.env()).iter().map(import).collect() };
+    let before = collect(&tmp);
+    assert_eq!(before.len(), 4);
+
+    let huge = "x".repeat(3 << 20);
+    for path in [
+        ".lunarclient/settings/game/accounts.json",
+        ".lunarclient/settings/game/pvp/accounts.local.json",
+        ".lunarclient/accounts.json",
+        ".lunarclient/creds/credentials.json",
+        ".feather/accounts.json",
+        ".feather/account.txt",
+        "game/feather/accounts.json",
+        ".dawn/accounts.json",
+        ".dawn/profiles/p1/accounts.json",
+        ".minecraft/launcher_accounts.json",
+        ".minecraft/launcher_accounts_microsoft_store.json",
+        ".minecraft/_IAS_ACCOUNTS.json",
+    ] {
+        tmp.write(path, &huge);
+    }
+    assert_eq!(collect(&tmp), before);
+}

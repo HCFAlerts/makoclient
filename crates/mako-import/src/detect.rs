@@ -1,0 +1,134 @@
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::Value;
+
+use crate::env::Env;
+use crate::reader::{read_text, valid_name};
+use crate::report::{Client, Install, Support};
+
+const LEGACY_VERSION: &str = "1.8.9";
+
+struct DawnProfile {
+    id: String,
+    version: Option<String>,
+    modified: Option<SystemTime>,
+}
+
+pub fn detect(env: &Env) -> Vec<Install> {
+    let mut found = Vec::new();
+    found.extend(lunar(env));
+    found.extend(feather(env));
+    found.extend(dawn(env));
+    found.extend(badlion(env));
+    found.extend(vanilla(env));
+    found
+}
+
+fn install(client: Client, game_dir: PathBuf) -> Install {
+    Install {
+        client,
+        game_dir,
+        profile: None,
+        minecraft_version: None,
+        support: Support::Supported,
+    }
+}
+
+fn lunar(env: &Env) -> Option<Install> {
+    let root = env.home.as_ref()?.join(".lunarclient");
+    root.is_dir().then(|| install(Client::Lunar, root))
+}
+
+fn feather_mc_path(root: &Path) -> Option<PathBuf> {
+    let text = read_text(&root.join("settings.json")).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let path = value.get("mcPath")?.as_str()?.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn feather(env: &Env) -> Option<Install> {
+    let root = env.config_base()?.join(".feather");
+    if !root.is_dir() {
+        return None;
+    }
+    let game_dir = feather_mc_path(&root).or_else(|| env.standard_minecraft())?;
+    Some(install(Client::Feather, game_dir))
+}
+
+fn dawn_profiles(profiles: &Path) -> Vec<DawnProfile> {
+    let Ok(entries) = std::fs::read_dir(profiles) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !valid_name(&id) {
+            continue;
+        }
+        let file = entry.path().join("profile.json");
+        let Ok(text) = read_text(&file) else {
+            continue;
+        };
+        let version = serde_json::from_str::<Value>(&text).ok().and_then(|value| {
+            value
+                .pointer("/profile/minecraftVersion")
+                .or_else(|| value.get("minecraftVersion"))?
+                .as_str()
+                .map(str::to_string)
+        });
+        let modified = std::fs::metadata(&file)
+            .and_then(|meta| meta.modified())
+            .ok();
+        found.push(DawnProfile {
+            id,
+            version,
+            modified,
+        });
+    }
+    found
+}
+
+fn dawn(env: &Env) -> Option<Install> {
+    let profiles = env.config_base()?.join(".dawn").join("profiles");
+    let all = dawn_profiles(&profiles);
+    let legacy: Vec<&DawnProfile> = all
+        .iter()
+        .filter(|profile| profile.version.as_deref() == Some(LEGACY_VERSION))
+        .collect();
+    let pool = if legacy.is_empty() {
+        all.iter().collect()
+    } else {
+        legacy
+    };
+    let best = pool
+        .into_iter()
+        .max_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.id.cmp(&b.id)))?;
+    let mut found = install(Client::Dawn, profiles.join(&best.id).join(".minecraft"));
+    found.profile = Some(best.id.clone());
+    found.minecraft_version = best.version.clone();
+    Some(found)
+}
+
+fn badlion(env: &Env) -> Option<Install> {
+    let candidates = [
+        env.config_base().map(|base| base.join(".badlion")),
+        env.standard_minecraft().map(|dir| dir.join("bac")),
+    ];
+    let root = candidates
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_dir())?;
+    let mut found = install(Client::Badlion, root);
+    found.support = Support::NotSupportedYet;
+    Some(found)
+}
+
+fn vanilla(env: &Env) -> Option<Install> {
+    let dir = env.vanilla_minecraft()?;
+    dir.join("options.txt")
+        .is_file()
+        .then(|| install(Client::Vanilla, dir))
+}
