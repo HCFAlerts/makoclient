@@ -918,3 +918,15 @@ Founder laptop: AMD Ryzen 5 PRO 5650U with Radeon (RADV Renoir), GNOME Wayland, 
 
 The entity build phase (named `build: hud` in the frame stats, but it holds all entity, mob, shadow and particle work) spent 2.4 ms per frame in `push_mobs`: about 200 mobs per frame, all past 64 blocks. With the CPU work gone the frame became GPU bound, and the old rule (draw off screen while the present thread is busy) left only 80 of 315 frames on screen. Terrain cutout (leaves) is now the largest GPU cost on this laptop (1.6 of 3.1 ms).
 
+
+## First real Quick setup run (2026-11-20, #333)
+
+Founder's laptop (Ryzen 5 PRO 5650U, Vega 7, Fedora GNOME Wayland, 60 Hz), release client, the launcher's Quick setup runner driven from a temporary test (no launcher window). The CPU was still capped at 2.3 GHz after a battery phase, so the FPS are lower than normal.
+
+| Step | API | Settings | Present mode | FPS | 1 % low |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Vulkan | render distance 12, Fancy, smooth lighting max | Mailbox | 253 | 112 |
+| 2 | OpenGL | same | Fifo (vsync) | 60 | 45 |
+| 3 | Vulkan | render distance 16 | Mailbox | 183 | 61 |
+
+Result: Vulkan, render distance 16 (target 120 = 2× 60 Hz). The whole run took **18 s** including three world starts (about 1–1.5 s each). OpenGL on Wayland only offers Fifo, so it is capped at the refresh rate; that is what a player on OpenGL would get too, so the comparison is fair. The OpenGL run saves no screenshot, so the blank-screen check does not apply to it.
