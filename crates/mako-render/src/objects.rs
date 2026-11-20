@@ -78,7 +78,6 @@ const PAINTING_HALF_DEPTH: f32 = 1.0 / 32.0;
 const HANGING_OFFSET: f32 = 0.46875;
 const FRAME_BAR: f32 = 1.0 / 16.0;
 const FRAME_SIZE: f32 = 0.75;
-const MAP_IN_FRAME: f32 = 0.625;
 
 pub fn facing(direction: u8) -> Vec3 {
     match direction & 3 {
@@ -353,18 +352,20 @@ impl EntityMesh {
         let planks = texture_origin(MobTexture::Planks);
         let back = texture_origin(MobTexture::ItemFrameBack);
         let half = FRAME_SIZE / 2.0;
-        self.front_quad(
-            center + f * (PAINTING_HALF_DEPTH * 0.5),
-            r,
-            Vec3::Y,
-            (half, half),
-            back,
-            [0.0, 0.0, 16.0, 16.0],
-            [lamp[0], lamp[1], lamp[2], 1.0],
-            [1.0, 0.0],
-        );
+        if map.is_none() {
+            self.front_quad(
+                center + f * (PAINTING_HALF_DEPTH * 0.5),
+                r,
+                Vec3::Y,
+                (half, half),
+                back,
+                [0.0, 0.0, 16.0, 16.0],
+                [lamp[0], lamp[1], lamp[2], 1.0],
+                [1.0, 0.0],
+            );
+        }
         let depth = Vec3::new(0.0, 0.0, PAINTING_HALF_DEPTH);
-        for (offset, size) in [
+        let bars: [(Vec3, (f32, f32)); 4] = [
             (Vec3::Y * (half - FRAME_BAR / 2.0), (half, FRAME_BAR / 2.0)),
             (
                 Vec3::NEG_Y * (half - FRAME_BAR / 2.0),
@@ -375,7 +376,9 @@ impl EntityMesh {
                 Vec3::NEG_X * (half - FRAME_BAR / 2.0),
                 (FRAME_BAR / 2.0, half),
             ),
-        ] {
+        ];
+        let drawn_bars = if map.is_none() { &bars[..] } else { &[] };
+        for &(offset, size) in drawn_bars {
             let c = center + r * offset.x + Vec3::Y * offset.y + f * PAINTING_HALF_DEPTH;
             self.oriented_box(
                 c,
@@ -401,9 +404,9 @@ impl EntityMesh {
             let size = MAP_PIXELS as f32;
             let m = basis
                 * turn
-                * Mat4::from_scale(Vec3::splat(MAP_IN_FRAME / size))
+                * Mat4::from_scale(Vec3::splat(1.0 / size))
                 * Mat4::from_translation(Vec3::new(-size / 2.0, -size / 2.0, 0.0));
-            self.map_card(m, map, lamp);
+            self.framed_map_card(m, map, lamp);
         } else if let Some(held) = held {
             let spin = Mat4::from_rotation_z(-(f32::from(rotation & 7)) * PI / 4.0);
             let basis = Mat4::from_cols(
@@ -1072,6 +1075,28 @@ mod tests {
             assert_eq!(facing(d).y, 0.0);
         }
         assert_eq!(facing(4), facing(0));
+    }
+
+    #[test]
+    fn a_framed_map_covers_exactly_the_block_face() {
+        let card = MapCard {
+            slot: 0,
+            icons: &[],
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.item_frame(Vec3::new(0.0, 64.0, 0.0), 2, None, Some(&card), 0, [1.0; 3]);
+        let vertices = &mesh.batches[Layer::Model as usize].vertices;
+        assert!(!vertices.is_empty());
+        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for v in vertices {
+            low = low.min(Vec3::from(v.pos));
+            high = high.max(Vec3::from(v.pos));
+        }
+        let size = high - low;
+        let across = size.x.max(size.z);
+        assert!((across - 1.0).abs() < 1e-3, "{low} {high}");
+        assert!((size.y - 1.0).abs() < 1e-3, "{low} {high}");
+        assert!(size.x.min(size.z) < 0.01, "{low} {high}");
     }
 
     #[test]
