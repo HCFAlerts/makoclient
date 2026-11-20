@@ -114,6 +114,10 @@ impl WorldScreen {
             .any(|item| item.enabled && item.rect.contains(self.cursor))
     }
 
+    pub fn editing(&self) -> bool {
+        matches!(self.mode, Mode::Rename { .. } | Mode::Delete { .. })
+    }
+
     pub fn refresh(&mut self) {
         let keep = self.selected_folder().map(str::to_string);
         self.entries = self.saves.list();

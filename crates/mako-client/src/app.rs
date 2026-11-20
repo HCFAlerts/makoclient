@@ -6611,6 +6611,9 @@ impl ApplicationHandler for App {
                     if self.menu.button_hovered(size) {
                         self.sounds.ui_click();
                     }
+                    if self.menu.editing_world() {
+                        self.wait_for_saves();
+                    }
                     if let Some(event) = self.menu.click(size, &self.lang) {
                         self.menu_event(event, event_loop);
                     }
@@ -6681,6 +6684,9 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
+                if event.state == ElementState::Pressed && self.menu.editing_world() {
+                    self.wait_for_saves();
+                }
                 if event.state == ElementState::Pressed
                     && let Some(menu_event) =
                         self.menu
