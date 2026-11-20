@@ -127,13 +127,19 @@
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
-        <div class="notice import-hint" id="import-hint" hidden>
+        <div class="notice import-hint" id="import-hint" role="status" hidden>
           <span id="import-hint-text"></span>
-          <button class="link accent" id="import-hint-open" type="button">
-            Import
+          <button class="btn accent" id="import-hint-open" type="button">
+            Import settings
+          </button>
+          <button class="link accent" id="import-hint-undo" type="button" hidden>
+            <span data-icon="undo"></span>Undo
+          </button>
+          <button class="link" id="import-hint-choose" type="button">
+            Choose what to import
           </button>
           <button class="link" id="import-hint-dismiss" type="button">
-            Dismiss
+            Not now
           </button>
         </div>
         <div class="banner" data-art="ocean" data-focus="240,116" data-top="60">

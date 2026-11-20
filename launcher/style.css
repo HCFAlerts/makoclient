@@ -1869,11 +1869,8 @@ label.import-row:hover {
 .import-list .import-list {
   padding-left: 1.5rem;
 }
-.import-source[aria-pressed="true"] {
+.import-source[aria-current="true"] {
   background: rgba(22, 136, 255, 0.12);
-}
-.import-source:disabled .option-name {
-  color: var(--muted);
 }
 .import-toggle {
   flex: 1;
@@ -1938,4 +1935,10 @@ input[type="checkbox"]:indeterminate::before {
 #import-undo-dialog {
   width: min(30rem, calc(100vw - 48px));
   border: 1px solid var(--edge);
+}
+.import-hint .btn,
+.import-source .btn {
+  min-height: 2rem;
+  padding: 0 0.875rem;
+  font-size: 0.8125rem;
 }

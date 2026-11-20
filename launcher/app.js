@@ -1625,6 +1625,8 @@ const previewImport = {
     const fail = previewOptions.get("import");
     if (command === "import_detect") return this.sources();
     if (command === "import_backups") return [...this.backups];
+    if (command === "import_hint") return previewOptions.get("hint") ?? "open";
+    if (command === "import_hint_mark") return null;
     if (command === "import_preview") {
       if (fail === "signin")
         throw "Sign in first, so the import knows which player to set up.";
@@ -1784,38 +1786,37 @@ function syncImportBusy() {
 }
 
 function sourceRow(source) {
-  const item = document.createElement("li");
-  const button = importNode("button", "menu-item import-source");
-  button.type = "button";
-  button.dataset.source = source.source;
-  button.dataset.fixed = String(!source.supported);
-  const chosen = importView.source === source.source;
-  button.setAttribute("aria-pressed", String(chosen));
+  const item = importNode("li", "import-row import-source");
+  item.setAttribute(
+    "aria-current",
+    String(importView.source === source.source),
+  );
   const text = importNode("span", "option-text entry-text");
   const details = [
     source.profile && `Profile ${source.profile}`,
     source.minecraft_version && `Minecraft ${source.minecraft_version}`,
   ].filter(Boolean);
-  const summary = details.join(" · ") || "Settings found";
   text.append(
     importNode("span", "option-name", source.label),
-    importNode("span", "option-summary", summary),
+    importNode("span", "option-summary", details.join(" · ") || "Settings found"),
   );
-  button.setAttribute(
-    "aria-label",
-    [source.label, summary, !source.supported && "Not supported yet"]
-      .filter(Boolean)
-      .join(", "),
-  );
-  const mark = source.supported
-    ? importIcon(chosen ? "check" : "arrow", "option-state")
-    : importNode("span", "option-state", "Not supported yet");
-  button.append(
+  item.append(
     importIcon(IMPORT_CLIENTS[source.source]?.[1] ?? "cube", "entry-icon"),
     text,
-    mark,
   );
-  item.append(button);
+  if (!source.supported) {
+    item.append(importNode("span", "option-state", "Not supported yet"));
+    return item;
+  }
+  const choose = importNode("button", "link", "Choose what to import");
+  choose.type = "button";
+  choose.dataset.choose = source.source;
+  choose.setAttribute("aria-label", `Choose what to import from ${source.label}`);
+  const quick = importNode("button", "btn accent", "Import settings");
+  quick.type = "button";
+  quick.dataset.quick = source.source;
+  quick.setAttribute("aria-label", `Import settings from ${source.label}`);
+  item.append(choose, quick);
   return item;
 }
 
@@ -2005,23 +2006,90 @@ function renderImportBackups() {
   syncImportBusy();
 }
 
-function importHintSource() {
-  if (state?.preferences.import_hint !== "open") return null;
-  const found = (importView.sources ?? []).filter((source) => source.supported);
-  return found.find((source) => source.source !== "vanilla") ?? found[0] ?? null;
+const importHint = {
+  result: null,
+  backup: null,
+  source: null,
+  shown: false,
+  closed: false,
+  checking: false,
+  signedIn: null,
+};
+
+function importHintBlocked() {
+  return (
+    !state ||
+    document.body.dataset.page !== "play" ||
+    Boolean(document.querySelector("dialog[open]")) ||
+    pending === "launch" ||
+    launchAfterSignIn ||
+    state.session.running
+  );
 }
 
 function renderImportHint() {
-  const source = importHintSource();
-  $("#import-hint").hidden = !source;
-  if (source)
-    $("#import-hint-text").textContent = `Found your ${IMPORT_CLIENTS[source.source]?.[0] ?? source.label} settings. Import them?`;
+  const source = importHint.source;
+  const result = importHint.result;
+  const show =
+    (Boolean(result) || (Boolean(source) && !importHint.closed)) &&
+    !importHintBlocked();
+  $("#import-hint").hidden = !show;
+  if (!show) return;
+  const working = Boolean(result) && !result.error && !result.backup && importView.busy;
+  $("#import-hint").classList.toggle("error", Boolean(result?.error));
+  $("#import-hint-text").textContent = result
+    ? result.message
+    : `Coming from ${source.label}? Import your settings and play like you always do, with better FPS.`;
+  $("#import-hint-open").hidden = Boolean(result);
+  $("#import-hint-choose").hidden = Boolean(result);
+  $("#import-hint-undo").hidden = !importHint.backup;
+  $("#import-hint-dismiss").textContent = result ? "Done" : "Not now";
+  for (const button of $("#import-hint").querySelectorAll("button"))
+    button.disabled = working;
+  if (result) return;
+  if (!importHint.shown) {
+    importHint.shown = true;
+    markImportHint("shown");
+  }
+}
+
+async function evaluateImportHint() {
+  if (importHint.source || importHint.closed || importHint.checking || !state)
+    return;
+  importHint.signedIn = signedIn();
+  if (state.preferences.import_hint !== "open") return;
+  const candidate = (importView.sources ?? []).find(
+    (source) => source.supported && source.source !== "vanilla",
+  );
+  if (!candidate) return;
+  importHint.checking = true;
+  try {
+    const saved = await importCall("import_hint");
+    if (saved !== "open") {
+      importHint.closed = true;
+      markImportHint(saved);
+      return;
+    }
+    const plan = await importCall("import_preview", { source: candidate.source });
+    if (plan.groups.some((group) => group.items.some((item) => !item.unchanged)))
+      importHint.source = candidate;
+  } catch {
+    importHint.source = null;
+  } finally {
+    importHint.checking = false;
+  }
+  renderImportHint();
 }
 
 function markImportHint(value) {
-  $("#import-hint").hidden = true;
-  if (!state || state.preferences.import_hint === value) return;
-  if (value === "dismissed" && state.preferences.import_hint !== "open") return;
+  if (value !== "shown") {
+    importHint.closed = true;
+    $("#import-hint").hidden = true;
+  }
+  if (!state) return;
+  const current = state.preferences.import_hint;
+  if (current === value || current === "imported" || value === "open") return;
+  importCall("import_hint_mark", { state: value }).catch(() => {});
   settingsWrites = settingsWrites
     .then(() => save({ ...state.preferences, import_hint: value }))
     .catch((error) => notice(errorText(error), true));
@@ -2041,7 +2109,7 @@ async function loadImportSources() {
   } finally {
     importView.busy = false;
     renderImportSources();
-    renderImportHint();
+    evaluateImportHint();
     syncImportPlan();
   }
 }
@@ -2116,8 +2184,10 @@ function appliedSummary(plan, ids) {
 }
 
 $("#import-sources").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-source]");
-  if (button && !button.disabled) openImportPreview(button.dataset.source);
+  const choose = event.target.closest("[data-choose]");
+  const quick = event.target.closest("[data-quick]");
+  if (choose && !choose.disabled) openImportPreview(choose.dataset.choose);
+  else if (quick && !quick.disabled) runImport(quick.dataset.quick);
 });
 $("#import-groups").addEventListener("change", (event) => {
   const target = event.target;
@@ -2159,35 +2229,48 @@ $("#import-unmapped-toggle").addEventListener("click", () => {
   importView.showUnmapped = !importView.showUnmapped;
   syncImportPlan();
 });
-$("#import-apply").addEventListener("click", async () => {
-  const plan = importView.plan;
-  const selectedIds = selectedImportIds();
-  if (!plan || importView.busy || selectedIds.length === 0) return;
+function changedIds(plan) {
+  return plan.groups
+    .flatMap((group) => group.items)
+    .filter((item) => item.selected && !item.unchanged)
+    .map((item) => item.id);
+}
+
+async function runImport(source, chosen = null) {
+  if (importView.busy) return null;
   importView.busy = true;
   importView.applying = true;
   importStatus("Importing…");
   syncImportPlan();
   try {
-    const result = await importCall("import_apply", {
-      source: plan.source,
-      selectedIds,
-    });
-    importStatus(
-      result.applied.length
-        ? appliedSummary(plan, result.applied)
-        : "Nothing changed. Your settings already match.",
-      "saved",
-      result.backup,
-    );
+    const plan =
+      chosen ?? (await importCall("import_preview", { source }));
+    const selectedIds = chosen ? selectedImportIds() : changedIds(plan);
+    if (selectedIds.length === 0) {
+      importStatus("Nothing to import. Your settings already match.", "saved");
+      return { message: "Nothing to import. Your settings already match." };
+    }
+    const result = await importCall("import_apply", { source, selectedIds });
+    const message = result.applied.length
+      ? appliedSummary(plan, result.applied)
+      : "Nothing changed. Your settings already match.";
+    importStatus(message, "saved", result.backup);
     markImportHint("imported");
     await reloadImport();
+    return { message, backup: result.backup };
   } catch (error) {
-    importStatus(importError(error), "error");
+    const message = importError(error);
+    importStatus(message, "error");
+    return { message, error: true };
   } finally {
     importView.busy = false;
     importView.applying = false;
     syncImportPlan();
   }
+}
+
+$("#import-apply").addEventListener("click", () => {
+  if (importView.plan) runImport(importView.plan.source, importView.plan);
 });
 $("#import-rescan").addEventListener("click", () => {
   loadImportSources();
@@ -2202,23 +2285,29 @@ function confirmImportUndo(backup) {
   importUndoDialog.showModal();
 }
 async function runImportUndo(backup) {
+  if (importView.busy) return null;
   importView.busy = true;
   importStatus("Undoing…");
   syncImportPlan();
+  let message = "Import undone. Your old settings are back.";
+  let error = false;
   try {
     await importCall("import_undo", { backupId: backup.id });
-    importStatus("Import undone. Your old settings are back.", "saved");
-  } catch (error) {
-    importStatus(importError(error), "error");
+    importStatus(message, "saved");
+  } catch (failure) {
+    message = importError(failure);
+    error = true;
+    importStatus(message, "error");
   } finally {
     await reloadImport();
     importView.busy = false;
     syncImportPlan();
   }
+  return { message, error };
 }
-$("#import-undo-last").addEventListener("click", () =>
-  confirmImportUndo(importView.lastBackup),
-);
+$("#import-undo-last").addEventListener("click", () => {
+  if (importView.lastBackup) runImportUndo(importView.lastBackup);
+});
 $("#import-backups").addEventListener("click", (event) => {
   const button = event.target.closest("[data-backup]");
   if (button)
@@ -2235,25 +2324,68 @@ $("#import-undo-confirm").addEventListener("click", () => {
   importView.undoTarget = null;
   if (backup) runImportUndo(backup);
 });
-$("#import-hint-open").addEventListener("click", () => {
-  const source = importHintSource();
+function showHintResult(result, backup = null) {
+  importHint.result = result;
+  importHint.backup = backup;
+  renderImportHint();
+}
+$("#import-hint-open").addEventListener("click", async () => {
+  const source = importHint.source;
+  if (!source) return;
+  markImportHint("dismissed");
+  showHintResult({ message: "Importing…" });
+  const result = (await runImport(source.source)) ?? {
+    message: "Another import is still running. Wait for it to finish.",
+    error: true,
+  };
+  showHintResult(result, result.backup ?? null);
+});
+$("#import-hint-undo").addEventListener("click", async () => {
+  const backup = importHint.backup;
+  if (!backup) return;
+  showHintResult({ message: "Undoing…" });
+  const result = (await runImportUndo(backup)) ?? {
+    message: "Another import is still running. Wait for it to finish.",
+    error: true,
+  };
+  showHintResult(result, result.error ? backup : null);
+});
+$("#import-hint-dismiss").addEventListener("click", () => {
+  if (importHint.result) showHintResult(null);
+  markImportHint("dismissed");
+});
+$("#import-hint-choose").addEventListener("click", () => {
+  const source = importHint.source;
+  showHintResult(null);
+  markImportHint("dismissed");
   page("settings");
   $("#import-section").scrollIntoView({ block: "start" });
   if (source && importView.source !== source.source)
     openImportPreview(source.source);
 });
-$("#import-hint-dismiss").addEventListener("click", () =>
-  markImportHint("dismissed"),
-);
 for (const button of document.querySelectorAll('[data-page="settings"]'))
   button.addEventListener("click", () => {
+    const found = (importView.sources ?? []).some(
+      (source) => source.supported && source.source !== "vanilla",
+    );
+    if (found || importHint.shown) markImportHint("dismissed");
     loadImportSources();
     loadImportBackups();
   });
+for (const dialog of document.querySelectorAll("dialog"))
+  dialog.addEventListener("close", () => setTimeout(renderImportHint));
+for (const button of document.querySelectorAll('[data-page="play"]'))
+  button.addEventListener("click", () => setTimeout(renderImportHint));
 
 function startImport() {
   loadImportSources();
   loadImportBackups();
+  setInterval(() => {
+    if (document.hidden) return;
+    renderImportHint();
+    if (!importHint.source && importHint.signedIn !== signedIn())
+      evaluateImportHint();
+  }, STATE_POLL);
 }
 
 try {
