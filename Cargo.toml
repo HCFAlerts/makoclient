@@ -22,6 +22,7 @@ mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }
 mako-sysmem = { path = "crates/mako-sysmem" }
 mako-world = { path = "crates/mako-world" }
+mako-world-v774 = { path = "crates/mako-world-v774" }
 anyhow = "1"
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 cpal = "0.18"
