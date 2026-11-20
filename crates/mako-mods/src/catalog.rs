@@ -709,12 +709,21 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: true,
         hud: Some((0.5, 0.37)),
-        settings: &[toggle(
-            "icon",
-            "Show icon",
-            "Shows the block's item icon next to its name.",
-            true,
-        )],
+        settings: &[
+            toggle(
+                "icon",
+                "Show icon",
+                "Shows the block's item icon next to its name.",
+                true,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::COOLDOWNS,
