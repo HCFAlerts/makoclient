@@ -2300,47 +2300,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut containers = windows(scene, &mut inventory, &lang);
     let effects = snapshot_effects(scene);
     let icons = hud.items.clone();
-    let diag = scene.name.is_some_and(|name| name.starts_with("horizon-"));
-    let mut diag_rows = Vec::new();
     for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
-        if diag
-            && (pos.x - (spawn.0 as i32 >> 4)).abs() <= 3
-            && (pos.z - (spawn.2 as i32 >> 4)).abs() <= 3
-        {
-            diag_rows.push((pos.x, pos.z, pos.y, mesh.quad_count()));
-        }
         renderer.world_mut().update_section(pos, mesh);
-    }
-    diag_rows.sort_unstable();
-    let ccx = spawn.0 as i32 >> 4;
-    let ccz = spawn.2 as i32 >> 4;
-    for dz in -3..=3 {
-        for dx in -3..=3 {
-            let pos = mako_world::ColumnPos {
-                x: ccx + dx,
-                z: ccz + dz,
-            };
-            let mask: String = world
-                .column(pos)
-                .map(|c| {
-                    c.sections
-                        .iter()
-                        .map(|s| if s.is_some() { '#' } else { '.' })
-                        .collect()
-                })
-                .unwrap_or_else(|| "MISSING".into());
-            let quads: Vec<String> = diag_rows
-                .iter()
-                .filter(|r| r.0 == pos.x && r.1 == pos.z)
-                .map(|r| format!("{}:{}", r.2, r.3))
-                .collect();
-            log::warn!(
-                "DIAG col {} {} sections {mask} quads {}",
-                pos.x,
-                pos.z,
-                quads.join(" ")
-            );
-        }
     }
     #[cfg(feature = "dev")]
     if movement_scene {
@@ -2496,9 +2457,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         horizon_view(&terrain, name).map(|view| (name, view))
     }) {
         renderer.set_render_distance(Some(u32::from(view.exact)));
-        if std::env::var_os("MAKO_DIAG_NOOCC").is_some_and(|v| v == "1") {
-            renderer.set_occlusion_culling(false);
-        }
         camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
         camera.yaw = view.yaw;
         camera.pitch = view.pitch;

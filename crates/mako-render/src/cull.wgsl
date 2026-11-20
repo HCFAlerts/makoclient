@@ -54,48 +54,11 @@ fn in_distance(mn: vec3<f32>) -> bool {
 }
 
 fn in_frustum(mn: vec3<f32>, mx: vec3<f32>) -> bool {
-    if (params.hiz.w & 64u) != 0u {
-        var out_mask = 63u;
-        for (var c = 0u; c < 8u; c++) {
-            let corner = vec3<f32>(
-                select(mn.x, mx.x, (c & 1u) != 0u),
-                select(mn.y, mx.y, (c & 2u) != 0u),
-                select(mn.z, mx.z, (c & 4u) != 0u),
-            );
-            let q = params.view_proj * vec4<f32>(corner, 1.0);
-            var m = 0u;
-            m |= select(0u, 1u, q.x >= -q.w);
-            m |= select(0u, 2u, q.x <= q.w);
-            m |= select(0u, 4u, q.y >= -q.w);
-            m |= select(0u, 8u, q.y <= q.w);
-            m |= select(0u, 16u, q.z >= 0.0);
-            m |= select(0u, 32u, q.z <= q.w);
-            out_mask &= ~m;
-            if q.w <= 0.0 {
-                out_mask &= ~15u;
-            }
-        }
-        return out_mask == 0u;
-    }
     var inside = true;
-    let count = select(6u, 4u, (params.hiz.w & 32u) != 0u);
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < 6u; i++) {
         let p = params.planes[i];
-        if (params.hiz.w & 16u) != 0u {
-            var any_in = false;
-            for (var c = 0u; c < 8u; c++) {
-                let corner = vec3<f32>(
-                    select(mn.x, mx.x, (c & 1u) != 0u),
-                    select(mn.y, mx.y, (c & 2u) != 0u),
-                    select(mn.z, mx.z, (c & 4u) != 0u),
-                );
-                any_in = any_in || dot(p.xyz, corner) + p.w >= 0.0;
-            }
-            inside = inside && any_in;
-        } else {
-            let far = select(mn, mx, p.xyz >= vec3<f32>(0.0));
-            inside = inside && dot(p.xyz, far) + p.w >= 0.0;
-        }
+        let far = select(mn, mx, p.xyz >= vec3<f32>(0.0));
+        inside = inside && dot(p.xyz, far) + p.w >= 0.0;
     }
     return inside;
 }
@@ -231,7 +194,7 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         if records[slot].counts[0] + records[slot].counts[1] != 0u {
             let mn = records[slot].min;
             let mx = mn + vec3<f32>(16.0);
-            let inside = ((params.hiz.w & 4u) != 0u || in_distance(mn)) && ((params.hiz.w & 2u) != 0u || ((params.hiz.w & 128u) != 0u && slot < 4096u) || ((params.hiz.w & 256u) != 0u && slot >= 4096u) || in_frustum(mn, mx));
+            let inside = in_distance(mn) && in_frustum(mn, mx);
             var draw = false;
             if phase == 0u {
                 draw = inside && visible[slot] != 0u;
@@ -246,7 +209,7 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 visible[slot] = select(0u, 1u, seen);
             }
             if draw {
-                let mask = select(facing(params.eye.xyz, mn, mx), 127u, (params.hiz.w & 8u) != 0u);
+                let mask = facing(params.eye.xyz, mn, mx);
                 want = runs(slot, 0u, mask) | (runs(slot, 1u, mask) << 16u) | 0x80000000u;
             }
         }
@@ -307,7 +270,7 @@ fn write(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
     let info = pages[page];
     let base = phase * params.pages.z;
     let mn = records[slot].min;
-    let mask = select(facing(params.eye.xyz, mn, mn + vec3<f32>(16.0)), 127u, (params.hiz.w & 8u) != 0u);
+    let mask = facing(params.eye.xyz, mn, mn + vec3<f32>(16.0));
     let start0 = base + info.commands.x;
     let start1 = base + info.commands.z;
     let run = i / RUN * RUN;
