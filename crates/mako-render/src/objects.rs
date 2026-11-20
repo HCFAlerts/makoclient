@@ -78,11 +78,6 @@ const PAINTING_HALF_DEPTH: f32 = 1.0 / 32.0;
 const HANGING_OFFSET: f32 = 0.46875;
 const FRAME_BAR: f32 = 1.0 / 16.0;
 const FRAME_SIZE: f32 = 0.75;
-const MAP_FULL_FACE: f32 = 1.0;
-
-fn frame_is_bordered(holds_map: bool) -> bool {
-    !holds_map
-}
 
 pub fn facing(direction: u8) -> Vec3 {
     match direction & 3 {
@@ -357,7 +352,7 @@ impl EntityMesh {
         let planks = texture_origin(MobTexture::Planks);
         let back = texture_origin(MobTexture::ItemFrameBack);
         let half = FRAME_SIZE / 2.0;
-        if frame_is_bordered(map.is_some()) {
+        if map.is_none() {
             self.front_quad(
                 center + f * (PAINTING_HALF_DEPTH * 0.5),
                 r,
@@ -382,11 +377,7 @@ impl EntityMesh {
                 (FRAME_BAR / 2.0, half),
             ),
         ];
-        let drawn_bars = if frame_is_bordered(map.is_some()) {
-            &bars[..]
-        } else {
-            &[]
-        };
+        let drawn_bars = if map.is_none() { &bars[..] } else { &[] };
         for &(offset, size) in drawn_bars {
             let c = center + r * offset.x + Vec3::Y * offset.y + f * PAINTING_HALF_DEPTH;
             self.oriented_box(
@@ -413,9 +404,9 @@ impl EntityMesh {
             let size = MAP_PIXELS as f32;
             let m = basis
                 * turn
-                * Mat4::from_scale(Vec3::splat(MAP_FULL_FACE / size))
+                * Mat4::from_scale(Vec3::splat(1.0 / size))
                 * Mat4::from_translation(Vec3::new(-size / 2.0, -size / 2.0, 0.0));
-            self.map_card(m, map, lamp);
+            self.framed_map_card(m, map, lamp);
         } else if let Some(held) = held {
             let spin = Mat4::from_rotation_z(-(f32::from(rotation & 7)) * PI / 4.0);
             let basis = Mat4::from_cols(
@@ -1087,10 +1078,25 @@ mod tests {
     }
 
     #[test]
-    fn map_frames_have_no_border() {
-        assert!(frame_is_bordered(false));
-        assert!(!frame_is_bordered(true));
-        assert_eq!(MAP_FULL_FACE, 1.0);
+    fn a_framed_map_covers_exactly_the_block_face() {
+        let card = MapCard {
+            slot: 0,
+            icons: &[],
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.item_frame(Vec3::new(0.0, 64.0, 0.0), 2, None, Some(&card), 0, [1.0; 3]);
+        let vertices = &mesh.batches[Layer::Model as usize].vertices;
+        assert!(!vertices.is_empty());
+        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for v in vertices {
+            low = low.min(Vec3::from(v.pos));
+            high = high.max(Vec3::from(v.pos));
+        }
+        let size = high - low;
+        let across = size.x.max(size.z);
+        assert!((across - 1.0).abs() < 1e-3, "{low} {high}");
+        assert!((size.y - 1.0).abs() < 1e-3, "{low} {high}");
+        assert!(size.x.min(size.z) < 0.01, "{low} {high}");
     }
 
     #[test]

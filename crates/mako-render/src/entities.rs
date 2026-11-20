@@ -405,6 +405,14 @@ impl EntityMesh {
     }
 
     pub fn map_card(&mut self, m: Mat4, map: &MapCard<'_>, lamp: [f32; 3]) {
+        self.map_card_on(m, map, lamp, true);
+    }
+
+    pub fn framed_map_card(&mut self, m: Mat4, map: &MapCard<'_>, lamp: [f32; 3]) {
+        self.map_card_on(m, map, lamp, false);
+    }
+
+    fn map_card_on(&mut self, m: Mat4, map: &MapCard<'_>, lamp: [f32; 3], paper: bool) {
         let card = |origin: (u32, u32), uv: [f32; 4]| {
             let size = MAP_PIXELS as f32;
             let px = |u: f32, v: f32| sheet_uv(origin, u * size, v * size);
@@ -425,13 +433,15 @@ impl EntityMesh {
             ]
         };
         let full = [0.0, 0.0, 1.0, 1.0];
-        self.quad(
-            Layer::Model,
-            flat(-7.0, 135.0, 135.0, -7.0, 0.0),
-            card(MAP_BACKGROUND_ORIGIN, full),
-            tint,
-            [1.0, 0.0],
-        );
+        if paper {
+            self.quad(
+                Layer::Model,
+                flat(-7.0, 135.0, 135.0, -7.0, 0.0),
+                card(MAP_BACKGROUND_ORIGIN, full),
+                tint,
+                [1.0, 0.0],
+            );
+        }
         let slot_origin = map_slot_origin(map.slot);
         self.quad(
             Layer::Model,
