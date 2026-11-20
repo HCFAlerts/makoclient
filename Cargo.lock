@@ -3324,6 +3324,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha1",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
@@ -3333,6 +3334,7 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

@@ -200,6 +200,7 @@ impl ClientProcess {
         log: &Path,
         args: &[String],
         session: Option<&GameSession>,
+        minecraft_dir: Option<&Path>,
     ) -> Result<Session> {
         if self.status()?.running {
             bail!("The client is already running.");
@@ -215,6 +216,9 @@ impl ClientProcess {
             .args(args)
             .stdout(writer.try_clone()?)
             .stderr(writer);
+        if let Some(dir) = minecraft_dir {
+            command.env("MAKO_MINECRAFT_DIR", dir);
+        }
         std::thread::spawn(move || client_log::pump(reader, sink));
         #[cfg(windows)]
         {

@@ -921,6 +921,29 @@ main {
   color: var(--text);
   animation: rise 0.25s var(--ease);
 }
+.files-status {
+  max-width: min(34rem, 60vw);
+}
+.files-status #files-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.files-retry {
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  transition: background-color 0.16s;
+}
+.files-retry:hover {
+  background: rgba(238, 244, 250, 0.14);
+}
+.files-retry:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
 .status-stop {
   display: grid;
   place-items: center;

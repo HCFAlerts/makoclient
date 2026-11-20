@@ -262,6 +262,17 @@ fn main() -> Result<()> {
         })
         .transpose()?;
 
+    if !OFFLINE_ALLOWED
+        && !has("--checker")
+        && benchmark.is_none()
+        && !mako_assets::MinecraftDir::locate().is_ok_and(|dir| dir.has_game_files())
+    {
+        log::error!(
+            "The Minecraft 1.8.9 files were not found. Open Mako Launcher and press Play, and it downloads them from Mojang."
+        );
+        std::process::exit(mako_assets::MISSING_FILES_EXIT_CODE);
+    }
+
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),

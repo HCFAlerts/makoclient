@@ -24,6 +24,7 @@ let sessionNotice = null;
 let shownCrash = null;
 let launchAfterSignIn = false;
 let startAfterSignIn = "launch_client";
+let startAfterDownload = null;
 
 const defaults = {
   player_name: "MakoDev",
@@ -207,7 +208,11 @@ function currentVersion() {
   );
 }
 
+const MISSING_FILES_EXIT_CODE = 78;
+
 function exitMessage(session) {
+  if (session.failed && session.exit_code === MISSING_FILES_EXIT_CODE)
+    return "The Minecraft 1.8.9 files are missing. Press Play to download them.";
   if (session.failed)
     return session.exit_code !== null
       ? `Game exited with code ${session.exit_code}. Open Client Log for details.`
@@ -242,10 +247,49 @@ function renderBetaGate() {
     : "Beta access is needed to play right now.";
 }
 
+function gameFiles() {
+  return state?.game_files ?? { ready: false, progress: { state: "idle" } };
+}
+
+function filesRunning() {
+  return gameFiles().progress.state === "running";
+}
+
+function filesFailed() {
+  return !gameFiles().ready && gameFiles().progress.state === "failed";
+}
+
+function filesText() {
+  const progress = gameFiles().progress;
+  if (progress.state === "failed")
+    return `Could not download the Minecraft files. ${progress.message}`;
+  if (progress.state !== "running") return "";
+  const head = "Downloading Minecraft 1.8.9 files";
+  return progress.phase === "asset_objects"
+    ? `${head}… ${progress.percent}%`
+    : `${head}…`;
+}
+
+function renderGameFiles() {
+  const running = filesRunning();
+  const failed = filesFailed() && !state.session.running;
+  $("#files-status").hidden = !(running || failed);
+  $("#files-text").textContent = filesText();
+  $("#files-retry").hidden = !failed;
+  $("#files-cancel").hidden = !running;
+}
+
 function launchLabel(session) {
   if (session.running) return ["running", "Running"];
+  if (filesRunning()) {
+    const { phase, percent } = gameFiles().progress;
+    return [
+      "starting",
+      phase === "asset_objects" ? `Downloading… ${percent}%` : "Downloading…",
+    ];
+  }
   if (betaState() === "checking") return ["starting", "Checking beta access..."];
-  if (pending === "launch" || launchAfterSignIn)
+  if (pending === "launch" || pending === "files" || launchAfterSignIn)
     return ["starting", "Launching..."];
   return ["idle", "Play"];
 }
@@ -261,15 +305,17 @@ function updateSession() {
     (busy && !launchAfterSignIn) ||
     !state.client_available ||
     session.running ||
+    filesRunning() ||
     betaState() === "checking";
   launch.dataset.state = phase;
   $("#launch-label").textContent = label;
   $("#servers-launch").disabled = launch.disabled;
   $("#singleplayer").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
+  renderGameFiles();
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   $("#stop").disabled = busy;
-  $("#game-version").disabled = busy || session.running;
+  $("#game-version").disabled = busy || session.running || filesRunning();
   renderSessionNotice(session);
   maybeShowCrash();
   renderUpdate();
@@ -876,6 +922,7 @@ async function launch(start = "launch_client") {
     updateSession();
     return;
   }
+  if (!(await prepareGameFiles(start))) return;
   await run(
     "launch",
     start,
@@ -883,6 +930,29 @@ async function launch(start = "launch_client") {
     () => notice(null),
   );
 }
+
+async function prepareGameFiles(start) {
+  let checked = false;
+  await run("files", "ensure_game_files", undefined, () => {
+    checked = true;
+  });
+  if (!checked) return false;
+  if (gameFiles().ready) {
+    startAfterDownload = null;
+    return true;
+  }
+  startAfterDownload = start;
+  notice(null);
+  return false;
+}
+
+$("#files-retry").addEventListener("click", () =>
+  launch(startAfterDownload ?? "launch_client"),
+);
+$("#files-cancel").addEventListener("click", () => {
+  startAfterDownload = null;
+  run("cancel", "cancel_download");
+});
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
@@ -1446,6 +1516,18 @@ async function refresh() {
     state.account = fresh.account;
     const wasRunning = quickSetupRunning();
     state.quick_setup = fresh.quick_setup;
+    const downloading = filesRunning();
+    state.game_files = fresh.game_files;
+    if (downloading && !filesRunning() && startAfterDownload) {
+      const next = startAfterDownload;
+      const outcome = gameFiles().progress.state;
+      if (outcome === "finished") {
+        startAfterDownload = null;
+        setTimeout(() => launch(next));
+      } else if (outcome === "cancelled") {
+        startAfterDownload = null;
+      }
+    }
     if (wasRunning && !quickSetupRunning() && !savingSettings) {
       state.preferences = fresh.preferences;
       fillSettings(false);
@@ -1471,6 +1553,33 @@ async function refresh() {
   }
 }
 
+function previewGameFiles(mode) {
+  if (mode === "downloading")
+    return {
+      ready: false,
+      progress: {
+        state: "running",
+        version: "1.8.9",
+        phase: "asset_objects",
+        done: 420,
+        total: 1000,
+        bytes_done: 42,
+        bytes_total: 100,
+        percent: 45,
+      },
+    };
+  if (mode === "failed")
+    return {
+      ready: false,
+      progress: {
+        state: "failed",
+        version: "1.8.9",
+        message: "network error while downloading: connection refused",
+      },
+    };
+  return { ready: true, progress: { state: "idle" } };
+}
+
 function previewState() {
   const session = previewOptions.get("session");
   return {
@@ -1484,6 +1593,7 @@ function previewState() {
       crash: session === "crashed" ? previewCrash.name : null,
     },
     warning: null,
+    game_files: previewGameFiles(previewOptions.get("files")),
     quick_setup: {
       progress: { state: "idle" },
       can_undo: false,

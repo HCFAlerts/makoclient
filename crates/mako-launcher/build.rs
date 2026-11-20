@@ -21,6 +21,8 @@ const COMMANDS: &[&str] = &[
     "open_crash_report",
     "check_for_updates",
     "install_update",
+    "ensure_game_files",
+    "cancel_download",
     "import_detect",
     "import_preview",
     "import_apply",
