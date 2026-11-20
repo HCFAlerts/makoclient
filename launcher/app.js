@@ -1926,7 +1926,7 @@ async function loadImportSources() {
     const plans = new Map();
     await Promise.all(
       sources
-        .filter((source) => source.supported && source.source !== "vanilla")
+        .filter((source) => source.supported)
         .map(async (source) => {
           try {
             plans.set(
