@@ -996,6 +996,35 @@ pub const BUILTIN: &[ModInfo] = &[
         settings: &[],
     },
     ModInfo {
+        id: crate::ENVIRONMENT,
+        name: "Environment",
+        description: "Sets your own time of day, weather, fog and clouds. Only you see it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            choice(
+                "time",
+                "Time",
+                "Keeps the sky at one time of day.",
+                &["Server", "Morning", "Noon", "Sunset", "Night"],
+            ),
+            choice(
+                "weather",
+                "Weather",
+                "Shows this weather instead of the server's.",
+                &["Server", "Clear", "Rain", "Thunder"],
+            ),
+            choice(
+                "fog",
+                "Fog",
+                "Starts the fog farther away.",
+                &["Normal", "Less", "Minimal"],
+            ),
+            toggle("hide_clouds", "Hide clouds", "Removes the clouds.", false),
+        ],
+    },
+    ModInfo {
         id: crate::FULLBRIGHT,
         name: "Fullbright",
         description: "Lights up dark caves and nights so you can see everything.",

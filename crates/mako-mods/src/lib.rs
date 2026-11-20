@@ -80,3 +80,4 @@ pub const OLD_ANIMATIONS: &str = "old_animations";
 pub const FULLBRIGHT: &str = "fullbright";
 pub const FLY_BOOST: &str = "fly_boost";
 pub const TNT_COUNTDOWN: &str = "tnt_countdown";
+pub const ENVIRONMENT: &str = "environment";
