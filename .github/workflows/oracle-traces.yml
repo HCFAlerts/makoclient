@@ -1,0 +1,52 @@
+name: Oracle traces
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Scenario folder in the repo, for example crates/mako-difftest/scenarios/1.8.9-new
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-traces-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    runs-on: [self-hosted, mako]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
+      - name: Record with the real 1.8.9 client under Xvfb
+        shell: bash
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          set -o pipefail
+          case "$SCENARIOS" in
+            crates/mako-difftest/scenarios/*) ;;
+            *) echo "scenarios must be a folder under crates/mako-difftest/scenarios"; exit 1 ;;
+          esac
+          case "$SCENARIOS" in *..*) echo "no .. in the path"; exit 1 ;; esac
+          [ -d "$SCENARIOS" ] || { echo "no such folder: $SCENARIOS"; exit 1; }
+          root="$PWD"
+          out="$root/oracle-traces"
+          mkdir -p "$out"
+          cd tools/oracle-189
+          xvfb-run -a -s "-screen 0 1280x720x24" timeout 3600 ./gradlew --no-daemon runClient \
+            -PoracleScenarios="$root/$SCENARIOS" -PoracleOut="$out" 2>&1 | tee "$out/oracle.log" | tail -n 40
+          ls -la "$out"
+          if grep -q "FAILED" "$out/oracle.log"; then echo "a scenario failed"; exit 1; fi
+          ls "$out"/*.json >/dev/null 2>&1 || { echo "no traces written"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oracle-traces-${{ github.run_id }}
+          path: oracle-traces/
+          retention-days: 7

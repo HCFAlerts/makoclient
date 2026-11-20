@@ -25,7 +25,7 @@ use crate::packet::{
 };
 use crate::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
-    EntityProperty,
+    EntityProperty, JoinGame, Respawn,
 };
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
@@ -34,7 +34,7 @@ use crate::play::players::{
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings};
 use crate::play::{ClientPacket, ClientboundPacket};
-use crate::recording::Recorder;
+use crate::recording::{Recorder, RecordingError};
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -340,6 +340,8 @@ struct Shared {
     closing: AtomicBool,
     joined: AtomicBool,
     settings: Mutex<ClientSettingsConfig>,
+    record_pending: AtomicBool,
+    record_swap: Mutex<Option<Recorder>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,6 +422,26 @@ impl Shared {
     fn settings(&self) -> MutexGuard<'_, ClientSettingsConfig> {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn hand_recorder(&self, recorder: Option<Recorder>) {
+        *self
+            .record_swap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = recorder;
+        self.record_pending.store(true, Ordering::Release);
+    }
+
+    fn take_recorder(&self) -> Option<Option<Recorder>> {
+        if !self.record_pending.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        Some(
+            self.record_swap
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        )
+    }
 }
 
 pub struct Connection {
@@ -487,6 +509,19 @@ impl Connection {
 
     pub fn recording_path(&self) -> Option<&Path> {
         self.recording.as_deref()
+    }
+
+    pub fn start_recording(&mut self, path: &Path) -> std::result::Result<(), RecordingError> {
+        let recorder = Recorder::create(path)?;
+        self.recording = Some(recorder.path().to_path_buf());
+        self.shared.hand_recorder(Some(recorder));
+        Ok(())
+    }
+
+    pub fn stop_recording(&mut self) -> Option<PathBuf> {
+        let path = self.recording.take()?;
+        self.shared.hand_recorder(None);
+        Some(path)
     }
 
     pub fn username(&self) -> &str {
@@ -674,6 +709,8 @@ fn connect(
             view_distance: config.view_distance,
             ..ClientSettingsConfig::default()
         }),
+        record_pending: AtomicBool::new(false),
+        record_swap: Mutex::new(None),
     });
     let (event_tx, event_rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
@@ -697,6 +734,7 @@ fn connect(
                 dimension: 0,
                 bosses: HashSet::new(),
                 recorder,
+                world_start: WorldStart::default(),
             };
             move || ctx.run()
         })?;
@@ -761,6 +799,32 @@ struct ReadLoop {
     dimension: i32,
     bosses: HashSet<i32>,
     recorder: Option<Recorder>,
+    world_start: WorldStart,
+}
+
+#[derive(Default)]
+struct WorldStart {
+    join: Option<Vec<u8>>,
+    respawn: Option<Vec<u8>>,
+}
+
+impl WorldStart {
+    fn note(&mut self, payload: &[u8]) {
+        match payload.first().map(|&id| i32::from(id)) {
+            Some(JoinGame::ID) => {
+                self.join = Some(payload.to_vec());
+                self.respawn = None;
+            }
+            Some(Respawn::ID) => self.respawn = Some(payload.to_vec()),
+            _ => {}
+        }
+    }
+
+    fn replay_into(&self, recorder: &Recorder) {
+        for payload in [&self.join, &self.respawn].into_iter().flatten() {
+            recorder.record(payload);
+        }
+    }
 }
 
 impl ReadLoop {
@@ -780,6 +844,13 @@ impl ReadLoop {
     fn pump(&mut self) -> Result<Option<String>> {
         loop {
             let payload = self.codec.read_frame(&mut self.reader)?;
+            if let Some(next) = self.shared.take_recorder() {
+                if let Some(recorder) = &next {
+                    self.world_start.replay_into(recorder);
+                }
+                self.recorder = next;
+            }
+            self.world_start.note(&payload);
             if let Some(recorder) = &self.recorder {
                 recorder.record(&payload);
             }
@@ -1315,6 +1386,30 @@ mod tests {
     use crate::play::players::{Animation, EntityMetadata, EntityStatus, PlayerListItem};
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_recording_started_mid_session_begins_with_the_world_start() {
+        let mut start = WorldStart::default();
+        start.note(&[0x07, 1]);
+        start.note(&[0x01, 9]);
+        start.note(&[0x21, 5]);
+        start.note(&[0x07, 2]);
+        let path = std::env::temp_dir()
+            .join(format!("mako-world-start-{}", std::process::id()))
+            .join("a.makorec");
+        let recorder = Recorder::create(&path).unwrap();
+        start.replay_into(&recorder);
+        recorder.record(&[0x21, 6]);
+        drop(recorder);
+        let file = std::fs::File::open(&path).unwrap();
+        let mut reader = crate::recording::RecordingReader::new(file).unwrap();
+        let mut payloads = Vec::new();
+        while let Some(record) = reader.next_record().unwrap() {
+            payloads.push(record.payload);
+        }
+        assert_eq!(payloads, [vec![0x01, 9], vec![0x07, 2], vec![0x21, 6]]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
     #[test]
     fn armor_stands_spawned_as_mobs_become_armor_stand_objects() {
