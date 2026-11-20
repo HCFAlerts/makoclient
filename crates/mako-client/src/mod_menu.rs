@@ -405,7 +405,7 @@ impl Row {
                 Flag::ChatLinksPrompt => "Asks before a clicked link opens in your browser.",
                 Flag::ReducedDebug => "Hides your position and other details on the F3 screen.",
                 Flag::RecordPackets => {
-                    "Saves what the server sends to a file, from your next join. For bug reports."
+                    "Saves what the server sends to a file, starting now. For bug reports."
                 }
             },
             Self::Cycle(cycle) => match cycle {
@@ -446,7 +446,7 @@ impl Row {
                 Flag::ChatLinks => ("Web links", "Links in chat can be clicked"),
                 Flag::ChatLinksPrompt => ("Ask before links", "Confirm before a link opens"),
                 Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
-                Flag::RecordPackets => ("Record server packets", "Saves a file on your next join"),
+                Flag::RecordPackets => ("Record server packets", "Saves what the server sends"),
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),

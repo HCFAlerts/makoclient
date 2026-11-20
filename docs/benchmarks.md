@@ -949,3 +949,15 @@ The smooth heightfield was replaced by block columns: flat tops at whole block h
 Exact chunks are drawn after the far terrain with a depth reset, as before, so pixels covered by real chunks do not change; this needs the pixel check on the PC (`--view` spawn at render distance 16 with far off, and the horizon views).
 
 Screenshots without the PC: `mako-client --screenshot out.png --size 1600x900 --scene horizon-seam` (also `horizon-ground`, `horizon-forest`, `horizon-mountains`, `horizon-ocean`) loads Exact Chunks 16 around a found spot of seed 0, builds far terrain to 512 chunks and saves one frame. The opt-in workflow "Horizon shots" (add the label `horizon-shots` to a pull request) runs them on the self-hosted runner with lavapipe and uploads the PNGs as a 7-day artifact. The runner has lavapipe (Ubuntu 24.04) and a Minecraft 1.8.9 install, so the shots use the real block textures; they are never committed. First run (run 44518796871): seam, ground, forest and ocean views render in about 5 s each; the seam between exact chunks and 1-block far cells is hard to find in the shots.
+## Laptop FPS: mob render distance and busy present (2026-11-20)
+
+Founder laptop: AMD Ryzen 5 PRO 5650U with Radeon (RADV Renoir), GNOME Wayland, 1280x720, `--benchmark --seconds 8 --warmup 12`, same fast release build (no LTO) for both columns. The CPU was capped at 2.3 GHz during these runs (`scaling_max_freq`), so CPU numbers are higher than they need to be.
+
+| Build | Drawn fps | Shown per s | 1 % low | Shown p99 | Entity build (CPU) | GPU frame |
+|---|---|---|---|---|---|---|
+| main | 228-231 | 228-231 | 85-98 | 8.0-9.2 ms | 2.95 ms | 3.48 ms |
+| mob render distance only | 312-316 | 80 | 122-143 | 13.5-13.9 ms | 0.59 ms | 3.06 ms |
+| mob render distance + wait for busy present | 309-310 | 293 | 111-137 | 6.9-7.1 ms | 0.59 ms | about 3.1 ms |
+
+The entity build phase (named `build: hud` in the frame stats, but it holds all entity, mob, shadow and particle work) spent 2.4 ms per frame in `push_mobs`: about 200 mobs per frame, all past 64 blocks. With the CPU work gone the frame became GPU bound, and the old rule (draw off screen while the present thread is busy) left only 80 of 315 frames on screen. Terrain cutout (leaves) is now the largest GPU cost on this laptop (1.6 of 3.1 ms).
+

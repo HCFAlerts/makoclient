@@ -176,7 +176,6 @@ pub struct Received {
 pub struct ServerPolicy {
     all: Option<String>,
     allowed: BTreeSet<String>,
-    permitted: BTreeSet<String>,
     disabled: BTreeMap<String, String>,
     announced: bool,
 }
@@ -196,12 +195,8 @@ impl ServerPolicy {
         self.reason(id).is_none()
     }
 
-    pub fn permits(&self, id: &str) -> bool {
-        self.permitted.contains(id)
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.all.is_none() && self.disabled.is_empty() && self.permitted.is_empty()
+        self.all.is_none() && self.disabled.is_empty()
     }
 
     pub fn clear(&mut self) {
@@ -213,7 +208,6 @@ impl ServerPolicy {
             Message::Reset => {
                 self.all = None;
                 self.allowed.clear();
-                self.permitted.clear();
                 self.disabled.clear();
             }
             Message::Disable(rules) => {
@@ -221,11 +215,9 @@ impl ServerPolicy {
                     if id == ALL {
                         self.all = Some(reason);
                         self.allowed.clear();
-                        self.permitted.clear();
                         self.disabled.clear();
                     } else if self.disabled.len() < MAX_RULES || self.disabled.contains_key(&id) {
                         self.allowed.remove(&id);
-                        self.permitted.remove(&id);
                         self.disabled.insert(id, reason);
                     }
                 }
@@ -235,14 +227,10 @@ impl ServerPolicy {
                     if id == ALL {
                         self.all = None;
                         self.allowed.clear();
-                        self.permitted.clear();
                         self.disabled.clear();
                         continue;
                     }
                     self.disabled.remove(&id);
-                    if self.permitted.len() < MAX_RULES || self.permitted.contains(&id) {
-                        self.permitted.insert(id.clone());
-                    }
                     if self.all.is_some() && self.allowed.len() < MAX_RULES {
                         self.allowed.insert(id);
                     }
@@ -390,33 +378,6 @@ mod tests {
                 .replies
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn allow_permits_a_mod_and_a_later_disable_takes_it_back() {
-        let mut policy = ServerPolicy::default();
-        assert!(!policy.permits("fly_boost"));
-        policy.receive(
-            CHANNEL,
-            br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
-            IDS,
-        );
-        assert!(policy.permits("fly_boost") && policy.allows("fly_boost"));
-        assert!(!policy.is_empty());
-        policy.receive(
-            CHANNEL,
-            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Off."}]}"#,
-            IDS,
-        );
-        assert!(!policy.permits("fly_boost"));
-        policy.receive(
-            CHANNEL,
-            br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
-            IDS,
-        );
-        assert!(policy.permits("fly_boost") && policy.allows("fly_boost"));
-        policy.receive(CHANNEL, br#"{"v":1,"type":"reset"}"#, IDS);
-        assert!(!policy.permits("fly_boost") && policy.is_empty());
     }
 
     #[test]

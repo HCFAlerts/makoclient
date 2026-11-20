@@ -40,8 +40,20 @@ The founder works on two machines (Windows PC and Linux laptop) and switches eve
 4. Commit **everything** the task changed. Clear message in English, imperative mood ("Add chunk mesher").
 5. `git push`. Nothing stays only on one machine.
 6. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
+7. Send the founder a status update on Discord (see "Updates to the founder").
 
 For launcher and client releases, update the Dev build first. Publish an official release only after the founder confirms that Dev build.
+
+## Updates to the founder
+
+The main session (not every subagent) posts a status update to the founder's Discord webhook at the end of every session and after every larger batch of work (merges, Dev builds, blockers).
+
+- The webhook URL is a secret. It lives only in `~/.config/mako/discord-webhook` on each machine (Windows: `%USERPROFILE%\.config\mako\discord-webhook`). Never commit, log, print or paste it anywhere. If the file is missing, ask the founder for the URL and save it there.
+- Post one message with one embed (`POST <url>?wait=true`, JSON, UTF-8). Write it in simple Czech, short lines, no secrets or tokens.
+  - `username`: `Mako Dev`. `title`: one line, what happened. `color`: green `5763719` all good, yellow `16705372` waiting or partly done, red `15548997` blocked or broken. `timestamp`: now, ISO 8601. `footer.text`: machine and branch.
+  - `fields` (each `inline: false`): **Hotovo** (merged or finished, with PR links), **Běží / rozdělané** (open PRs and their state), **Čeká na tebe** (founder decisions or tests, or "nic"), **Prompt na pokračování** (a code block with the exact prompt the founder pastes into the next session, for example ```pokračuj podle #313```).
+  - Field values have a 1024 character limit. Link GitHub items instead of describing them at length.
+- The handoff for the next session still goes into a GitHub issue; the Discord message links to it.
 
 ## Authorship
 

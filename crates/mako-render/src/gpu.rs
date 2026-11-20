@@ -962,6 +962,9 @@ impl Renderer {
 
     pub fn set_gui_region(&self, x: u32, y: u32, image: &Image) -> bool {
         self.ui_renderer.set_gui_region(&self.queue, x, y, image)
+            && self
+                .entity_renderer
+                .set_gui_region(&self.queue, x, y, image)
     }
 
     pub fn set_motion_blur(&mut self, weight: Option<f32>) {
@@ -1170,6 +1173,10 @@ impl Renderer {
 
     pub fn set_tile_sheet(&self, image: &Image) -> bool {
         self.tiles.set_sheet(&self.queue, image)
+    }
+
+    pub fn set_tile_region(&self, rect: mako_assets::SheetRect, image: &Image) -> bool {
+        self.tiles.set_region(&self.queue, rect, image)
     }
 
     pub fn set_tiles_static(&mut self, opaque: &[TileVertex], beams: &[TileVertex]) {
@@ -1773,14 +1780,10 @@ impl Renderer {
             return true;
         };
         let now = Instant::now();
-        let presenting = self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.presenting.busy());
         let skip_present = self
             .pacing
             .as_ref()
-            .is_some_and(|pacing| presenting || !pacing.pacer.due(now));
+            .is_some_and(|pacing| !pacing.pacer.due(now));
         let t0 = Instant::now();
         let (frame, suboptimal) = if skip_present {
             (None, false)

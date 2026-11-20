@@ -1,8 +1,8 @@
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mako_assets::{SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet};
+use mako_assets::{SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, tile_banner_rect};
 use mako_world::light::light_tables;
 use mako_world::mob_size;
 use mako_world::tiles::{STANDING_BANNER, STANDING_SIGN, WALL_BANNER, WALL_SIGN};
@@ -13,12 +13,21 @@ const SIGN_SCALE: f32 = 0.666_666_7;
 const TEXT_SCALE: f32 = 0.016_666_668 * SIGN_SCALE;
 const BEAM_TOP: i32 = 256;
 const PIG: u8 = 90;
+const HUMAN_SKULL: u8 = 3;
 const SPAWNER_MOB_SCALE: f32 = 0.4375;
 const SPAWNER_SPIN: f32 = 16.6;
-pub const FLAT_COLOR: f32 = -1.0;
-const LAYER_STEP: f32 = 0.1;
+const SPAWNER_LIFT: f32 = 0.4;
+const SPAWNER_TILT: f32 = -30.0;
+const SWING_PERIOD: f32 = 100.0;
+const SWING_REST: f32 = -0.0125;
+const SWING_REACH: f32 = 0.01;
+const CLOTH_PIVOT: Vec3 = Vec3::new(0.0, -2.0, 0.0);
 const SHEET_W: f32 = TILE_SHEET_WIDTH as f32;
 const SHEET_H: f32 = TILE_SHEET_HEIGHT as f32;
+const SIGN_TEXT_COLORS: [u32; 16] = [
+    0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xffaa00, 0xaaaaaa, 0x555555,
+    0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
+];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -29,12 +38,23 @@ pub struct TileVertex {
     pub light: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BannerCloth {
+    pub at: [i32; 3],
+    pub model: Mat4,
+    pub base: u8,
+    pub texture: Option<SheetRect>,
+    pub light: [f32; 2],
+}
+
 #[derive(Debug, Default)]
 pub struct StaticMesh {
     pub opaque: Vec<TileVertex>,
     pub beams: Vec<TileVertex>,
     pub books: Vec<[i32; 3]>,
     pub spawners: Vec<([i32; 3], u8)>,
+    pub banners: Vec<BannerCloth>,
+    pub heads: Vec<([i32; 3], Mat4)>,
     pub beacons: usize,
 }
 
@@ -45,6 +65,8 @@ impl StaticMesh {
         self.beams.clear();
         self.books.clear();
         self.spawners.clear();
+        self.banners.clear();
+        self.heads.clear();
     }
 }
 
@@ -154,15 +176,89 @@ pub fn mob_id(name: &str) -> u8 {
         .map_or(PIG, |(_, id)| *id)
 }
 
-fn spawner_color(id: u8) -> [f32; 3] {
-    match id {
-        50 | 62 | 61 => [0.35, 0.75, 0.3],
-        51 | 58 | 64 => [0.8, 0.8, 0.8],
-        52 | 59 | 60 => [0.3, 0.2, 0.2],
-        54 | 57 => [0.3, 0.55, 0.3],
-        90..=93 => [0.9, 0.7, 0.7],
-        _ => [0.8, 0.35, 0.35],
+pub fn spawner_transform(at: [i32; 3], id: u8, time: f32) -> Mat4 {
+    let (width, height) = mob_size(id).map_or((0.6, 1.8), |s| (s.width, s.height));
+    let biggest = width.max(height);
+    let scale = if biggest > 1.0 {
+        SPAWNER_MOB_SCALE / biggest
+    } else {
+        SPAWNER_MOB_SCALE
+    };
+    Mat4::from_translation(Vec3::new(
+        at[0] as f32 + 0.5,
+        at[1] as f32 + SPAWNER_LIFT,
+        at[2] as f32 + 0.5,
+    )) * rotation_y(time * SPAWNER_SPIN)
+        * Mat4::from_rotation_x(SPAWNER_TILT.to_radians())
+        * Mat4::from_scale(Vec3::splat(scale))
+}
+
+pub fn banner_swing(at: [i32; 3], time: f32) -> f32 {
+    let seed = at[0]
+        .wrapping_mul(7)
+        .wrapping_add(at[1].wrapping_mul(9))
+        .wrapping_add(at[2].wrapping_mul(13))
+        .rem_euclid(SWING_PERIOD as i32) as f32;
+    let phase = (seed + time).rem_euclid(SWING_PERIOD) / SWING_PERIOD;
+    (SWING_REST + SWING_REACH * (phase * TAU).cos()) * PI
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct SignStyle {
+    color: [f32; 3],
+    bold: bool,
+}
+
+impl SignStyle {
+    fn apply(&mut self, code: char) {
+        match code.to_ascii_lowercase() {
+            'r' => *self = Self::default(),
+            'l' => self.bold = true,
+            code => {
+                if let Some(index) = code.to_digit(16) {
+                    let rgb = SIGN_TEXT_COLORS[index as usize];
+                    self.color = [
+                        ((rgb >> 16) & 255) as f32 / 255.0,
+                        ((rgb >> 8) & 255) as f32 / 255.0,
+                        (rgb & 255) as f32 / 255.0,
+                    ];
+                    self.bold = false;
+                }
+            }
+        }
     }
+}
+
+fn glyph_code(c: char) -> u8 {
+    if (' '..='~').contains(&c) {
+        c as u8
+    } else {
+        b'?'
+    }
+}
+
+fn sign_line_fit(line: &str, widths: &[u8; 128]) -> (f32, usize) {
+    let mut style = SignStyle::default();
+    let mut width = 0.0;
+    let mut chars = line.char_indices();
+    while let Some((index, c)) = chars.next() {
+        if c == '§' {
+            if let Some((_, code)) = chars.next() {
+                style.apply(code);
+            }
+            continue;
+        }
+        let advance = glyph_advance(widths, glyph_code(c), style.bold);
+        if width + advance > MAX_SIGN_WIDTH + 1.0 {
+            return (width, index);
+        }
+        width += advance;
+    }
+    (width, line.len())
+}
+
+fn glyph_advance(widths: &[u8; 128], code: u8, bold: bool) -> f32 {
+    f32::from(widths[usize::from(code & 127)]) + if bold { 2.0 } else { 1.0 }
 }
 
 pub fn pattern_file(code: &str) -> Option<&'static str> {
@@ -355,37 +451,6 @@ impl Painter<'_> {
             None,
         );
     }
-
-    fn slab_faces(
-        &mut self,
-        matrix: &Mat4,
-        origin: [f32; 3],
-        size: [f32; 3],
-        offset: (f32, f32),
-        grow: f32,
-    ) {
-        let (tu, tv) = offset;
-        let [dx, dy, dz] = size;
-        let x0 = origin[0];
-        let x1 = origin[0] + dx;
-        let y0 = origin[1];
-        let y1 = origin[1] + dy;
-        let z0 = origin[2] - grow;
-        let z1 = origin[2] + dz + grow;
-        let p = Vec3::new;
-        self.region(
-            matrix,
-            [p(x0, y0, z0), p(x1, y0, z0), p(x1, y1, z0), p(x0, y1, z0)],
-            (tu + dz, tv + dz, dx, dy),
-            None,
-        );
-        self.region(
-            matrix,
-            [p(x1, y0, z1), p(x0, y0, z1), p(x0, y1, z1), p(x1, y1, z1)],
-            (tu + dz, tv + dz, dx, dy),
-            None,
-        );
-    }
 }
 
 fn face_shade(corners: &[Vec3; 4]) -> f32 {
@@ -492,16 +557,16 @@ impl TileBuilder {
         tint: [f32; 4],
     ) -> Option<Painter<'a>> {
         let sheet = self.sheet.rect(name)?;
-        Some(Painter {
-            out,
-            light,
-            tint,
-            sheet,
-            texture: (sheet.width as f32, sheet.height as f32),
-        })
+        Some(painter_on(out, sheet, light, tint))
     }
 
-    pub fn build_static(&self, world: &World, mesh: &mut StaticMesh, eye: [f32; 3]) {
+    pub fn build_static(
+        &self,
+        world: &World,
+        mesh: &mut StaticMesh,
+        eye: [f32; 3],
+        mut banner_slot: impl FnMut(u8, &[(String, u8)]) -> Option<usize>,
+    ) {
         mesh.clear();
         for (&at, tile) in world.tiles.iter() {
             if !in_range(at, eye) {
@@ -523,18 +588,37 @@ impl TileBuilder {
                     }
                 }
                 TileKind::Skull => {
-                    let (kind, rotation) = match &tile.data {
-                        TileData::Skull { kind, rotation, .. } => (*kind, *rotation),
-                        _ => (0, 0),
+                    let (kind, rotation, textured) = match &tile.data {
+                        TileData::Skull {
+                            kind,
+                            rotation,
+                            texture,
+                            ..
+                        } => (*kind, *rotation, texture.is_some()),
+                        _ => (0, 0, false),
                     };
-                    self.skull(at, tile.block, kind, rotation, light, &mut mesh.opaque);
+                    let matrix = skull_matrix(at, tile.block, rotation);
+                    if kind == HUMAN_SKULL && textured {
+                        mesh.heads.push((at, matrix));
+                    } else {
+                        self.skull(&matrix, kind, light, &mut mesh.opaque);
+                    }
                 }
                 TileKind::Banner => {
                     let (base, patterns) = match &tile.data {
                         TileData::Banner { base, patterns } => (*base, patterns.as_slice()),
                         _ => (0, &[][..]),
                     };
-                    self.banner(at, tile.block, base, patterns, light, &mut mesh.opaque);
+                    let model = banner_model(at, tile.block);
+                    let standing = tile.block.id() == STANDING_BANNER;
+                    self.banner_stand(&model, standing, light, &mut mesh.opaque);
+                    mesh.banners.push(BannerCloth {
+                        at,
+                        model,
+                        base,
+                        texture: banner_slot(base, patterns).and_then(tile_banner_rect),
+                        light,
+                    });
                 }
                 TileKind::Beacon => {
                     mesh.beacons += 1;
@@ -588,14 +672,33 @@ impl TileBuilder {
             let light = light_at(world, at);
             self.chest(world, at, tile.block, angle, light, out);
         }
-        for &at in mesh.books.iter().filter(|at| in_range(**at, eye)) {
-            let light = light_at(world, at);
-            self.book(at, time, light, out);
+        for cloth in mesh.banners.iter().filter(|cloth| in_range(cloth.at, eye)) {
+            self.banner_cloth(cloth, time, out);
         }
-        for &(at, id) in mesh.spawners.iter().filter(|(at, _)| in_range(*at, eye)) {
-            let light = light_at(world, at);
-            self.spawner_mob(at, id, time, light, out);
-        }
+    }
+
+    fn banner_cloth(&self, cloth: &BannerCloth, time: f32, out: &mut Vec<TileVertex>) {
+        let painter = match cloth.texture {
+            Some(rect) => Some(painter_on(out, rect, cloth.light, [1.0; 4])),
+            None => {
+                let [r, g, b] = dye_color(cloth.base);
+                self.painter(out, "banner_base", cloth.light, [r, g, b, 1.0])
+            }
+        };
+        let Some(mut painter) = painter else {
+            return;
+        };
+        let swung = cloth.model
+            * Mat4::from_translation(CLOTH_PIVOT)
+            * Mat4::from_rotation_x(banner_swing(cloth.at, time))
+            * Mat4::from_translation(-CLOTH_PIVOT);
+        painter.cuboid(
+            &swung,
+            [-10.0, -32.0, -2.0],
+            [20.0, 40.0, 1.0],
+            (0.0, 0.0),
+            0.0,
+        );
     }
 
     fn chest(
@@ -671,13 +774,8 @@ impl TileBuilder {
         let frame = if standing {
             base * rotation_y(-(f32::from(block.meta()) * 360.0 / 16.0))
         } else {
-            let angle = match block.meta() {
-                2 => 180.0,
-                4 => 90.0,
-                5 => -90.0,
-                _ => 0.0,
-            };
-            base * rotation_y(-angle) * Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375))
+            base * rotation_y(-wall_angle(block.meta()))
+                * Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375))
         };
         let model = frame * Mat4::from_scale(Vec3::new(SIGN_SCALE, -SIGN_SCALE, -SIGN_SCALE));
         if let Some(mut painter) = self.painter(out, "sign", light, [1.0; 4]) {
@@ -712,37 +810,24 @@ impl TileBuilder {
             return;
         };
         let cell = font.width as f32 / 16.0;
-        let tint = [0.0, 0.0, 0.0, 1.0];
+        let widths = &self.sheet.font_widths;
         for (row, line) in lines.iter().enumerate() {
-            let mut glyphs: Vec<u8> = Vec::new();
-            let mut width = 0.0;
-            for c in line.chars() {
-                let code = if (' '..='~').contains(&c) {
-                    c as u8
-                } else {
-                    b'?'
-                };
-                let advance = f32::from(self.sheet.font_widths[usize::from(code)]) + 1.0;
-                if width + advance > MAX_SIGN_WIDTH + 1.0 {
-                    break;
-                }
-                width += advance;
-                glyphs.push(code);
-            }
+            let (width, end) = sign_line_fit(line, widths);
             let mut pen = -(width - 1.0).max(0.0) / 2.0;
             let top = row as f32 * 10.0 - 20.0;
-            for code in glyphs {
-                let advance = f32::from(self.sheet.font_widths[usize::from(code)]) + 1.0;
+            let mut style = SignStyle::default();
+            let mut chars = line.get(..end).unwrap_or_default().chars();
+            while let Some(c) = chars.next() {
+                if c == '§' {
+                    if let Some(code) = chars.next() {
+                        style.apply(code);
+                    }
+                    continue;
+                }
+                let code = glyph_code(c);
                 if code != b' ' {
                     let gx = f32::from(code % 16) * cell;
                     let gy = f32::from(code / 16) * cell;
-                    let corners = [
-                        Vec3::new(pen, top, 0.0),
-                        Vec3::new(pen + 8.0, top, 0.0),
-                        Vec3::new(pen + 8.0, top + 8.0, 0.0),
-                        Vec3::new(pen, top + 8.0, 0.0),
-                    ]
-                    .map(|corner| matrix.transform_point3(corner));
                     let uv = |u: f32, v: f32| {
                         [
                             (font.x as f32 + gx + u) / SHEET_W,
@@ -750,63 +835,47 @@ impl TileBuilder {
                         ]
                     };
                     let uvs = [uv(0.0, 0.0), uv(cell, 0.0), uv(cell, cell), uv(0.0, cell)];
-                    for index in [0, 1, 2, 0, 2, 3] {
-                        out.push(TileVertex {
-                            position: corners[index].to_array(),
-                            uv: uvs[index],
-                            color: tint,
-                            light,
-                        });
+                    let [r, g, b] = style.color;
+                    let shifts: &[f32] = if style.bold { &[0.0, 1.0] } else { &[0.0] };
+                    for shift in shifts {
+                        let x = pen + shift;
+                        let corners = [
+                            Vec3::new(x, top, 0.0),
+                            Vec3::new(x + 8.0, top, 0.0),
+                            Vec3::new(x + 8.0, top + 8.0, 0.0),
+                            Vec3::new(x, top + 8.0, 0.0),
+                        ]
+                        .map(|corner| matrix.transform_point3(corner));
+                        for index in [0, 1, 2, 0, 2, 3] {
+                            out.push(TileVertex {
+                                position: corners[index].to_array(),
+                                uv: uvs[index],
+                                color: [r, g, b, 1.0],
+                                light,
+                            });
+                        }
                     }
                 }
-                pen += advance;
+                pen += glyph_advance(widths, code, style.bold);
             }
         }
     }
 
-    fn skull(
-        &self,
-        at: [i32; 3],
-        block: BlockState,
-        kind: u8,
-        rotation: u8,
-        light: [f32; 2],
-        out: &mut Vec<TileVertex>,
-    ) {
+    fn skull(&self, matrix: &Mat4, kind: u8, light: [f32; 2], out: &mut Vec<TileVertex>) {
         let name = match kind {
             1 => "skull/wither",
             2 => "skull/zombie",
-            3 => "skull/human",
+            HUMAN_SKULL => "skull/human",
             4 => "skull/creeper",
             _ => "skull/skeleton",
         };
-        let (x, y, z) = (at[0] as f32, at[1] as f32, at[2] as f32);
-        let (origin, degrees) = match block.meta() & 7 {
-            2 => (Vec3::new(x + 0.5, y + 0.25, z + 0.74), 0.0),
-            3 => (Vec3::new(x + 0.5, y + 0.25, z + 0.26), 180.0),
-            4 => (Vec3::new(x + 0.74, y + 0.25, z + 0.5), 270.0),
-            5 => (Vec3::new(x + 0.26, y + 0.25, z + 0.5), 90.0),
-            _ => (
-                Vec3::new(x + 0.5, y, z + 0.5),
-                f32::from(rotation) * 360.0 / 16.0,
-            ),
-        };
-        let matrix = Mat4::from_translation(origin)
-            * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
-            * rotation_y(degrees + 180.0);
         let Some(mut painter) = self.painter(out, name, light, [1.0; 4]) else {
             return;
         };
-        painter.cuboid(
-            &matrix,
-            [-4.0, -8.0, -4.0],
-            [8.0, 8.0, 8.0],
-            (0.0, 0.0),
-            0.0,
-        );
-        if kind == 3 {
+        painter.cuboid(matrix, [-4.0, -8.0, -4.0], [8.0, 8.0, 8.0], (0.0, 0.0), 0.0);
+        if kind == HUMAN_SKULL {
             painter.cuboid(
-                &matrix,
+                matrix,
                 [-4.0, -8.0, -4.0],
                 [8.0, 8.0, 8.0],
                 (32.0, 0.0),
@@ -815,78 +884,32 @@ impl TileBuilder {
         }
     }
 
-    fn banner(
+    fn banner_stand(
         &self,
-        at: [i32; 3],
-        block: BlockState,
-        base: u8,
-        patterns: &[(String, u8)],
+        model: &Mat4,
+        standing: bool,
         light: [f32; 2],
         out: &mut Vec<TileVertex>,
     ) {
-        let standing = block.id() == STANDING_BANNER;
-        debug_assert!(standing || block.id() == WALL_BANNER);
-        let origin = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 0.5);
-        let frame = if standing {
-            Mat4::from_translation(origin) * rotation_y(-(f32::from(block.meta()) * 360.0 / 16.0))
-        } else {
-            let angle = match block.meta() {
-                2 => 180.0,
-                4 => 90.0,
-                5 => -90.0,
-                _ => 0.0,
-            };
-            Mat4::from_translation(Vec3::new(origin.x, origin.y - 0.25, origin.z))
-                * rotation_y(-angle)
-                * Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375))
+        let Some(mut painter) = self.painter(out, "banner_base", light, [1.0; 4]) else {
+            return;
         };
-        let model = frame * Mat4::from_scale(Vec3::new(SIGN_SCALE, -SIGN_SCALE, -SIGN_SCALE));
-        if let Some(mut painter) = self.painter(out, "banner_base", light, [1.0; 4]) {
+        if standing {
             painter.cuboid(
-                &model,
-                [-10.0, -32.0, -2.0],
-                [20.0, 40.0, 1.0],
-                (0.0, 0.0),
-                0.0,
-            );
-            if standing {
-                painter.cuboid(
-                    &model,
-                    [-1.0, -30.0, -1.0],
-                    [2.0, 42.0, 2.0],
-                    (44.0, 0.0),
-                    0.0,
-                );
-            }
-            painter.cuboid(
-                &model,
-                [-10.0, -32.0, -1.0],
-                [20.0, 2.0, 2.0],
-                (0.0, 42.0),
+                model,
+                [-1.0, -30.0, -1.0],
+                [2.0, 42.0, 2.0],
+                (44.0, 0.0),
                 0.0,
             );
         }
-        let mut layers: Vec<(&str, u8)> = vec![("base", base)];
-        for (code, color) in patterns {
-            if let Some(file) = pattern_file(code) {
-                layers.push((file, *color));
-            }
-        }
-        for (index, (file, color)) in layers.into_iter().enumerate() {
-            let rgb = dye_color(color);
-            let name = format!("banner/{file}");
-            let Some(mut painter) = self.painter(out, &name, light, [rgb[0], rgb[1], rgb[2], 2.0])
-            else {
-                continue;
-            };
-            painter.slab_faces(
-                &model,
-                [-10.0, -32.0, -2.0],
-                [20.0, 40.0, 1.0],
-                (0.0, 0.0),
-                LAYER_STEP * (index as f32 + 1.0),
-            );
-        }
+        painter.cuboid(
+            model,
+            [-10.0, -32.0, -1.0],
+            [20.0, 2.0, 2.0],
+            (0.0, 42.0),
+            0.0,
+        );
     }
 
     fn table(&self, at: [i32; 3], light: [f32; 2], out: &mut Vec<TileVertex>) {
@@ -981,121 +1004,6 @@ impl TileBuilder {
         }
     }
 
-    fn book(&self, at: [i32; 3], time: f32, light: [f32; 2], out: &mut Vec<TileVertex>) {
-        let Some(mut painter) = self.painter(out, "book", light, [1.0; 4]) else {
-            return;
-        };
-        let bob = 0.1 + (time * 0.1).sin() * 0.01;
-        let origin = Vec3::new(
-            at[0] as f32 + 0.5,
-            at[1] as f32 + 0.75 + bob,
-            at[2] as f32 + 0.5,
-        );
-        let frame = Mat4::from_translation(origin)
-            * rotation_y(time * 1.5)
-            * Mat4::from_rotation_z(80f32.to_radians());
-        let spread = (time * 0.02).sin() * 0.1 + 1.25;
-        let shift = spread.sin();
-        let half = |sign: f32, angle: f32| {
-            frame
-                * Mat4::from_translation(Vec3::new(sign * shift, 0.0, 0.0) / 16.0)
-                * Mat4::from_rotation_y(angle)
-        };
-        painter.cuboid(
-            &half(1.0, PI + spread),
-            [-6.0, -5.0, 0.0],
-            [6.0, 10.0, 0.02],
-            (0.0, 0.0),
-            0.0,
-        );
-        painter.cuboid(
-            &half(-1.0, -spread),
-            [0.0, -5.0, 0.0],
-            [6.0, 10.0, 0.02],
-            (16.0, 0.0),
-            0.0,
-        );
-        painter.cuboid(
-            &frame,
-            [-1.0, -5.0, 0.0],
-            [2.0, 10.0, 0.02],
-            (12.0, 0.0),
-            0.0,
-        );
-        painter.cuboid(
-            &half(1.0, spread),
-            [0.0, -4.0, -0.99],
-            [5.0, 8.0, 1.0],
-            (0.0, 10.0),
-            0.0,
-        );
-        painter.cuboid(
-            &half(-1.0, -spread),
-            [0.0, -4.0, -0.01],
-            [5.0, 8.0, 1.0],
-            (12.0, 10.0),
-            0.0,
-        );
-    }
-
-    fn spawner_mob(
-        &self,
-        at: [i32; 3],
-        id: u8,
-        time: f32,
-        light: [f32; 2],
-        out: &mut Vec<TileVertex>,
-    ) {
-        let (width, height) = mob_size(id).map_or((0.6, 1.8), |s| (s.width, s.height));
-        let mut scale = SPAWNER_MOB_SCALE;
-        let biggest = width.max(height);
-        if biggest > 1.0 {
-            scale /= biggest;
-        }
-        let base = Mat4::from_translation(Vec3::new(
-            at[0] as f32 + 0.5,
-            at[1] as f32 + 0.4 + (time * 0.1).sin() * 0.02,
-            at[2] as f32 + 0.5,
-        )) * rotation_y(time * SPAWNER_SPIN)
-            * Mat4::from_scale(Vec3::splat(scale));
-        let (w, h) = (width / 2.0, height);
-        let color = spawner_color(id);
-        let p = Vec3::new;
-        let faces: [([Vec3; 4], f32); 6] = [
-            ([p(-w, h, -w), p(w, h, -w), p(w, h, w), p(-w, h, w)], 1.0),
-            (
-                [p(-w, 0.0, w), p(w, 0.0, w), p(w, 0.0, -w), p(-w, 0.0, -w)],
-                0.5,
-            ),
-            (
-                [p(-w, 0.0, -w), p(w, 0.0, -w), p(w, h, -w), p(-w, h, -w)],
-                0.8,
-            ),
-            ([p(w, 0.0, w), p(-w, 0.0, w), p(-w, h, w), p(w, h, w)], 0.8),
-            (
-                [p(-w, 0.0, w), p(-w, 0.0, -w), p(-w, h, -w), p(-w, h, w)],
-                0.6,
-            ),
-            ([p(w, 0.0, -w), p(w, 0.0, w), p(w, h, w), p(w, h, -w)], 0.6),
-        ];
-        for (corners, shade) in faces {
-            let world = corners.map(|corner| base.transform_point3(corner));
-            for index in [0, 1, 2, 0, 2, 3] {
-                out.push(TileVertex {
-                    position: world[index].to_array(),
-                    uv: [0.0, 0.0],
-                    color: [
-                        color[0] * shade,
-                        color[1] * shade,
-                        color[2] * shade,
-                        FLAT_COLOR,
-                    ],
-                    light,
-                });
-            }
-        }
-    }
-
     fn portal(&self, at: [i32; 3], out: &mut Vec<TileVertex>) {
         let Some(mut painter) = self.painter(out, "end_sky", [1.0, 1.0], [0.35, 0.55, 0.5, 1.0])
         else {
@@ -1171,6 +1079,60 @@ impl TileBuilder {
             }
         }
     }
+}
+
+fn painter_on(
+    out: &mut Vec<TileVertex>,
+    sheet: SheetRect,
+    light: [f32; 2],
+    tint: [f32; 4],
+) -> Painter<'_> {
+    Painter {
+        out,
+        light,
+        tint,
+        sheet,
+        texture: (sheet.width as f32, sheet.height as f32),
+    }
+}
+
+fn wall_angle(meta: u8) -> f32 {
+    match meta {
+        2 => 180.0,
+        4 => 90.0,
+        5 => -90.0,
+        _ => 0.0,
+    }
+}
+
+pub fn skull_matrix(at: [i32; 3], block: BlockState, rotation: u8) -> Mat4 {
+    let (x, y, z) = (at[0] as f32, at[1] as f32, at[2] as f32);
+    let (origin, degrees) = match block.meta() & 7 {
+        2 => (Vec3::new(x + 0.5, y + 0.25, z + 0.74), 0.0),
+        3 => (Vec3::new(x + 0.5, y + 0.25, z + 0.26), 180.0),
+        4 => (Vec3::new(x + 0.74, y + 0.25, z + 0.5), 270.0),
+        5 => (Vec3::new(x + 0.26, y + 0.25, z + 0.5), 90.0),
+        _ => (
+            Vec3::new(x + 0.5, y, z + 0.5),
+            f32::from(rotation) * 360.0 / 16.0,
+        ),
+    };
+    Mat4::from_translation(origin)
+        * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
+        * rotation_y(degrees + 180.0)
+}
+
+pub fn banner_model(at: [i32; 3], block: BlockState) -> Mat4 {
+    let (x, y, z) = (at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 0.5);
+    let frame = if block.id() == WALL_BANNER {
+        Mat4::from_translation(Vec3::new(x, y - 0.25 * SIGN_SCALE, z))
+            * rotation_y(-wall_angle(block.meta()))
+            * Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375))
+    } else {
+        Mat4::from_translation(Vec3::new(x, y + 0.75 * SIGN_SCALE, z))
+            * rotation_y(-(f32::from(block.meta()) * 360.0 / 16.0))
+    };
+    frame * Mat4::from_scale(Vec3::new(SIGN_SCALE, -SIGN_SCALE, -SIGN_SCALE))
 }
 
 fn partner(world: &World, at: [i32; 3], block: BlockState) -> Option<[i32; 3]> {
@@ -1305,8 +1267,39 @@ mod tests {
         assert_eq!(mob_id("NotAMob"), PIG);
     }
 
+    fn sheet_with(names: &[&str]) -> mako_assets::TileSheet {
+        let rects = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                (
+                    (*name).to_string(),
+                    SheetRect {
+                        x: i as u32 * 64,
+                        y: 0,
+                        width: 64,
+                        height: 64,
+                    },
+                )
+            })
+            .collect();
+        mako_assets::TileSheet {
+            image: mako_assets::Image {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+            },
+            rects,
+            font_widths: [5; 128],
+        }
+    }
+
+    fn no_slots(_: u8, _: &[(String, u8)]) -> Option<usize> {
+        None
+    }
+
     #[test]
-    fn a_spawner_gets_one_spinning_flat_coloured_mob() {
+    fn spawners_and_tables_are_listed_for_the_entity_pass() {
         let mut world = world_with_column();
         world.set_block(4, 5, 4, BlockState::new(52, 0));
         world.tiles.set_data(
@@ -1315,56 +1308,194 @@ mod tests {
                 mob: "Spider".into(),
             },
         );
-        let sheet = mako_assets::TileSheet {
-            image: mako_assets::Image {
-                width: 1,
-                height: 1,
-                rgba: vec![0; 4],
-            },
-            rects: Default::default(),
-            font_widths: [8; 128],
-        };
-        let builder = TileBuilder::new(sheet);
+        world.set_block(6, 5, 6, BlockState::new(116, 0));
+        let builder = TileBuilder::new(sheet_with(&[]));
         let mut mesh = StaticMesh::default();
-        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0]);
+        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0], no_slots);
         assert_eq!(mesh.spawners, vec![([4, 5, 4], 52)]);
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        builder.build_dynamic(&world, &mesh, 0.0, 0.0, [4.0, 5.0, 4.0], &mut a);
-        builder.build_dynamic(&world, &mesh, 0.0, 10.0, [4.0, 5.0, 4.0], &mut b);
-        assert_eq!(a.len(), 36);
-        assert!(a.iter().all(|v| v.color[3] == FLAT_COLOR));
-        assert_ne!(a[0].position, b[0].position);
+        assert_eq!(mesh.books, vec![[6, 5, 6]]);
+        let mut out = Vec::new();
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, [4.0, 5.0, 4.0], &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn spawner_mobs_fit_the_cage_and_spin() {
+        let height = |id: u8| {
+            let m = spawner_transform([0, 0, 0], id, 0.0);
+            let size = mob_size(id).unwrap();
+            (m.transform_point3(Vec3::new(0.0, size.height, 0.0)) - m.transform_point3(Vec3::ZERO))
+                .length()
+        };
+        assert!(height(54) <= SPAWNER_MOB_SCALE + 1e-4);
+        assert!(height(93) < height(54));
+        let a = spawner_transform([3, 4, 5], 90, 0.0).transform_point3(Vec3::X);
+        let b = spawner_transform([3, 4, 5], 90, 3.0).transform_point3(Vec3::X);
+        assert_ne!(a, b);
+        let centre = spawner_transform([3, 4, 5], 90, 7.0).transform_point3(Vec3::ZERO);
+        assert!((centre - Vec3::new(3.5, 4.4, 5.5)).length() < 1e-4);
     }
 
     #[test]
     fn far_tiles_are_not_built_or_animated() {
         let mut world = world_with_column();
-        world.set_block(4, 5, 4, BlockState::new(52, 0));
+        world.set_block(4, 5, 4, BlockState::new(STANDING_BANNER, 0));
         world.set_block(5, 5, 5, BlockState::new(116, 0));
-        let sheet = mako_assets::TileSheet {
-            image: mako_assets::Image {
-                width: 1,
-                height: 1,
-                rgba: vec![0; 4],
-            },
-            rects: Default::default(),
-            font_widths: [8; 128],
-        };
-        let builder = TileBuilder::new(sheet);
+        let builder = TileBuilder::new(sheet_with(&["banner_base"]));
         let far = [4.0 + TILE_RANGE + 10.0, 5.0, 4.0];
         let mut mesh = StaticMesh::default();
-        builder.build_static(&world, &mut mesh, far);
-        assert!(mesh.spawners.is_empty() && mesh.books.is_empty());
-        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0]);
-        assert_eq!(mesh.spawners.len(), 1);
+        builder.build_static(&world, &mut mesh, far, no_slots);
+        assert!(mesh.banners.is_empty() && mesh.books.is_empty());
+        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0], no_slots);
+        assert_eq!(mesh.banners.len(), 1);
         assert_eq!(mesh.books.len(), 1);
         let mut out = Vec::new();
         builder.build_dynamic(&world, &mesh, 0.0, 0.0, far, &mut out);
         assert!(out.is_empty());
         builder.build_dynamic(&world, &mesh, 0.0, 0.0, [4.0, 5.0, 4.0], &mut out);
-        assert!(!out.is_empty());
+        assert_eq!(out.len(), 36);
     }
 
+    #[test]
+    fn banners_get_a_pole_a_bar_and_a_composed_cloth_slot() {
+        let mut world = world_with_column();
+        world.set_block(2, 5, 2, BlockState::new(STANDING_BANNER, 4));
+        world.set_block(3, 5, 2, BlockState::new(WALL_BANNER, 2));
+        world.tiles.set_data(
+            [2, 5, 2],
+            TileData::Banner {
+                base: 1,
+                patterns: vec![("bs".into(), 15)],
+            },
+        );
+        let builder = TileBuilder::new(sheet_with(&["banner_base"]));
+        let mut mesh = StaticMesh::default();
+        let mut asked = Vec::new();
+        builder.build_static(&world, &mut mesh, [2.0, 5.0, 2.0], |base, patterns| {
+            asked.push((base, patterns.len()));
+            (base == 1).then_some(7)
+        });
+        asked.sort_unstable();
+        assert_eq!(asked, vec![(0, 0), (1, 1)]);
+        assert_eq!(mesh.opaque.len(), 36 * 3);
+        let standing = mesh.banners.iter().find(|c| c.at == [2, 5, 2]).unwrap();
+        assert_eq!(standing.texture, tile_banner_rect(7));
+        let wall = mesh.banners.iter().find(|c| c.at == [3, 5, 2]).unwrap();
+        assert_eq!(wall.texture, None);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, [2.0, 5.0, 2.0], &mut a);
+        builder.build_dynamic(&world, &mesh, 0.0, 25.0, [2.0, 5.0, 2.0], &mut b);
+        assert_eq!(a.len(), 72);
+        assert_ne!(a[0].position, b[0].position);
+        let slot = tile_banner_rect(7).unwrap();
+        let u = |v: &TileVertex| v.uv[0] * SHEET_W;
+        assert!(a.iter().any(|v| u(v) >= slot.x as f32));
+        assert!(a.iter().any(|v| u(v) < 64.0));
+    }
+
+    #[test]
+    fn a_standing_banner_stands_on_its_block_and_a_wall_banner_hangs_below_its_top() {
+        let top_of = |model: Mat4| model.transform_point3(Vec3::new(0.0, -32.0, 0.0) / 16.0).y;
+        let foot_of = |model: Mat4| model.transform_point3(Vec3::new(0.0, 12.0, 0.0) / 16.0).y;
+        let standing = banner_model([0, 10, 0], BlockState::new(STANDING_BANNER, 0));
+        assert!((foot_of(standing) - 10.0).abs() < 1e-4);
+        let wall = banner_model([0, 10, 0], BlockState::new(WALL_BANNER, 3));
+        let top = top_of(wall);
+        assert!(top > 10.5 && top < 11.0, "{top}");
+        let cloth_bottom = wall.transform_point3(Vec3::new(0.0, 8.0, 0.0) / 16.0).y;
+        assert!(cloth_bottom < 10.0 && cloth_bottom > 9.0, "{cloth_bottom}");
+    }
+
+    #[test]
+    fn banner_swing_stays_small_repeats_and_differs_by_position() {
+        for i in 0..200 {
+            let angle = banner_swing([3, 70, -9], i as f32 * 0.7);
+            assert!((-0.0225 * PI - 1e-6..=-0.0025 * PI + 1e-6).contains(&angle));
+        }
+        let a = banner_swing([1, 64, 1], 12.5);
+        assert!((a - banner_swing([1, 64, 1], 112.5)).abs() < 1e-5);
+        assert_ne!(a, banner_swing([2, 64, 1], 12.5));
+    }
+
+    #[test]
+    fn sign_lines_skip_colour_codes_and_stop_at_the_board_width() {
+        let widths = [5u8; 128];
+        assert_eq!(sign_line_fit("ab", &widths), (12.0, 2));
+        assert_eq!(sign_line_fit("§ca§lb", &widths), (13.0, "§ca§lb".len()));
+        let long = "x".repeat(40);
+        let (width, end) = sign_line_fit(&long, &widths);
+        assert_eq!(end, 15);
+        assert!(width <= MAX_SIGN_WIDTH + 1.0);
+        assert_eq!(sign_line_fit("§", &widths), (0.0, "§".len()));
+    }
+
+    #[test]
+    fn sign_styles_follow_legacy_codes() {
+        let mut style = SignStyle::default();
+        style.apply('c');
+        assert_eq!(style.color, [1.0, 85.0 / 255.0, 85.0 / 255.0]);
+        style.apply('L');
+        assert!(style.bold);
+        style.apply('a');
+        assert!(!style.bold);
+        style.apply('z');
+        assert_eq!(style.color, [85.0 / 255.0, 1.0, 85.0 / 255.0]);
+        style.apply('r');
+        assert_eq!(style, SignStyle::default());
+    }
+
+    #[test]
+    fn coloured_sign_text_is_tinted_per_glyph() {
+        let mut world = world_with_column();
+        world.set_block(1, 5, 1, BlockState::new(STANDING_SIGN, 0));
+        world.tiles.set_data(
+            [1, 5, 1],
+            TileData::Sign {
+                lines: ["a§4b".into(), "§lc".into(), String::new(), String::new()],
+            },
+        );
+        let mut sheet = sheet_with(&["font"]);
+        sheet.rects.get_mut("font").unwrap().width = 128;
+        let builder = TileBuilder::new(sheet);
+        let mut mesh = StaticMesh::default();
+        builder.build_static(&world, &mut mesh, [1.0, 5.0, 1.0], no_slots);
+        assert_eq!(mesh.opaque.len(), 6 * 4);
+        let colors: Vec<[f32; 4]> = mesh.opaque.chunks(6).map(|q| q[0].color).collect();
+        assert_eq!(colors[0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colors[1], [170.0 / 255.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colors[2], colors[3]);
+    }
+
+    #[test]
+    fn textured_player_skulls_are_left_to_the_entity_pass() {
+        let mut world = world_with_column();
+        world.set_block(1, 5, 1, BlockState::new(144, 1));
+        world.set_block(2, 5, 1, BlockState::new(144, 1));
+        world.tiles.set_data(
+            [1, 5, 1],
+            TileData::Skull {
+                kind: HUMAN_SKULL,
+                rotation: 4,
+                owner: None,
+                texture: Some("http://textures.minecraft.net/texture/ab".into()),
+            },
+        );
+        world.tiles.set_data(
+            [2, 5, 1],
+            TileData::Skull {
+                kind: HUMAN_SKULL,
+                rotation: 4,
+                owner: None,
+                texture: None,
+            },
+        );
+        let builder = TileBuilder::new(sheet_with(&["skull/human"]));
+        let mut mesh = StaticMesh::default();
+        builder.build_static(&world, &mut mesh, [1.0, 5.0, 1.0], no_slots);
+        assert_eq!(mesh.heads.len(), 1);
+        assert_eq!(mesh.heads[0].0, [1, 5, 1]);
+        assert_eq!(mesh.opaque.len(), 72);
+    }
     #[test]
     fn walls_and_signs_are_recognised() {
         assert!(is_wall_block(68));

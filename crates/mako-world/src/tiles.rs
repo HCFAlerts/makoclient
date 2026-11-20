@@ -69,6 +69,7 @@ pub enum TileData {
         kind: u8,
         rotation: u8,
         owner: Option<String>,
+        texture: Option<String>,
     },
     Banner {
         base: u8,

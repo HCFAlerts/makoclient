@@ -129,3 +129,8 @@ Added from section 3 of `docs/plans/2026-11-18-grim-189-compatibility.md`. Not y
 | land-jump (12) | falls 4 blocks with jump held (jump on the first grounded tick), with different delays and while turning | NoFall, GroundSpoof, Simulation |
 
 Not expressible with the current route language: rank 5 (needs a command to stall a frame or the network for N ms), rank 6 (needs window click and close commands plus a barrier on the game thread), rank 8 (needs a place command with a chosen face and cursor, and server-side rejection of a placement), rank 13 (needs raw mouse counts, a sensitivity setting and two frames per tick), rank 14 (needs a server running ViaVersion; the world part is only `/setblock`). Parts of ranks 1 and 3 that need sub-0.03 pushes or a rejected move are also missing.
+
+## kb-web: second velocity while floating in a cobweb (2026-11-20)
+
+Seven oracle scenarios (`kb_web_twice_*`) were recorded with the real 1.8.9 client on the Proxmox runner (Oracle traces workflow, run 44706209728). They cover the case behind the Grim flags: after a first knockback the player floats inside the web, falls about 0.004 blocks per tick, so the vanilla client sends only on-ground packets without a position, and then a second Entity Velocity arrives (2, 4 or 6 ticks later, with or without W held, and once pushing deeper into the web). The movement difftest replays them in `mako-physics` tick for tick, including every packet. If they match, Mako sends Grim the same packets as vanilla in this case, and the kb-web flags are a Grim false positive (see GrimAnticheat/Grim#522).
+

@@ -141,7 +141,40 @@ fn scaled(size: EntitySize, width: f32, height: f32) -> EntitySize {
     }
 }
 
+pub const ENTITY_RENDER_RANGE: f32 = 64.0;
+
 impl crate::Entity {
+    pub fn mob_render_range(&self) -> Option<f32> {
+        let crate::EntityKind::Mob { kind } = self.kind else {
+            return None;
+        };
+        let size = self.mob_box(kind)?;
+        let average_edge = (size.width + size.height + size.width) / 3.0;
+        Some(average_edge * ENTITY_RENDER_RANGE)
+    }
+
+    fn mob_box(&self, kind: u8) -> Option<EntitySize> {
+        let base = mob_size(kind)?;
+        let size = match kind {
+            MOB_SLIME | MOB_MAGMA_CUBE => {
+                let side = base.width * self.meta_int(SLIME_SIZE_META).clamp(1, 127) as f32;
+                scaled(base, side, side)
+            }
+            MOB_SKELETON if self.meta_int(SKELETON_TYPE_META) == WITHER_SKELETON => {
+                scaled(base, 0.72, 2.535)
+            }
+            MOB_GUARDIAN if self.meta_int(GUARDIAN_FLAGS_META) & GUARDIAN_ELDER != 0 => {
+                scaled(base, base.width * ELDER_SCALE, base.height * ELDER_SCALE)
+            }
+            _ => base,
+        };
+        if self.is_baby() {
+            Some(scaled(size, size.width * 0.5, size.height * 0.5))
+        } else {
+            Some(size)
+        }
+    }
+
     pub fn target_size(&self) -> Option<EntitySize> {
         match self.kind {
             crate::EntityKind::Player { .. } | crate::EntityKind::XpOrb { .. } => None,
@@ -152,27 +185,7 @@ impl crate::Entity {
                 targetable: true,
                 fixed: true,
             }),
-            crate::EntityKind::Mob { kind } => {
-                let base = mob_size(kind).filter(|s| s.targetable)?;
-                let size = match kind {
-                    MOB_SLIME | MOB_MAGMA_CUBE => {
-                        let side = base.width * self.meta_int(SLIME_SIZE_META).clamp(1, 127) as f32;
-                        scaled(base, side, side)
-                    }
-                    MOB_SKELETON if self.meta_int(SKELETON_TYPE_META) == WITHER_SKELETON => {
-                        scaled(base, 0.72, 2.535)
-                    }
-                    MOB_GUARDIAN if self.meta_int(GUARDIAN_FLAGS_META) & GUARDIAN_ELDER != 0 => {
-                        scaled(base, base.width * ELDER_SCALE, base.height * ELDER_SCALE)
-                    }
-                    _ => base,
-                };
-                if self.is_baby() {
-                    Some(scaled(size, size.width * 0.5, size.height * 0.5))
-                } else {
-                    Some(size)
-                }
-            }
+            crate::EntityKind::Mob { kind } => self.mob_box(kind).filter(|s| s.targetable),
             crate::EntityKind::Object { kind, .. } => {
                 let base = object_size(kind).filter(|s| s.targetable)?;
                 if kind != OBJECT_ARMOR_STAND {
@@ -206,6 +219,35 @@ mod tests {
     fn with_meta(mut entity: Entity, index: usize, value: i32) -> Entity {
         entity.meta[index] = value;
         entity
+    }
+
+    #[test]
+    fn mobs_render_within_64_times_their_average_edge() {
+        let zombie = entity(EntityKind::Mob { kind: 54 });
+        let size = super::mob_size(54).unwrap();
+        let expected = (size.width * 2.0 + size.height) / 3.0 * 64.0;
+        assert_eq!(zombie.mob_render_range(), Some(expected));
+        assert!(expected > 60.0 && expected < 75.0, "{expected}");
+        let mut baby = entity(EntityKind::Mob { kind: 54 });
+        baby.meta[12] = 1;
+        assert!(baby.is_baby());
+        assert_eq!(baby.mob_render_range(), Some(expected * 0.5));
+        let mut slime = entity(EntityKind::Mob { kind: 55 });
+        let one = slime.mob_render_range().unwrap();
+        slime.meta[16] = 4;
+        assert!((slime.mob_render_range().unwrap() - one * 4.0).abs() < 1e-3);
+        let ghast = entity(EntityKind::Mob { kind: 56 })
+            .mob_render_range()
+            .unwrap();
+        assert!(ghast > 200.0, "{ghast}");
+        assert_eq!(
+            entity(EntityKind::Object { kind: 2, data: 0 }).mob_render_range(),
+            None
+        );
+        assert_eq!(
+            entity(EntityKind::Player { uuid: 1 }).mob_render_range(),
+            None
+        );
     }
 
     #[test]

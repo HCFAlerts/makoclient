@@ -95,9 +95,9 @@ pub fn protocol_view_distance(chunks: u8) -> i8 {
     chunks.min(crate::game_options::MAX_VANILLA_RENDER_DISTANCE) as i8
 }
 
-fn recording_file(target: &Target) -> Option<std::path::PathBuf> {
+fn recording_file(host: &str, port: u16) -> Option<std::path::PathBuf> {
     let dir = crate::menu::config_dir()?.join("recordings");
-    let server: String = format!("{}-{}", target.host, target.port)
+    let server: String = format!("{host}-{port}")
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
@@ -122,7 +122,7 @@ fn recording_file(target: &Target) -> Option<std::path::PathBuf> {
 fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if target.record_packets {
-        config.record_to = recording_file(target);
+        config.record_to = recording_file(&target.host, target.port);
     }
     if let Some(chunks) = target.view_distance {
         config.view_distance = protocol_view_distance(chunks);
@@ -341,6 +341,7 @@ pub struct NetSession {
     pose: Pose,
     recording: Option<std::path::PathBuf>,
     record_failed: bool,
+    server: (String, u16),
 }
 
 impl NetSession {
@@ -374,7 +375,37 @@ impl NetSession {
             pose: Pose::default(),
             recording,
             record_failed,
+            server: (target.host.clone(), target.port),
         })
+    }
+
+    pub fn set_recording(&mut self, on: bool) -> Option<String> {
+        if !on {
+            self.recording = None;
+            return self
+                .connection
+                .stop_recording()
+                .map(|path| format!("Packet recording saved to {}", path.display()));
+        }
+        if self.recording.is_some() {
+            return None;
+        }
+        let started = recording_file(&self.server.0, self.server.1)
+            .and_then(|path| self.connection.start_recording(&path).ok().map(|()| path));
+        match started {
+            Some(path) => {
+                let note = format!(
+                    "Recording packets to {}. Switch lobby or rejoin so the file has the whole area.",
+                    path.display()
+                );
+                self.recording = Some(path);
+                Some(note)
+            }
+            None => {
+                log::warn!("packet recording could not start");
+                Some("Packet recording could not start".into())
+            }
+        }
     }
 
     pub fn recording_start_note(&self) -> Option<String> {
@@ -1386,9 +1417,11 @@ fn apply_sign(world: &mut World, position: [i32; 3], lines: [String; 4]) {
     world.tiles.set_data(position, TileData::Sign { lines });
 }
 
+const MAX_SIGN_CHARS: usize = 384;
+
 fn sign_line(json: &str) -> String {
     let translations = Translations::default();
-    chat::plain(&chat::parse(json, &translations))
+    chat::sign_text(&chat::parse(json, &translations), MAX_SIGN_CHARS)
 }
 
 fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {
@@ -1568,6 +1601,7 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
+            stream.set_nodelay(true).unwrap();
             let mut s = Server {
                 reader: BufReader::new(stream.try_clone().unwrap()),
                 stream,
@@ -1602,13 +1636,10 @@ mod tests {
                 flags: 0,
             });
             let before_poll = [s.read_id(), s.read_id()];
-            s.stream
-                .set_read_timeout(Some(Duration::from_millis(300)))
-                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            s.stream.set_nonblocking(true).unwrap();
             let early = s.codec.read_frame(&mut s.reader).is_ok();
-            s.stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            s.stream.set_nonblocking(false).unwrap();
             polled_tx.send(()).unwrap();
             let after_poll = [s.read(), s.read()];
             let _ = finish_rx.recv();
@@ -1618,14 +1649,13 @@ mod tests {
         let mut net = NetSession::connect(&target).unwrap();
         let mut world = World::new();
         let mut teleported = false;
-        let mut waited = std::time::Instant::now();
-        while polled_rx.try_recv().is_err() {
-            assert!(waited.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
+        if let Err(error) = polled_rx.recv_timeout(Duration::from_secs(5)) {
+            panic!("the server did not reach the poll point: {error}");
         }
-        waited = std::time::Instant::now();
+        let waited = std::time::Instant::now();
         while !teleported {
             assert!(waited.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
             let changes = net.poll(&mut world).unwrap();
             teleported = changes
                 .player

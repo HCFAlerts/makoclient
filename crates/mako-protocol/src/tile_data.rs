@@ -3,8 +3,11 @@ use mako_world::tiles::MAX_PATTERNS;
 use mako_world::{TileData, TileKind};
 
 use crate::nbt::Nbt;
+use crate::play::players::parse_textures;
 
 pub const MAX_TEXT_CHARS: usize = 64;
+const MAX_TEXTURE_VALUE: usize = 4096;
+const MAX_URL_CHARS: usize = 256;
 
 fn short(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
@@ -23,6 +26,7 @@ pub fn from_nbt(kind: TileKind, nbt: &Nbt) -> TileData {
                 .get("Owner")
                 .and_then(|owner| owner.str("Name"))
                 .map(short),
+            texture: nbt.get("Owner").and_then(skull_texture),
         },
         TileKind::Banner => TileData::Banner {
             base: byte(nbt, "Base") & 15,
@@ -52,6 +56,20 @@ pub fn from_nbt(kind: TileKind, nbt: &Nbt) -> TileData {
         },
         _ => TileData::None,
     }
+}
+
+fn skull_texture(owner: &Nbt) -> Option<String> {
+    let value = owner
+        .get("Properties")?
+        .get("textures")?
+        .as_list()?
+        .first()?
+        .str("Value")?;
+    if value.len() > MAX_TEXTURE_VALUE {
+        return None;
+    }
+    let url = parse_textures(value)?.skin_url?;
+    (url.len() <= MAX_URL_CHARS).then_some(url)
 }
 
 fn pot_item(nbt: &Nbt) -> Option<u16> {
@@ -99,9 +117,62 @@ mod tests {
             TileData::Skull {
                 kind: 3,
                 rotation: 5,
-                owner: Some("Notch".into())
+                owner: Some("Notch".into()),
+                texture: None,
             }
         );
+    }
+
+    fn textured_owner(value: &str) -> Nbt {
+        compound(vec![
+            ("SkullType", Nbt::Byte(3)),
+            (
+                "Owner",
+                compound(vec![
+                    ("Name", Nbt::String("Head".into())),
+                    (
+                        "Properties",
+                        compound(vec![(
+                            "textures",
+                            Nbt::List(vec![compound(vec![("Value", Nbt::String(value.into()))])]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ])
+    }
+
+    fn texture_of(nbt: &Nbt) -> Option<String> {
+        match from_nbt(TileKind::Skull, nbt) {
+            TileData::Skull { texture, .. } => texture,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn skull_reads_the_owner_skin_from_its_texture_property() {
+        use base64::Engine;
+        let url = "http://textures.minecraft.net/texture/1234abcd";
+        let json = format!(r#"{{"textures":{{"SKIN":{{"url":"{url}"}}}}}}"#);
+        let value = base64::engine::general_purpose::STANDARD.encode(json);
+        assert_eq!(texture_of(&textured_owner(&value)).as_deref(), Some(url));
+        assert_eq!(texture_of(&textured_owner("not base64!")), None);
+        assert_eq!(
+            texture_of(&textured_owner(&"A".repeat(MAX_TEXTURE_VALUE + 4))),
+            None
+        );
+        let long = format!("http://textures.minecraft.net/texture/{}", "f".repeat(300));
+        let json = format!(r#"{{"textures":{{"SKIN":{{"url":"{long}"}}}}}}"#);
+        let value = base64::engine::general_purpose::STANDARD.encode(json);
+        assert_eq!(texture_of(&textured_owner(&value)), None);
+        let empty_list = compound(vec![(
+            "Owner",
+            compound(vec![(
+                "Properties",
+                compound(vec![("textures", Nbt::List(Vec::new()))]),
+            )]),
+        )]);
+        assert_eq!(texture_of(&empty_list), None);
     }
 
     #[test]
@@ -121,6 +192,34 @@ mod tests {
         assert_eq!(base, 4);
         assert_eq!(patterns.len(), MAX_PATTERNS - 1);
         assert_eq!(patterns[0], ("bs".to_string(), 1));
+    }
+
+    #[test]
+    fn banner_patterns_are_masked_trimmed_and_survive_bad_shapes() {
+        let entry = |code: Nbt, color: Nbt| compound(vec![("Pattern", code), ("Color", color)]);
+        let list = vec![
+            entry(Nbt::String("cre".into()), Nbt::Int(17)),
+            entry(Nbt::Int(5), Nbt::Int(1)),
+            entry(Nbt::String("x".repeat(500)), Nbt::Byte(-1)),
+            Nbt::Int(3),
+        ];
+        let nbt = compound(vec![("Base", Nbt::Int(-2)), ("Patterns", Nbt::List(list))]);
+        let TileData::Banner { base, patterns } = from_nbt(TileKind::Banner, &nbt) else {
+            panic!("expected a banner");
+        };
+        assert_eq!(base, 14);
+        assert_eq!(patterns.len(), 2);
+        assert_eq!(patterns[0], ("cre".to_string(), 1));
+        assert_eq!(patterns[1].0.chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(patterns[1].1, 15);
+        let not_a_list = compound(vec![("Patterns", Nbt::String("bs".into()))]);
+        assert_eq!(
+            from_nbt(TileKind::Banner, &not_a_list),
+            TileData::Banner {
+                base: 0,
+                patterns: Vec::new()
+            }
+        );
     }
 
     #[test]

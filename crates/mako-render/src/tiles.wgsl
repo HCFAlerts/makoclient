@@ -82,17 +82,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
-    if v.color.a < -0.5 {
-        return vec4<f32>(apply_fog(v.color.rgb * lightmap(v.light.x, v.light.y), v.rel), 1.0);
-    }
     let texel = textureSampleLevel(sheet, sheet_sampler, v.uv, 0.0);
-    if v.color.a > 1.5 {
-        if texel.r < 0.5 || texel.a < 0.1 {
-            discard;
-        }
-        let masked = v.color.rgb * lightmap(v.light.x, v.light.y);
-        return vec4<f32>(apply_fog(masked, v.rel), 1.0);
-    }
     if texel.a * v.color.a < 0.1 {
         discard;
     }

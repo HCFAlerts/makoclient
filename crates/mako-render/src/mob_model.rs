@@ -4,10 +4,11 @@ use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 use mako_world::{Entity, EntityKind};
 
-use crate::entities::{EntityMesh, MOB_TOP};
+use crate::entities::{EntityMesh, Layer, MOB_TOP};
 use crate::mob_parts::*;
 use crate::player_model::{
-    InventoryLook, Joint, PIXEL, PartKind, SkinBox, death_tilt, inventory_matrix,
+    InventoryLook, Joint, PIXEL, PartKind, SkinBox, death_tilt, display_matrix, hand_from_arm,
+    inventory_matrix,
 };
 
 const LIFT: f32 = 1.507_812_5;
@@ -474,6 +475,13 @@ fn raised_arms(rig: &mut Rig, p: &MobInstance) {
     *r = Vec3::new(raise + bob, -(0.1 - f * 0.6), sway);
     let l = rig.angles(BIPED_LEFT_ARM);
     *l = Vec3::new(raise - bob, 0.1 - f * 0.6, -sway);
+}
+
+pub fn holds_items(kind: MobKind) -> bool {
+    matches!(
+        kind,
+        MobKind::Zombie | MobKind::PigZombie | MobKind::Giant | MobKind::Skeleton
+    )
 }
 
 fn triangle(p: f32, q: f32) -> f32 {
@@ -1012,8 +1020,30 @@ impl EntityMesh {
         self.held_lit(m, held, p.light, 0.0);
     }
 
+    pub fn mob_held(&mut self, p: &MobInstance, held: &crate::entities::HeldItem<'_>) {
+        if !holds_items(p.kind) {
+            return;
+        }
+        let spec = spec_for(p.kind, &p.look);
+        let mut rig = Rig::new(spec.parts);
+        animate(&mut rig, p);
+        let mut root = root_matrix(p, spec.scale);
+        if p.look.baby
+            && let Some((_, body)) = baby_matrices(spec.baby)
+        {
+            root *= body;
+        }
+        let arm = root * rig.joints[BIPED_RIGHT_ARM].matrix();
+        let m = hand_from_arm(arm) * display_matrix(&held.model.third_person);
+        self.held_lit(m, held, p.light, 0.0);
+    }
+
     pub fn mob(&mut self, p: &MobInstance) {
         self.mob_transformed(p, None);
+    }
+
+    pub fn spawner_mob(&mut self, p: &MobInstance, transform: Mat4) {
+        self.mob_transformed(p, Some(transform));
     }
 
     pub fn inventory_mob(
@@ -1170,7 +1200,15 @@ impl EntityMesh {
             let base = [light[0], light[1], light[2], 1.0];
             for part in &SLIME_OUTER {
                 for cube in part.cubes {
-                    self.skin_box(&cube_box(cube), root, Mat3::IDENTITY, main, base, extra);
+                    self.layered_box(
+                        Layer::Translucent,
+                        &cube_box(cube),
+                        root,
+                        Mat3::IDENTITY,
+                        main,
+                        base,
+                        extra,
+                    );
                 }
             }
         }
@@ -1360,6 +1398,20 @@ mod tests {
     }
 
     #[test]
+    fn the_slime_gel_is_drawn_see_through_over_the_inner_body() {
+        let mut mesh = EntityMesh::default();
+        let mut p = instance(MobKind::Slime);
+        p.look.size = 2;
+        mesh.mob(&p);
+        let quads = |layer: Layer| mesh.batches[layer as usize].indices.len() / 6;
+        assert_eq!(quads(Layer::Translucent), 6);
+        assert_eq!(quads(Layer::Model), 4 * 6);
+        let mut magma = EntityMesh::default();
+        magma.mob(&instance(MobKind::MagmaCube));
+        assert_eq!(magma.batches[Layer::Translucent as usize].indices.len(), 0);
+    }
+
+    #[test]
     fn sheared_sheep_hide_the_wool() {
         let mut wool = EntityMesh::default();
         let mut bare = EntityMesh::default();
@@ -1426,6 +1478,42 @@ mod tests {
         assert!(count(MobKind::Horse, |l| l.marking = 2) > count(MobKind::Horse, |_| {}));
         assert!(count(MobKind::Wither, |l| l.armoured = true) > count(MobKind::Wither, |_| {}));
         assert!(count(MobKind::Enderman, |_| {}) > count(MobKind::Zombie, |_| {}) / 2);
+    }
+
+    #[test]
+    fn bipeds_hold_items_at_their_own_scale() {
+        let quad = |z: f32| mako_assets::HeldQuad {
+            corners: [[0.0, 1.0, z], [1.0, 1.0, z], [1.0, 0.0, z], [0.0, 0.0, z]],
+            uv: [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]],
+            normal: [0.0, 0.0, 1.0],
+            tint: mako_assets::TINT_NONE,
+        };
+        let model = mako_assets::HeldModel {
+            quads: vec![quad(0.5)],
+            block: false,
+            third_person: Default::default(),
+            first_person: Default::default(),
+        };
+        let held = crate::entities::HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let hand = |kind| {
+            let p = instance(kind);
+            let mut mesh = EntityMesh::default();
+            mesh.mob_held(&p, &held);
+            let vertices = &mesh.batches[Layer::Model as usize].vertices;
+            (!vertices.is_empty()).then(|| {
+                vertices.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / vertices.len() as f32
+            })
+        };
+        let zombie = hand(MobKind::Zombie).expect("zombie holds the item");
+        let giant = hand(MobKind::Giant).expect("giant holds the item");
+        assert!(zombie.y > 64.3 && zombie.y < 65.5, "{zombie}");
+        assert!(giant.y > 66.0 && giant.y < 72.0, "{giant}");
+        assert!(hand(MobKind::Pig).is_none());
     }
 
     #[test]

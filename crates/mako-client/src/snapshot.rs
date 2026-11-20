@@ -10,8 +10,8 @@ use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, HandArm,
-    INVENTORY_MODEL_SCALE, Lighting, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose,
-    Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
+    INVENTORY_MODEL_SCALE, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
+    PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
 };
 
 use crate::app::{
@@ -772,6 +772,7 @@ fn tile_blocks(world: &mut World) {
                 kind: 4,
                 rotation: ((x - 3) * 5 + 6) as u8,
                 owner: None,
+                texture: None,
             },
         );
     }
@@ -1642,7 +1643,8 @@ fn trees_world(second: bool) -> SceneStart {
     (world, (0.5, 62.0, -10.0, 0.0, 5.0))
 }
 
-const OBJECT_SCENES: [&str; 8] = [
+const OBJECT_SCENES: [&str; 9] = [
+    "objects-maps",
     "objects-projectiles",
     "objects-glint",
     "objects-items",
@@ -1784,9 +1786,44 @@ fn mob_row(name: &str) -> (f32, f32, Vec<(MobKind, MobLook)>) {
     }
 }
 
+const MAP_WALL: (u16, u16) = (3, 2);
+
+fn map_wall_pixels(column: u16, row: u16) -> Vec<u8> {
+    let size = MAP_PIXELS as usize;
+    let width = (size * usize::from(MAP_WALL.0)) as f32;
+    let height = (size * usize::from(MAP_WALL.1)) as f32;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let gx = (usize::from(column) * size + x) as f32;
+            let gy = (usize::from(row) * size + y) as f32;
+            let dx = gx - width * 0.5;
+            let dy = gy - height * 0.55;
+            let sun = (dx * dx + dy * dy).sqrt() < height * 0.3;
+            let t = gy / height;
+            let pixel = if sun {
+                [250, 120 + (t * 80.0) as u8, 60, 255]
+            } else if gy > height * 0.8 {
+                [40, 70 + (t * 40.0) as u8, 120, 255]
+            } else {
+                [30 + (t * 120.0) as u8, 40, 90 + (t * 60.0) as u8, 255]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    rgba
+}
+
 fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
     let lift = SPAWN.1 as f32 + MOB_SCENE_LIFT;
     let (x, z) = (SPAWN.0 as f32, SPAWN.2 as f32);
+    if name == "objects-maps" {
+        for row in 0..MAP_WALL.1 {
+            for column in 0..MAP_WALL.0 {
+                renderer.set_map_texture(row * MAP_WALL.0 + column, &map_wall_pixels(column, row));
+            }
+        }
+    }
     let day = Lighting::FULL.light(15, 0);
     let held = |id: u16| icons.held(&Worn::plain(id));
     let right = Vec3::NEG_X;
@@ -1836,6 +1873,23 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                     mesh.block_cube(at, &tnt, 0.98 * tnt_swell(fuse), day, tnt_flash(fuse));
                 }
             }
+        }
+        "objects-maps" => {
+            let wall = Vec3::new((x - 2.0).floor(), (lift + 0.5).floor(), (z + 5.0).floor());
+            for row in 0..MAP_WALL.1 {
+                for column in 0..MAP_WALL.0 {
+                    let at = wall + Vec3::new(-f32::from(column), -f32::from(row), 0.0);
+                    let card = MapCard {
+                        slot: row * MAP_WALL.0 + column,
+                        icons: &[],
+                    };
+                    mesh.item_frame(at, 2, None, Some(&card), 0, day);
+                }
+            }
+            let sword = held(276);
+            let beside = wall + Vec3::new(2.0, 0.0, 0.0);
+            mesh.item_frame(beside, 2, sword.as_ref(), None, 0, day);
+            mesh.item_frame(beside + Vec3::NEG_Y, 2, None, None, 0, day);
         }
         "objects-hanging" => {
             for (i, motive) in [0u8, 7, 12, 14, 20, 24].into_iter().enumerate() {
@@ -2708,6 +2762,21 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if tiles_scene {
         let mut view = crate::tile_view::TileView::load(&atlas, &renderer);
         view.sync(&world, &mut renderer, 0.5, camera.position.to_array());
+        let reader = camera.position.to_array();
+        let start = std::time::Instant::now();
+        for tick in 0..=20 {
+            view.animate_books(start + Duration::from_millis(50 * tick), |centre| {
+                crate::tile_view::nearest_reader(centre, [reader])
+            });
+        }
+        view.push_models(
+            renderer.entities_mut(),
+            &world,
+            reader,
+            textured,
+            |_| None,
+            |_| [1.0; 3],
+        );
     }
     let custom = load_custom(&renderer, scene)?;
     let mut mod_scene = mods_scene(scene);

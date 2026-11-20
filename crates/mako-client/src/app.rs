@@ -2360,9 +2360,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        self.sim
-            .player
-            .set_fly_boost(self.mods.fly_boost(self.net.is_some()));
+        self.sim.player.set_fly_boost(self.mods.fly_boost());
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -4018,7 +4016,14 @@ impl App {
 
     fn apply_mod_menu_options(&mut self) {
         if let Some(options) = self.mod_menu.take_options() {
+            let record = options.record_packets;
+            let toggled = record != self.game_options.record_packets;
             self.game_options = options;
+            if toggled
+                && let Some(note) = self.net.as_mut().and_then(|net| net.set_recording(record))
+            {
+                self.recording_chat(&note);
+            }
             self.apply_options();
             self.hud
                 .set_chat_settings(ChatSettings::from_options(&self.game_options));
@@ -4273,6 +4278,11 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if let Some(range) = entity.mob_render_range()
+                && sample.position.distance_squared(camera.position) >= range * range
+            {
+                continue;
+            }
             let size = mob_size(match entity.kind {
                 EntityKind::Mob { kind } => kind,
                 _ => 0,
@@ -4304,7 +4314,14 @@ impl App {
             instance.rear = sample.rear;
             instance.shake = sample.shake;
             instance.light = light;
-            mesh.mob(&instance);
+            if !entity.is_invisible() {
+                mesh.mob(&instance);
+            }
+            if let Some(worn) = entity.equipment[SLOT_HELD]
+                && let Some(held) = self.item_icons.held(&worn)
+            {
+                mesh.mob_held(&instance, &held);
+            }
             self.push_mob_label(
                 mesh,
                 *id,
@@ -4747,6 +4764,36 @@ impl App {
         })
     }
 
+    fn animate_table_books(&mut self) {
+        let own = self.sim.is_active().then(|| {
+            let p = &self.sim.player;
+            [p.x as f32, p.y as f32, p.z as f32]
+        });
+        let entities = &self.world.entities;
+        self.tile_view.animate_books(Instant::now(), |centre| {
+            let others = entities.iter().filter_map(|(_, entity)| match entity.kind {
+                EntityKind::Player { .. } => {
+                    let (x, y, z) = entity.pos.to_blocks();
+                    Some([x as f32, y as f32, z as f32])
+                }
+                _ => None,
+            });
+            crate::tile_view::nearest_reader(centre, own.into_iter().chain(others))
+        });
+    }
+
+    fn push_tile_models(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
+        let skins = &self.skins;
+        self.tile_view.push_models(
+            mesh,
+            &self.world,
+            camera.position.to_array(),
+            self.mobs_loaded,
+            |url| skins.texture(Kind::Skin, url),
+            |at| lighting.at(&self.world, at),
+        );
+    }
+
     fn push_leashes(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
@@ -5017,7 +5064,7 @@ impl App {
         ))
     }
 
-    fn push_shadows(&self, shadows: &mut Shadows) {
+    fn push_shadows(&self, shadows: &mut Shadows, viewer: Vec3) {
         shadows.clear();
         let options = &self.game_options;
         if !self.in_game || !(options.entity_shadows && options.fancy_graphics) {
@@ -5054,6 +5101,12 @@ impl App {
                     let (x, y, z) = entity.pos.to_blocks();
                     Vec3::new(x as f32, y as f32, z as f32)
                 });
+            if entity
+                .mob_render_range()
+                .is_some_and(|range| position.distance_squared(viewer) >= range * range)
+            {
+                continue;
+            }
             if let Some(ground_y) = shadow_ground(&self.world, position) {
                 shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
             }
@@ -6010,6 +6063,7 @@ impl App {
             .set_shiny_potions(self.mods.visual.glint.shiny_potions);
         self.push_entities(&mut boxes, dt);
         self.push_debug_boxes(&mut boxes);
+        self.animate_table_books();
         let lighting = self
             .gfx
             .as_ref()
@@ -6019,10 +6073,11 @@ impl App {
         let frame_maps = self.frame_maps(&render_camera);
         self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
+        self.push_tile_models(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
-        self.push_shadows(&mut shadows);
+        self.push_shadows(&mut shadows, render_camera.position);
         let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
         let outline = self.outline_target();
