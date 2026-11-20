@@ -53,6 +53,7 @@ pub struct Preferences {
     pub crash_reports: bool,
     pub graphics_api: Option<GraphicsApi>,
     pub graphics_failures: u8,
+    pub quick_setup_offered: bool,
 }
 
 impl Default for Preferences {
@@ -69,6 +70,7 @@ impl Default for Preferences {
             crash_reports: true,
             graphics_api: None,
             graphics_failures: 0,
+            quick_setup_offered: false,
         }
     }
 }

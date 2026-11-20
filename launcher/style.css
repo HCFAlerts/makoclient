@@ -1750,3 +1750,97 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+.select {
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  background: var(--surface-3);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.9375rem;
+}
+.select:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.quick-setup {
+  width: min(32rem, calc(100vw - 2rem));
+  text-align: center;
+}
+.quick-setup-mark {
+  display: grid;
+  place-items: center;
+  margin: 0.5rem auto 1rem;
+}
+.quick-setup-mark img {
+  width: 4.5rem;
+  height: auto;
+  filter: drop-shadow(0 8px 24px rgba(7, 114, 254, 0.45));
+}
+.quick-setup[data-stage="running"] .quick-setup-mark img {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+.quick-setup h2 {
+  margin-bottom: 0.75rem;
+}
+.quick-setup .dialog-actions {
+  justify-content: center;
+}
+.quick-setup-warning {
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  background: rgba(255, 107, 120, 0.12);
+  color: var(--bad);
+  font-size: 0.875rem;
+}
+.quick-setup-target {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 1rem 0;
+  color: var(--soft);
+  font-size: 0.875rem;
+}
+.quick-setup-bar {
+  height: 0.5rem;
+  margin: 1rem 0 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.quick-setup-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s var(--ease);
+}
+.quick-setup-results {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+.quick-setup-results li {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.625rem 1rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
+}
+.quick-setup-results li[data-best] {
+  outline: 1px solid var(--accent);
+}
+.quick-setup-results li[data-failed] {
+  color: var(--muted);
+}
+.quick-setup-choice {
+  color: var(--soft);
+}

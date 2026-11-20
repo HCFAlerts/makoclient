@@ -394,6 +394,30 @@
               >
             </div>
           </fieldset>
+          <h2 class="settings-group" id="video-heading">Video</h2>
+          <div class="setting-card quick-setup-card">
+            <div class="setting-head">
+              <span>Optimize for your PC</span>
+              <small id="quick-setup-summary">Find the fastest graphics API and the best settings for this PC. About 30 seconds</small>
+            </div>
+            <div class="update-check-row">
+              <button class="btn accent" id="open-quick-setup" type="button">
+                <span data-icon="sliders"></span>Optimize
+              </button>
+              <button class="btn" id="quick-setup-not-working" type="button" hidden>
+                Not working?
+              </button>
+            </div>
+          </div>
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="graphics-api">Graphics API</label>
+              <small>Automatic picks a safe default. Quick setup sets this for you</small>
+            </div>
+            <select id="graphics-api" class="select">
+              <option value="">Automatic</option>
+            </select>
+          </div>
           <h2 class="settings-group" id="privacy-heading">Privacy</h2>
           <label class="setting-card" for="crash-reports">
             <div class="setting-head">
@@ -547,6 +571,48 @@
         </button>
       </div>
     </dialog>
+    <dialog id="quick-setup-dialog" class="quick-setup" aria-labelledby="quick-setup-title">
+      <div class="quick-setup-mark" aria-hidden="true">
+        <img src="assets/mark.svg" alt="" />
+      </div>
+      <h2 id="quick-setup-title">Optimize for your PC</h2>
+      <section data-stage="intro">
+        <p class="dialog-description">
+          Mako tests each graphics API and a few video settings, then keeps the
+          best-looking ones that stay smooth. It takes about 30 seconds and
+          opens a game window a few times.
+        </p>
+        <p class="quick-setup-warning" id="quick-setup-battery" hidden>
+          Your laptop is on battery. Plug in the charger first, or the results
+          will be too low.
+        </p>
+        <label class="quick-setup-target" for="quick-setup-target">
+          <span>Target FPS</span>
+          <select id="quick-setup-target" class="select">
+            <option value="">Auto (2× your monitor)</option>
+          </select>
+        </label>
+        <div class="dialog-actions consent-actions">
+          <button class="btn" id="quick-setup-later" type="button">Later</button>
+          <button class="btn accent" id="quick-setup-start" type="button" autofocus>Start</button>
+        </div>
+      </section>
+      <section data-stage="running" hidden>
+        <p class="dialog-description" id="quick-setup-step" role="status">Starting…</p>
+        <div class="quick-setup-bar" aria-hidden="true"><span id="quick-setup-fill"></span></div>
+        <div class="dialog-actions">
+          <button class="btn" id="quick-setup-cancel" type="button">Cancel</button>
+        </div>
+      </section>
+      <section data-stage="done" hidden>
+        <ul class="quick-setup-results" id="quick-setup-apis"></ul>
+        <p class="quick-setup-choice" id="quick-setup-choice"></p>
+        <div class="dialog-actions consent-actions">
+          <button class="btn" id="quick-setup-undo" type="button">Undo</button>
+          <button class="btn accent" id="quick-setup-done" type="button">Done</button>
+        </div>
+      </section>
+    </dialog>
     <dialog id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-text">
       <div class="dialog-heading">
         <h2 id="consent-title">Help improve Mako</h2>
@@ -557,7 +623,8 @@
           statistics include your game version, operating system, graphics
           card, FPS, play time and a random install ID. Benchmark results
           include your CPU, RAM, graphics card, screen resolution and the
-          benchmark numbers, and are sent automatically when you run one.
+          benchmark numbers, and are sent automatically when you run one or
+          Quick setup.
         </p>
         <p class="dialog-description">
           We never receive your name, account, IP address, servers or chat. You

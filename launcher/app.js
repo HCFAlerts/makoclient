@@ -35,7 +35,12 @@ const defaults = {
   enabled_mods: [],
   analytics: null,
   crash_reports: true,
+  graphics_api: null,
+  graphics_failures: 0,
+  quick_setup_offered: false,
 };
+
+const API_NAMES = { dx12: "DirectX 12", vulkan: "Vulkan", gl: "OpenGL" };
 
 const previewCatalogue = {
   versions: [
@@ -163,6 +168,7 @@ function fillSettings(includeName = true) {
   $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
   $("#analytics").checked = preferences.analytics === true;
+  $("#graphics-api").value = preferences.graphics_api ?? "";
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
@@ -1042,7 +1048,12 @@ $("#close-instance").addEventListener("click", () =>
 );
 
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog === accountDrawer || dialog.id === "consent-dialog") continue;
+  if (
+    dialog === accountDrawer ||
+    dialog.id === "consent-dialog" ||
+    dialog.id === "quick-setup-dialog"
+  )
+    continue;
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
   });
@@ -1142,6 +1153,8 @@ const consent = $("#consent-dialog");
 function answerConsent(analytics) {
   consent.close();
   saveSetting("analytics", analytics, "usage statistics and benchmark results");
+  if (!state.preferences.quick_setup_offered && state.client_available)
+    openQuickSetup();
 }
 $("#consent-allow").addEventListener("click", () => answerConsent(true));
 $("#consent-decline").addEventListener("click", () => answerConsent(false));
@@ -1223,6 +1236,177 @@ $("#settings-form").addEventListener("submit", (event) => {
   savePlayerName();
 });
 
+function quickSetup() {
+  return (
+    state?.quick_setup ?? {
+      progress: { state: "idle" },
+      can_undo: false,
+      on_battery: false,
+      apis: ["vulkan", "gl"],
+      targets: [240, 500, 1000],
+    }
+  );
+}
+
+function quickSetupRunning() {
+  return quickSetup().progress.state === "running";
+}
+
+const quickDialog = $("#quick-setup-dialog");
+let quickStage = "intro";
+
+function setQuickStage(stage) {
+  quickStage = stage;
+  quickDialog.dataset.stage = stage;
+  for (const section of quickDialog.querySelectorAll("section[data-stage]"))
+    section.hidden = section.dataset.stage !== stage;
+}
+
+function fillQuickSetupChoices() {
+  const info = quickSetup();
+  const api = $("#graphics-api");
+  for (const option of [...api.options].slice(1)) option.remove();
+  for (const id of info.apis) api.add(new Option(API_NAMES[id] ?? id, id));
+  api.value = state?.preferences.graphics_api ?? "";
+  const target = $("#quick-setup-target");
+  for (const option of [...target.options].slice(1)) option.remove();
+  for (const fps of info.targets) target.add(new Option(`${fps} FPS`, fps));
+}
+
+function describeVideo(video) {
+  const parts = [
+    `render distance ${video.render_distance}`,
+    video.fancy ? "Fancy" : "Fast",
+  ];
+  parts.push(
+    ["smooth lighting off", "smooth lighting min", "smooth lighting max"][
+      video.smooth_lighting
+    ] ?? "",
+  );
+  return parts.filter(Boolean).join(", ");
+}
+
+function renderQuickSetup() {
+  const info = quickSetup();
+  const progress = info.progress;
+  $("#quick-setup-not-working").hidden = !info.can_undo;
+  $("#open-quick-setup").disabled =
+    quickSetupRunning() || state?.session.running || !state?.client_available;
+  $("#quick-setup-battery").hidden = !info.on_battery;
+  if (!quickDialog.open) return;
+  if (progress.state === "running") {
+    setQuickStage("running");
+    const total = Math.max(progress.total, 1);
+    $("#quick-setup-fill").style.width = `${Math.round((progress.done / total) * 100)}%`;
+    $("#quick-setup-step").textContent =
+      `Testing ${API_NAMES[progress.api] ?? progress.api}… step ${progress.done + 1} of ${total}`;
+  } else if (progress.state === "finished" && quickStage === "running") {
+    renderQuickResult(progress);
+    setQuickStage("done");
+  } else if (progress.state === "failed" && quickStage === "running") {
+    setQuickStage("intro");
+    notice(`Quick setup failed. ${progress.message}`, true);
+  } else if (progress.state === "cancelled" && quickStage === "running") {
+    setQuickStage("intro");
+  }
+}
+
+function renderQuickResult(report) {
+  const list = $("#quick-setup-apis");
+  list.replaceChildren();
+  const best = new Map();
+  for (const run of report.runs) {
+    const current = best.get(run.api);
+    if (!current || (run.outcome === "ok" && run.fps > current.fps))
+      best.set(run.api, run);
+  }
+  for (const [api, run] of best) {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = API_NAMES[api] ?? api;
+    const value = document.createElement("span");
+    value.textContent =
+      run.outcome === "ok"
+        ? `${Math.round(run.fps)} FPS`
+        : { crashed: "Crashed", timeout: "Did not start", failed: "Not working" }[
+            run.outcome
+          ];
+    if (run.outcome !== "ok") item.dataset.failed = "";
+    if (report.choice?.api === api) item.dataset.best = "";
+    item.append(name, value);
+    list.append(item);
+  }
+  const choice = report.choice;
+  $("#quick-setup-choice").textContent = !choice
+    ? "No graphics API worked on this PC. Nothing was changed."
+    : report.applied
+      ? `Set to ${API_NAMES[choice.api] ?? choice.api}, ${describeVideo(choice.video)}. Target ${report.target_fps} FPS.`
+      : "The settings could not be saved. Nothing was changed.";
+  $("#quick-setup-undo").hidden = !report.applied;
+}
+
+function openQuickSetup() {
+  if (!state) return;
+  fillQuickSetupChoices();
+  setQuickStage(quickSetupRunning() ? "running" : "intro");
+  renderQuickSetup();
+  quickDialog.showModal();
+}
+
+async function quickAction(command, args = {}) {
+  if (preview) return;
+  try {
+    state = await invoke(command, args);
+    stateVersion += 1;
+    fillSettings(false);
+    renderQuickSetup();
+  } catch (error) {
+    notice(errorText(error), true);
+  }
+}
+
+function markQuickSetupOffered() {
+  if (state && !state.preferences.quick_setup_offered)
+    saveSetting("quick_setup_offered", true, "the Quick setup choice");
+}
+
+$("#open-quick-setup").addEventListener("click", openQuickSetup);
+$("#quick-setup-later").addEventListener("click", () => {
+  markQuickSetupOffered();
+  quickDialog.close();
+});
+$("#quick-setup-start").addEventListener("click", async () => {
+  markQuickSetupOffered();
+  await settingsWrites;
+  const target = Number($("#quick-setup-target").value) || null;
+  setQuickStage("running");
+  $("#quick-setup-fill").style.width = "0";
+  $("#quick-setup-step").textContent = "Starting…";
+  await quickAction("start_quick_setup", { target });
+  if (!quickSetupRunning() && quickSetup().progress.state !== "finished")
+    setQuickStage("intro");
+});
+$("#quick-setup-cancel").addEventListener("click", () =>
+  quickAction("cancel_quick_setup"),
+);
+$("#quick-setup-done").addEventListener("click", () => quickDialog.close());
+$("#quick-setup-undo").addEventListener("click", async () => {
+  await quickAction("undo_quick_setup");
+  quickDialog.close();
+  notify("Your previous graphics settings are back.");
+});
+$("#quick-setup-not-working").addEventListener("click", async () => {
+  await quickAction("undo_quick_setup");
+  notify("Your previous graphics settings are back.");
+});
+quickDialog.addEventListener("cancel", (event) => {
+  if (quickSetupRunning()) event.preventDefault();
+  else markQuickSetupOffered();
+});
+$("#graphics-api").addEventListener("change", (event) => {
+  saveSetting("graphics_api", event.target.value || null, "the graphics API");
+});
+
 async function refresh() {
   if (preview || actionPending() || polling) return;
   polling = true;
@@ -1242,6 +1426,17 @@ async function refresh() {
     state.client_available = fresh.client_available;
     state.update = fresh.update;
     state.account = fresh.account;
+    const wasRunning = quickSetupRunning();
+    state.quick_setup = fresh.quick_setup;
+    if (wasRunning && !quickSetupRunning() && !savingSettings) {
+      state.preferences = fresh.preferences;
+      fillSettings(false);
+    }
+    if (fresh.warning && fresh.warning !== state.warning) {
+      state.warning = fresh.warning;
+      notice(fresh.warning, true);
+    }
+    renderQuickSetup();
     if (pollFailed) {
       pollFailed = false;
       notice(state.warning, Boolean(state.warning));
@@ -1271,6 +1466,13 @@ function previewState() {
       crash: session === "crashed" ? previewCrash.name : null,
     },
     warning: null,
+    quick_setup: {
+      progress: { state: "idle" },
+      can_undo: false,
+      on_battery: previewOptions.has("battery"),
+      apis: ["vulkan", "gl"],
+      targets: [240, 500, 1000],
+    },
     update: {
       enabled: false,
       can_install: false,
@@ -1301,7 +1503,12 @@ try {
   if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
+  fillQuickSetupChoices();
+  fillSettings();
+  renderQuickSetup();
   if (state.preferences.analytics == null) consent.showModal();
+  else if (!state.preferences.quick_setup_offered && state.client_available)
+    openQuickSetup();
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";

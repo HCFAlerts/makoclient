@@ -71,6 +71,7 @@ struct Snapshot {
 struct QuickSetupView {
     progress: quick_setup::Progress,
     can_undo: bool,
+    on_battery: bool,
     apis: &'static [preferences::GraphicsApi],
     targets: [u32; 3],
 }
@@ -90,6 +91,7 @@ impl Launcher {
             quick_setup: QuickSetupView {
                 progress: self.quick_setup.progress(),
                 can_undo: quick_setup::can_undo(&self.undo_path()),
+                on_battery: mako_sysmem::power::on_battery(),
                 apis: preferences::GraphicsApi::offered(),
                 targets: quick_setup::TARGETS,
             },
