@@ -93,7 +93,7 @@ use crate::particles::Particles;
 use crate::pickup::Flights;
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
-use crate::saves::{PlayerSample, WorldSave};
+use crate::saves::{PlayerSample, SaveFlush, WorldSave};
 use crate::screenshot;
 use crate::screenshot_actions::{self, ScreenshotActions};
 use crate::screenshot_panel::{Outcome, ScreenshotPanel};
@@ -106,6 +106,7 @@ use crate::smooth_scroll::wheel_lines;
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
 use crate::tab_complete::TabCompletion;
+use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
@@ -256,6 +257,7 @@ pub struct App {
     mobs: Mobs,
     block_ticks: Option<BlockTicks>,
     world_save: Option<WorldSave>,
+    saves_in_flight: Vec<SaveFlush>,
     world_pause_saved: bool,
     camera: Camera,
     sim: Sim,
@@ -958,6 +960,7 @@ impl App {
             mobs: Mobs::default(),
             block_ticks: None,
             world_save: None,
+            saves_in_flight: Vec::new(),
             world_pause_saved: false,
             camera,
             sim: Sim::new(),
@@ -1593,6 +1596,7 @@ impl App {
     }
 
     fn enter_world_in(&mut self, saves: &Saves, folder: &str) {
+        self.wait_for_saves();
         let started = Instant::now();
         let opened = saves.open(folder).and_then(|(meta, store)| {
             let dir = saves.dir(folder)?;
@@ -1766,14 +1770,34 @@ impl App {
         );
     }
 
-    fn finish_world_save(&mut self) {
+    fn close_world_save(&mut self) {
         if self.world_save.is_none() {
             return;
         }
         self.save_world(true);
         if let Some(save) = self.world_save.take() {
-            save.finish();
+            self.saves_in_flight.push(save.close());
         }
+    }
+
+    fn wait_for_saves(&mut self) {
+        for flush in self.saves_in_flight.drain(..) {
+            flush.wait();
+        }
+    }
+
+    fn reap_saves(&mut self) {
+        if !self.saves_in_flight.iter().any(SaveFlush::is_finished) {
+            return;
+        }
+        let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.saves_in_flight)
+            .into_iter()
+            .partition(SaveFlush::is_finished);
+        self.saves_in_flight = running;
+        for flush in done {
+            flush.wait();
+        }
+        self.menu.refresh_worlds();
     }
 
     fn set_local_gamemode(&mut self, mode: survival::Mode) {
@@ -1801,8 +1825,12 @@ impl App {
         if let Some(note) = self.net.as_ref().and_then(NetSession::recording_stop_note) {
             self.recording_chat(&note);
         }
-        self.net = None;
-        self.sandbox = None;
+        if let Some(net) = self.net.take() {
+            teardown::drop_later(net);
+        }
+        if let Some(sandbox) = self.sandbox.take() {
+            teardown::drop_later(sandbox);
+        }
         self.world_start = None;
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(None);
@@ -1835,7 +1863,7 @@ impl App {
         self.tab_completion.reset();
         self.containers.reset();
         self.container_shown = false;
-        self.world = World::new();
+        teardown::drop_later(std::mem::replace(&mut self.world, World::new()));
         self.mesh_queue.clear();
         self.sim = Sim::new();
         self.cinematic = Default::default();
@@ -1869,7 +1897,7 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
-        self.finish_world_save();
+        self.close_world_save();
         let was_local = self.sandbox.is_some();
         self.menu
             .set_reconnect_allowed(!was_local && self.mods.reason(mako_mods::RECONNECT).is_none());
@@ -5897,6 +5925,7 @@ impl App {
         } else {
             self.menu.poll(now);
             self.poll_connect();
+            self.reap_saves();
         }
 
         self.hud.stats.advance(Instant::now());
@@ -6488,7 +6517,8 @@ impl App {
 
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.finish_world_save();
+        self.close_world_save();
+        self.wait_for_saves();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

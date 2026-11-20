@@ -91,6 +91,7 @@ mod store;
 mod survival;
 mod tab_complete;
 mod table_books;
+mod teardown;
 mod telemetry;
 mod text;
 mod text_field;

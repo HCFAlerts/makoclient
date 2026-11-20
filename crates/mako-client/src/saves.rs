@@ -203,9 +203,25 @@ impl WorldSave {
             .is_ok()
     }
 
-    pub fn finish(self) {
+    pub fn close(self) -> SaveFlush {
         drop(self.sender);
-        if self.worker.join().is_err() {
+        SaveFlush(self.worker)
+    }
+
+    pub fn finish(self) {
+        self.close().wait();
+    }
+}
+
+pub struct SaveFlush(JoinHandle<()>);
+
+impl SaveFlush {
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    pub fn wait(self) {
+        if self.0.join().is_err() {
             log::warn!("the world save thread stopped unexpectedly");
         }
     }
