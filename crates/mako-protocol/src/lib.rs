@@ -12,6 +12,8 @@ pub mod recording;
 pub mod slot;
 pub mod status;
 pub mod tile_data;
+pub mod v774;
+pub mod version;
 
 pub use client::{
     ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline,
@@ -21,3 +23,4 @@ pub use error::{Error, Result};
 pub use frame::FrameCodec;
 pub use packet::{PROTOCOL_VERSION, Packet};
 pub use play::ClientPacket;
+pub use version::ProtocolVersion;

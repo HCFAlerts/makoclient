@@ -78,6 +78,16 @@ pub enum Error {
     LoginTooLong,
     #[error("connection closed")]
     ConnectionClosed,
+    #[error("unknown {state} packet id {id:#04x}")]
+    UnknownPacket { state: &'static str, id: i32 },
+    #[error("server wants to move the client to {0}, which is not supported")]
+    TransferUnsupported(String),
+    #[error("this server requires accepting its code of conduct")]
+    CodeOfConductRequired(String),
+    #[error("configuration took too long")]
+    ConfigurationTooLong,
+    #[error("disconnected: {0}")]
+    Kicked(String),
 }
 
 impl From<io::Error> for Error {

@@ -7,9 +7,8 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::frame::FrameCodec;
-use crate::packet::{
-    Handshake, NextState, PROTOCOL_VERSION, Packet, Ping, Pong, StatusRequest, StatusResponse,
-};
+use crate::packet::{Handshake, NextState, Packet, Ping, Pong, StatusRequest, StatusResponse};
+use crate::version::ProtocolVersion;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Version {
@@ -128,6 +127,15 @@ pub(crate) fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStr
 }
 
 pub fn ping(host: &str, port: u16, timeout: Duration) -> Result<Status> {
+    ping_version(host, port, timeout, ProtocolVersion::V1_8_9)
+}
+
+pub fn ping_version(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    version: ProtocolVersion,
+) -> Result<Status> {
     let mut stream = connect(host, port, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -138,7 +146,7 @@ pub fn ping(host: &str, port: u16, timeout: Duration) -> Result<Status> {
         &mut stream,
         &codec,
         &Handshake {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: version.number(),
             server_address: host.to_owned(),
             server_port: port,
             next_state: NextState::Status,
@@ -228,5 +236,45 @@ mod tests {
         let info = parse_status(minimal).unwrap();
         assert!(info.favicon.is_none());
         assert!(parse_status("not json").is_err());
+    }
+
+    #[test]
+    fn ping_version_sends_the_protocol_number_of_that_version() {
+        for version in ProtocolVersion::ALL {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let codec = FrameCodec::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                let handshake = Handshake::decode(&codec.read_frame(&mut reader).unwrap()).unwrap();
+                StatusRequest::decode(&codec.read_frame(&mut reader).unwrap()).unwrap();
+                send(
+                    &mut stream,
+                    &codec,
+                    &StatusResponse {
+                        json: r#"{"version":{"name":"x","protocol":774},"players":{"max":1,"online":0}}"#
+                            .into(),
+                    },
+                )
+                .unwrap();
+                let ping = Ping::decode(&codec.read_frame(&mut reader).unwrap()).unwrap();
+                send(
+                    &mut stream,
+                    &codec,
+                    &Pong {
+                        payload: ping.payload,
+                    },
+                )
+                .unwrap();
+                handshake
+            });
+            let status = ping_version("127.0.0.1", port, Duration::from_secs(5), version).unwrap();
+            assert_eq!(status.version.protocol, 774);
+            let handshake = server.join().unwrap();
+            assert_eq!(handshake.protocol_version, version.number());
+            assert_eq!(handshake.next_state, NextState::Status);
+        }
     }
 }
