@@ -557,7 +557,7 @@ pub const BUILTIN: &[ModInfo] = &[
         settings: &[range(
             "multiplier",
             "Speed multiplier",
-            "Extra speed on top of vanilla sprint flight. Servers must allow this feature.",
+            "Extra speed on top of vanilla sprint flight. Servers can turn this off.",
             (
                 crate::fly_boost::MIN_MULTIPLIER,
                 crate::fly_boost::MAX_MULTIPLIER,
