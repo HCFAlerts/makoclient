@@ -86,7 +86,27 @@ fn main() -> ExitCode {
                 | PlayEvent::Abilities(_)
                 | PlayEvent::Health(_)
                 | PlayEvent::Experience(_)
-                | PlayEvent::HeldSlot(_),
+                | PlayEvent::HeldSlot(_)
+                | PlayEvent::SpawnEntity(_)
+                | PlayEvent::RemoveEntities(_)
+                | PlayEvent::MoveEntityPos(_)
+                | PlayEvent::MoveEntityPosRot(_)
+                | PlayEvent::MoveEntityRot(_)
+                | PlayEvent::RotateHead(_)
+                | PlayEvent::SyncEntityPosition(_)
+                | PlayEvent::TeleportEntity(_)
+                | PlayEvent::EntityMotion(_)
+                | PlayEvent::EntityEvent(_)
+                | PlayEvent::HurtAnimation(_)
+                | PlayEvent::Passengers(_)
+                | PlayEvent::Attributes(_)
+                | PlayEvent::MobEffect(_)
+                | PlayEvent::RemoveMobEffect(_)
+                | PlayEvent::PlayerInfoUpdate(_)
+                | PlayEvent::PlayerInfoRemove(_)
+                | PlayEvent::OpenScreen(_)
+                | PlayEvent::CloseContainer(_)
+                | PlayEvent::AcknowledgeBlockChange(_),
             ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {
