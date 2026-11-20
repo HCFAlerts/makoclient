@@ -72,6 +72,7 @@ use crate::heads;
 use crate::health_tag;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, scale_for};
 use crate::hud_mods::{self, HudFrame, SprintState};
+use crate::importer::Importer;
 use crate::input::Input;
 use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
@@ -114,6 +115,7 @@ use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
 use crate::weather::{RainCache, rain_radius};
 use crate::widgets::Rect;
+use mako_import::HintState;
 
 const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -387,6 +389,8 @@ pub struct App {
     rain_cache: RainCache,
     mods: Mods,
     mod_menu: ModMenu,
+    import_offered: bool,
+    import_offer_source: Option<usize>,
     potions: Potions,
     hud_layout: Vec<(&'static str, Rect, f32)>,
     held_codes: Vec<i32>,
@@ -950,6 +954,18 @@ impl App {
         camera.fov_y = game_options.fov_radians();
         let uuid = options.session.as_ref().map(|s| s.uuid.as_str());
         let mods = Mods::load(mods_path(uuid, &options.name));
+        let mut mod_menu = ModMenu::new();
+        let mut importer = Importer::new(
+            config_dir(),
+            mako_import::Player {
+                uuid: uuid.map(str::to_string),
+                name: options.name.clone(),
+            },
+        );
+        if !options.smoke && options.benchmark.is_none() {
+            importer.scan();
+        }
+        mod_menu.set_importer(importer);
         Self {
             options: options.clone(),
             gfx: None,
@@ -1104,7 +1120,9 @@ impl App {
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
             mods,
-            mod_menu: ModMenu::new(),
+            mod_menu,
+            import_offered: false,
+            import_offer_source: None,
             potions: Potions::default(),
             hud_layout: Vec::new(),
             held_codes: Vec::new(),
@@ -1945,7 +1963,42 @@ impl App {
             MenuEvent::Options => self.options_menu.open(false, None),
             MenuEvent::Themes => self.mod_menu.open_themes(),
             MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
+            MenuEvent::Import => {
+                if let Some(source) = self.import_offer_source.take() {
+                    self.mod_menu.set_options(&self.game_options);
+                    self.mod_menu.quick_import(source, &self.mods);
+                    self.mod_menu.open_import();
+                }
+            }
+            MenuEvent::ImportLater => {
+                self.import_offer_source = None;
+                if let Some(importer) = self.mod_menu.importer_mut() {
+                    importer.mark_hint(HintState::Dismissed);
+                }
+            }
         }
+    }
+
+    fn offer_import(&mut self) {
+        if self.import_offered || self.in_game || self.menu.page != Page::Title {
+            return;
+        }
+        let options = self.game_options.to_text();
+        let Some(importer) = self.mod_menu.importer_mut() else {
+            return;
+        };
+        if !importer.scanned || importer.busy() {
+            return;
+        }
+        self.import_offered = true;
+        let Some(source) = importer.offer(&options, &self.mods.config) else {
+            return;
+        };
+        let label = importer.sources[source].label();
+        importer.mark_hint(HintState::Shown);
+        self.import_offer_source = Some(source);
+        self.menu
+            .set_import_offer(Some(crate::importer::OFFER.replace("{label}", label)));
     }
 
     fn update_network(&mut self) -> Result<()> {
@@ -5948,6 +6001,9 @@ impl App {
             self.poll_connect();
             self.reap_saves();
         }
+        self.mod_menu.poll_import(&mut self.mods);
+        self.apply_mod_menu_options();
+        self.offer_import();
 
         self.hud.stats.advance(Instant::now());
 

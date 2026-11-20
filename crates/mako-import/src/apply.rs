@@ -219,26 +219,16 @@ pub fn apply(
     apply_at(plan, config_dir, player, client_running, SystemTime::now())
 }
 
-pub(crate) fn apply_at(
-    plan: &ImportPlan,
-    config_dir: &Path,
-    player: &Player,
-    client_running: bool,
-    now: SystemTime,
-) -> Result<Applied, ApplyError> {
-    if client_running {
-        return Err(ApplyError::ClientRunning);
-    }
-    let config_dir = checked_dir(config_dir)?;
-    let current = load_current(config_dir, player)?;
-    let options = current.options_text();
+type Pending = (Vec<String>, Vec<(String, String)>, ModConfig);
+
+fn pending_changes(plan: &ImportPlan, options: &str, current: &ModConfig) -> Pending {
     let mut applied = Vec::new();
     let mut updates: Vec<(String, String)> = Vec::new();
-    let mut config = current.config.clone();
+    let mut config = current.clone();
     for item in plan.pending() {
         match &item.action {
             Action::Option { key, value } => {
-                let differs = option_value(&options, key).is_none_or(|old| !same_value(old, value));
+                let differs = option_value(options, key).is_none_or(|old| !same_value(old, value));
                 if differs && !updates.iter().any(|(name, _)| name == key) {
                     updates.push((key.clone(), value.clone()));
                     applied.push(item.id.clone());
@@ -253,6 +243,122 @@ pub(crate) fn apply_at(
             }
         }
     }
+    (applied, updates, config)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveApplied {
+    pub applied: Applied,
+    pub options: Option<String>,
+    pub config: Option<ModConfig>,
+}
+
+pub fn preview_live(report: &ImportReport, options: &str, config: &ModConfig) -> ImportPlan {
+    build(report, options, config)
+}
+
+pub fn apply_live(
+    plan: &ImportPlan,
+    config_dir: &Path,
+    player: &Player,
+    options: &str,
+    config: &ModConfig,
+) -> Result<LiveApplied, ApplyError> {
+    apply_live_at(plan, config_dir, player, options, config, SystemTime::now())
+}
+
+pub(crate) fn apply_live_at(
+    plan: &ImportPlan,
+    config_dir: &Path,
+    player: &Player,
+    options: &str,
+    config: &ModConfig,
+    now: SystemTime,
+) -> Result<LiveApplied, ApplyError> {
+    let config_dir = checked_dir(config_dir)?;
+    let (applied, updates, new_config) = pending_changes(plan, options, config);
+    let options_path = config_dir.join(OPTIONS_FILE);
+    let file_name = player.file_name();
+    let mods_path = config_dir.join(MODS_DIR).join(&file_name);
+    let mut changes = Vec::new();
+    let mut new_options = None;
+    if !updates.is_empty() {
+        let after = merge_options(options, &updates);
+        changes.push(Change {
+            relative: OPTIONS_FILE.to_string(),
+            before: options_path.is_file().then(|| options.as_bytes().to_vec()),
+            path: options_path,
+            after: after.clone().into_bytes(),
+        });
+        new_options = Some(after);
+    }
+    let mut changed_config = None;
+    if new_config != *config {
+        changes.push(Change {
+            relative: format!("{MODS_DIR}/{file_name}"),
+            before: mods_path.is_file().then(|| config.to_json().into_bytes()),
+            path: mods_path,
+            after: new_config.to_json().into_bytes(),
+        });
+        changed_config = Some(new_config);
+    }
+    if changes.is_empty() {
+        return Ok(LiveApplied {
+            applied: Applied {
+                backup: None,
+                applied: Vec::new(),
+            },
+            options: None,
+            config: None,
+        });
+    }
+    let backup = create_backup(config_dir, plan, &changes, &applied, now)?;
+    rotate(config_dir)?;
+    Ok(LiveApplied {
+        applied: Applied {
+            backup: Some(backup),
+            applied,
+        },
+        options: new_options,
+        config: changed_config,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Restored {
+    pub backup: Backup,
+    pub options: String,
+    pub config: ModConfig,
+}
+
+pub fn undo_live(
+    config_dir: &Path,
+    backup_id: &str,
+    player: &Player,
+) -> Result<Restored, ApplyError> {
+    let backup = undo(config_dir, backup_id, false)?;
+    let current = load_current(checked_dir(config_dir)?, player)?;
+    Ok(Restored {
+        backup,
+        options: current.options_text(),
+        config: current.config,
+    })
+}
+
+pub(crate) fn apply_at(
+    plan: &ImportPlan,
+    config_dir: &Path,
+    player: &Player,
+    client_running: bool,
+    now: SystemTime,
+) -> Result<Applied, ApplyError> {
+    if client_running {
+        return Err(ApplyError::ClientRunning);
+    }
+    let config_dir = checked_dir(config_dir)?;
+    let current = load_current(config_dir, player)?;
+    let options = current.options_text();
+    let (applied, updates, config) = pending_changes(plan, &options, &current.config);
     let mut changes = Vec::new();
     if !updates.is_empty() {
         changes.push(Change {

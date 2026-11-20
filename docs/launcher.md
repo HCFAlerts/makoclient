@@ -435,4 +435,4 @@ Step 3 of #332. All code is in its own blocks: `launcher/app.js` (from `IMPORT_G
 - **Icons** (`launcher/icons.js`): `monitor`, `keyboard`, `blocks`, `layout` for the groups; generic shapes for clients (`moon` Lunar, `quill` Feather, `sunrise` Dawn, `shield` Badlion, `cube` Minecraft), never their logos; `undo`.
 - **Browser preview fixtures:** a Lunar, Badlion and Minecraft install with items in all four groups. `?import=none` for the empty state, `?import=running` for "Close the game first", `?import=signin` for "Sign in first".
 - Not built or clicked through yet; screenshots and the founder's OK come before merge.
-- Still missing: Badlion import (needs a sample file), Lunar crosshair codes, Feather key codes, and an import card in quick setup after #336 merges.
+- Still missing: Badlion import (needs a sample file), Lunar crosshair codes, Feather key codes, and an import card in quick setup (#333).

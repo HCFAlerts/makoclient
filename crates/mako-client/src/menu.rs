@@ -38,6 +38,10 @@ const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
 const DEV_WORLD: bool = cfg!(any(debug_assertions, feature = "dev"));
+const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
+const OFFER_IMPORT_W: f32 = 90.0;
+const OFFER_LATER_W: f32 = 50.0;
+const OFFER_MARGIN: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -200,6 +204,8 @@ pub enum MenuEvent {
     Options,
     Themes,
     Mods,
+    Import,
+    ImportLater,
 }
 
 pub struct Menu {
@@ -232,6 +238,7 @@ pub struct Menu {
     icons: Icons,
     icons_dirty: bool,
     default_icon: Option<u16>,
+    import_offer: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -342,6 +349,8 @@ enum Action {
     Done,
     CancelConnect,
     Reconnect,
+    ImportNow,
+    ImportLater,
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -408,7 +417,17 @@ impl Menu {
             icons: Icons::default(),
             icons_dirty: true,
             default_icon: None,
+            import_offer: None,
         }
+    }
+
+    pub fn set_import_offer(&mut self, offer: Option<String>) {
+        self.import_offer = offer;
+    }
+
+    fn offer_buttons_x(w: f32) -> (f32, f32) {
+        let later = w - OFFER_MARGIN - OFFER_LATER_W;
+        (later - 2.0 - OFFER_IMPORT_W, later)
     }
 
     fn connected_entry(&mut self) -> Option<&mut ServerEntry> {
@@ -822,6 +841,26 @@ impl Menu {
                     true,
                     Action::Quit,
                 ));
+                if self.import_offer.is_some() {
+                    let y = (OFFER_BANNER_H - BUTTON_H) / 2.0;
+                    let (import_x, later_x) = Self::offer_buttons_x(w);
+                    items.push(item(
+                        import_x,
+                        y,
+                        OFFER_IMPORT_W,
+                        "Import settings",
+                        true,
+                        Action::ImportNow,
+                    ));
+                    items.push(item(
+                        later_x,
+                        y,
+                        OFFER_LATER_W,
+                        "Not now",
+                        true,
+                        Action::ImportLater,
+                    ));
+                }
                 items
             }
             Page::Servers { selected } => {
@@ -1031,6 +1070,14 @@ impl Menu {
             (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
             (Action::Mods, _) => return Some(MenuEvent::Mods),
+            (Action::ImportNow, _) => {
+                self.import_offer = None;
+                return Some(MenuEvent::Import);
+            }
+            (Action::ImportLater, _) => {
+                self.import_offer = None;
+                return Some(MenuEvent::ImportLater);
+            }
             (Action::Join, Page::Servers { selected: Some(i) }) => {
                 let address = if let Some(entry) = self.servers.get(i) {
                     entry.address.clone()
@@ -1386,6 +1433,25 @@ impl Menu {
                 let shadow = crate::brand::Colors::flat(mako_render::rgba(0, 0.55));
                 crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
+                if let Some(offer) = &self.import_offer {
+                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.45), 0.0);
+                    let (import_x, _) = Self::offer_buttons_x(w);
+                    let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
+                    let text = if font.rendered_width(ui, offer) <= max {
+                        offer.as_str()
+                    } else {
+                        offer.split_inclusive('?').next().unwrap_or(offer)
+                    };
+                    if let Some(line) = wrap(ui, font, text, max).first() {
+                        font.draw(
+                            ui,
+                            OFFER_MARGIN,
+                            (OFFER_BANNER_H - 8.0) / 2.0,
+                            line,
+                            rgb(WHITE),
+                        );
+                    }
+                }
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);
@@ -2088,6 +2154,38 @@ mod tests {
         assert_eq!(all[4].rect.y, all[5].rect.y);
         assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
         assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
+    }
+
+    #[test]
+    fn the_import_offer_is_a_top_banner_that_always_fits_and_closes_after_one_click() {
+        let size = (480.0, 270.0);
+        let mut m = menu();
+        assert!(!has_label(&m, size, "Import settings"));
+        m.set_import_offer(Some("Coming from Lunar Client?".into()));
+        for size in [
+            (320.0, 180.0),
+            (427.0, 240.0),
+            (640.0, 360.0),
+            (480.0, 270.0),
+        ] {
+            let items = m.items(size);
+            let import = items.iter().find(|i| i.label == "Import settings");
+            let later = items.iter().find(|i| i.label == "Not now");
+            assert!(import.is_some_and(|i| i.rect.y + BUTTON_H <= OFFER_BANNER_H));
+            assert!(later.is_some_and(|i| i.rect.x + i.rect.w <= size.0));
+        }
+        assert!(has_label(&m, size, "Not now"));
+        assert_eq!(
+            click_label(&mut m, size, "Import settings"),
+            Some(MenuEvent::Import)
+        );
+        assert!(!has_label(&m, size, "Import settings"));
+        m.set_import_offer(Some("Coming from Lunar Client?".into()));
+        assert_eq!(
+            click_label(&mut m, size, "Not now"),
+            Some(MenuEvent::ImportLater)
+        );
+        assert!(!has_label(&m, size, "Not now"));
     }
 
     #[test]

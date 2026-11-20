@@ -42,6 +42,7 @@ mod health_tag;
 mod hud;
 mod hud_mods;
 mod image_clipboard;
+mod importer;
 mod input;
 mod items;
 mod keybinds;
