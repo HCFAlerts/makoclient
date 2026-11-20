@@ -38,6 +38,33 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretBytes(Zeroizing<Vec<u8>>);
+
+impl SecretBytes {
+    pub fn new(value: Vec<u8>) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretBytes(<redacted>)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +133,15 @@ mod tests {
             assert!(!output.contains(value), "{output}");
             assert!(output.contains("redacted"), "{output}");
         }
+    }
+
+    #[test]
+    fn secret_bytes_debug_never_shows_the_value() {
+        let bytes = SecretBytes::new(vec![0xca, 0xfe, 0xba, 0xbe]);
+        assert_eq!(format!("{bytes:?}"), "SecretBytes(<redacted>)");
+        assert_eq!(bytes.expose(), &[0xca, 0xfe, 0xba, 0xbe]);
+        assert_eq!(bytes.len(), 4);
+        assert!(!bytes.is_empty());
+        assert!(SecretBytes::new(Vec::new()).is_empty());
     }
 }

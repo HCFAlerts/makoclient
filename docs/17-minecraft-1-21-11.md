@@ -1,6 +1,6 @@
 # Minecraft 1.21.11 plan
 
-Status: 2026-11-20. Slices 1–5 are written (protocol connection/play/chunks/entities/HUD/chat/scoreboard/slots/entity metadata + `mako-world-v774` world, entities, player list, UI state, inventory + `mako-render::v774` model baker and mesher). Movement/combat (`mako-physics-v774`) follows in Slice 6; GPU tile-table expansion beyond 1024 tiles and client/launcher wiring follow in Slice 7.
+Status: 2026-11-20. Slices 1–5 and 8 are written (protocol connection/play/chunks/entities/HUD/chat/scoreboard/slots/entity metadata/secure chat signing + `mako-auth::PlayerCertificates` + `mako-world-v774` world, entities, player list, UI state, inventory + `mako-render::v774` model baker and mesher). Movement/combat (`mako-physics-v774`) follows in Slice 6; launcher downloads, GPU tile-table expansion beyond 1024 tiles, and client wiring follow in Slice 7.
 
 Tracker: GitHub issue 21 (what is missing for 1.21.11) and issue 22 (rules for every version). This file is the technical plan behind them.
 
@@ -95,7 +95,7 @@ Decision (2026-11-13, see `decisions.md`):
 5. **Entities, items and inventory (done):** `mako-protocol::v774::entities` decodes `LpVec3` velocity, entity spawn/destroy/move/rotate/head/teleport/sync/velocity/passengers/attributes/effects/hurt/event, `PlayerInfoUpdate`/`Remove` (8 action bits including list order and hat), `OpenScreen`/`CloseContainer`/`AcknowledgeBlockChange`, and encodes `ContainerClick` (`HashedSlot`), `CloseContainer`, `Interact`, `PlayerAction`, `PlayerCommand`, `UseItemOn` and `UseItem`. `mako-protocol::v774::hud` covers player/disguised/deleted chat, serverbound chat/command envelopes and `ClientInformation`, boss bars, scoreboard/teams, titles, tab list, sounds, world border, ticking, events and difficulty. `mako-protocol::v774::slot` covers full 1.21.11 `Slot` items across all 104 data components (`0..=103`), container/cursor/player inventory/cooldown/equipment packets and `SetCreativeModeSlot`. `mako-protocol::v774::metadata` covers all 39 `EntityDataValue` serializers (`0..=38`), all 115 `Particle` variants (`0..=114`) and `SetEntityData`. `mako-world-v774` tracks entities (`metadata`, `equipment`, attributes, effects), `PlayerList`, `UiState` and `InventoryState` (`PLAYER_MENU_SLOTS`, open containers, cursor, cooldowns).
 6. **Movement, then combat:** oracle, difftests, then the rules.
 7. **Launcher:** download the 1.21.11 jar, set the entry to available, game reads `--game-version`.
-8. **Secure chat and online servers** (wire packets exist in `v774::hud`; RSA chat signing keys come from the Minecraft API).
+8. **Secure chat and online servers (done):** `mako-auth::Auth::fetch_certificates` fetches Mojang RSA key pairs (`PlayerCertificates` with redacted `SecretBytes` private DER and RFC 3339 timestamps) from `POST /player/certificates`. `mako-protocol::v774::chat_sign` implements `ChatSigner` (RSA-SHA256 signing for `ChatSessionUpdate`, `ChatMessage`, and `ChatCommandSigned` across chained message indices), `LastSeenTracker` (20-slot ring buffer, bitset, Java-compatible `compute_last_seen_checksum`, `ChatAck`), `SignatureCache`, and signature verification.
 
 ## Decision: separate world for 1.21.11 (2026-11-20)
 
