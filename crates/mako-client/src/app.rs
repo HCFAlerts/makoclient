@@ -29,8 +29,8 @@ use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
     Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
     MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgb, rgba,
+    StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections, name_tag_anchor,
+    rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -202,7 +202,7 @@ pub struct Options {
     pub capture: Option<Capture>,
     pub session: Option<mako_auth::GameSession>,
     pub benchmark: Option<crate::benchmark::Settings>,
-    pub backends: Option<wgpu::Backends>,
+    pub backends: Vec<wgpu::Backends>,
     pub record_packets: bool,
 }
 
@@ -1177,11 +1177,8 @@ impl App {
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
-        let candidates = self
-            .options
-            .backends
-            .map_or_else(backend_candidates, |backends| vec![backends]);
-        for backends in candidates {
+        let candidates = self.options.backends.clone();
+        for (attempt, &backends) in candidates.iter().enumerate() {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
@@ -1207,6 +1204,13 @@ impl App {
                 refresh_millihertz(&window),
             )) {
                 Ok(renderer) => {
+                    if attempt > 0 {
+                        log::warn!(
+                            "graphics fell back to {:?} because {:?} did not start",
+                            renderer.adapter_info().backend,
+                            candidates[0]
+                        );
+                    }
                     opened = Some(renderer);
                     break;
                 }
@@ -7156,7 +7160,7 @@ mod tests {
             capture: None,
             session: None,
             benchmark: None,
-            backends: None,
+            backends: mako_render::backend_candidates(),
             record_packets: false,
         });
         app.game_options = GameOptions::default();
