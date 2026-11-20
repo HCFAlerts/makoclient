@@ -949,6 +949,9 @@ impl App {
             if let Some(detail) = benchmark.far_detail {
                 game_options.far_detail = detail;
             }
+            if let Some(fancy) = benchmark.fancy_graphics {
+                game_options.fancy_graphics = fancy;
+            }
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
@@ -6900,6 +6903,7 @@ fn finish_benchmark(
         render_distance: options.singleplayer_view(),
         far_distance: options.far_distance,
         far_detail: options.far_detail,
+        fancy_graphics: options.fancy_graphics,
         summary,
         world: renderer.world().stats(),
         far: renderer.lod_stats(),
