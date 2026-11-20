@@ -936,8 +936,8 @@ impl App {
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let mut game_options = GameOptions::load(options_path().as_deref());
-        if let Some(far) = options.benchmark.as_ref().and_then(|b| b.far) {
-            game_options.far_distance = far;
+        if let Some(benchmark) = &options.benchmark {
+            benchmark.apply(&mut game_options);
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
@@ -1576,7 +1576,12 @@ impl App {
 
     fn fail_benchmark(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
         log::error!("benchmark failed: {error:#}");
-        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}")) {
+        let result = self
+            .options
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.result.as_deref());
+        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}"), result) {
             log::warn!("{write:#}");
         }
         self.error = Some(error);
@@ -6483,6 +6488,9 @@ impl ApplicationHandler for App {
                     self.enter_default_world();
                 }
             }
+            Err(error) if self.options.benchmark.is_some() => {
+                self.fail_benchmark(event_loop, error);
+            }
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();
@@ -6884,6 +6892,8 @@ fn finish_benchmark(
         refresh_millihertz: refresh_millihertz(window),
         render_distance: options.render_distance,
         far_distance: options.far_distance,
+        fancy_graphics: options.fancy_graphics,
+        smooth_lighting: options.smooth_lighting,
         summary,
         world: renderer.world().stats(),
         far: renderer.lod_stats(),

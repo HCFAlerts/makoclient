@@ -156,9 +156,15 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let benchmark = has("--benchmark")
+    let mut benchmark = has("--benchmark")
         .then(|| benchmark::Settings::parse(|flag| value(flag).map(String::from), has))
         .transpose()?;
+    if session.is_none()
+        && !OFFLINE_ALLOWED
+        && let Some(benchmark) = &mut benchmark
+    {
+        benchmark.limit_without_sign_in();
+    }
     let backend = value("--backend").map(String::from).or_else(|| {
         benchmark
             .as_ref()
@@ -178,7 +184,7 @@ fn main() -> Result<()> {
         }
         (None, None) => mako_render::backend_candidates(),
     };
-    if session.is_none() && !OFFLINE_ALLOWED {
+    if session.is_none() && !OFFLINE_ALLOWED && benchmark.is_none() {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
         );
