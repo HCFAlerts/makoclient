@@ -987,6 +987,15 @@ pub const BUILTIN: &[ModInfo] = &[
         )],
     },
     ModInfo {
+        id: crate::TNT_COUNTDOWN,
+        name: "TNT countdown",
+        description: "Shows the seconds left above lit TNT.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
+    },
+    ModInfo {
         id: crate::ENVIRONMENT,
         name: "Environment",
         description: "Sets your own time of day, weather, fog and clouds. Only you see it.",
