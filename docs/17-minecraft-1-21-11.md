@@ -97,14 +97,13 @@ Decision (2026-11-13, see `decisions.md`):
 7. **Launcher:** download the 1.21.11 jar, set the entry to available, game reads `--game-version`.
 8. **Secure chat and online servers** (signing keys come from the Minecraft API).
 
-## Open decision (needed before slice 3)
+## Decision: separate world for 1.21.11 (2026-11-20)
 
-How `mako-world` handles two block state models.
+The founder asked for a separate place for the 1.21.11 world and left the details to the agent. Chosen: option B for now.
 
-- **A. Version-neutral world (recommended).** `BlockState` becomes an opaque `u32` state id. Each version has a state table (properties, light, opacity, collision, model) loaded for its version. `WORLD_HEIGHT` and the section count become per-dimension values. Costs one refactor of `mako-world`, `mako-physics` and the mesher, with the 1.8.9 difftests as the safety net, and keeps one renderer and one physics driver.
-- **B. A second world crate for 1.21.11.** No change to 1.8.9 code. Costs a second mesher and a second physics driver, and every shared feature (HUD, mods, entities) has to read two world types.
-
-Recommendation: A. The refactor is mechanical and the existing difftests catch regressions; option B doubles the work for every later feature.
+- New crate `crates/mako-world-v774` holds the 1.21.11 world: block state ids as plain `u32`, per-dimension minimum y and height, sections stored as one value when uniform, else a palette with one byte per block (or full ids past 256 states).
+- `mako-world`, `mako-physics` and the 1.8.9 mesher stay unchanged, so the 1.8.9 closed beta (early December 2026) carries no risk from this work.
+- Cost, as before: the renderer, physics and features that read the world will need a second path for 1.21.11. When 1.21.11 is playable, merging both worlds (old option A) is decided again with real numbers.
 
 ## Not verified yet
 
