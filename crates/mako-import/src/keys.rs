@@ -87,9 +87,9 @@ fn mouse(button: &str) -> Option<i32> {
 
 fn keyboard(key: &str) -> Option<i32> {
     match key.as_bytes() {
-        &[c] if c.is_ascii_lowercase() => return Some(LETTERS[usize::from(c - b'a')]),
-        &[b'0'] => return Some(11),
-        &[c] if c.is_ascii_digit() => return Some(i32::from(c - b'0') + 1),
+        [c] if c.is_ascii_lowercase() => return Some(LETTERS[usize::from(c - b'a')]),
+        [b'0'] => return Some(11),
+        [c] if c.is_ascii_digit() => return Some(i32::from(c - b'0') + 1),
         _ => {}
     }
     if let Some(pad) = key.strip_prefix("keypad.") {

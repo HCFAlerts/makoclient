@@ -111,7 +111,7 @@ fn apply_mod_keys(
         }
         match MOD_KEYS.iter().find(|(known, _)| *known == name) {
             Some((_, id)) if mako_mods::find(id).is_some() => {
-                change_for(changes, *id)
+                change_for(changes, id)
                     .settings
                     .push(("key", SettingValue::Key(KeyBind::single(code))));
             }

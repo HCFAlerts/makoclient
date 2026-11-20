@@ -147,7 +147,7 @@ pub(crate) fn map_mods(raws: &[RawMod], column: Column) -> (Vec<ModChange>, Vec<
         };
         let mut matched = Vec::new();
         for (index, raw) in raws.iter().enumerate() {
-            if ids.iter().any(|id| *id == raw.id.as_str()) {
+            if ids.contains(&raw.id.as_str()) {
                 used[index] = true;
                 matched.push(raw);
             }
@@ -190,10 +190,10 @@ pub(crate) fn map_mods(raws: &[RawMod], column: Column) -> (Vec<ModChange>, Vec<
         if raw.enabled != Some(true) {
             continue;
         }
-        if forbidden.iter().any(|id| *id == raw.id.as_str()) {
+        if forbidden.contains(&raw.id.as_str()) {
             unmapped.push(note(&raw.id, Reason::NotAllowed));
         } else if let Some((_, mako)) = check.iter().find(|(id, _)| *id == raw.id.as_str()) {
-            unmapped.push(note(&raw.id, Reason::NeedsCheck(*mako)));
+            unmapped.push(note(&raw.id, Reason::NeedsCheck(mako)));
         } else if !used[index] && !raw.id.ends_with("_CHILD") {
             unmapped.push(note(&raw.id, Reason::NoMakoMod));
         }
