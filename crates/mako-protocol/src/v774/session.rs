@@ -3,6 +3,7 @@ use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
 use super::PROTOCOL;
+use super::chunk::{ChunkData, UnloadChunk};
 use super::configuration::clientbound::{self, ConfigPacket};
 use super::configuration::serverbound::{self, ClientInformation};
 use super::configuration::{
@@ -87,6 +88,20 @@ impl ConfiguredSession {
         let _ = self.io.stream.shutdown(Shutdown::Both);
     }
 
+    pub fn dimension_sections(&self, dimension_type: i32) -> Option<usize> {
+        let entry = self
+            .registry("minecraft:dimension_type")?
+            .entries
+            .get(usize::try_from(dimension_type).ok()?)?;
+        let height = match entry.data.as_ref()?.get("height")? {
+            super::nbt::Nbt::Int(h) => *h,
+            _ => return None,
+        };
+        usize::try_from(height / 16)
+            .ok()
+            .filter(|&n| n > 0 && height % 16 == 0 && n <= super::chunk::MAX_SECTIONS)
+    }
+
     pub fn play(self) -> Result<PlaySession> {
         self.io.stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
         Ok(PlaySession {
@@ -103,6 +118,8 @@ pub enum PlayEvent {
     Position(SyncPosition),
     Chat { text: String, action_bar: bool },
     ChunkBatch(i32),
+    Chunk(Box<ChunkData>),
+    Unload(UnloadChunk),
     Reconfigured,
     Other(i32),
 }
@@ -176,6 +193,8 @@ impl PlaySession {
                 configuration_loop(&mut self.session, options)?;
                 PlayEvent::Reconfigured
             }
+            PlayPacket::ChunkData(chunk) => PlayEvent::Chunk(chunk),
+            PlayPacket::UnloadChunk(unload) => PlayEvent::Unload(unload),
             PlayPacket::ChunkBatchStart => PlayEvent::Other(play_cb::ChunkBatchStart::ID),
             PlayPacket::BundleDelimiter => PlayEvent::Other(play_cb::BundleDelimiter::ID),
             PlayPacket::Other(id) => PlayEvent::Other(id),

@@ -32,20 +32,33 @@ fn main() -> ExitCode {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut other: BTreeMap<i32, usize> = BTreeMap::new();
     let mut chunks = 0;
+    let mut chunk_packets = 0;
+    let mut unloads = 0;
+    let mut dimension_type = 0;
     let code = loop {
         if Instant::now() > deadline {
             println!("stayed connected for {seconds} s");
             break ExitCode::SUCCESS;
         }
         match play.next_event(&options) {
-            Ok(PlayEvent::Joined(login)) => println!(
-                "joined: entity {}, {} worlds, view {}, game mode {}, dimension {}",
-                login.entity_id,
-                login.world_names.len(),
-                login.view_distance,
-                login.spawn.game_mode,
-                login.spawn.dimension
-            ),
+            Ok(PlayEvent::Joined(login)) => {
+                dimension_type = login.spawn.dimension_type;
+                println!(
+                    "joined: entity {}, {} worlds, view {}, game mode {}, dimension {}",
+                    login.entity_id,
+                    login.world_names.len(),
+                    login.view_distance,
+                    login.spawn.game_mode,
+                    login.spawn.dimension
+                )
+            }
+            Ok(PlayEvent::Chunk(chunk)) => {
+                chunk_packets += 1;
+                if (chunk.x, chunk.z) == (0, 0) {
+                    describe(&play, dimension_type, &chunk);
+                }
+            }
+            Ok(PlayEvent::Unload(_)) => unloads += 1,
             Ok(PlayEvent::Position(p)) => println!(
                 "position {:?} yaw {} pitch {} (teleport {})",
                 p.position, p.yaw, p.pitch, p.teleport_id
@@ -62,8 +75,33 @@ fn main() -> ExitCode {
             }
         }
     };
-    println!("chunks received in batches: {chunks}");
+    println!(
+        "chunks received in batches: {chunks}, chunk packets: {chunk_packets}, unloads: {unloads}"
+    );
     println!("other packets by id: {other:x?}");
     play.close();
     code
+}
+
+fn describe(play: &v774::PlaySession, dimension_type: i32, chunk: &v774::chunk::ChunkData) {
+    let Some(count) = play.configured().dimension_sections(dimension_type) else {
+        println!("chunk 0,0: unknown dimension height");
+        return;
+    };
+    match chunk.sections(count) {
+        Ok(sections) => {
+            let bottom = &sections[0];
+            let layers: Vec<i32> = (0..5).filter_map(|y| bottom.block(0, y, 0)).collect();
+            println!(
+                "chunk 0,0: {} sections, bottom block count {}, palette {:?}, column 0,0 from the bottom {:?}, block entities {}, sky light arrays {}",
+                sections.len(),
+                bottom.block_count,
+                bottom.blocks.palette,
+                layers,
+                chunk.block_entities.len(),
+                chunk.light.sky.len()
+            );
+        }
+        Err(e) => println!("chunk 0,0: cannot read sections: {e}"),
+    }
 }

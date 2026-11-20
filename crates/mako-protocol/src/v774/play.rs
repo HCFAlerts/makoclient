@@ -1,5 +1,6 @@
 use std::io::Read;
 
+use super::chunk::{ChunkData, UnloadChunk};
 use super::configuration::whole_body;
 use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
 use crate::codec::{
@@ -322,6 +323,8 @@ pub mod clientbound {
         SystemChat(SystemChat),
         ChunkBatchStart,
         ChunkBatchFinished(ChunkBatchFinished),
+        ChunkData(Box<ChunkData>),
+        UnloadChunk(UnloadChunk),
         StartConfiguration,
         Other(i32),
     }
@@ -346,6 +349,8 @@ pub mod clientbound {
                 StartConfiguration::decode(payload)?;
                 PlayPacket::StartConfiguration
             }
+            ChunkData::ID => PlayPacket::ChunkData(Box::new(ChunkData::decode(payload)?)),
+            UnloadChunk::ID => PlayPacket::UnloadChunk(UnloadChunk::decode(payload)?),
             id => PlayPacket::Other(id),
         })
     }
