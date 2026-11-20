@@ -1765,14 +1765,10 @@ impl Renderer {
             return true;
         };
         let now = Instant::now();
-        let presenting = self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.presenting.busy());
         let skip_present = self
             .pacing
             .as_ref()
-            .is_some_and(|pacing| presenting || !pacing.pacer.due(now));
+            .is_some_and(|pacing| !pacing.pacer.due(now));
         let t0 = Instant::now();
         let (frame, suboptimal) = if skip_present {
             (None, false)

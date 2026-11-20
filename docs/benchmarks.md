@@ -903,3 +903,16 @@ Planned flow (the launcher side is not built yet, the server side is live): the 
 After the run the launcher shows exactly what will be sent and sends only after the tester presses Send. Nothing is sent without that press. The data is the run results, the GPU name and driver, the CPU name and core count, the RAM size, the OS version, the resolution, the refresh rate, the client version and an optional nickname the tester types. No account name, UUID, token, IP address or hardware ID.
 
 The result goes to `https://bench.makoclient.com/v1/result` as JSON. The Worker checks the exact schema, stores one row per result in the EU D1 database `mako-bench-eu`, and answers with an id. Its code, deploy steps and the viewer `tools/bench-results.ps1` are in [services/bench-worker](../services/bench-worker/README.md). The data handling is described in [05-security.md](05-security.md#benchmark-results).
+
+## Laptop FPS: mob render distance and busy present (2026-11-20)
+
+Founder laptop: AMD Ryzen 5 PRO 5650U with Radeon (RADV Renoir), GNOME Wayland, 1280x720, `--benchmark --seconds 8 --warmup 12`, same fast release build (no LTO) for both columns. The CPU was capped at 2.3 GHz during these runs (`scaling_max_freq`), so CPU numbers are higher than they need to be.
+
+| Build | Drawn fps | Shown per s | 1 % low | Shown p99 | Entity build (CPU) | GPU frame |
+|---|---|---|---|---|---|---|
+| main | 228-231 | 228-231 | 85-98 | 8.0-9.2 ms | 2.95 ms | 3.48 ms |
+| mob render distance only | 312-316 | 80 | 122-143 | 13.5-13.9 ms | 0.59 ms | 3.06 ms |
+| mob render distance + wait for busy present | 309-310 | 293 | 111-137 | 6.9-7.1 ms | 0.59 ms | about 3.1 ms |
+
+The entity build phase (named `build: hud` in the frame stats, but it holds all entity, mob, shadow and particle work) spent 2.4 ms per frame in `push_mobs`: about 200 mobs per frame, all past 64 blocks. With the CPU work gone the frame became GPU bound, and the old rule (draw off screen while the present thread is busy) left only 80 of 315 frames on screen. Terrain cutout (leaves) is now the largest GPU cost on this laptop (1.6 of 3.1 ms).
+
