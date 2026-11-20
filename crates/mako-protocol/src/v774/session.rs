@@ -12,6 +12,8 @@ use super::login::{
     CookieRequest, CookieResponse, EncryptionRequest, LoginAcknowledged, LoginPluginRequest,
     LoginPluginResponse, LoginStart, LoginSuccess, ProfileProperty,
 };
+use super::play::clientbound::{self as play_cb, Login, PlayPacket, SyncPosition};
+use super::play::serverbound as play_sb;
 use crate::client::{Reader, SessionJoin, Writer, start_encryption};
 use crate::codec::{read_string, write_string};
 use crate::crypto::{CipherReader, CipherWriter};
@@ -28,6 +30,8 @@ const MAX_LOGIN_PACKETS: usize = 16;
 const MAX_CONFIGURATION_PACKETS: usize = 2048;
 const BRAND_CHANNEL: &str = "minecraft:brand";
 const MAX_BRAND_CHARS: usize = 256;
+const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(35);
+const CHUNKS_PER_TICK: f32 = 10.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectOptions {
@@ -81,6 +85,101 @@ impl ConfiguredSession {
 
     pub fn close(&self) {
         let _ = self.io.stream.shutdown(Shutdown::Both);
+    }
+
+    pub fn play(self) -> Result<PlaySession> {
+        self.io.stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+        Ok(PlaySession {
+            session: self,
+            positioned: false,
+            loaded: false,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayEvent {
+    Joined(Box<Login>),
+    Position(SyncPosition),
+    Chat { text: String, action_bar: bool },
+    ChunkBatch(i32),
+    Reconfigured,
+    Other(i32),
+}
+
+pub struct PlaySession {
+    session: ConfiguredSession,
+    positioned: bool,
+    loaded: bool,
+}
+
+impl PlaySession {
+    pub fn configured(&self) -> &ConfiguredSession {
+        &self.session
+    }
+
+    pub fn close(&self) {
+        self.session.close();
+    }
+
+    pub fn next_event(&mut self, options: &ConnectOptions) -> Result<PlayEvent> {
+        let io = &mut self.session.io;
+        let payload = io.codec.read_frame(&mut io.reader)?;
+        Ok(match play_cb::decode(&payload)? {
+            PlayPacket::Login(login) => PlayEvent::Joined(login),
+            PlayPacket::SyncPosition(sync) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &play_sb::ConfirmTeleport {
+                        teleport_id: sync.teleport_id,
+                    },
+                )?;
+                self.positioned = true;
+                PlayEvent::Position(sync)
+            }
+            PlayPacket::KeepAlive(k) => {
+                status::send(&mut io.writer, &io.codec, &play_sb::KeepAlive { id: k.id })?;
+                PlayEvent::Other(play_cb::KeepAlive::ID)
+            }
+            PlayPacket::Ping(p) => {
+                status::send(&mut io.writer, &io.codec, &play_sb::Pong { id: p.id })?;
+                PlayEvent::Other(play_cb::Ping::ID)
+            }
+            PlayPacket::Disconnect(d) => return Err(Error::Kicked(d.reason.plain_text())),
+            PlayPacket::SystemChat(chat) => PlayEvent::Chat {
+                text: chat.content.plain_text(),
+                action_bar: chat.action_bar,
+            },
+            PlayPacket::ChunkBatchFinished(batch) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &play_sb::ChunkBatchReceived {
+                        chunks_per_tick: CHUNKS_PER_TICK,
+                    },
+                )?;
+                if self.positioned && !self.loaded {
+                    status::send(&mut io.writer, &io.codec, &play_sb::PlayerLoaded)?;
+                    self.loaded = true;
+                }
+                PlayEvent::ChunkBatch(batch.size)
+            }
+            PlayPacket::StartConfiguration => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &play_sb::AcknowledgeConfiguration,
+                )?;
+                self.session.registries.clear();
+                self.session.tags.clear();
+                configuration_loop(&mut self.session, options)?;
+                PlayEvent::Reconfigured
+            }
+            PlayPacket::ChunkBatchStart => PlayEvent::Other(play_cb::ChunkBatchStart::ID),
+            PlayPacket::BundleDelimiter => PlayEvent::Other(play_cb::BundleDelimiter::ID),
+            PlayPacket::Other(id) => PlayEvent::Other(id),
+        })
     }
 }
 
@@ -237,11 +336,15 @@ fn brand_message(brand: &str) -> Result<serverbound::PluginMessage> {
 }
 
 fn configure(session: &mut ConfiguredSession, options: &ConnectOptions) -> Result<()> {
-    let started = Instant::now();
     let io = &mut session.io;
     status::send(&mut io.writer, &io.codec, &brand_message(&options.brand)?)?;
     status::send(&mut io.writer, &io.codec, &options.client_information)?;
+    configuration_loop(session, options)
+}
 
+fn configuration_loop(session: &mut ConfiguredSession, options: &ConnectOptions) -> Result<()> {
+    let started = Instant::now();
+    let io = &mut session.io;
     for _ in 0..MAX_CONFIGURATION_PACKETS {
         if started.elapsed() > CONFIGURATION_DEADLINE {
             return Err(Error::ConfigurationTooLong);
@@ -692,6 +795,72 @@ mod tests {
             let _ = std::io::Read::read_to_end(&mut s.reader, &mut sink);
         });
         (port, handle)
+    }
+
+    #[test]
+    fn play_entry_answers_the_server_and_reconfigures() {
+        use super::super::play::clientbound as pcb;
+        use super::super::play::serverbound as psb;
+        let (port, server) = after_login(|s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            s.send(&pcb::SyncPosition {
+                teleport_id: 9,
+                position: [0.5, -60.0, 0.5],
+                motion: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                relative: 0,
+            });
+            assert_eq!(
+                psb::ConfirmTeleport::decode(&s.read()).unwrap().teleport_id,
+                9
+            );
+            s.send(&pcb::ChunkBatchStart);
+            s.send(&pcb::ChunkBatchFinished { size: 9 });
+            let received = psb::ChunkBatchReceived::decode(&s.read()).unwrap();
+            assert!(received.chunks_per_tick > 0.0);
+            psb::PlayerLoaded::decode(&s.read()).unwrap();
+            s.send(&pcb::KeepAlive { id: 77 });
+            assert_eq!(psb::KeepAlive::decode(&s.read()).unwrap().id, 77);
+            s.send(&pcb::Ping { id: 5 });
+            assert_eq!(psb::Pong::decode(&s.read()).unwrap().id, 5);
+            s.send(&pcb::StartConfiguration);
+            psb::AcknowledgeConfiguration::decode(&s.read()).unwrap();
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.finish();
+            s.send(&pcb::ChunkBatchFinished { size: 1 });
+            psb::ChunkBatchReceived::decode(&s.read()).unwrap();
+            s.send(&pcb::SystemChat {
+                content: Nbt::String("Welcome".into()),
+                action_bar: false,
+            });
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("Bye".into()),
+            });
+        });
+        let options = ConnectOptions::default();
+        let mut play = connect_local(port).unwrap().play().unwrap();
+        let mut events = Vec::new();
+        let err = loop {
+            match play.next_event(&options) {
+                Ok(event) => events.push(event),
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(err, Error::Kicked(ref m) if m == "Bye"));
+        assert!(matches!(&events[0], PlayEvent::Joined(l) if l.entity_id == 7));
+        assert!(matches!(&events[1], PlayEvent::Position(p) if p.teleport_id == 9));
+        assert!(events.contains(&PlayEvent::ChunkBatch(9)));
+        assert!(events.contains(&PlayEvent::Reconfigured));
+        assert!(events.contains(&PlayEvent::Chat {
+            text: "Welcome".into(),
+            action_bar: false
+        }));
+        assert_eq!(play.configured().registries.len(), 1);
+        server.join().unwrap();
     }
 
     #[test]

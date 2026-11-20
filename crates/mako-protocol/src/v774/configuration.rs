@@ -39,7 +39,10 @@ fn write_len(out: &mut Vec<u8>, n: usize, max: usize) -> Result<()> {
     Ok(())
 }
 
-fn whole_body<R: Read, T>(r: &mut R, f: impl FnOnce(&mut &[u8]) -> Result<T>) -> Result<T> {
+pub(super) fn whole_body<R: Read, T>(
+    r: &mut R,
+    f: impl FnOnce(&mut &[u8]) -> Result<T>,
+) -> Result<T> {
     let body = read_remaining(r, MAX_FRAME_LEN)?;
     let mut slice = body.as_slice();
     let value = f(&mut slice)?;

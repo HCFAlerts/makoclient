@@ -86,6 +86,8 @@ pub enum Error {
     CodeOfConductRequired(String),
     #[error("configuration took too long")]
     ConfigurationTooLong,
+    #[error("disconnected: {0}")]
+    Kicked(String),
 }
 
 impl From<io::Error> for Error {

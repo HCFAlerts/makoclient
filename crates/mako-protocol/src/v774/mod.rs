@@ -3,6 +3,9 @@ pub const PROTOCOL: i32 = 774;
 pub mod configuration;
 pub mod login;
 pub mod nbt;
+pub mod play;
 pub mod session;
 
-pub use session::{ConfiguredSession, ConnectOptions, GameProfile, SessionIo, connect};
+pub use session::{
+    ConfiguredSession, ConnectOptions, GameProfile, PlayEvent, PlaySession, SessionIo, connect,
+};

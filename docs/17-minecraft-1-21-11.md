@@ -88,8 +88,8 @@ Decision (2026-11-13, see `decisions.md`):
 
 ## Slices
 
-1. **Connection (this PR):** `ProtocolVersion`, server list ping with a version, `v774` handshake, login (with encryption and compression), login acknowledged, configuration state up to Finish Configuration, registries and tags stored. Tests against a fake server.
-2. **Play entry:** Login (Join Game), Player Position, keep alive, disconnect, chat as plain text, chunk batch handshake. The client can stay connected without rendering.
+1. **Connection (done):** `ProtocolVersion`, server list ping with a version, `v774` handshake, login (with encryption and compression), login acknowledged, configuration state up to Finish Configuration, registries and tags stored. Tests against a fake server; passed against the real 1.21.11 server on 2026-11-20 (`examples/configure.rs`).
+2. **Play entry (done):** `v774::play` and `PlaySession`: Login (Join Game), Synchronize Player Position with Confirm Teleport, keep alive, ping/pong, disconnect, system chat as plain text, the chunk batch handshake (Chunk Batch Received with a fixed 10 chunks per tick) and Player Loaded after the first batch that follows the first position. Start Configuration is acknowledged and the configuration state runs again (registries and tags are replaced). Other play packets are skipped by id. `examples/play.rs` stayed connected to the real 1.21.11 server for 40 s (two keep alives answered, 117 chunks) on 2026-11-20. Player chat (signed) is not decoded yet.
 3. **World model:** paletted chunk reading, dimension height, block state ids from the player's install.
 4. **Rendering of 1.21.11 terrain:** block models and textures from the install, lighting from the chunk packet.
 5. **Entities, items and inventory:** metadata, data components, container click.
