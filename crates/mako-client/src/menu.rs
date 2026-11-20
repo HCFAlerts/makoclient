@@ -80,23 +80,7 @@ pub struct ServerEntry {
     pub packs: PackMode,
 }
 
-pub fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("MAKO_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    if cfg!(windows) {
-        return std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("mako-client"));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/mako-client"));
-    }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".config")))
-        .map(|d| d.join("mako-client"))
-}
+pub use mako_mods::config_dir;
 
 pub fn singleplayer_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("singleplayer"))

@@ -549,8 +549,8 @@ impl Drop for Connection {
 
 pub type SessionJoin<'a> = &'a dyn Fn(&str) -> std::result::Result<(), String>;
 
-type Reader = CipherReader<BufReader<TcpStream>>;
-type Writer = CipherWriter<TcpStream>;
+pub type Reader = CipherReader<BufReader<TcpStream>>;
+pub type Writer = CipherWriter<TcpStream>;
 
 pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connection> {
     connect(host, port, username, None, ClientConfig::default())
@@ -598,13 +598,35 @@ fn encrypt_login(
         return Err(Error::EncryptionRepeated);
     }
     let request = EncryptionRequest::decode(payload)?;
+    start_encryption(
+        &request.server_id,
+        &request.public_key,
+        &request.verify_token,
+        Some(join),
+        reader,
+        writer,
+        codec,
+    )
+}
+
+pub(crate) fn start_encryption(
+    server_id: &str,
+    public_key: &[u8],
+    verify_token: &[u8],
+    join: Option<SessionJoin<'_>>,
+    reader: &mut Reader,
+    writer: &mut Writer,
+    codec: &FrameCodec,
+) -> Result<()> {
     let secret = crypto::shared_secret()?;
     let response = EncryptionResponse {
-        shared_secret: crypto::encrypt_for_server(&request.public_key, &secret)?,
-        verify_token: crypto::encrypt_for_server(&request.public_key, &request.verify_token)?,
+        shared_secret: crypto::encrypt_for_server(public_key, &secret)?,
+        verify_token: crypto::encrypt_for_server(public_key, verify_token)?,
     };
-    let hash = crypto::server_hash(&request.server_id, &secret, &request.public_key);
-    join(&hash).map_err(Error::SessionJoin)?;
+    if let Some(join) = join {
+        let hash = crypto::server_hash(server_id, &secret, public_key);
+        join(&hash).map_err(Error::SessionJoin)?;
+    }
     status::send(writer, codec, &response)?;
     writer.enable(&secret);
     reader.enable(&secret);

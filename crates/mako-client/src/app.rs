@@ -3018,9 +3018,13 @@ impl App {
         let (sky, block) = self.world.entity_light(x, y, z);
         let (sky, ambient) = match self.dimension {
             Dimension::Overworld => {
-                let angle = celestial_angle(self.day.time());
+                let look = crate::environment::Look::read(&self.mods);
+                let angle = celestial_angle(look.time(self.day.time()));
                 (
-                    sky.saturating_sub(skylight_subtracted(angle, self.weather.view())),
+                    sky.saturating_sub(skylight_subtracted(
+                        angle,
+                        look.weather(self.weather.view()),
+                    )),
                     0.0,
                 )
             }
@@ -3031,9 +3035,11 @@ impl App {
     }
 
     fn sky_state(&self) -> SkyState {
+        let look = crate::environment::Look::read(&self.mods);
         let mut state = SkyState {
-            time: self.day.time(),
+            time: look.time(self.day.time()),
             dimension: self.dimension,
+            fog_start: look.fog_start,
             ..SkyState::default()
         };
         if !self.in_game {
@@ -3072,7 +3078,7 @@ impl App {
             return;
         };
         let overworld = self.dimension == Dimension::Overworld;
-        let view = self.weather.view();
+        let view = crate::environment::Look::read(&self.mods).weather(self.weather.view());
         gfx.renderer.set_cloud_weather(view.rain, view.thunder);
         gfx.renderer.set_weather(view);
         if self.weather.take_bolts_dirty() {
@@ -4496,6 +4502,9 @@ impl App {
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         let frustum = self.view_frustum(camera);
+        let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
+        let viewer = self.label_viewer(camera);
+        let mut tnt_text = String::new();
         for (id, entity) in self.world.entities.iter() {
             if matches!(
                 entity.kind,
@@ -4571,6 +4580,24 @@ impl App {
                         let lamp = lamp_at(pos + Vec3::Y * 0.5);
                         let size = 0.98 * tnt_swell(fuse);
                         mesh.block_cube(pos, &held, size, lamp, tnt_flash(fuse));
+                        let top = pos + Vec3::Y * (0.98 + mako_render::player_model::NAME_TAG_LIFT);
+                        if tnt_countdown
+                            && top.distance_squared(viewer) < NAME_TAG_RANGE * NAME_TAG_RANGE
+                        {
+                            let color = crate::tnt_timer::label(fuse, &mut tnt_text);
+                            let spans = crate::chat::legacy(&tnt_text, rgb(color));
+                            mesh.label_decorated(
+                                top,
+                                right,
+                                up,
+                                spans_width(&self.font, &spans),
+                                (
+                                    colored_glyphs(&self.font, &spans),
+                                    span_lines(&self.font, &spans),
+                                ),
+                                false,
+                            );
+                        }
                     }
                     OBJECT_BOAT => {
                         let wobble = hit_wobble(entity, sample.hit, t);
@@ -5959,8 +5986,9 @@ impl App {
             gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_torch_flicker(self.torch_flicker.value());
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
-            gfx.renderer
-                .set_cloud_settings(cloud_settings(&self.game_options));
+            let mut clouds = cloud_settings(&self.game_options);
+            clouds.enabled &= !crate::environment::Look::read(&self.mods).hide_clouds;
+            gfx.renderer.set_cloud_settings(clouds);
             let blurred = self.in_game;
             let wanted = self
                 .mods

@@ -12,6 +12,7 @@ pub mod keys;
 mod motion_blur;
 mod nick;
 mod old_animations;
+mod paths;
 mod sneak;
 mod sprint;
 mod stopwatch;
@@ -40,6 +41,7 @@ pub use nick::{
     name_matches,
 };
 pub use old_animations::{OldAnimations, block_hit_swing};
+pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
@@ -79,3 +81,5 @@ pub const MOTION_BLUR: &str = "motion_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
 pub const FULLBRIGHT: &str = "fullbright";
 pub const FLY_BOOST: &str = "fly_boost";
+pub const TNT_COUNTDOWN: &str = "tnt_countdown";
+pub const ENVIRONMENT: &str = "environment";

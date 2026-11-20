@@ -13,6 +13,7 @@ publish = false
 mako-assets = { path = "crates/mako-assets" }
 mako-audio = { path = "crates/mako-audio" }
 mako-auth = { path = "crates/mako-auth" }
+mako-import = { path = "crates/mako-import" }
 mako-integrated-server = { path = "crates/mako-integrated-server" }
 mako-inventory = { path = "crates/mako-inventory" }
 mako-mods = { path = "crates/mako-mods" }
@@ -22,6 +23,7 @@ mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }
 mako-sysmem = { path = "crates/mako-sysmem" }
 mako-world = { path = "crates/mako-world" }
+mako-world-v774 = { path = "crates/mako-world-v774" }
 anyhow = "1"
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 cpal = "0.18"

@@ -401,3 +401,21 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 - Update tested on Windows 11 over real HTTPS: the signed 0.1.7 installer from the stable channel was installed, the channel was set to Experimental, and the launcher was started. It found 0.1.8, downloaded it, verified the signature, installed it by itself and restarted as "Mako Launcher 0.1.8". The game then started from the new install, and a singleplayer world opened.
 - Finding: 0.1.7 was installed as "Mako Client" (folder `%LOCALAPPDATA%\Mako Client`), but 0.1.8 uses the product name "Mako Launcher" (commit 8d685e4e). The update therefore installs into `%LOCALAPPDATA%\Mako Launcher` and leaves the old "Mako Client" install, shortcut and Apps entry behind. Users who update from a release older than the rename keep a second, outdated copy until they remove it.
 - **Old-name cleanup.** The NSIS hook `NSIS_HOOK_POSTINSTALL` in `crates/mako-launcher/windows/installer-hooks.nsh` removes a leftover per-user "Mako Client" install (releases up to 0.1.7) when the "Mako Launcher" installer runs, also during a self-update. It runs only for the product name "Mako Launcher" (not Dev builds), and only if the Apps entry `Uninstall\Mako Client` has the display name "Mako Client". It runs the old uninstaller silently, then removes remaining files, the "Mako Client" Start Menu and desktop shortcuts and the old registry keys. The old install folder is never the new one. Settings, accounts and logs stay: both names use the same identifier `eu.makomc.launcher`, so no migration is needed. `.minecraft`, worlds and the Dev app are not touched.
+
+## Settings import commands: 2026-11-20
+
+Backend for importing settings from other clients (#332, [plan](plans/2026-11-20-client-importer.md)). No page uses them yet; the UI is step 3. The file work runs on a blocking thread. The Mako config folder is `mako_mods::config_dir()`, the same rule as the game (`MAKO_CONFIG_DIR`, then `%APPDATA%/mako-client`, then XDG). Errors are plain strings, like the other commands.
+
+| Command | Arguments (JS) | Returns |
+| --- | --- | --- |
+| `import_detect` | none | `[{source, label, profile, minecraft_version, supported}]`, `source` is `lunar`, `feather`, `dawn`, `badlion` or `vanilla` |
+| `import_preview` | `{source}` | `ImportPlan`: `{source, label, profile, minecraft_version, groups: [{group, items: [...]}], unmapped: [{item, reason: {kind, mod?}}]}` |
+| `import_apply` | `{source, selectedIds}` | `{backup: Backup or null, applied: [item id]}` |
+| `import_backups` | none | `[Backup]`, newest first |
+| `import_undo` | `{backupId}` | the restored `Backup` |
+
+- `group` is `video`, `controls`, `mods` or `hud`. An item is `{id, group, label, current, imported, selected, unchanged, best_effort}`. `current` is `null` when Mako has no value yet. Values are tagged by `kind`: `text {text}`, `switch {on}`, `number {number}`, `choice {index}`, `key {codes}`, `color {rgba}`, `placement {x, y, scale}`.
+- `Backup` is `{id, source, label, profile, created, files, items}`. `created` is UTC ISO 8601.
+- Apply rebuilds the plan from the files on disk, then keeps only `selectedIds`, so the UI never sends values, only ids.
+- The mod file belongs to the signed-in account (uuid). The Dev build without sign-in uses the offline player name, like the game. Normal builds without sign-in get "Sign in first".
+- Apply and Undo refuse while the game runs or starts. While they run, Play is refused with "Wait for the settings import to finish".

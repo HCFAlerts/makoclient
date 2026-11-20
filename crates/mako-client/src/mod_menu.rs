@@ -41,6 +41,8 @@ const HELP_TEXT: f32 = 5.4;
 const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 24.0;
 const GEAR_BUTTON: f32 = 18.0;
+const HUB_BUTTON: f32 = 24.0;
+const HUB_MODS_W: f32 = 88.0;
 const SWITCH_W: f32 = 22.0;
 const SWITCH_H: f32 = 11.0;
 const SLIDER_W: f32 = 84.0;
@@ -1638,7 +1640,17 @@ impl ModMenu {
         if !std::mem::take(&mut self.center_cursor) || !self.open {
             return None;
         }
-        let center = ((view.width / 2) as f32, (view.height / 2) as f32);
+        let center = if self.page == Page::HudEditor {
+            let scale = view.menu_scale();
+            let size = (view.width as f32 / scale, view.height as f32 / scale);
+            let button = editor_hub_mods_button(size);
+            (
+                ((button.x + button.w / 2.0) * scale).round(),
+                ((button.y + button.h / 2.0) * scale).round(),
+            )
+        } else {
+            ((view.width / 2) as f32, (view.height / 2) as f32)
+        };
         self.cursor = center;
         Some(center)
     }
@@ -3374,7 +3386,7 @@ impl ModMenu {
                 p.y + (HEADER_H - logo_h) / 2.0,
             ),
             RAIL_BRAND,
-            true,
+            open > 0.0,
             self.palette.brand,
         );
 
@@ -4799,19 +4811,16 @@ impl ModMenu {
 
     fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
         const EMPTY: &str = "Turn on a HUD mod in the mod menu to place it here.";
-        const BUTTON: f32 = 24.0;
-        const MAIN_W: f32 = 88.0;
         let glass = |amount: f32| rgba(0x0c0d10, amount);
-        let (brand_w, brand_h) = brand::lockup_size(ui, EDITOR_BRAND, false);
-        let total = brand_h + 12.0 + BUTTON + 9.0 + 8.0;
-        let top = ((h - total) / 2.0).round();
+        let (brand_w, _) = brand::lockup_size(ui, EDITOR_BRAND, false);
+        let main = editor_hub_mods_button((w, h));
+        let row = main.y;
+        let top = row - brand::mark_lockup_height(EDITOR_BRAND) - 12.0;
         let at = ((w - brand_w) / 2.0, top);
         let shadow = brand::Colors::flat(rgba(0, 0.4));
         brand::lockup(ui, (at.0 + 0.7, at.1 + 0.7), EDITOR_BRAND, false, shadow);
         brand::lockup(ui, at, EDITOR_BRAND, false, self.palette.brand);
-        let row = top + brand_h + 12.0;
-        let main = Rect::new(((w - MAIN_W) / 2.0).round(), row, MAIN_W, BUTTON);
-        let round = BUTTON / 2.0;
+        let round = HUB_BUTTON / 2.0;
         if self.is_focused(Hit::EditorMods) {
             outline(ui, main, self.palette.accent, round);
         }
@@ -4837,16 +4846,16 @@ impl ModMenu {
         self.push(main, Hit::EditorMods);
         let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
         for (hit, x, draw) in [
-            (Hit::Shop, main.x - BUTTON - 5.0, draw_shop),
+            (Hit::Shop, main.x - HUB_BUTTON - 5.0, draw_shop),
             (Hit::Cosmetics, main.x + main.w + 5.0, cosmetics_icon),
         ] {
-            let side = Rect::new(x, row, BUTTON, BUTTON);
+            let side = Rect::new(x, row, HUB_BUTTON, HUB_BUTTON);
             let hovered = self.is_hovered(hit);
             if hovered {
                 ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
             }
             let color = rgba(TEXT, if hovered { 0.95 } else { 0.7 });
-            let middle = (side.x + BUTTON / 2.0, side.y + BUTTON / 2.0);
+            let middle = (side.x + HUB_BUTTON / 2.0, side.y + HUB_BUTTON / 2.0);
             draw(ui, (middle.0 + 0.5, middle.1 + 0.5), 5.8, rgba(0, 0.45));
             draw(ui, middle, 5.8, color);
             self.push(side, hit);
@@ -4860,7 +4869,7 @@ impl ModMenu {
         } else {
             return;
         };
-        let line = Rect::new(0.0, row + BUTTON + 9.0, w, 8.0);
+        let line = Rect::new(0.0, row + HUB_BUTTON + 9.0, w, 8.0);
         centered_text(
             ui,
             Rect::new(line.x + 0.4, line.y + 0.4, line.w, line.h),
@@ -5004,6 +5013,18 @@ fn fitted<R>(
     let painted = paint(ui, (x.round() / (base * fit), y.round() / (base * fit)));
     ui.set_scale(base);
     painted
+}
+
+fn editor_hub_mods_button((w, h): (f32, f32)) -> Rect {
+    let brand_h = brand::mark_lockup_height(EDITOR_BRAND);
+    let total = brand_h + 12.0 + HUB_BUTTON + 9.0 + 8.0;
+    let top = ((h - total) / 2.0).round();
+    Rect::new(
+        ((w - HUB_MODS_W) / 2.0).round(),
+        top + brand_h + 12.0,
+        HUB_MODS_W,
+        HUB_BUTTON,
+    )
 }
 
 #[cfg(test)]
@@ -5932,12 +5953,19 @@ mod tests {
     }
 
     #[test]
-    fn right_shift_centres_the_cursor_on_the_mods_button() {
+    fn right_shift_puts_the_cursor_on_the_mods_button() {
+        let fixture = Fixture::new();
+        let mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open(Page::HudEditor);
-        let center = (VIEW.width as f32 / 2.0, VIEW.height as f32 / 2.0);
-        assert_eq!(menu.take_cursor_request(VIEW), Some(center));
-        assert_eq!(menu.cursor, center);
+        let at = menu.take_cursor_request(VIEW).unwrap();
+        assert_eq!(menu.cursor, at);
+        draw(&mut menu, &mods, &fixture);
+        let scale = VIEW.menu_scale();
+        assert_eq!(
+            menu.hit_at((at.0 / scale, at.1 / scale)),
+            Some(Hit::EditorMods)
+        );
         assert_eq!(menu.take_cursor_request(VIEW), None);
         menu.open_themes();
         assert_eq!(menu.take_cursor_request(VIEW), None);

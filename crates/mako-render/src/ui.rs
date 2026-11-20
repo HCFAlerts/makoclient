@@ -84,6 +84,8 @@ struct Dirty {
     max_y: u32,
 }
 
+pub const LINE_HEIGHT: f32 = 1.5;
+
 pub struct Ui {
     regular: fontdue::Font,
     semibold: fontdue::Font,
@@ -555,7 +557,7 @@ impl Ui {
     }
 
     pub fn line_height(&self, size: f32) -> f32 {
-        size * 1.5
+        size * LINE_HEIGHT
     }
 
     pub fn text_width(&mut self, text: &str, size: f32, weight: Weight) -> f32 {

@@ -258,6 +258,10 @@ const GILL: &[(f32, f32)] = &[
     (1.1445, 0.2416),
 ];
 
+pub fn mark_lockup_height(size: f32) -> f32 {
+    (size * MARK_HEIGHT).max(size * mako_render::ui::LINE_HEIGHT)
+}
+
 pub fn lockup_size(ui: &mut Ui, size: f32, name: bool) -> (f32, f32) {
     let mark_h = size * MARK_HEIGHT;
     let mut width = mark_h * MARK_ASPECT;

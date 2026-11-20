@@ -539,6 +539,14 @@ impl Accounts {
         .flatten()
     }
 
+    pub fn active_player(&self) -> Option<(String, String)> {
+        self.with(|inner| match &inner.phase {
+            Phase::SignedIn { name, uuid, .. } => Some((uuid.clone(), name.clone())),
+            _ => None,
+        })
+        .flatten()
+    }
+
     pub fn sign_out(self: &Arc<Self>) -> Result<(), String> {
         self.beta.forget();
         match self.active_id() {
