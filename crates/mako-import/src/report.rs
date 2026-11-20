@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 use mako_mods::{Placement, SettingValue};
+use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Client {
     Lunar,
     Feather,
@@ -12,6 +14,14 @@ pub enum Client {
 }
 
 impl Client {
+    pub const ALL: [Self; 5] = [
+        Self::Lunar,
+        Self::Feather,
+        Self::Dawn,
+        Self::Badlion,
+        Self::Vanilla,
+    ];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Lunar => "Lunar Client",
@@ -20,6 +30,20 @@ impl Client {
             Self::Badlion => "Badlion Client",
             Self::Vanilla => "Minecraft",
         }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Lunar => "lunar",
+            Self::Feather => "feather",
+            Self::Dawn => "dawn",
+            Self::Badlion => "badlion",
+            Self::Vanilla => "vanilla",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|client| client.id() == id)
     }
 }
 
@@ -46,7 +70,8 @@ pub struct ModChange {
     pub settings: Vec<(&'static str, SettingValue)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "mod", rename_all = "snake_case")]
 pub enum Reason {
     NoMakoMod,
     NoEquivalent,
@@ -62,7 +87,7 @@ pub enum Reason {
     BadFormat,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unmapped {
     pub item: String,
     pub reason: Reason,
