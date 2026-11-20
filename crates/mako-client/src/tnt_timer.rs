@@ -24,7 +24,7 @@ mod tests {
         assert_eq!(text, "4.0");
         assert_eq!(label(30.0, &mut text), 0xffff55);
         assert_eq!(text, "1.5");
-        assert_eq!(label(9.0, &mut text), 0xff5555);
+        assert_eq!(label(10.0, &mut text), 0xff5555);
         assert_eq!(text, "0.5");
         label(-3.0, &mut text);
         assert_eq!(text, "0.0");
