@@ -703,6 +703,20 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::BLOCK_INFO,
+        name: "Block info",
+        description: "Shows the name of the block you are looking at.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.37)),
+        settings: &[toggle(
+            "icon",
+            "Show icon",
+            "Shows the block's item icon next to its name.",
+            true,
+        )],
+    },
+    ModInfo {
         id: crate::COOLDOWNS,
         name: "Cooldowns",
         description: "Shows a timer after you throw an ender pearl or eat a golden apple.",

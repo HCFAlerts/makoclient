@@ -5060,6 +5060,7 @@ mod tests {
                 sprint: SprintState::Idle,
                 sneak_toggled: false,
                 potions: &[],
+                block: None,
                 sample: false,
             }
         }
