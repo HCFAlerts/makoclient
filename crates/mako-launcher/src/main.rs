@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+#[cfg(test)]
+mod acl_tests;
 mod beta;
 mod client_log;
 mod crash;
