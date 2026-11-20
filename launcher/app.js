@@ -36,7 +36,6 @@ let startAfterDownload = null;
 
 const defaults = {
   player_name: "MakoDev",
-  vsync: true,
   checker: false,
   auto_update: true,
   update_channel: "stable",
@@ -171,8 +170,6 @@ function fillSettings(includeName = true) {
   if (!state) return;
   const preferences = state.preferences;
   if (includeName) $("#player-name").value = preferences.player_name;
-  $("#vsync").checked = preferences.vsync;
-  $("#instance-vsync").checked = preferences.vsync;
   $("#checker").checked = preferences.checker;
   $("#instance-checker").checked = preferences.checker;
   $("#auto-update").checked = preferences.auto_update;
@@ -1271,8 +1268,6 @@ function saveSetting(key, value, label) {
 }
 
 const settings = {
-  vsync: ["vsync", "vertical sync"],
-  "instance-vsync": ["vsync", "vertical sync"],
   checker: ["checker", "checker textures"],
   "instance-checker": ["checker", "checker textures"],
   "auto-update": ["auto_update", "automatic updates"],

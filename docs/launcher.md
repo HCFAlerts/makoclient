@@ -16,7 +16,7 @@ Ship a polished first Tauri desktop launcher on the launcher branch, with real c
 
 - Native Tauri launcher with Play, Servers and Settings screens over our own full-window 4K pixel-art ocean, local Poppins fonts and original SVG icons.
 - Direct main-menu/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
-- Saved profiles, server add/edit/remove, vertical sync and checker textures.
+- Saved profiles, server add/edit/remove and checker textures.
 - Process monitoring, duplicate-launch prevention within the launcher, stop/restart, exit reporting and a bounded client log viewer.
 - Main-window-only command permissions and a local-resource content security policy.
 

@@ -44,7 +44,6 @@ impl GraphicsApi {
 #[serde(default)]
 pub struct Preferences {
     pub player_name: String,
-    pub vsync: bool,
     pub checker: bool,
     pub auto_update: bool,
     pub update_channel: Channel,
@@ -62,7 +61,6 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             player_name: "MakoDev".into(),
-            vsync: true,
             checker: false,
             auto_update: true,
             update_channel: Channel::Stable,
@@ -223,11 +221,12 @@ mod tests {
         )?;
         let loaded = load(&path)?;
         assert_eq!(loaded.player_name, "Jan1k");
-        assert!(!loaded.vsync);
         assert_eq!(loaded.game_version, "1.8.9");
         assert!(loaded.enabled_mods.is_empty());
         save(&path, &loaded)?;
-        assert!(!fs::read_to_string(&path)?.contains("servers"));
+        let saved = fs::read_to_string(&path)?;
+        assert!(!saved.contains("servers"));
+        assert!(!saved.contains("vsync"));
         fs::remove_dir_all(directory)?;
         Ok(())
     }

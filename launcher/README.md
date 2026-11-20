@@ -27,11 +27,11 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 - Play: the PLAY button opens the game main menu; Singleplayer and the version picker sit under it. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
 - Mods: a coming-soon page with the official Peakstone mark bundled locally.
-- Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. Vertical sync applies the next time the game launches. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
+- Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
 - Quick setup (#333): offered once after the privacy question on first start, and as **Optimize** in Settings → Video. A progress dialog runs the benchmark per graphics API and a few video settings, applies the best result and shows it with Undo. **Not working?** in Settings restores the previous settings. A battery warning appears when a laptop runs on battery. Settings → Video also has a manual Graphics API picker (Automatic by default). Browser preview: add `?battery` to see the warning.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
 - Client log: the latest 16 KB of client output, reloaded every second while the log is open.
-- Instance Settings: vertical sync for the selected version (and checker textures in the Dev build).
+- Instance Settings: checker textures in the Dev build.
 - The launcher window hides while the game runs and comes back when the game exits, also after a crash. After a crash it shows "The game crashed" with Open report and Copy report (browser preview: `?session=crashed`, add `&sharing` for the sent text).
 - Beta gate: when the account Worker says `beta_gate` is on and the account has no `beta`, Play is replaced by "Get beta access" and "Join the waitlist" (browser preview: `?account=signed-in&beta=locked`, also `beta=checking` and `&offline`). Off by default. See [docs/launcher.md](../docs/launcher.md#beta-gate-2026-11-19).
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
