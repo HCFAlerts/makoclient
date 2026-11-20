@@ -544,10 +544,9 @@ impl LodRenderer {
         if self.config == config {
             return;
         }
-        let same_distance = self
-            .config
-            .zip(config)
-            .is_some_and(|(a, b)| a.chunks == b.chunks && a.exact_chunks == b.exact_chunks);
+        let same_distance = self.config.zip(config).is_some_and(|(a, b)| {
+            a.chunks == b.chunks && a.exact_chunks == b.exact_chunks && a.detail == b.detail
+        });
         self.config = config;
         if same_distance {
             self.anchor = None;
@@ -875,7 +874,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::lod_layout::{lod_cull_projection, lod_projection};
+    use crate::lod_layout::{FarDetail, lod_cull_projection, lod_projection};
     use crate::lod_mesh::SurfaceSample;
 
     struct Hills;
@@ -924,6 +923,7 @@ mod tests {
             chunks,
             near_chunks: 3,
             exact_chunks: 3,
+            detail: FarDetail::High,
         })
     }
 
@@ -1092,12 +1092,14 @@ mod tests {
             chunks: 1024,
             near_chunks: 16,
             exact_chunks: 16,
+            detail: FarDetail::High,
         });
         let exact_16 = plan(
             &LodConfig {
                 chunks: 1024,
                 near_chunks: 16,
                 exact_chunks: 16,
+                detail: FarDetail::High,
             },
             0,
             0,

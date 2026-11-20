@@ -63,7 +63,7 @@ pub use gpu::{
 };
 pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
 pub use lod::LodStats;
-pub use lod_layout::LodConfig;
+pub use lod_layout::{FarDetail, LodConfig};
 pub use lod_mesh::{Canopy, LodPalette, SurfaceSample, SurfaceSource};
 pub use lod_voxel::VoxelChunk;
 pub use mesh_queue::MeshQueue;

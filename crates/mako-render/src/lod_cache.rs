@@ -267,7 +267,7 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lod_layout::{LodConfig, plan};
+    use crate::lod_layout::{FarDetail, LodConfig, plan};
     use crate::lod_mesh::SurfaceSample;
 
     fn key(x: i32) -> TileKey {
@@ -366,6 +366,7 @@ mod tests {
             chunks: 128,
             near_chunks: 3,
             exact_chunks: 3,
+            detail: FarDetail::High,
         };
         let workers = LodWorkers::spawn(Arc::new(Hills), None, 2);
         let mut cache = LodCache::default();

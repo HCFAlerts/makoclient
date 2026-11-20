@@ -2498,7 +2498,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &mako_integrated_server::ChunkStore::default(),
         );
         renderer.set_lod_source(Some(Arc::new(source)));
-        renderer.set_far_distance(Some(chunks), 3, 3);
+        renderer.set_far_distance(Some(chunks), 3, 3, mako_render::FarDetail::High);
         camera.position.y += LOD_SCENE_LIFT;
         camera.pitch = LOD_SCENE_PITCH;
         anyhow::ensure!(
@@ -2521,7 +2521,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 &mako_integrated_server::ChunkStore::default(),
             );
             renderer.set_lod_source(Some(Arc::new(source)));
-            renderer.set_far_distance(Some(far), u32::from(view.exact), u32::from(view.exact));
+            renderer.set_far_distance(
+                Some(far),
+                u32::from(view.exact),
+                u32::from(view.exact),
+                mako_render::FarDetail::High,
+            );
             anyhow::ensure!(
                 renderer.settle_lod(&camera, Duration::from_secs(900)),
                 "the far terrain for {name} did not finish building"

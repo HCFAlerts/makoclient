@@ -21,7 +21,7 @@ use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
 use crate::lod::{LodRenderer, LodStats};
-use crate::lod_layout::{LodConfig, lod_cull_projection, lod_projection};
+use crate::lod_layout::{FarDetail, LodConfig, lod_cull_projection, lod_projection};
 use crate::lod_mesh::{LodPalette, SurfaceSource};
 use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
@@ -830,11 +830,18 @@ impl Renderer {
         self.lod.set_source(source);
     }
 
-    pub fn set_far_distance(&mut self, chunks: Option<u32>, near_chunks: u32, exact_chunks: u32) {
+    pub fn set_far_distance(
+        &mut self,
+        chunks: Option<u32>,
+        near_chunks: u32,
+        exact_chunks: u32,
+        detail: FarDetail,
+    ) {
         self.lod.set_config(chunks.map(|chunks| LodConfig {
             chunks,
             near_chunks,
             exact_chunks,
+            detail,
         }));
     }
 

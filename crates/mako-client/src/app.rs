@@ -946,6 +946,12 @@ impl App {
             if let Some(chunks) = benchmark.exact {
                 game_options.exact_distance = chunks;
             }
+            if let Some(detail) = benchmark.far_detail {
+                game_options.far_detail = detail;
+            }
+            if let Some(fancy) = benchmark.fancy_graphics {
+                game_options.fancy_graphics = fancy;
+            }
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
@@ -2888,11 +2894,15 @@ impl App {
             .zip(self.game_options.far_chunks())
             .map(|(session, chunks)| (chunks, session.lod_near_chunks()));
         match far {
-            Some((chunks, near)) => {
-                gfx.renderer
-                    .set_far_distance(Some(chunks), near, u32::from(view))
-            }
-            None => gfx.renderer.set_far_distance(None, 0, 0),
+            Some((chunks, near)) => gfx.renderer.set_far_distance(
+                Some(chunks),
+                near,
+                u32::from(view),
+                self.game_options.far_detail,
+            ),
+            None => gfx
+                .renderer
+                .set_far_distance(None, 0, 0, mako_render::FarDetail::High),
         }
     }
 
@@ -6892,6 +6902,8 @@ fn finish_benchmark(
         refresh_millihertz: refresh_millihertz(window),
         render_distance: options.singleplayer_view(),
         far_distance: options.far_distance,
+        far_detail: options.far_detail,
+        fancy_graphics: options.fancy_graphics,
         summary,
         world: renderer.world().stats(),
         far: renderer.lod_stats(),
