@@ -21,8 +21,28 @@ const MAX_OPTIONS_BYTES: u64 = 256 * 1024;
 const MAX_UNDO_BYTES: u64 = 16 * 1024;
 const MIN_VARIED_PERCENT: f64 = 5.0;
 const FALLBACK_TARGET: u32 = 240;
+const FALLBACK_REFRESH: u32 = 60;
+const CANCEL_EXIT_CODE: i32 = 3;
+const UNLIMITED_FPS: u32 = 260;
+const TIE_FRACTION: f64 = 0.05;
 const REPORT_URL: &str = "https://telemetry.makoclient.com/v1/quick-setup";
-pub const TARGETS: [u32; 3] = [240, 500, 1000];
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Max,
+    Balanced,
+    PowerSaver,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Cap {
+    Keep,
+    Uncapped,
+    Limit { fps: u32 },
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Video {
@@ -45,6 +65,13 @@ const LIGHTER: Video = Video {
     render_distance: 8,
     fancy: true,
     smooth_lighting: 1,
+};
+pub const MIN_RENDER_DISTANCE: u8 = 8;
+pub const MIN_SMOOTH_LIGHTING: u8 = 1;
+const MAX_PERFORMANCE: Video = Video {
+    render_distance: MIN_RENDER_DISTANCE,
+    fancy: false,
+    smooth_lighting: MIN_SMOOTH_LIGHTING,
 };
 const LIGHTEST: Video = Video {
     render_distance: 6,
@@ -118,6 +145,22 @@ pub struct Machine {
 pub struct Choice {
     pub api: GraphicsApi,
     pub video: Video,
+    pub cap: Cap,
+}
+
+impl Choice {
+    fn option_lines(self) -> Vec<(&'static str, String)> {
+        let mut lines = self.video.option_lines().to_vec();
+        match self.cap {
+            Cap::Keep => {}
+            Cap::Uncapped => {
+                lines.push(("maxFps", UNLIMITED_FPS.to_string()));
+                lines.push(("enableVsync", "false".into()));
+            }
+            Cap::Limit { fps } => lines.push(("maxFps", fps.to_string())),
+        }
+        lines
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -126,7 +169,50 @@ enum Next {
     Done(Option<Choice>),
 }
 
-fn plan(offered: &[GraphicsApi], runs: &[Measured], target: u32) -> Next {
+fn plan(mode: Mode, offered: &[GraphicsApi], runs: &[Measured], refresh_hz: Option<u32>) -> Next {
+    match mode {
+        Mode::Balanced => plan_balanced(offered, runs, balanced_target(refresh_hz)),
+        Mode::Max => plan_fixed(offered, runs, MAX_PERFORMANCE, Cap::Uncapped),
+        Mode::PowerSaver => plan_fixed(
+            offered,
+            runs,
+            LIGHTEST,
+            Cap::Limit {
+                fps: refresh_hz.unwrap_or(FALLBACK_REFRESH),
+            },
+        ),
+    }
+}
+
+fn fastest<'a>(runs: impl Iterator<Item = &'a Measured>) -> Option<&'a Measured> {
+    let ok: Vec<&Measured> = runs.filter(|run| run.ok()).collect();
+    let best = ok.iter().map(|run| run.fps).fold(0.0, f64::max);
+    ok.into_iter()
+        .filter(|run| run.fps >= best * (1.0 - TIE_FRACTION))
+        .max_by(|a, b| {
+            a.low1_fps
+                .total_cmp(&b.low1_fps)
+                .then(a.fps.total_cmp(&b.fps))
+        })
+}
+
+fn plan_fixed(offered: &[GraphicsApi], runs: &[Measured], video: Video, cap: Cap) -> Next {
+    let on_api = |api: GraphicsApi| runs.iter().find(|run| run.api == api && run.video == video);
+    for &api in offered {
+        if on_api(api).is_none() {
+            return Next::Run(api, video);
+        }
+    }
+    Next::Done(
+        fastest(offered.iter().filter_map(|&api| on_api(api))).map(|run| Choice {
+            api: run.api,
+            video,
+            cap,
+        }),
+    )
+}
+
+fn plan_balanced(offered: &[GraphicsApi], runs: &[Measured], target: u32) -> Next {
     let find = |api: GraphicsApi, video: Video| {
         runs.iter().find(|run| run.api == api && run.video == video)
     };
@@ -145,7 +231,13 @@ fn plan(offered: &[GraphicsApi], runs: &[Measured], target: u32) -> Next {
     let api = winner.api;
     let holds =
         |video: Video| find(api, video).is_some_and(|run| run.ok() && run.fps >= f64::from(target));
-    let pick = |video: Video| Next::Done(Some(Choice { api, video }));
+    let pick = |video: Video| {
+        Next::Done(Some(Choice {
+            api,
+            video,
+            cap: Cap::Keep,
+        }))
+    };
     if winner.fps >= f64::from(target) {
         if find(api, RICHER).is_none() {
             return Next::Run(api, RICHER);
@@ -171,11 +263,28 @@ fn plan(offered: &[GraphicsApi], runs: &[Measured], target: u32) -> Next {
     })
 }
 
-pub fn target_fps(chosen: Option<u32>, refresh_hz: Option<u32>) -> u32 {
-    chosen
-        .filter(|target| TARGETS.contains(target))
-        .or_else(|| refresh_hz.map(|hz| hz.saturating_mul(2)))
+fn balanced_target(refresh_hz: Option<u32>) -> u32 {
+    refresh_hz
+        .map(|hz| hz.saturating_mul(2))
         .unwrap_or(FALLBACK_TARGET)
+}
+
+fn reported_target(
+    mode: Mode,
+    choice: Option<Choice>,
+    runs: &[Measured],
+    refresh_hz: Option<u32>,
+) -> u32 {
+    match mode {
+        Mode::Balanced => balanced_target(refresh_hz),
+        Mode::PowerSaver => refresh_hz.unwrap_or(FALLBACK_REFRESH),
+        Mode::Max => choice
+            .and_then(|choice| {
+                runs.iter()
+                    .find(|run| run.api == choice.api && run.video == choice.video)
+            })
+            .map_or(1, |run| (run.fps.round() as u32).max(1)),
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -197,6 +306,7 @@ pub enum Progress {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
+    pub mode: Mode,
     pub runs: Vec<Measured>,
     pub choice: Option<Choice>,
     pub target_fps: u32,
@@ -207,7 +317,7 @@ pub struct Report {
 pub struct Job {
     pub client: PathBuf,
     pub work_dir: PathBuf,
-    pub target: Option<u32>,
+    pub mode: Mode,
     pub crash_reports: bool,
     pub minecraft_dir: Option<PathBuf>,
 }
@@ -256,7 +366,7 @@ impl QuickSetup {
         let on_battery = mako_sysmem::power::on_battery();
         self.set(Progress::Running {
             done: 0,
-            total: estimate(GraphicsApi::offered().len()),
+            total: estimate(job.mode, GraphicsApi::offered().len()),
             api: GraphicsApi::offered()[0],
         });
         let this = Arc::clone(self);
@@ -283,28 +393,35 @@ impl QuickSetup {
         let mut runs: Vec<Measured> = Vec::new();
         let mut machine = Machine::default();
         loop {
-            let target = target_fps(job.target, machine.refresh_hz);
-            let (api, video) = match plan(offered, &runs, target) {
+            let (api, video) = match plan(job.mode, offered, &runs, machine.refresh_hz) {
                 Next::Run(api, video) => (api, video),
                 Next::Done(choice) => {
+                    let target_fps = reported_target(job.mode, choice, &runs, machine.refresh_hz);
                     let report = Report {
+                        mode: job.mode,
                         runs,
                         choice,
-                        target_fps: target,
+                        target_fps,
                         on_battery,
                         applied: false,
                     };
                     return Ok(Some((report, machine)));
                 }
             };
+            let total = estimate(job.mode, offered.len()).max(runs.len() + 1);
             self.set(Progress::Running {
                 done: runs.len(),
-                total: estimate(offered.len()).max(runs.len() + 1),
+                total,
                 api,
             });
+            let step = format!(
+                "Testing {}, step {} of {total}",
+                api_label(api),
+                runs.len() + 1
+            );
             let result = job.work_dir.join(format!("run-{}.json", runs.len()));
             let _ = fs::remove_file(&result);
-            let Some(outcome) = self.run_client(job, api, video, &result)? else {
+            let Some(outcome) = self.run_client(job, api, video, &result, &step)? else {
                 return Ok(None);
             };
             let measured = read_result(&result, api, video, outcome);
@@ -321,10 +438,11 @@ impl QuickSetup {
         api: GraphicsApi,
         video: Video,
         result: &Path,
+        step: &str,
     ) -> Result<Option<Outcome>> {
         let mut command = Command::new(&job.client);
         command
-            .args(arguments(api, video, result, job.crash_reports))
+            .args(arguments(api, video, result, job.crash_reports, step))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -346,6 +464,9 @@ impl QuickSetup {
                 return Ok(None);
             }
             if let Some(status) = child.try_wait().context("Could not check the client.")? {
+                if status.code() == Some(CANCEL_EXIT_CODE) {
+                    return Ok(None);
+                }
                 return Ok(Some(if status.success() {
                     Outcome::Ok
                 } else {
@@ -362,13 +483,33 @@ impl QuickSetup {
     }
 }
 
-fn estimate(apis: usize) -> usize {
-    apis + 1
+fn estimate(mode: Mode, apis: usize) -> usize {
+    match mode {
+        Mode::Balanced => apis + 1,
+        Mode::Max | Mode::PowerSaver => apis,
+    }
 }
 
-fn arguments(api: GraphicsApi, video: Video, result: &Path, crash_reports: bool) -> Vec<String> {
+fn api_label(api: GraphicsApi) -> &'static str {
+    match api {
+        GraphicsApi::Dx12 => "DirectX 12",
+        GraphicsApi::Vulkan => "Vulkan",
+        GraphicsApi::Gl => "OpenGL",
+    }
+}
+
+fn arguments(
+    api: GraphicsApi,
+    video: Video,
+    result: &Path,
+    crash_reports: bool,
+    step: &str,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "--benchmark",
+        "--quick-setup",
+        "--step",
+        step,
         "--backend",
         api.flag(),
         "--warmup",
@@ -561,10 +702,8 @@ pub fn apply(
         options: Vec::new(),
     };
     if let Some(path) = options_path {
-        let (text, previous) = edit_options(
-            &read_text(path, MAX_OPTIONS_BYTES)?,
-            &choice.video.option_lines(),
-        );
+        let (text, previous) =
+            edit_options(&read_text(path, MAX_OPTIONS_BYTES)?, &choice.option_lines());
         undo.options = previous;
         write_atomic(path, text.as_bytes()).context("Could not save the video settings.")?;
     }
@@ -682,23 +821,83 @@ mod tests {
     const A: GraphicsApi = GraphicsApi::Vulkan;
     const B: GraphicsApi = GraphicsApi::Gl;
 
+    fn keep(api: GraphicsApi, video: Video) -> Next {
+        Next::Done(Some(Choice {
+            api,
+            video,
+            cap: Cap::Keep,
+        }))
+    }
+
+    fn finish(api: GraphicsApi, cap: Cap) -> Next {
+        let video = if matches!(cap, Cap::Uncapped) {
+            MAX_PERFORMANCE
+        } else {
+            LIGHTEST
+        };
+        Next::Done(Some(Choice { api, video, cap }))
+    }
+
+    fn measured(api: GraphicsApi, fps: f64, low1_fps: f64) -> Measured {
+        Measured {
+            low1_fps,
+            ..run(api, MAX_PERFORMANCE, fps)
+        }
+    }
+
+    fn measured_light(api: GraphicsApi, fps: f64, low1_fps: f64) -> Measured {
+        Measured {
+            video: LIGHTEST,
+            ..measured(api, fps, low1_fps)
+        }
+    }
+
+    #[test]
+    fn max_performance_never_goes_below_the_playable_floors() {
+        assert!(MIN_RENDER_DISTANCE >= 8);
+        assert!(MIN_SMOOTH_LIGHTING >= 1);
+        assert!(MAX_PERFORMANCE.render_distance >= MIN_RENDER_DISTANCE);
+        assert!(MAX_PERFORMANCE.smooth_lighting >= MIN_SMOOTH_LIGHTING);
+        assert!(LIGHTEST.render_distance < MIN_RENDER_DISTANCE);
+        let offered = [A];
+        assert_eq!(
+            plan(Mode::Max, &offered, &[], Some(60)),
+            Next::Run(A, MAX_PERFORMANCE)
+        );
+    }
+
     #[test]
     fn every_api_is_measured_first_and_the_fastest_wins() {
         let offered = [A, B];
-        assert_eq!(plan(&offered, &[], 240), Next::Run(A, BASELINE));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &[], Some(120)),
+            Next::Run(A, BASELINE)
+        );
         let runs = vec![run(A, BASELINE, 400.0)];
-        assert_eq!(plan(&offered, &runs, 240), Next::Run(B, BASELINE));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            Next::Run(B, BASELINE)
+        );
         let runs = vec![run(A, BASELINE, 400.0), run(B, BASELINE, 500.0)];
-        assert_eq!(plan(&offered, &runs, 240), Next::Run(B, RICHER));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            Next::Run(B, RICHER)
+        );
     }
 
     #[test]
     fn a_crashed_api_is_never_picked() {
         let offered = [A, B];
         let runs = vec![run(A, BASELINE, 0.0), run(B, BASELINE, 100.0)];
-        assert_eq!(plan(&offered, &runs, 240), Next::Run(B, LIGHTER));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            Next::Run(B, LIGHTER)
+        );
         let runs = vec![run(A, BASELINE, 0.0), run(B, BASELINE, 0.0)];
-        assert_eq!(plan(&offered, &runs, 240), Next::Done(None));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            Next::Done(None)
+        );
     }
 
     #[test]
@@ -706,19 +905,13 @@ mod tests {
         let offered = [A];
         let mut runs = vec![run(A, BASELINE, 600.0), run(A, RICHER, 300.0)];
         assert_eq!(
-            plan(&offered, &runs, 240),
-            Next::Done(Some(Choice {
-                api: A,
-                video: RICHER
-            }))
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            keep(A, RICHER)
         );
         runs[1].fps = 200.0;
         assert_eq!(
-            plan(&offered, &runs, 240),
-            Next::Done(Some(Choice {
-                api: A,
-                video: BASELINE
-            }))
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            keep(A, BASELINE)
         );
     }
 
@@ -727,38 +920,151 @@ mod tests {
         let offered = [A];
         let mut runs = vec![run(A, BASELINE, 100.0), run(A, LIGHTER, 250.0)];
         assert_eq!(
-            plan(&offered, &runs, 240),
-            Next::Done(Some(Choice {
-                api: A,
-                video: LIGHTER
-            }))
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            keep(A, LIGHTER)
         );
         runs[1].fps = 150.0;
-        assert_eq!(plan(&offered, &runs, 240), Next::Run(A, LIGHTEST));
+        assert_eq!(
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            Next::Run(A, LIGHTEST)
+        );
         runs.push(run(A, LIGHTEST, 180.0));
         assert_eq!(
-            plan(&offered, &runs, 240),
-            Next::Done(Some(Choice {
-                api: A,
-                video: LIGHTEST
-            }))
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            keep(A, LIGHTEST)
         );
         runs[2] = run(A, LIGHTEST, 0.0);
         assert_eq!(
-            plan(&offered, &runs, 240),
-            Next::Done(Some(Choice {
-                api: A,
-                video: LIGHTER
-            }))
+            plan(Mode::Balanced, &offered, &runs, Some(120)),
+            keep(A, LIGHTER)
         );
     }
 
     #[test]
-    fn the_target_is_the_players_choice_or_twice_the_refresh_rate() {
-        assert_eq!(target_fps(None, Some(144)), 288);
-        assert_eq!(target_fps(Some(500), Some(144)), 500);
-        assert_eq!(target_fps(Some(123), Some(60)), 120);
-        assert_eq!(target_fps(None, None), FALLBACK_TARGET);
+    fn the_balanced_target_is_twice_the_refresh_rate() {
+        assert_eq!(balanced_target(Some(144)), 288);
+        assert_eq!(balanced_target(Some(60)), 120);
+        assert_eq!(balanced_target(None), FALLBACK_TARGET);
+    }
+
+    #[test]
+    fn max_performance_tests_the_floor_settings_on_every_api() {
+        let offered = [A, B];
+        assert_eq!(
+            plan(Mode::Max, &offered, &[], Some(60)),
+            Next::Run(A, MAX_PERFORMANCE)
+        );
+        let runs = vec![measured(A, 400.0, 300.0)];
+        assert_eq!(
+            plan(Mode::Max, &offered, &runs, Some(60)),
+            Next::Run(B, MAX_PERFORMANCE)
+        );
+        let runs = vec![measured(A, 400.0, 300.0), measured(B, 500.0, 200.0)];
+        assert_eq!(
+            plan(Mode::Max, &offered, &runs, Some(60)),
+            finish(B, Cap::Uncapped)
+        );
+    }
+
+    #[test]
+    fn max_performance_prefers_steadier_lows_when_the_fps_is_close() {
+        let offered = [A, B];
+        let runs = vec![measured(A, 480.0, 400.0), measured(B, 500.0, 200.0)];
+        assert_eq!(
+            plan(Mode::Max, &offered, &runs, None),
+            finish(A, Cap::Uncapped)
+        );
+        let runs = vec![measured(A, 300.0, 290.0), measured(B, 500.0, 200.0)];
+        assert_eq!(
+            plan(Mode::Max, &offered, &runs, None),
+            finish(B, Cap::Uncapped)
+        );
+    }
+
+    #[test]
+    fn max_performance_never_picks_a_crashed_api() {
+        let offered = [A, B];
+        let runs = vec![measured(A, 0.0, 0.0), measured(B, 100.0, 50.0)];
+        assert_eq!(
+            plan(Mode::Max, &offered, &runs, None),
+            finish(B, Cap::Uncapped)
+        );
+        let runs = vec![measured(A, 0.0, 0.0), measured(B, 0.0, 0.0)];
+        assert_eq!(plan(Mode::Max, &offered, &runs, None), Next::Done(None));
+    }
+
+    #[test]
+    fn power_saver_caps_the_frame_rate_at_the_refresh_rate() {
+        let offered = [A];
+        let runs = vec![measured_light(A, 400.0, 300.0)];
+        assert_eq!(
+            plan(Mode::PowerSaver, &offered, &runs, Some(144)),
+            finish(A, Cap::Limit { fps: 144 })
+        );
+        assert_eq!(
+            plan(Mode::PowerSaver, &offered, &runs, None),
+            finish(
+                A,
+                Cap::Limit {
+                    fps: FALLBACK_REFRESH
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn each_mode_writes_its_own_frame_rate_lines() {
+        let line = |cap| {
+            Choice {
+                api: A,
+                video: LIGHTEST,
+                cap,
+            }
+            .option_lines()
+        };
+        assert_eq!(line(Cap::Keep).len(), 3);
+        let uncapped = line(Cap::Uncapped);
+        assert!(uncapped.contains(&("maxFps", "260".to_string())));
+        assert!(uncapped.contains(&("enableVsync", "false".to_string())));
+        let limited = line(Cap::Limit { fps: 60 });
+        assert!(limited.contains(&("maxFps", "60".to_string())));
+        assert!(!limited.iter().any(|(key, _)| *key == "enableVsync"));
+    }
+
+    #[test]
+    fn the_reported_target_follows_the_mode() {
+        let runs = vec![measured(A, 412.4, 300.0)];
+        let choice = Some(Choice {
+            api: A,
+            video: MAX_PERFORMANCE,
+            cap: Cap::Uncapped,
+        });
+        assert_eq!(reported_target(Mode::Max, choice, &runs, Some(60)), 412);
+        assert_eq!(reported_target(Mode::Max, None, &[], Some(60)), 1);
+        assert_eq!(
+            reported_target(Mode::Balanced, choice, &runs, Some(60)),
+            120
+        );
+        assert_eq!(
+            reported_target(Mode::PowerSaver, choice, &runs, Some(60)),
+            60
+        );
+    }
+
+    #[test]
+    fn the_mode_is_stored_in_preferences_and_defaults_to_max() -> Result<()> {
+        assert_eq!(Preferences::default().quick_setup_mode, Mode::Max);
+        let preferences = Preferences {
+            quick_setup_mode: Mode::PowerSaver,
+            ..Preferences::default()
+        };
+        let text = serde_json::to_string(&preferences)?;
+        assert!(text.contains("\"quick_setup_mode\":\"power_saver\""));
+        let back: Preferences = serde_json::from_str(&text)?;
+        assert_eq!(back.quick_setup_mode, Mode::PowerSaver);
+        let old: Preferences = serde_json::from_str("{}")?;
+        assert_eq!(old.quick_setup_mode, Mode::Max);
+        Ok(())
     }
 
     #[test]
@@ -794,10 +1100,12 @@ mod tests {
         let choice = Choice {
             api: GraphicsApi::offered()[0],
             video: LIGHTER,
+            cap: Cap::Limit { fps: 75 },
         };
         apply(choice, &mut preferences, Some(&options), &undo_path)?;
         assert_eq!(preferences.graphics_api, Some(choice.api));
-        assert!(fs::read_to_string(&options)?.contains("renderDistance:8"));
+        let written = fs::read_to_string(&options)?;
+        assert!(written.contains("renderDistance:8") && written.contains("maxFps:75"));
         assert!(can_undo(&undo_path));
         undo(&mut preferences, Some(&options), &undo_path)?;
         assert_eq!(preferences.graphics_api, None);
@@ -865,9 +1173,11 @@ mod tests {
     fn the_report_matches_the_telemetry_schema_keys() {
         let report = Report {
             runs: vec![run(A, BASELINE, 300.0)],
+            mode: Mode::Balanced,
             choice: Some(Choice {
                 api: A,
                 video: BASELINE,
+                cap: Cap::Keep,
             }),
             target_fps: 240,
             on_battery: false,
@@ -902,9 +1212,17 @@ mod tests {
 
     #[test]
     fn benchmark_arguments_name_the_api_settings_and_result_file() {
-        let args = arguments(A, LIGHTEST, Path::new("r.json"), false);
+        let args = arguments(
+            A,
+            LIGHTEST,
+            Path::new("r.json"),
+            false,
+            "Testing Vulkan, step 1 of 2",
+        );
         let joined = args.join(" ");
-        assert!(joined.starts_with("--benchmark --backend vulkan --warmup 1 --seconds 4"));
+        assert!(joined.starts_with(
+            "--benchmark --quick-setup --step Testing Vulkan, step 1 of 2 --backend vulkan --warmup 1 --seconds 4"
+        ));
         assert!(joined.contains("--render-distance 6 --graphics fast --smooth-lighting off"));
         assert!(joined.ends_with("--result r.json --no-crash-reports"));
     }

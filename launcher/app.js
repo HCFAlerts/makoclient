@@ -9,6 +9,11 @@ import {
   offerText,
   rowModel,
 } from "./import-ui.js";
+import {
+  API_NAMES,
+  resultLine,
+  validMode,
+} from "./quick-setup-ui.js";
 
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
@@ -47,10 +52,10 @@ const defaults = {
   graphics_api: null,
   graphics_failures: 0,
   quick_setup_offered: false,
+  quick_setup_mode: "max",
   import_hint: "open",
 };
 
-const API_NAMES = { dx12: "DirectX 12", vulkan: "Vulkan", gl: "OpenGL" };
 
 const previewCatalogue = {
   versions: [
@@ -1318,7 +1323,6 @@ function quickSetup() {
       can_undo: false,
       on_battery: false,
       apis: ["vulkan", "gl"],
-      targets: [240, 500, 1000],
     }
   );
 }
@@ -1343,22 +1347,9 @@ function fillQuickSetupChoices() {
   for (const option of [...api.options].slice(1)) option.remove();
   for (const id of info.apis) api.add(new Option(API_NAMES[id] ?? id, id));
   api.value = state?.preferences.graphics_api ?? "";
-  const target = $("#quick-setup-target");
-  for (const option of [...target.options].slice(1)) option.remove();
-  for (const fps of info.targets) target.add(new Option(`${fps} FPS`, fps));
-}
-
-function describeVideo(video) {
-  const parts = [
-    `render distance ${video.render_distance}`,
-    video.fancy ? "Fancy" : "Fast",
-  ];
-  parts.push(
-    ["smooth lighting off", "smooth lighting min", "smooth lighting max"][
-      video.smooth_lighting
-    ] ?? "",
-  );
-  return parts.filter(Boolean).join(", ");
+  const mode = validMode(state?.preferences.quick_setup_mode);
+  for (const input of quickDialog.querySelectorAll('input[name="quick-setup-mode"]'))
+    input.checked = input.value === mode;
 }
 
 function renderQuickSetup() {
@@ -1374,7 +1365,7 @@ function renderQuickSetup() {
     const total = Math.max(progress.total, 1);
     $("#quick-setup-fill").style.width = `${Math.round((progress.done / total) * 100)}%`;
     $("#quick-setup-step").textContent =
-      `Testing ${API_NAMES[progress.api] ?? progress.api}… step ${progress.done + 1} of ${total}`;
+      `Testing ${API_NAMES[progress.api] ?? progress.api}… step ${progress.done + 1} of ${total}. Please do not touch the keyboard or mouse.`;
   } else if (progress.state === "finished" && quickStage === "running") {
     renderQuickResult(progress);
     setQuickStage("done");
@@ -1410,12 +1401,7 @@ function renderQuickResult(report) {
     item.append(name, value);
     list.append(item);
   }
-  const choice = report.choice;
-  $("#quick-setup-choice").textContent = !choice
-    ? "No graphics API worked on this PC. Nothing was changed."
-    : report.applied
-      ? `Set to ${API_NAMES[choice.api] ?? choice.api}, ${describeVideo(choice.video)}. Target ${report.target_fps} FPS.`
-      : "The settings could not be saved. Nothing was changed.";
+  $("#quick-setup-choice").textContent = resultLine(report);
   $("#quick-setup-undo").hidden = !report.applied;
 }
 
@@ -1461,11 +1447,13 @@ $("#quick-setup-later").addEventListener("click", () => {
 $("#quick-setup-start").addEventListener("click", async () => {
   markQuickSetupOffered();
   await settingsWrites;
-  const target = Number($("#quick-setup-target").value) || null;
+  const mode = validMode(
+    quickDialog.querySelector('input[name="quick-setup-mode"]:checked')?.value,
+  );
   setQuickStage("running");
   $("#quick-setup-fill").style.width = "0";
   $("#quick-setup-step").textContent = "Starting…";
-  const started = await quickAction("start_quick_setup", { target });
+  const started = await quickAction("start_quick_setup", { mode });
   if (
     started &&
     quickStage === "running" &&
