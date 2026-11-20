@@ -89,6 +89,21 @@ report_of() {
   echo "${flags:-0}|$checks"
 }
 
+known_false_positive() {
+  local scenario="$1" bot_flags="$2" tgt_flags="$3" checks="$4" report="$5" item name count sim=0 kb=0
+  [[ "$scenario" == kb-web && "$tgt_flags" == 0 && "$bot_flags" -gt 0 ]] || return 1
+  for item in $checks; do
+    name="${item%%=*}"; count="${item#*=}"
+    case "$name" in
+      Simulation) sim="$count" ;;
+      AntiKB) kb="$count" ;;
+      *) return 1 ;;
+    esac
+  done
+  (( sim <= 6 && kb <= 1 && sim + kb == bot_flags )) || return 1
+  awk '/^(simulation|antikb) offset: max / { if ($4 + 0 > 0.03) bad = 1 } END { exit bad }' "$report"
+}
+
 exit_code=0
 rows=()
 for scenario in "${scenarios[@]}"; do
@@ -128,7 +143,11 @@ for scenario in "${scenarios[@]}"; do
   if [[ "$client_exit" != 0 ]]; then
     status="CLIENT_ERROR"; exit_code=2
   elif (( bot_flags + tgt_flags > 0 )); then
-    status="FLAGGED"; [[ "$exit_code" -lt 1 ]] && exit_code=1
+    if known_false_positive "$scenario" "$bot_flags" "$tgt_flags" "$bot_checks" "$runs/$scenario.report.txt"; then
+      status="KNOWN (Grim #522)"
+    else
+      status="FLAGGED"; [[ "$exit_code" -lt 1 ]] && exit_code=1
+    fi
   else
     status="clean"
   fi
@@ -143,7 +162,7 @@ echo
 echo
 for row in "${rows[@]}"; do
   IFS='|' read -r scenario status _ <<< "$row"
-  [[ "$status" == FLAGGED ]] || continue
+  [[ "$status" == FLAGGED || "$status" == KNOWN* ]] || continue
   for report in "$runs/$scenario.report.txt" "$runs/$scenario.target-report.txt"; do
     if [[ -f "$report" ]] && grep -q '^flags: [1-9]' "$report"; then
       echo "== $(basename "$report")"

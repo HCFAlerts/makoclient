@@ -143,3 +143,7 @@ Results for kb-web only: GrimAC 2.3.74 (run 44617222914) Simulation=8 AntiKB=3; 
 Every flag burst follows the same case: the Bot floats inside the web (knocked up into it, or hit again while floating), moves less than 0.03 per tick, so it sends only on-ground packets for 4 or 5 ticks, and a new Entity Velocity arrives in that state. Hits that land while the Bot stands in the web, or outside it, do not flag.
 
 Mako matches vanilla here: velocity replaces motion before the tick, the web flag from the last move scales that motion (x/z by 0.25, y by 0.05) and zeroes it, and the 0.03 position rule is the same. The 18 `kb_web_*` oracle traces (#249) confirm this tick by tick. The alpha flags less, so this is Grim's 0.03 handling in cobwebs (see GrimAnticheat/Grim#522, still open). No physics change. The second-velocity case is covered by the `kb_web_twice_*` traces above.
+
+### Known false positive allowance (2026-11-20)
+
+`tools/anticheat-test.sh` prints `kb-web` as `KNOWN (Grim #522)` instead of `FLAGGED` only while all of these hold: no Target flags, only Simulation (at most 6) and AntiKB (at most 1) flags on the Bot, and every Simulation and AntiKB offset is 0.03 or less (read from the `simulation offset` and `antikb offset` lines of `tools/grim-report.sh`). Any other flag type, a higher count, a bigger offset, or a flag in another scenario fails the job as before. The job log still prints the flag lines for a KNOWN row. Remove `known_false_positive` from the script when Grim fixes #522. Decision: `docs/decisions.md`, 2026-11-20.
