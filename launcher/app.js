@@ -1862,7 +1862,7 @@ function renderImportHint() {
   $("#import-hint").classList.toggle("error", Boolean(result?.error));
   $("#import-hint-text").textContent = result
     ? result.message
-    : offerText(source.label);
+    : offerText(source.label, source.source);
   $("#import-hint-open").hidden = Boolean(result);
   $("#import-hint-undo").hidden = !importHint.backup;
   $("#import-hint-dismiss").textContent = result ? "Done" : "Not now";

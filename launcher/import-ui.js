@@ -19,7 +19,9 @@ export function changedIds(plan) {
     .map((item) => item.id);
 }
 
-export function offerText(label) {
+export function offerText(label, source = "") {
+  if (source === "vanilla")
+    return "Use your Minecraft settings? Keep your keybinds and video settings, with better FPS.";
   return `Coming from ${label}? Import your settings and play like you always do, with better FPS.`;
 }
 
@@ -67,7 +69,7 @@ export function rowModel(source, entry) {
       return {
         state: "importing",
         icon,
-        text: offerText(source.label),
+        text: offerText(source.label, source.source),
         summary: "",
         actions: [{ id: "busy", label: "Importing…", button: true }],
       };
@@ -95,7 +97,7 @@ export function rowModel(source, entry) {
       return {
         state: "offer",
         icon,
-        text: offerText(source.label),
+        text: offerText(source.label, source.source),
         summary: "",
         actions: [
           { id: "import", label: "Import settings", button: true },
