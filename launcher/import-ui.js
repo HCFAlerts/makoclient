@@ -69,6 +69,7 @@ export function rowModel(source, entry) {
       return {
         state: "importing",
         icon,
+        image: source.icon ?? "",
         text: offerText(source.label, source.source),
         summary: "",
         actions: [{ id: "busy", label: "Importing…", button: true }],
@@ -97,6 +98,7 @@ export function rowModel(source, entry) {
       return {
         state: "offer",
         icon,
+        image: source.icon ?? "",
         text: offerText(source.label, source.source),
         summary: "",
         actions: [

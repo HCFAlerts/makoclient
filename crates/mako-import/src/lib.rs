@@ -4,11 +4,13 @@ mod env;
 mod feather;
 mod hint;
 mod hud;
+mod icon;
 mod keys;
 mod lunar;
 mod merge;
 mod mods;
 mod options;
+mod pe_icon;
 mod plan;
 mod reader;
 mod report;
@@ -34,6 +36,7 @@ pub use apply::{
 pub use detect::detect;
 pub use env::Env;
 pub use hint::{HINT_FILE, HintState, load_hint, mark_hint};
+pub use icon::{IconSearch, cached_client_icon, client_icon};
 pub use plan::{Group, ImportPlan, ItemValue, PlanGroup, PlanItem};
 pub use report::{Client, ImportReport, Install, ModChange, Reason, Support, Unmapped};
 
