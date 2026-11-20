@@ -1,5 +1,6 @@
 pub mod entities;
 pub mod registry;
+pub mod ui_state;
 
 use mako_protocol::v774::chunk::{
     ChunkData, ChunkSection, LIGHT_ARRAY_BYTES, MAX_SECTIONS, Palette, SECTION_BIOMES,
@@ -13,6 +14,10 @@ use rustc_hash::FxHashMap;
 
 pub use entities::{AttributeInstance, Entity, EntityStore, MobEffect, PlayerInfo, PlayerList};
 pub use registry::{BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, RegistryError};
+pub use ui_state::{
+    BossBar, DISPLAY_SLOT_BELOW_NAME, DISPLAY_SLOT_LIST, DISPLAY_SLOT_SIDEBAR, Objective,
+    ScoreEntry, Scoreboard, Team, TickingState, TitleState, UiState, WorldBorder,
+};
 
 pub type BlockState = u32;
 pub type BiomeId = u32;
@@ -291,6 +296,7 @@ pub struct World {
     columns: FxHashMap<(i32, i32), Column>,
     pub entities: EntityStore,
     pub players: PlayerList,
+    pub ui: UiState,
 }
 
 impl World {
@@ -300,6 +306,7 @@ impl World {
             columns: FxHashMap::default(),
             entities: EntityStore::new(),
             players: PlayerList::new(),
+            ui: UiState::default(),
         }
     }
 

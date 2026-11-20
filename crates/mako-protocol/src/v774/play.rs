@@ -815,51 +815,90 @@ pub mod clientbound {
     }
 
     use super::super::entities::clientbound as entity_cb;
+    use super::super::hud::clientbound as hud_cb;
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum PlayPacket {
         BundleDelimiter,
         AcknowledgeBlockChange(entity_cb::AcknowledgeBlockChange),
+        Animate(hud_cb::Animate),
+        BlockDestruction(hud_cb::BlockDestruction),
         BlockEntityData(Box<BlockEntityData>),
+        BlockEvent(hud_cb::BlockEvent),
         BlockUpdate(BlockUpdate),
+        BossEvent(Box<hud_cb::BossEvent>),
+        ChangeDifficulty(hud_cb::ChangeDifficulty),
         ChunkBatchStart,
         ChunkBatchFinished(ChunkBatchFinished),
         ChunkData(Box<ChunkData>),
+        ClearTitles(hud_cb::ClearTitles),
         CloseContainer(entity_cb::CloseContainer),
+        DamageEvent(Box<hud_cb::DamageEvent>),
+        DeleteChat(hud_cb::DeleteChat),
         Disconnect(Disconnect),
+        DisguisedChat(Box<hud_cb::DisguisedChat>),
         EntityEvent(entity_cb::EntityEvent),
         GameEvent(GameEvent),
         HurtAnimation(entity_cb::HurtAnimation),
+        InitializeBorder(Box<hud_cb::InitializeBorder>),
         KeepAlive(KeepAlive),
+        LevelEvent(hud_cb::LevelEvent),
         Login(Box<Login>),
         MoveEntityPos(entity_cb::MoveEntityPos),
         MoveEntityPosRot(entity_cb::MoveEntityPosRot),
         MoveEntityRot(entity_cb::MoveEntityRot),
         OpenScreen(entity_cb::OpenScreen),
         Ping(Ping),
+        PongResponse(hud_cb::PongResponse),
         PlayerAbilities(PlayerAbilities),
+        PlayerChat(Box<hud_cb::PlayerChat>),
+        PlayerCombatKill(hud_cb::PlayerCombatKill),
         PlayerInfoRemove(entity_cb::PlayerInfoRemove),
         PlayerInfoUpdate(entity_cb::PlayerInfoUpdate),
+        PlayerRotation(hud_cb::PlayerRotation),
         RemoveEntities(entity_cb::RemoveEntities),
         RemoveMobEffect(entity_cb::RemoveMobEffect),
+        ResetScore(Box<hud_cb::ResetScore>),
         Respawn(Box<Respawn>),
         RotateHead(entity_cb::RotateHead),
         SectionBlocksUpdate(SectionBlocksUpdate),
+        ServerData(Box<hud_cb::ServerData>),
+        SetActionBarText(hud_cb::SetActionBarText),
+        SetBorderCenter(hud_cb::SetBorderCenter),
+        SetBorderLerpSize(hud_cb::SetBorderLerpSize),
+        SetBorderSize(hud_cb::SetBorderSize),
+        SetBorderWarningDelay(hud_cb::SetBorderWarningDelay),
+        SetBorderWarningDistance(hud_cb::SetBorderWarningDistance),
+        SetCamera(hud_cb::SetCamera),
         SetChunkCacheCenter(SetChunkCacheCenter),
         SetChunkCacheRadius(SetChunkCacheRadius),
         SetDefaultSpawnPosition(Box<SetDefaultSpawnPosition>),
+        SetDisplayObjective(hud_cb::SetDisplayObjective),
         SetEntityMotion(entity_cb::SetEntityMotion),
         SetExperience(SetExperience),
         SetHealth(SetHealth),
         SetHeldSlot(SetHeldSlot),
+        SetObjective(Box<hud_cb::SetObjective>),
         SetPassengers(entity_cb::SetPassengers),
+        SetPlayerTeam(Box<hud_cb::SetPlayerTeam>),
+        SetScore(Box<hud_cb::SetScore>),
         SetSimulationDistance(SetSimulationDistance),
+        SetSubtitleText(hud_cb::SetSubtitleText),
+        SetTitleText(hud_cb::SetTitleText),
+        SetTitlesAnimation(hud_cb::SetTitlesAnimation),
+        Sound(Box<hud_cb::Sound>),
+        SoundEntity(Box<hud_cb::SoundEntity>),
         SpawnEntity(Box<entity_cb::SpawnEntity>),
         StartConfiguration,
+        StopSound(hud_cb::StopSound),
         SyncEntityPosition(entity_cb::SyncEntityPosition),
         SyncPosition(SyncPosition),
         SystemChat(SystemChat),
+        TabList(Box<hud_cb::TabList>),
+        TakeItemEntity(hud_cb::TakeItemEntity),
         TeleportEntity(entity_cb::TeleportEntity),
+        TickingState(hud_cb::TickingState),
+        TickingStep(hud_cb::TickingStep),
         UnloadChunk(UnloadChunk),
         UpdateAttributes(entity_cb::UpdateAttributes),
         UpdateLight(Box<UpdateLight>),
@@ -874,10 +913,21 @@ pub mod clientbound {
             entity_cb::AcknowledgeBlockChange::ID => PlayPacket::AcknowledgeBlockChange(
                 entity_cb::AcknowledgeBlockChange::decode(payload)?,
             ),
+            hud_cb::Animate::ID => PlayPacket::Animate(hud_cb::Animate::decode(payload)?),
+            hud_cb::BlockDestruction::ID => {
+                PlayPacket::BlockDestruction(hud_cb::BlockDestruction::decode(payload)?)
+            }
             BlockEntityData::ID => {
                 PlayPacket::BlockEntityData(Box::new(BlockEntityData::decode(payload)?))
             }
+            hud_cb::BlockEvent::ID => PlayPacket::BlockEvent(hud_cb::BlockEvent::decode(payload)?),
             BlockUpdate::ID => PlayPacket::BlockUpdate(BlockUpdate::decode(payload)?),
+            hud_cb::BossEvent::ID => {
+                PlayPacket::BossEvent(Box::new(hud_cb::BossEvent::decode(payload)?))
+            }
+            hud_cb::ChangeDifficulty::ID => {
+                PlayPacket::ChangeDifficulty(hud_cb::ChangeDifficulty::decode(payload)?)
+            }
             ChunkBatchStart::ID => {
                 ChunkBatchStart::decode(payload)?;
                 PlayPacket::ChunkBatchStart
@@ -886,10 +936,20 @@ pub mod clientbound {
                 PlayPacket::ChunkBatchFinished(ChunkBatchFinished::decode(payload)?)
             }
             ChunkData::ID => PlayPacket::ChunkData(Box::new(ChunkData::decode(payload)?)),
+            hud_cb::ClearTitles::ID => {
+                PlayPacket::ClearTitles(hud_cb::ClearTitles::decode(payload)?)
+            }
             entity_cb::CloseContainer::ID => {
                 PlayPacket::CloseContainer(entity_cb::CloseContainer::decode(payload)?)
             }
+            hud_cb::DamageEvent::ID => {
+                PlayPacket::DamageEvent(Box::new(hud_cb::DamageEvent::decode(payload)?))
+            }
+            hud_cb::DeleteChat::ID => PlayPacket::DeleteChat(hud_cb::DeleteChat::decode(payload)?),
             Disconnect::ID => PlayPacket::Disconnect(Disconnect::decode(payload)?),
+            hud_cb::DisguisedChat::ID => {
+                PlayPacket::DisguisedChat(Box::new(hud_cb::DisguisedChat::decode(payload)?))
+            }
             entity_cb::EntityEvent::ID => {
                 PlayPacket::EntityEvent(entity_cb::EntityEvent::decode(payload)?)
             }
@@ -897,7 +957,11 @@ pub mod clientbound {
             entity_cb::HurtAnimation::ID => {
                 PlayPacket::HurtAnimation(entity_cb::HurtAnimation::decode(payload)?)
             }
+            hud_cb::InitializeBorder::ID => {
+                PlayPacket::InitializeBorder(Box::new(hud_cb::InitializeBorder::decode(payload)?))
+            }
             KeepAlive::ID => PlayPacket::KeepAlive(KeepAlive::decode(payload)?),
+            hud_cb::LevelEvent::ID => PlayPacket::LevelEvent(hud_cb::LevelEvent::decode(payload)?),
             Login::ID => PlayPacket::Login(Box::new(Login::decode(payload)?)),
             entity_cb::MoveEntityPos::ID => {
                 PlayPacket::MoveEntityPos(entity_cb::MoveEntityPos::decode(payload)?)
@@ -912,18 +976,33 @@ pub mod clientbound {
                 PlayPacket::OpenScreen(entity_cb::OpenScreen::decode(payload)?)
             }
             Ping::ID => PlayPacket::Ping(Ping::decode(payload)?),
+            hud_cb::PongResponse::ID => {
+                PlayPacket::PongResponse(hud_cb::PongResponse::decode(payload)?)
+            }
             PlayerAbilities::ID => PlayPacket::PlayerAbilities(PlayerAbilities::decode(payload)?),
+            hud_cb::PlayerChat::ID => {
+                PlayPacket::PlayerChat(Box::new(hud_cb::PlayerChat::decode(payload)?))
+            }
+            hud_cb::PlayerCombatKill::ID => {
+                PlayPacket::PlayerCombatKill(hud_cb::PlayerCombatKill::decode(payload)?)
+            }
             entity_cb::PlayerInfoRemove::ID => {
                 PlayPacket::PlayerInfoRemove(entity_cb::PlayerInfoRemove::decode(payload)?)
             }
             entity_cb::PlayerInfoUpdate::ID => {
                 PlayPacket::PlayerInfoUpdate(entity_cb::PlayerInfoUpdate::decode(payload)?)
             }
+            hud_cb::PlayerRotation::ID => {
+                PlayPacket::PlayerRotation(hud_cb::PlayerRotation::decode(payload)?)
+            }
             entity_cb::RemoveEntities::ID => {
                 PlayPacket::RemoveEntities(entity_cb::RemoveEntities::decode(payload)?)
             }
             entity_cb::RemoveMobEffect::ID => {
                 PlayPacket::RemoveMobEffect(entity_cb::RemoveMobEffect::decode(payload)?)
+            }
+            hud_cb::ResetScore::ID => {
+                PlayPacket::ResetScore(Box::new(hud_cb::ResetScore::decode(payload)?))
             }
             Respawn::ID => PlayPacket::Respawn(Box::new(Respawn::decode(payload)?)),
             entity_cb::RotateHead::ID => {
@@ -932,6 +1011,28 @@ pub mod clientbound {
             SectionBlocksUpdate::ID => {
                 PlayPacket::SectionBlocksUpdate(SectionBlocksUpdate::decode(payload)?)
             }
+            hud_cb::ServerData::ID => {
+                PlayPacket::ServerData(Box::new(hud_cb::ServerData::decode(payload)?))
+            }
+            hud_cb::SetActionBarText::ID => {
+                PlayPacket::SetActionBarText(hud_cb::SetActionBarText::decode(payload)?)
+            }
+            hud_cb::SetBorderCenter::ID => {
+                PlayPacket::SetBorderCenter(hud_cb::SetBorderCenter::decode(payload)?)
+            }
+            hud_cb::SetBorderLerpSize::ID => {
+                PlayPacket::SetBorderLerpSize(hud_cb::SetBorderLerpSize::decode(payload)?)
+            }
+            hud_cb::SetBorderSize::ID => {
+                PlayPacket::SetBorderSize(hud_cb::SetBorderSize::decode(payload)?)
+            }
+            hud_cb::SetBorderWarningDelay::ID => {
+                PlayPacket::SetBorderWarningDelay(hud_cb::SetBorderWarningDelay::decode(payload)?)
+            }
+            hud_cb::SetBorderWarningDistance::ID => PlayPacket::SetBorderWarningDistance(
+                hud_cb::SetBorderWarningDistance::decode(payload)?,
+            ),
+            hud_cb::SetCamera::ID => PlayPacket::SetCamera(hud_cb::SetCamera::decode(payload)?),
             SetChunkCacheCenter::ID => {
                 PlayPacket::SetChunkCacheCenter(SetChunkCacheCenter::decode(payload)?)
             }
@@ -941,17 +1042,42 @@ pub mod clientbound {
             SetDefaultSpawnPosition::ID => PlayPacket::SetDefaultSpawnPosition(Box::new(
                 SetDefaultSpawnPosition::decode(payload)?,
             )),
+            hud_cb::SetDisplayObjective::ID => {
+                PlayPacket::SetDisplayObjective(hud_cb::SetDisplayObjective::decode(payload)?)
+            }
             entity_cb::SetEntityMotion::ID => {
                 PlayPacket::SetEntityMotion(entity_cb::SetEntityMotion::decode(payload)?)
             }
             SetExperience::ID => PlayPacket::SetExperience(SetExperience::decode(payload)?),
             SetHealth::ID => PlayPacket::SetHealth(SetHealth::decode(payload)?),
             SetHeldSlot::ID => PlayPacket::SetHeldSlot(SetHeldSlot::decode(payload)?),
+            hud_cb::SetObjective::ID => {
+                PlayPacket::SetObjective(Box::new(hud_cb::SetObjective::decode(payload)?))
+            }
             entity_cb::SetPassengers::ID => {
                 PlayPacket::SetPassengers(entity_cb::SetPassengers::decode(payload)?)
             }
+            hud_cb::SetPlayerTeam::ID => {
+                PlayPacket::SetPlayerTeam(Box::new(hud_cb::SetPlayerTeam::decode(payload)?))
+            }
+            hud_cb::SetScore::ID => {
+                PlayPacket::SetScore(Box::new(hud_cb::SetScore::decode(payload)?))
+            }
             SetSimulationDistance::ID => {
                 PlayPacket::SetSimulationDistance(SetSimulationDistance::decode(payload)?)
+            }
+            hud_cb::SetSubtitleText::ID => {
+                PlayPacket::SetSubtitleText(hud_cb::SetSubtitleText::decode(payload)?)
+            }
+            hud_cb::SetTitleText::ID => {
+                PlayPacket::SetTitleText(hud_cb::SetTitleText::decode(payload)?)
+            }
+            hud_cb::SetTitlesAnimation::ID => {
+                PlayPacket::SetTitlesAnimation(hud_cb::SetTitlesAnimation::decode(payload)?)
+            }
+            hud_cb::Sound::ID => PlayPacket::Sound(Box::new(hud_cb::Sound::decode(payload)?)),
+            hud_cb::SoundEntity::ID => {
+                PlayPacket::SoundEntity(Box::new(hud_cb::SoundEntity::decode(payload)?))
             }
             entity_cb::SpawnEntity::ID => {
                 PlayPacket::SpawnEntity(Box::new(entity_cb::SpawnEntity::decode(payload)?))
@@ -960,13 +1086,24 @@ pub mod clientbound {
                 StartConfiguration::decode(payload)?;
                 PlayPacket::StartConfiguration
             }
+            hud_cb::StopSound::ID => PlayPacket::StopSound(hud_cb::StopSound::decode(payload)?),
             entity_cb::SyncEntityPosition::ID => {
                 PlayPacket::SyncEntityPosition(entity_cb::SyncEntityPosition::decode(payload)?)
             }
             SyncPosition::ID => PlayPacket::SyncPosition(SyncPosition::decode(payload)?),
             SystemChat::ID => PlayPacket::SystemChat(SystemChat::decode(payload)?),
+            hud_cb::TabList::ID => PlayPacket::TabList(Box::new(hud_cb::TabList::decode(payload)?)),
+            hud_cb::TakeItemEntity::ID => {
+                PlayPacket::TakeItemEntity(hud_cb::TakeItemEntity::decode(payload)?)
+            }
             entity_cb::TeleportEntity::ID => {
                 PlayPacket::TeleportEntity(entity_cb::TeleportEntity::decode(payload)?)
+            }
+            hud_cb::TickingState::ID => {
+                PlayPacket::TickingState(hud_cb::TickingState::decode(payload)?)
+            }
+            hud_cb::TickingStep::ID => {
+                PlayPacket::TickingStep(hud_cb::TickingStep::decode(payload)?)
             }
             UnloadChunk::ID => PlayPacket::UnloadChunk(UnloadChunk::decode(payload)?),
             entity_cb::UpdateAttributes::ID => {
