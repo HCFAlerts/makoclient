@@ -424,12 +424,25 @@ pub fn backend_candidates() -> Vec<wgpu::Backends> {
     preferred_backends(wgpu::Backends::from_env(), cfg!(windows))
 }
 
+pub fn backend_candidates_preferring(preferred: wgpu::Backends) -> Vec<wgpu::Backends> {
+    match wgpu::Backends::from_env() {
+        Some(backends) => vec![backends],
+        None => with_preferred(preferred, preferred_backends(None, cfg!(windows))),
+    }
+}
+
 fn preferred_backends(from_env: Option<wgpu::Backends>, windows: bool) -> Vec<wgpu::Backends> {
     match from_env {
         Some(backends) => vec![backends],
         None if windows => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
         None => vec![wgpu::Backends::all()],
     }
+}
+
+fn with_preferred(preferred: wgpu::Backends, rest: Vec<wgpu::Backends>) -> Vec<wgpu::Backends> {
+    let mut order = vec![preferred];
+    order.extend(rest.into_iter().filter(|&backends| backends != preferred));
+    order
 }
 
 fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
@@ -2150,6 +2163,24 @@ mod tests {
         assert_eq!(
             preferred_backends(Some(Backends::VULKAN), true),
             [Backends::VULKAN]
+        );
+    }
+
+    #[test]
+    fn a_saved_backend_is_tried_first_and_the_defaults_stay_as_fallback() {
+        use wgpu::Backends;
+        let windows = || preferred_backends(None, true);
+        assert_eq!(
+            with_preferred(Backends::VULKAN, windows()),
+            [Backends::VULKAN, Backends::DX12, Backends::all()]
+        );
+        assert_eq!(
+            with_preferred(Backends::DX12, windows()),
+            [Backends::DX12, Backends::all()]
+        );
+        assert_eq!(
+            with_preferred(Backends::GL, preferred_backends(None, false)),
+            [Backends::GL, Backends::all()]
         );
     }
 

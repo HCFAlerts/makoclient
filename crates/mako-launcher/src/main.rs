@@ -66,6 +66,7 @@ struct Snapshot {
 
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
+        self.track_graphics_failures()?;
         Ok(Snapshot {
             preferences: self.preferences.clone(),
             catalogue: &CATALOGUE,
@@ -76,6 +77,26 @@ impl Launcher {
             update: self.updates.view(),
             account: self.accounts.view(),
         })
+    }
+}
+
+impl Launcher {
+    fn track_graphics_failures(&mut self) -> Result<()> {
+        let Some(ended) = self.process.take_ended()? else {
+            return Ok(());
+        };
+        let before = self.preferences.clone();
+        if self.preferences.record_session(ended.failed) {
+            self.warning = Some(
+                "The game did not start with the graphics API Quick setup chose, so Mako is back on automatic.".into(),
+            );
+        }
+        if self.preferences != before
+            && let Err(error) = preferences::save(&self.config_path, &self.preferences)
+        {
+            eprintln!("Cannot save the graphics failure count: {error:#}");
+        }
+        Ok(())
     }
 }
 

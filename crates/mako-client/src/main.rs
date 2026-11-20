@@ -164,15 +164,20 @@ fn main() -> Result<()> {
             .as_ref()
             .and_then(|settings| settings.backend.clone())
     });
-    let backends = backend
-        .map(|name| {
-            let backends = wgpu::Backends::from_comma_list(&name);
-            if backends.is_empty() {
-                bail!("unknown --backend {name}; use dx12, vulkan, metal or gl");
-            }
-            Ok(backends)
-        })
-        .transpose()?;
+    let parse_backend = |flag: &str, name: &str| {
+        let backends = wgpu::Backends::from_comma_list(name);
+        if backends.is_empty() {
+            bail!("unknown {flag} {name}; use dx12, vulkan, metal or gl");
+        }
+        Ok(backends)
+    };
+    let backends = match (backend, value("--prefer-backend")) {
+        (Some(name), _) => vec![parse_backend("--backend", &name)?],
+        (None, Some(name)) => {
+            mako_render::backend_candidates_preferring(parse_backend("--prefer-backend", name)?)
+        }
+        (None, None) => mako_render::backend_candidates(),
+    };
     if session.is_none() && !OFFLINE_ALLOWED {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
