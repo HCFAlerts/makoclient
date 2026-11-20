@@ -14,6 +14,8 @@ mako-assets.workspace = true
 mako-auth.workspace = true
 mako-import.workspace = true
 mako-mods.workspace = true
+mako-sysmem.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = "2.12.5"

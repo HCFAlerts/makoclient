@@ -5,6 +5,7 @@ use mako_integrated_server::{GameMode, Saves};
 use serde_json::json;
 
 use crate::framestats::Summary;
+use crate::game_options::SmoothLighting;
 use crate::screenshot;
 use crate::world_start::{Report, ms};
 use mako_render::Screenshot;
@@ -16,6 +17,7 @@ const DEFAULT_WARMUP: u64 = 10;
 const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 const CREATED_MS: i64 = 0;
 const MAX_FAR_CHUNKS: u16 = 10_000;
+const MAX_SECONDS_WITHOUT_SIGN_IN: u64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -26,6 +28,10 @@ pub struct Settings {
     pub backend: Option<String>,
     pub mobs: bool,
     pub far: Option<u16>,
+    pub render_distance: Option<u8>,
+    pub fancy_graphics: Option<bool>,
+    pub smooth_lighting: Option<SmoothLighting>,
+    pub result: Option<PathBuf>,
 }
 
 impl Settings {
@@ -57,6 +63,29 @@ impl Settings {
                     })
             })
             .transpose()?;
+        let render_distance = value("--render-distance")
+            .map(|v| {
+                v.parse::<u8>()
+                    .ok()
+                    .filter(|chunks| (2..=64).contains(chunks))
+                    .context("--render-distance must be a number of chunks from 2 to 64")
+            })
+            .transpose()?;
+        let fancy_graphics = value("--graphics")
+            .map(|v| match v.as_str() {
+                "fast" => Ok(false),
+                "fancy" => Ok(true),
+                _ => bail!("--graphics must be fast or fancy"),
+            })
+            .transpose()?;
+        let smooth_lighting = value("--smooth-lighting")
+            .map(|v| match v.as_str() {
+                "off" => Ok(SmoothLighting::Off),
+                "min" => Ok(SmoothLighting::Minimum),
+                "max" => Ok(SmoothLighting::Maximum),
+                _ => bail!("--smooth-lighting must be off, min or max"),
+            })
+            .transpose()?;
         Ok(Self {
             seconds,
             warmup: number("--warmup", DEFAULT_WARMUP)?,
@@ -65,7 +94,31 @@ impl Settings {
             backend: value("--backend"),
             mobs: !has("--no-mobs"),
             far,
+            render_distance,
+            fancy_graphics,
+            smooth_lighting,
+            result: value("--result").map(PathBuf::from),
         })
+    }
+
+    pub fn apply(&self, options: &mut crate::game_options::GameOptions) {
+        if let Some(far) = self.far {
+            options.far_distance = far;
+        }
+        if let Some(chunks) = self.render_distance {
+            options.render_distance = chunks;
+        }
+        if let Some(fancy) = self.fancy_graphics {
+            options.fancy_graphics = fancy;
+        }
+        if let Some(smooth) = self.smooth_lighting {
+            options.smooth_lighting = smooth;
+        }
+    }
+
+    pub fn limit_without_sign_in(&mut self) {
+        self.seconds = self.seconds.min(MAX_SECONDS_WITHOUT_SIGN_IN);
+        self.warmup = self.warmup.min(MAX_SECONDS_WITHOUT_SIGN_IN - self.seconds);
     }
 }
 
@@ -148,6 +201,8 @@ pub struct Run<'a> {
     pub refresh_millihertz: Option<u32>,
     pub render_distance: u8,
     pub far_distance: u16,
+    pub fancy_graphics: bool,
+    pub smooth_lighting: SmoothLighting,
     pub summary: &'a Summary,
     pub world: mako_render::world_renderer::WorldStats,
     pub far: mako_render::LodStats,
@@ -168,6 +223,8 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "position": "world spawn, looking south, level",
             "render_distance": run.render_distance,
             "far_distance": run.far_distance,
+            "graphics": if run.fancy_graphics { "fancy" } else { "fast" },
+            "smooth_lighting": run.smooth_lighting as u8,
             "mobs": run.settings.mobs,
             "warmup_seconds": run.settings.warmup,
             "measured_seconds": run.settings.seconds,
@@ -181,6 +238,8 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
         },
         "cpu": cpu_name(),
         "logical_cpus": std::thread::available_parallelism().map_or(0, |n| n.get()),
+        "ram_gb": ram_bytes().map(gib),
+        "refresh_hz": run.refresh_millihertz.map(hz_from_millihertz),
         "os": std::env::consts::OS,
         "present_mode": format!("{:?}", run.present_mode),
         "resolution": format!("{}x{}", run.size.0, run.size.1),
@@ -258,13 +317,25 @@ fn start_line(start: &Report) -> String {
     format!("world start: {}", parts.join(", "))
 }
 
-pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
+fn result_path(chosen: Option<&Path>, stamp: u64) -> Result<PathBuf> {
+    if let Some(path) = chosen {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        return Ok(path.to_path_buf());
+    }
     let dir = results_dir().context("no config folder for the benchmark results")?;
     std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
+    Ok(dir.join(format!("benchmark-{stamp}.json")))
+}
+
+pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
     let mut report = report(run);
     let stamp = report["unix_time"].as_u64().unwrap_or(0);
+    let path = result_path(run.settings.result.as_deref(), stamp)?;
     if let Some(shot) = shot {
-        let png = dir.join(format!("benchmark-{stamp}.png"));
+        let png = path.with_extension("png");
         match screenshot::write_png(&png, shot) {
             Ok(()) => {
                 report["screenshot"] = json!(png.display().to_string());
@@ -273,7 +344,6 @@ pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
             Err(error) => log::warn!("cannot save the benchmark screenshot: {error:#}"),
         }
     }
-    let path = dir.join(format!("benchmark-{stamp}.json"));
     write_json(&path, &report)?;
     Ok(path)
 }
@@ -293,13 +363,11 @@ pub fn varied_percent(shot: &Screenshot) -> f64 {
     differing as f64 * 100.0 / sampled as f64
 }
 
-pub fn save_error(message: &str) -> Result<PathBuf> {
-    let dir = results_dir().context("no config folder for the benchmark results")?;
-    std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
+pub fn save_error(message: &str, result: Option<&Path>) -> Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let path = dir.join(format!("benchmark-{stamp}.json"));
+    let path = result_path(result, stamp)?;
     let report = json!({
         "tool": "mako-client --benchmark",
         "unix_time": stamp,
@@ -572,6 +640,55 @@ mod tests {
         assert!(s.fullscreen);
         assert_eq!(s.backend.as_deref(), Some("vulkan"));
         assert!(!s.mobs);
+    }
+
+    #[test]
+    fn quick_setup_flags_set_the_video_options_and_result_file() {
+        let s = settings(&[
+            "--render-distance",
+            "8",
+            "--graphics",
+            "fast",
+            "--smooth-lighting",
+            "min",
+            "--result",
+            "out/run.json",
+        ])
+        .unwrap();
+        let mut options = crate::game_options::GameOptions::default();
+        s.apply(&mut options);
+        assert_eq!(options.render_distance, 8);
+        assert!(!options.fancy_graphics);
+        assert_eq!(options.smooth_lighting, SmoothLighting::Minimum);
+        assert_eq!(s.result.as_deref(), Some(Path::new("out/run.json")));
+        let untouched = crate::game_options::GameOptions::default();
+        let mut options = untouched.clone();
+        settings(&[]).unwrap().apply(&mut options);
+        assert_eq!(options.render_distance, untouched.render_distance);
+        assert!(settings(&["--render-distance", "1"]).is_err());
+        assert!(settings(&["--render-distance", "65"]).is_err());
+        assert!(settings(&["--graphics", "ultra"]).is_err());
+        assert!(settings(&["--smooth-lighting", "2"]).is_err());
+    }
+
+    #[test]
+    fn a_run_without_sign_in_is_short() {
+        let mut long = settings(&["--seconds", "600", "--warmup", "60"]).unwrap();
+        long.limit_without_sign_in();
+        assert_eq!(long.seconds + long.warmup, MAX_SECONDS_WITHOUT_SIGN_IN);
+        let mut quick = settings(&["--seconds", "4", "--warmup", "1"]).unwrap();
+        quick.limit_without_sign_in();
+        assert_eq!((quick.seconds, quick.warmup), (4, 1));
+    }
+
+    #[test]
+    fn an_error_goes_to_the_chosen_result_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("run.json");
+        assert_eq!(save_error("no adapter", Some(&path)).unwrap(), path);
+        let report: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(report["error"], "no adapter");
     }
 
     #[test]

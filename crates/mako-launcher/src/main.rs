@@ -9,6 +9,7 @@ mod keychain;
 mod mods;
 mod preferences;
 mod process;
+mod quick_setup;
 mod roster;
 mod update;
 mod versions;
@@ -37,6 +38,7 @@ struct Launcher {
     import_in_progress: bool,
     updates: Arc<Updates>,
     accounts: Arc<Accounts>,
+    quick_setup: Arc<quick_setup::QuickSetup>,
 }
 
 #[derive(Serialize)]
@@ -62,6 +64,15 @@ struct Snapshot {
     updated_to: Option<String>,
     update: update::View,
     account: account::View,
+    quick_setup: QuickSetupView,
+}
+
+#[derive(Serialize)]
+struct QuickSetupView {
+    progress: quick_setup::Progress,
+    can_undo: bool,
+    apis: &'static [preferences::GraphicsApi],
+    targets: [u32; 3],
 }
 
 impl Launcher {
@@ -76,11 +87,25 @@ impl Launcher {
             updated_to: self.updated_to.clone(),
             update: self.updates.view(),
             account: self.accounts.view(),
+            quick_setup: QuickSetupView {
+                progress: self.quick_setup.progress(),
+                can_undo: quick_setup::can_undo(&self.undo_path()),
+                apis: preferences::GraphicsApi::offered(),
+                targets: quick_setup::TARGETS,
+            },
         })
     }
 }
 
 impl Launcher {
+    fn undo_path(&self) -> PathBuf {
+        self.config_path.with_file_name("quick-setup-undo.json")
+    }
+
+    fn options_path() -> Option<PathBuf> {
+        crash::client_dir().map(|dir| dir.join("options.txt"))
+    }
+
     fn track_graphics_failures(&mut self) -> Result<()> {
         let Some(ended) = self.process.take_ended()? else {
             return Ok(());
@@ -142,6 +167,106 @@ fn save_preferences(
     })
 }
 
+#[tauri::command]
+fn start_quick_setup(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    target: Option<u32>,
+) -> CommandResult {
+    with_launcher(state, |launcher| {
+        if launcher.process.status()?.running || launcher.launch_in_progress {
+            anyhow::bail!("Close the game before running Quick setup.");
+        }
+        if !launcher.client_path.is_file() {
+            anyhow::bail!("Client executable was not found.");
+        }
+        let work_dir = launcher.config_path.with_file_name("quick-setup");
+        let job = quick_setup::Job {
+            client: launcher.client_path.clone(),
+            work_dir,
+            target,
+            crash_reports: launcher.preferences.crash_reports,
+        };
+        let handle = app.clone();
+        launcher.quick_setup.start(job, move |report, machine| {
+            finish_quick_setup(&handle, report, machine)
+        })?;
+        launcher.snapshot()
+    })
+}
+
+fn finish_quick_setup(
+    app: &tauri::AppHandle,
+    report: &quick_setup::Report,
+    machine: &quick_setup::Machine,
+) -> bool {
+    let state = app.state::<Mutex<Launcher>>();
+    let Ok(mut launcher) = state.lock() else {
+        return false;
+    };
+    let share = launcher.preferences.analytics == Some(true);
+    let applied = report.choice.is_some_and(|choice| {
+        let mut preferences = launcher.preferences.clone();
+        let undo_path = launcher.undo_path();
+        let result = quick_setup::apply(
+            choice,
+            &mut preferences,
+            Launcher::options_path().as_deref(),
+            &undo_path,
+        )
+        .and_then(|()| preferences::save(&launcher.config_path, &preferences));
+        match result {
+            Ok(()) => {
+                launcher.preferences = preferences;
+                true
+            }
+            Err(error) => {
+                launcher.warning = Some(format!(
+                    "Quick setup could not apply the settings. {error:#}"
+                ));
+                false
+            }
+        }
+    });
+    drop(launcher);
+    if share {
+        let body = quick_setup::report_body(report, machine);
+        std::thread::spawn(move || {
+            if !quick_setup::send_report(&body) {
+                eprintln!("Quick setup result was not sent.");
+            }
+        });
+    }
+    applied
+}
+
+#[tauri::command]
+fn cancel_quick_setup(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.quick_setup.cancel();
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn undo_quick_setup(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        if launcher.quick_setup.running() {
+            anyhow::bail!("Wait for Quick setup to finish.");
+        }
+        let mut preferences = launcher.preferences.clone();
+        quick_setup::undo(
+            &mut preferences,
+            Launcher::options_path().as_deref(),
+            &launcher.undo_path(),
+        )?;
+        preferences::save(&launcher.config_path, &preferences)?;
+        launcher.preferences = preferences;
+        launcher.quick_setup.forget();
+        launcher.snapshot()
+    })
+}
+
 fn client_running(app: &tauri::AppHandle) -> bool {
     app.state::<Mutex<Launcher>>()
         .lock()
@@ -177,6 +302,9 @@ async fn start_client(
         }
         if launcher.import_in_progress {
             anyhow::bail!("Wait for the settings import to finish.");
+        }
+        if launcher.quick_setup.running() {
+            anyhow::bail!("Wait for Quick setup to finish.");
         }
         launcher.launch_in_progress = true;
         Ok(launcher.accounts.clone())
@@ -604,6 +732,7 @@ fn main() -> Result<()> {
                 import_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
+                quick_setup: Arc::default(),
             }));
             if updates_enabled {
                 spawn_update_scheduler(app.handle().clone());
@@ -611,7 +740,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, import_detect, import_preview, import_apply, import_backups, import_undo])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, import_detect, import_preview, import_apply, import_backups, import_undo, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

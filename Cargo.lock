@@ -3319,6 +3319,8 @@ dependencies = [
  "mako-auth",
  "mako-import",
  "mako-mods",
+ "mako-sysmem",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",

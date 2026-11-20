@@ -8,9 +8,9 @@ use std::time::SystemTime;
 const MAX_REPORT_BYTES: u64 = 256 * 1024;
 const REPORTS_DIR: &str = "crash-reports";
 
-pub fn reports_dir() -> Option<PathBuf> {
+pub fn client_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("MAKO_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir).join(REPORTS_DIR));
+        return Some(PathBuf::from(dir));
     }
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -25,7 +25,11 @@ pub fn reports_dir() -> Option<PathBuf> {
                 .or_else(|| home.map(|home| home.join(".config")))
         }
     };
-    base.map(|base| base.join("mako-client").join(REPORTS_DIR))
+    base.map(|base| base.join("mako-client"))
+}
+
+pub fn reports_dir() -> Option<PathBuf> {
+    client_dir().map(|dir| dir.join(REPORTS_DIR))
 }
 
 pub fn latest_report(dir: &Path, since: SystemTime) -> Option<PathBuf> {
