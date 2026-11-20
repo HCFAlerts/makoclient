@@ -1305,8 +1305,7 @@ function renderQuickSetup() {
     renderQuickResult(progress);
     setQuickStage("done");
   } else if (progress.state === "failed" && quickStage === "running") {
-    setQuickStage("intro");
-    notice(`Quick setup failed. ${progress.message}`, true);
+    showQuickError(`Quick setup failed. ${progress.message}`);
   } else if (progress.state === "cancelled" && quickStage === "running") {
     setQuickStage("intro");
   }
@@ -1354,15 +1353,24 @@ function openQuickSetup() {
   quickDialog.showModal();
 }
 
+function showQuickError(message) {
+  $("#quick-setup-error").textContent = message;
+  setQuickStage("error");
+  if (!quickDialog.open) quickDialog.showModal();
+}
+
 async function quickAction(command, args = {}) {
-  if (preview) return;
+  if (preview) return true;
   try {
     state = await invoke(command, args);
     stateVersion += 1;
     fillSettings(false);
     renderQuickSetup();
+    return true;
   } catch (error) {
-    notice(errorText(error), true);
+    const text = errorText(error);
+    showQuickError(/[.!?]$/.test(text) ? text : `${text}.`);
+    return false;
   }
 }
 
@@ -1383,22 +1391,31 @@ $("#quick-setup-start").addEventListener("click", async () => {
   setQuickStage("running");
   $("#quick-setup-fill").style.width = "0";
   $("#quick-setup-step").textContent = "Starting…";
-  await quickAction("start_quick_setup", { target });
-  if (!quickSetupRunning() && quickSetup().progress.state !== "finished")
+  const started = await quickAction("start_quick_setup", { target });
+  if (
+    started &&
+    quickStage === "running" &&
+    !quickSetupRunning() &&
+    quickSetup().progress.state !== "finished"
+  )
     setQuickStage("intro");
 });
+$("#quick-setup-retry").addEventListener("click", () =>
+  $("#quick-setup-start").click(),
+);
+$("#quick-setup-close").addEventListener("click", () => quickDialog.close());
 $("#quick-setup-cancel").addEventListener("click", () =>
   quickAction("cancel_quick_setup"),
 );
 $("#quick-setup-done").addEventListener("click", () => quickDialog.close());
 $("#quick-setup-undo").addEventListener("click", async () => {
-  await quickAction("undo_quick_setup");
+  if (!(await quickAction("undo_quick_setup"))) return;
   quickDialog.close();
   notify("Your previous graphics settings are back.");
 });
 $("#quick-setup-not-working").addEventListener("click", async () => {
-  await quickAction("undo_quick_setup");
-  notify("Your previous graphics settings are back.");
+  if (await quickAction("undo_quick_setup"))
+    notify("Your previous graphics settings are back.");
 });
 quickDialog.addEventListener("cancel", (event) => {
   if (quickSetupRunning()) event.preventDefault();
