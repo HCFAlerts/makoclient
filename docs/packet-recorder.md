@@ -6,9 +6,11 @@ Use it when something looks wrong on a real server (holograms, maps, scoreboards
 
 1. Open the Mako menu, go to Settings, then Developer. Turn on "Record server packets". (Or start the client with `--record-packets`.)
 2. Join the server and walk around the place with the bug. The chat shows `[Mako] Recording packets to <path>`.
-3. Leave the server. The chat shows `[Mako] Packet recording saved to <path>`.
+3. Leave the server, or turn the setting off. The chat shows `[Mako] Packet recording saved to <path>`.
 
 The setting is off by default. It stays on until you turn it off. A new file starts at every join.
+
+You can also turn it on while you are already on a server. Recording starts at once. The file begins with the server's join and the last respawn, so it can be replayed, but blocks and entities that were already loaded are missing. Switch lobby (or rejoin) after turning it on, so the server sends the whole area again. The chat says this too.
 
 ## Where the file is
 

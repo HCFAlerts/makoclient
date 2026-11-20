@@ -3993,7 +3993,14 @@ impl App {
 
     fn apply_mod_menu_options(&mut self) {
         if let Some(options) = self.mod_menu.take_options() {
+            let record = options.record_packets;
+            let toggled = record != self.game_options.record_packets;
             self.game_options = options;
+            if toggled
+                && let Some(note) = self.net.as_mut().and_then(|net| net.set_recording(record))
+            {
+                self.recording_chat(&note);
+            }
             self.apply_options();
             self.hud
                 .set_chat_settings(ChatSettings::from_options(&self.game_options));
