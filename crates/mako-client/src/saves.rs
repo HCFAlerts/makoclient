@@ -203,9 +203,21 @@ impl WorldSave {
             .is_ok()
     }
 
-    pub fn finish(self) {
+    pub fn close(self) -> SaveFlush {
         drop(self.sender);
-        if self.worker.join().is_err() {
+        SaveFlush(self.worker)
+    }
+}
+
+pub struct SaveFlush(JoinHandle<()>);
+
+impl SaveFlush {
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    pub fn wait(self) {
+        if self.0.join().is_err() {
             log::warn!("the world save thread stopped unexpectedly");
         }
     }
@@ -277,7 +289,7 @@ mod tests {
             Instant::now(),
             Carry::new(false, &mut ChunkStore::default())
         ));
-        save.finish();
+        save.close().wait();
 
         let (meta, store) = saves.open(&folder).expect("open");
         assert_eq!(meta.last_played, 2_000);
@@ -306,7 +318,7 @@ mod tests {
     fn chunk_edits_are_written_by_the_next_save_after_a_failed_write() {
         use std::os::unix::fs::PermissionsExt;
         let (_guard, saves, folder, save, mut world) = world_with_saves();
-        save.finish();
+        save.close().wait();
         let dir = saves.dir(&folder).expect("dir");
         let (meta, _) = saves.open(&folder).expect("open");
         let (x, z) = corner(&world);
@@ -390,7 +402,7 @@ mod tests {
             now,
             Carry::new(true, &mut ChunkStore::default())
         ));
-        save.finish();
+        save.close().wait();
         let (meta, store) = saves.open(&folder).expect("open");
         assert_eq!(meta.last_played, 6_000);
         assert!(store.is_empty());
@@ -420,7 +432,7 @@ mod tests {
             Instant::now(),
             Carry::new(false, &mut ChunkStore::default())
         ));
-        save.finish();
+        save.close().wait();
         let (_, store) = saves.open(&folder).expect("open");
         assert!(store.is_empty());
     }

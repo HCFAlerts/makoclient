@@ -477,6 +477,16 @@ impl Menu {
         self.worlds = Some(screen);
     }
 
+    pub fn editing_world(&self) -> bool {
+        self.worlds.as_ref().is_some_and(WorldScreen::editing)
+    }
+
+    pub fn refresh_worlds(&mut self) {
+        if let Some(worlds) = &mut self.worlds {
+            worlds.refresh();
+        }
+    }
+
     pub fn show_world_error(&mut self, message: String) {
         if self.worlds.is_none() {
             self.open_worlds();
