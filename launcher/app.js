@@ -1581,26 +1581,26 @@ const previewImport = {
         unchanged: done || JSON.stringify(current) === JSON.stringify(imported),
       };
     };
-    const text = (value) => ({ kind: "text", text: value });
+    const text = (value, shown) => ({ kind: "text", text: value, shown });
     const key = (...codes) => ({ kind: "key", codes });
     const place = (x, y, scale) => ({ kind: "placement", x, y, scale });
     const groups = [
       ["video", [
-        item("option:fov", "video", "FOV", text("70.0"), text("95.0")),
-        item("option:renderDistance", "video", "Render distance", text("12"), text("8")),
-        item("option:gamma", "video", "Brightness", null, text("1.0")),
-        item("option:enableVsync", "video", "VSync", text("true"), text("true")),
+        item("option:fov", "video", "FOV", text("70.0", "70°"), text("95.0", "95°")),
+        item("option:renderDistance", "video", "Render distance", text("12", "12 chunks"), text("8", "8 chunks")),
+        item("option:gamma", "video", "Brightness", null, text("1.0", "Bright")),
+        item("option:enableVsync", "video", "VSync", text("true", "On"), text("true", "On")),
       ]],
       ["controls", [
         item("key:key.drop", "controls", "key.drop", key(16), key(45)),
         item("key:key.jump", "controls", "key.jump", key(57), key(57)),
-        item("option:mouseSensitivity", "controls", "Mouse sensitivity", text("0.5"), text("0.42")),
+        item("option:mouseSensitivity", "controls", "Mouse sensitivity", text("0.5", "100%"), text("0.42", "84%")),
         item("mod:zoom:key", "controls", "Zoom: Key", key(46), key(29)),
       ]],
       ["mods", [
         item("mod:keystrokes", "mods", "Keystrokes", { kind: "switch", on: false }, { kind: "switch", on: true }),
         item("mod:block_outline:color", "mods", "Block outline: Color", { kind: "color", rgba: "#000000ff" }, { kind: "color", rgba: "#ff3355cc" }),
-        item("mod:direction:style", "mods", "Direction: Style", { kind: "choice", index: 0 }, { kind: "choice", index: 2 }),
+        item("mod:direction:style", "mods", "Direction: Style", { kind: "choice", index: 0, name: "Compass" }, { kind: "choice", index: 2, name: "Degrees" }),
       ]],
       ["hud", [
         item("hud:keystrokes", "hud", "Keystrokes", null, place(0.02, 0.1, 1), true),
@@ -1715,25 +1715,28 @@ function keyName(code) {
   return KEY_NAMES[code] ?? (code < 0 ? `Mouse ${code + 101}` : `Key ${code}`);
 }
 
+function placementText({ x, y, scale }) {
+  const third = (value) => (value < 1 / 3 ? 0 : value < 2 / 3 ? 1 : 2);
+  const row = ["Top", "Middle", "Bottom"][third(y)];
+  const column = ["left", "center", "right"][third(x)];
+  const place =
+    row === "Middle" && column === "center" ? "Center" : `${row} ${column}`;
+  return Math.abs(scale - 1) < 0.005
+    ? place
+    : `${place} · ${roundNumber(scale)}×`;
+}
+
 function valueNodes(value) {
   if (!value) return ["default"];
   switch (value.kind) {
-    case "text": {
-      if (value.text === "true") return ["On"];
-      if (value.text === "false") return ["Off"];
-      const number = Number(value.text);
-      return [
-        value.text !== "" && Number.isFinite(number)
-          ? roundNumber(number)
-          : value.text,
-      ];
-    }
+    case "text":
+      return [value.shown ?? value.text];
     case "switch":
       return [value.on ? "On" : "Off"];
     case "number":
       return [roundNumber(value.number)];
     case "choice":
-      return [`Option ${value.index + 1}`];
+      return [value.name ?? `Option ${value.index + 1}`];
     case "key":
       return [value.codes.length ? value.codes.map(keyName).join(" + ") : "None"];
     case "color": {
@@ -1747,9 +1750,7 @@ function valueNodes(value) {
       ];
     }
     case "placement":
-      return [
-        `${Math.round(value.x * 100)}%, ${Math.round(value.y * 100)}%, ${roundNumber(value.scale)}×`,
-      ];
+      return [placementText(value)];
     default:
       return [""];
   }
@@ -1795,9 +1796,16 @@ function sourceRow(source) {
     source.profile && `Profile ${source.profile}`,
     source.minecraft_version && `Minecraft ${source.minecraft_version}`,
   ].filter(Boolean);
+  const summary = details.join(" · ") || "Settings found";
   text.append(
     importNode("span", "option-name", source.label),
-    importNode("span", "option-summary", details.join(" · ") || "Settings found"),
+    importNode("span", "option-summary", summary),
+  );
+  button.setAttribute(
+    "aria-label",
+    [source.label, summary, !source.supported && "Not supported yet"]
+      .filter(Boolean)
+      .join(", "),
   );
   const mark = source.supported
     ? importIcon(chosen ? "check" : "arrow", "option-state")
@@ -1829,6 +1837,7 @@ function itemRow(item) {
   box.dataset.id = item.id;
   box.dataset.fixed = String(item.unchanged);
   box.checked = !item.unchanged && importView.selected.has(item.id);
+  box.setAttribute("aria-label", itemLabel(item));
   const text = importNode("span", "option-text entry-text");
   text.append(importNode("span", "", itemLabel(item)));
   if (item.unchanged)
@@ -1921,8 +1930,17 @@ function syncImportPlan() {
       all.checked = changed.length > 0 && picked === changed.length;
       all.indeterminate = picked > 0 && picked < changed.length;
       all.dataset.fixed = String(changed.length === 0);
+      const count = changed.length
+        ? `${picked} of ${changed.length}`
+        : "No changes";
       document.querySelector(`[data-count="${group.group}"]`).textContent =
-        changed.length ? `${picked} of ${changed.length}` : "No changes";
+        count;
+      document
+        .querySelector(`[data-toggle="${group.group}"]`)
+        .setAttribute(
+          "aria-label",
+          `${IMPORT_GROUPS[group.group]?.[0] ?? group.group}, ${count}`,
+        );
     }
     const unchanged = planItems().filter((item) => item.unchanged).length;
     const showUnchanged = $("#import-unchanged");
