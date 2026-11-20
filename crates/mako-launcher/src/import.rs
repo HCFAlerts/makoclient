@@ -1,0 +1,97 @@
+use std::path::PathBuf;
+
+use mako_import::{Applied, Backup, Client, Env, ImportPlan, Install, Player, Support};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Source {
+    pub source: Client,
+    pub label: &'static str,
+    pub profile: Option<String>,
+    pub minecraft_version: Option<String>,
+    pub supported: bool,
+}
+
+fn config_dir() -> Result<PathBuf, String> {
+    mako_mods::config_dir().ok_or_else(|| "Could not find the Mako settings folder.".to_string())
+}
+
+pub fn detect() -> Vec<Source> {
+    mako_import::detect(&Env::from_process())
+        .iter()
+        .map(|install| {
+            let supported = install.support == Support::Supported;
+            let report = supported.then(|| mako_import::import(install));
+            Source {
+                source: install.client,
+                label: install.client.name(),
+                profile: report
+                    .as_ref()
+                    .and_then(|report| report.profile.clone())
+                    .or_else(|| install.profile.clone()),
+                minecraft_version: install.minecraft_version.clone(),
+                supported,
+            }
+        })
+        .collect()
+}
+
+fn find(source: &str) -> Result<Install, String> {
+    let client = Client::from_id(source).ok_or("That client is not known.")?;
+    mako_import::detect(&Env::from_process())
+        .into_iter()
+        .find(|install| install.client == client && install.support == Support::Supported)
+        .ok_or_else(|| format!("{} was not found on this computer.", client.name()))
+}
+
+pub fn preview(source: &str, player: &Player) -> Result<ImportPlan, String> {
+    let report = mako_import::import(&find(source)?);
+    mako_import::preview(&report, &config_dir()?, player).map_err(|error| error.to_string())
+}
+
+pub fn apply(
+    source: &str,
+    selected: &[String],
+    player: &Player,
+    client_running: bool,
+) -> Result<Applied, String> {
+    let mut plan = preview(source, player)?;
+    plan.select_only(selected);
+    mako_import::apply(&plan, &config_dir()?, player, client_running)
+        .map_err(|error| error.to_string())
+}
+
+pub fn backups() -> Result<Vec<Backup>, String> {
+    mako_import::list_backups(&config_dir()?).map_err(|error| error.to_string())
+}
+
+pub fn undo(backup_id: &str, client_running: bool) -> Result<Backup, String> {
+    mako_import::undo(&config_dir()?, backup_id, client_running).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_serialize_with_short_ids() {
+        let source = Source {
+            source: Client::Lunar,
+            label: Client::Lunar.name(),
+            profile: Some("pvp".into()),
+            minecraft_version: None,
+            supported: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&source).ok(),
+            Some(serde_json::json!({
+                "source": "lunar",
+                "label": "Lunar Client",
+                "profile": "pvp",
+                "minecraft_version": null,
+                "supported": true,
+            }))
+        );
+        assert!(find("../lunar").is_err());
+    }
+}
