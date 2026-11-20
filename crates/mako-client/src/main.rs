@@ -95,6 +95,7 @@ mod text;
 mod text_field;
 mod tile_view;
 mod titles;
+mod tnt_timer;
 mod tooltip;
 mod unicode_font;
 mod view;

@@ -987,6 +987,15 @@ pub const BUILTIN: &[ModInfo] = &[
         )],
     },
     ModInfo {
+        id: crate::TNT_COUNTDOWN,
+        name: "TNT countdown",
+        description: "Shows the seconds left above lit TNT.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
+    },
+    ModInfo {
         id: crate::FULLBRIGHT,
         name: "Fullbright",
         description: "Lights up dark caves and nights so you can see everything.",

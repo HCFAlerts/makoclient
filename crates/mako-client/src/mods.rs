@@ -401,6 +401,7 @@ mod tests {
             mako_mods::SERVER_ADDRESS,
             mako_mods::MEMORY,
             mako_mods::HEALTH_INDICATOR,
+            mako_mods::TNT_COUNTDOWN,
         ];
         for id in ids {
             assert!(!mods.active(id));
@@ -409,7 +410,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();
