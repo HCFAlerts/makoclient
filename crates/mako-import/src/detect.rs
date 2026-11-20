@@ -72,9 +72,13 @@ fn dawn_profiles(profiles: &Path) -> Vec<DawnProfile> {
         let Ok(text) = read_text(&file) else {
             continue;
         };
-        let version = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|value| value.get("minecraftVersion")?.as_str().map(str::to_string));
+        let version = serde_json::from_str::<Value>(&text).ok().and_then(|value| {
+            value
+                .pointer("/profile/minecraftVersion")
+                .or_else(|| value.get("minecraftVersion"))?
+                .as_str()
+                .map(str::to_string)
+        });
         let modified = std::fs::metadata(&file)
             .and_then(|meta| meta.modified())
             .ok();

@@ -386,8 +386,29 @@ fn feather_without_a_current_profile_uses_default_and_the_standard_folder() {
 fn dawn_profile(tmp: &TempDir, id: &str, version: &str) {
     tmp.write(
         &format!(".dawn/profiles/{id}/profile.json"),
-        &json!({"minecraftVersion": version, "loader": "vanilla"}).to_string(),
+        &json!({
+            "schemaVersion": 3,
+            "profile": {
+                "id": id,
+                "kind": "Custom",
+                "name": id,
+                "minecraftVersion": version,
+                "loader": {"kind": "Fabric", "version": "0.16.14"}
+            }
+        })
+        .to_string(),
     );
+}
+
+#[test]
+fn dawn_top_level_version_is_still_read() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".dawn/profiles/old/profile.json",
+        r#"{"minecraftVersion":"1.8.9"}"#,
+    );
+    let install = find(&tmp, Client::Dawn);
+    assert_eq!(install.minecraft_version.as_deref(), Some("1.8.9"));
 }
 
 #[test]

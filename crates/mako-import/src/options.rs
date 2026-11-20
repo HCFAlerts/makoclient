@@ -122,9 +122,14 @@ fn unit(text: &str) -> Option<f32> {
 
 fn fov(text: &str) -> Option<String> {
     let value = plain(text).parse::<f32>().ok()?;
+    let degrees = if (-1.0..=1.0).contains(&value) {
+        70.0 + value * 40.0
+    } else {
+        value
+    };
     (30.0..=110.0)
-        .contains(&value)
-        .then(|| (value.round() as i32).to_string())
+        .contains(&degrees)
+        .then(|| (degrees.round() as i32).to_string())
 }
 
 fn flag(text: &str) -> Option<&'static str> {
@@ -310,9 +315,20 @@ mod tests {
     }
 
     #[test]
+    fn modern_normalized_fov_becomes_degrees_and_degrees_stay() {
+        let fov = |text: &str| map(text, KeyMode::Names).lines;
+        assert_eq!(fov("fov:0.0"), ["fov:70"]);
+        assert_eq!(fov("fov:1.0"), ["fov:110"]);
+        assert_eq!(fov("fov:-1.0"), ["fov:30"]);
+        assert_eq!(fov("fov:0.5"), ["fov:90"]);
+        assert_eq!(fov("fov:70"), ["fov:70"]);
+        assert_eq!(fov("fov:\"110\""), ["fov:110"]);
+    }
+
+    #[test]
     fn values_outside_the_known_range_or_unit_are_skipped() {
         let mapped = map(
-            "fov:0.5\nfov:NaN\nmouseSensitivity:7\nrenderDistance:99\nmaxFps:5\nguiScale:4\n\
+            "fov:1.5\nfov:NaN\nfov:200\nmouseSensitivity:7\nrenderDistance:99\nmaxFps:5\nguiScale:4\n\
              enableVsync:maybe\nunknownOption:1\nparticles:x\n::\n",
             KeyMode::Names,
         );
