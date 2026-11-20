@@ -547,8 +547,8 @@ pub(crate) mod tests {
     #[test]
     fn unknown_play_packets_are_skipped_and_bad_ones_fail() {
         assert_eq!(
-            cb::decode(&[0x2c, 1, 2, 3]).unwrap(),
-            PlayPacket::Other(0x2c)
+            cb::decode(&[0x63, 1, 2, 3]).unwrap(),
+            PlayPacket::Other(0x63)
         );
         let mut long = cb::KeepAlive { id: 5 }.encode().unwrap();
         long.push(0);
