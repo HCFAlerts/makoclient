@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::PROTOCOL;
 use super::chat_sign::{ChatKeys, ChatSigner, LastSeenTracker, SignatureCache};
-use super::chunk::{ChunkData, UnloadChunk};
+use super::chunk::{ChunkBiomes, ChunkData, UnloadChunk};
 use super::configuration::clientbound::{self, ConfigPacket};
 use super::configuration::serverbound::{self, ClientInformation};
 use super::configuration::{
@@ -236,6 +236,21 @@ pub enum PlayEvent {
     SetEntityData(meta_cb::SetEntityData),
     SetEquipment(slot_cb::SetEquipment),
     SetPlayerInventory(Box<slot_cb::SetPlayerInventory>),
+    Commands(Box<play_cb::Commands>),
+    ChunkBiomes(Box<ChunkBiomes>),
+    PluginMessage(play_cb::PluginMessage),
+    CookieRequest(String),
+    StoreCookie(play_cb::StoreCookie),
+    ResourcePackPush(Box<play_cb::ResourcePackPush>),
+    ResourcePackPop(play_cb::ResourcePackPop),
+    Transfer(play_cb::Transfer),
+    LevelParticles(Box<play_cb::LevelParticles>),
+    Explosion(Box<play_cb::Explosion>),
+    PlayerCombatEnter,
+    PlayerCombatEnd(play_cb::PlayerCombatEnd),
+    PlayerLookAt(play_cb::PlayerLookAt),
+    TrackedWaypoint(Box<play_cb::TrackedWaypoint>),
+    MapItemData(Box<play_cb::MapItemData>),
     Reconfigured,
     Other(i32),
 }
@@ -553,6 +568,31 @@ impl PlaySession {
             PlayPacket::SetEntityData(d) => PlayEvent::SetEntityData(d),
             PlayPacket::SetEquipment(e) => PlayEvent::SetEquipment(e),
             PlayPacket::SetPlayerInventory(i) => PlayEvent::SetPlayerInventory(i),
+            PlayPacket::Commands(c) => PlayEvent::Commands(c),
+            PlayPacket::ChunkBiomes(b) => PlayEvent::ChunkBiomes(b),
+            PlayPacket::CookieRequest(request) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &play_sb::CookieResponse(CookieResponse {
+                        key: request.0.key.clone(),
+                        value: None,
+                    }),
+                )?;
+                PlayEvent::CookieRequest(request.0.key)
+            }
+            PlayPacket::StoreCookie(c) => PlayEvent::StoreCookie(c),
+            PlayPacket::ResourcePackPush(p) => PlayEvent::ResourcePackPush(p),
+            PlayPacket::ResourcePackPop(p) => PlayEvent::ResourcePackPop(p),
+            PlayPacket::Transfer(t) => PlayEvent::Transfer(t),
+            PlayPacket::PluginMessage(m) => PlayEvent::PluginMessage(m),
+            PlayPacket::LevelParticles(p) => PlayEvent::LevelParticles(p),
+            PlayPacket::Explosion(e) => PlayEvent::Explosion(e),
+            PlayPacket::PlayerCombatEnter => PlayEvent::PlayerCombatEnter,
+            PlayPacket::PlayerCombatEnd(e) => PlayEvent::PlayerCombatEnd(e),
+            PlayPacket::PlayerLookAt(l) => PlayEvent::PlayerLookAt(l),
+            PlayPacket::TrackedWaypoint(w) => PlayEvent::TrackedWaypoint(w),
+            PlayPacket::MapItemData(m) => PlayEvent::MapItemData(m),
             PlayPacket::ChunkBatchStart => PlayEvent::Other(play_cb::ChunkBatchStart::ID),
             PlayPacket::BundleDelimiter => PlayEvent::Other(play_cb::BundleDelimiter::ID),
             PlayPacket::Other(id) => PlayEvent::Other(id),
@@ -1852,6 +1892,182 @@ mod tests {
         let (port, server) = after_login(|s| s.finish());
         let session = connect_local(port).unwrap();
         session.close();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn play_cookie_request_is_answered_and_new_packets_become_events() {
+        use super::super::chunk::ChunkBiomeData;
+        use super::super::play::clientbound as pcb;
+        use super::super::play::serverbound as psb;
+        use super::super::play::{CommandNode, CommandProperties};
+
+        let (port, server) = after_login(|s| {
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            s.send(&pcb::CookieRequest(CookieRequest {
+                key: "mako:x".into(),
+            }));
+            let reply = psb::CookieResponse::decode(&s.read()).unwrap();
+            assert_eq!(reply.0.key, "mako:x");
+            assert_eq!(reply.0.value, None);
+
+            s.send(&pcb::StoreCookie(clientbound::StoreCookie {
+                key: "mako:token".into(),
+                value: vec![1, 2, 3],
+            }));
+            s.send(&pcb::ResourcePackPush(clientbound::AddResourcePack {
+                uuid: 42,
+                url: "https://example.org/rp.zip".into(),
+                hash: "a".repeat(40),
+                forced: true,
+                prompt: Some(Nbt::String("must accept".into())),
+            }));
+            s.send(&pcb::ResourcePackPop(clientbound::RemoveResourcePack {
+                uuid: Some(42),
+            }));
+            s.send(&pcb::Transfer(clientbound::Transfer {
+                host: "other.example".into(),
+                port: 25570,
+            }));
+            s.send(&pcb::PluginMessage {
+                channel: "minecraft:brand".into(),
+                data: vec![4, b't', b'e', b's', b't'],
+            });
+            s.send(&pcb::Commands {
+                nodes: vec![
+                    CommandNode {
+                        kind: super::super::play::COMMAND_NODE_ROOT,
+                        executable: false,
+                        restricted: false,
+                        children: vec![1],
+                        redirect: None,
+                        name: None,
+                        parser: None,
+                        properties: CommandProperties::None,
+                        suggestion: None,
+                    },
+                    CommandNode {
+                        kind: super::super::play::COMMAND_NODE_LITERAL,
+                        executable: true,
+                        restricted: false,
+                        children: Vec::new(),
+                        redirect: None,
+                        name: Some("ping".into()),
+                        parser: None,
+                        properties: CommandProperties::None,
+                        suggestion: None,
+                    },
+                ],
+                root: 0,
+            });
+            s.send(&pcb::PlayerCombatEnter);
+            s.send(&pcb::PlayerCombatEnd { duration: 3 });
+            s.send(&pcb::PlayerLookAt {
+                anchor: pcb::LookAtAnchor::Eyes,
+                position: [1.0, 64.0, 2.0],
+                entity: None,
+            });
+            s.send(&pcb::TrackedWaypoint {
+                operation: pcb::WaypointOperation::Track,
+                waypoint: pcb::Waypoint {
+                    identifier: pcb::WaypointId::Named("base".into()),
+                    icon: pcb::WaypointIcon {
+                        style: "minecraft:default".into(),
+                        color: None,
+                    },
+                    data: pcb::WaypointData::Chunk { x: 4, z: -2 },
+                },
+            });
+            s.send(&pcb::MapItemData {
+                map_id: 7,
+                scale: 1,
+                locked: false,
+                icons: None,
+                patch: None,
+            });
+            s.send(&super::super::chunk::ChunkBiomes {
+                chunks: vec![ChunkBiomeData {
+                    x: 2,
+                    z: -8,
+                    biomes: Vec::new(),
+                }],
+            });
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+
+        let options = ConnectOptions::default();
+        let mut play = connect_local(port).unwrap().play().unwrap();
+        let mut events = Vec::new();
+        let err = loop {
+            match play.next_event(&options) {
+                Ok(event) => events.push(event),
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(err, Error::Kicked(ref m) if m == "done"));
+        assert!(events.contains(&PlayEvent::CookieRequest("mako:x".into())));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::StoreCookie(c) if c.0.key == "mako:token"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::ResourcePackPush(p) if p.0.forced))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::ResourcePackPop(p) if p.0.uuid == Some(42)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::Transfer(t) if t.0.host == "other.example"))
+        );
+        assert!(
+            events.iter().any(
+                |e| matches!(e, PlayEvent::PluginMessage(m) if m.channel == "minecraft:brand")
+            )
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::Commands(c) if c.nodes.len() == 2))
+        );
+        assert!(events.contains(&PlayEvent::PlayerCombatEnter));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::PlayerCombatEnd(e) if e.duration == 3))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::PlayerLookAt(l) if l.position[1] == 64.0))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::TrackedWaypoint(_)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::MapItemData(m) if m.map_id == 7))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::ChunkBiomes(b) if b.chunks[0].x == 2))
+        );
         server.join().unwrap();
     }
 }

@@ -154,7 +154,22 @@ fn main() -> ExitCode {
                 | PlayEvent::SetCursorItem(_)
                 | PlayEvent::SetEntityData(_)
                 | PlayEvent::SetEquipment(_)
-                | PlayEvent::SetPlayerInventory(_),
+                | PlayEvent::SetPlayerInventory(_)
+                | PlayEvent::Commands(_)
+                | PlayEvent::ChunkBiomes(_)
+                | PlayEvent::CookieRequest(_)
+                | PlayEvent::StoreCookie(_)
+                | PlayEvent::ResourcePackPush(_)
+                | PlayEvent::ResourcePackPop(_)
+                | PlayEvent::Transfer(_)
+                | PlayEvent::PluginMessage(_)
+                | PlayEvent::LevelParticles(_)
+                | PlayEvent::Explosion(_)
+                | PlayEvent::PlayerCombatEnter
+                | PlayEvent::PlayerCombatEnd(_)
+                | PlayEvent::PlayerLookAt(_)
+                | PlayEvent::TrackedWaypoint(_)
+                | PlayEvent::MapItemData(_),
             ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {
