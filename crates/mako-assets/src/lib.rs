@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 
 pub use animation::{Animator, TileAnimation, TileUpdate};
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
-pub use block_models::{BakedModel, BakedQuad, Blockstate, Dir, Variant, bake, blockstate_path};
+pub use block_models::{
+    BakedModel, BakedQuad, Blockstate, Dir, MultipartCase, Variant, When, bake, bake_variants,
+    blockstate_path,
+};
 pub use install::{ASSET_INDEX, GAME_VERSION, MISSING_FILES_EXIT_CODE};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,

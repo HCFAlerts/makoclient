@@ -15,6 +15,7 @@ mako-physics.workspace = true
 profiling.workspace = true
 rayon.workspace = true
 mako-world.workspace = true
+mako-world-v774.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 fontdue.workspace = true
@@ -22,6 +23,7 @@ mako-sysmem.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
+mako-protocol.workspace = true
 pollster.workspace = true
 wgpu = { workspace = true, features = ["noop"] }
 

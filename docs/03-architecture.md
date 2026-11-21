@@ -40,8 +40,8 @@ One Cargo workspace. One job per crate.
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-particles` | Particle simulation (motion, collision, lifetime, colour, sprite) and the render batch fill. Tick rules are fitted from oracle recordings and checked by `mako-difftest/tests/particles_189.rs`. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
-| `mako-assets` | Load textures, models and sounds from the player's install. |
-| `mako-render` | wgpu rendering: chunks, entities, particles, sky. |
+| `mako-assets` | Load textures, models (including `multipart` blockstates and 1.21.11 namespaced paths) and sounds from the player's install. |
+| `mako-render` | wgpu rendering: 1.8.9 chunks/entities/particles/sky plus `v774` model baker and chunk mesher (`ModelSetV774`, `MesherV774`). |
 | `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
 | `mako-sysmem` | Process and total memory on Windows through `windows-sys`; the only crate with `unsafe` (two calls, SAFETY notes). |
 | `mako-audio` | Sound: sound list parser, Ogg decoding, mixer, music streaming and cpal output. |
