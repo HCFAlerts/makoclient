@@ -36,7 +36,7 @@ const BANNER_BAND_TOP: u32 = GUI_GALACTIC.y;
 const BANNER_BAND_HEIGHT: u32 = GUI_GLYPH_TOP - GUI_GALACTIC.y;
 const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
-pub const MAP_SLOTS: u16 = 64;
+pub const MAP_SLOTS: u16 = 216;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
@@ -2237,7 +2237,7 @@ mod tests {
 
     #[test]
     fn the_sheet_height_matches_the_shader_constant() {
-        assert_eq!(SHEET_HEIGHT, 5760);
+        assert_eq!(SHEET_HEIGHT, 8192);
     }
 
     #[test]
