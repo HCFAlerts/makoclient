@@ -1,7 +1,7 @@
 use crate::queue_gate::GatedQueue;
 use std::num::NonZeroU64;
 
-const SLOT_SIZE: usize = 256;
+const SLOT_SIZE: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
