@@ -1,5 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mako_protocol::v774::ChatKeys;
 use serde::Deserialize;
 
 use crate::{Auth, AuthError, Secret, SecretBytes};
@@ -26,6 +27,18 @@ impl PlayerCertificates {
 
     pub fn needs_refresh_at(&self, now_ms: i64) -> bool {
         now_ms >= self.refresh_after_ms
+    }
+
+    // Chat Session Update carries the v2 signature; signature_v1 has no
+    // counterpart on the wire and refresh_after_ms stays here so the owner
+    // of this bundle can call Auth::fetch_certificates again in time.
+    pub fn to_chat_keys(&self) -> ChatKeys {
+        ChatKeys {
+            private_key_der: self.private_key_der.expose().to_vec(),
+            public_key_der: self.public_key_der.clone(),
+            key_signature: self.signature_v2.clone(),
+            expires_at_ms: self.expires_at_ms,
+        }
     }
 }
 
@@ -270,6 +283,31 @@ mod tests {
     fn sample_pem(label: &str, bytes: &[u8]) -> String {
         let encoded = STANDARD.encode(bytes);
         format!("-----BEGIN {label}-----\n{encoded}\n-----END {label}-----\n")
+    }
+
+    #[test]
+    fn to_chat_keys_maps_the_v774_key_fields() {
+        let certs = PlayerCertificates {
+            private_key_der: SecretBytes::new(vec![0x30, 0x82, 0x01, 0x02, 0x03]),
+            public_key_der: vec![0x30, 0x59, 0x30, 0x13, 0x06],
+            signature_v1: vec![0xaa; 16],
+            signature_v2: vec![0xbb; 17],
+            expires_at_ms: 1_700_000_000_000,
+            refresh_after_ms: 1_699_999_000_000,
+        };
+        let keys = certs.to_chat_keys();
+        assert_eq!(keys.private_key_der, certs.private_key_der.expose());
+        assert_eq!(keys.public_key_der, certs.public_key_der);
+        assert_eq!(keys.key_signature, certs.signature_v2);
+        assert_eq!(keys.expires_at_ms, certs.expires_at_ms);
+        assert!(!keys.is_expired_at(1_699_999_999_999));
+        assert!(keys.is_expired_at(1_700_000_000_000));
+        let debug = format!("{keys:?} {keys:#?}");
+        assert!(debug.contains("private_key_len"), "{debug}");
+        assert!(
+            !debug.contains("0x82") && !debug.contains("48, 130"),
+            "{debug}"
+        );
     }
 
     #[test]
