@@ -477,8 +477,7 @@ function renderVersions() {
   decorate($("#version-list"));
   const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
-  $("#version-name").textContent = selected;
-  $("#game-version").title = `${name} · choose version`;
+  $("#launch-version").textContent = name;
   $("#instance-version").textContent = name;
   $("#about-game").textContent = selected;
 }
