@@ -454,6 +454,25 @@ fn parse_lang(text: &str) -> Option<String> {
 }
 
 impl GameOptions {
+    pub fn reset_graphics(&mut self) {
+        let defaults = Self::default();
+        self.render_distance = defaults.render_distance;
+        self.far_distance = defaults.far_distance;
+        self.exact_distance = defaults.exact_distance;
+        self.far_detail = defaults.far_detail;
+        self.max_fps = defaults.max_fps;
+        self.chunk_cache_mib = defaults.chunk_cache_mib;
+        self.vsync = defaults.vsync;
+        self.fullscreen = defaults.fullscreen;
+        self.fullscreen_mode = defaults.fullscreen_mode;
+        self.fancy_graphics = defaults.fancy_graphics;
+        self.smooth_lighting = defaults.smooth_lighting;
+        self.clouds = defaults.clouds;
+        self.particles = defaults.particles;
+        self.mipmap_levels = defaults.mipmap_levels;
+        self.entity_shadows = defaults.entity_shadows;
+    }
+
     pub fn get(&self, slider: Slider) -> f32 {
         match slider {
             Slider::Fov => self.fov,
@@ -1111,6 +1130,39 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::*;
+
+    #[test]
+    fn safe_mode_restores_default_graphics_and_keeps_the_rest() {
+        let defaults = GameOptions::default();
+        let mut options = GameOptions {
+            render_distance: 24,
+            max_fps: UNLIMITED_FPS,
+            vsync: !defaults.vsync,
+            fullscreen: !defaults.fullscreen,
+            fancy_graphics: !defaults.fancy_graphics,
+            clouds: Clouds::Off,
+            mipmap_levels: 4,
+            entity_shadows: !defaults.entity_shadows,
+            fov: 95.0,
+            sensitivity: 0.75,
+            invert_mouse: true,
+            ..GameOptions::default()
+        };
+        options
+            .keys
+            .set(Action::Jump, Bind::Key(KeyCode::KeyX))
+            .unwrap();
+        options.reset_graphics();
+        let expected = GameOptions {
+            fov: 95.0,
+            sensitivity: 0.75,
+            invert_mouse: true,
+            keys: options.keys.clone(),
+            ..GameOptions::default()
+        };
+        assert_eq!(options, expected);
+        assert_eq!(options.keys.get(Action::Jump), Bind::Key(KeyCode::KeyX));
+    }
 
     #[test]
     fn options_round_trip_through_the_file() {
