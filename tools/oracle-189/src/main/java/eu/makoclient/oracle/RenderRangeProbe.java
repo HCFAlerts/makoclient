@@ -13,16 +13,25 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.ExperienceOrbEntity;
+import net.minecraft.entity.FallingBlockEntity;
+import net.minecraft.entity.decoration.ItemFrameEntity;
+import net.minecraft.entity.decoration.painting.PaintingEntity;
 import net.minecraft.entity.mob.GuardianEntity;
 import net.minecraft.entity.mob.SkeletonEntity;
 import net.minecraft.entity.mob.ZombieEntity;
 import net.minecraft.entity.passive.PassiveEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
+import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.nbt.NbtCompound;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.world.World;
 
 final class RenderRangeProbe {
@@ -47,6 +56,16 @@ final class RenderRangeProbe {
 			add(out, "Slime." + size, "Slime", world, e -> slimeSize(e, size));
 			add(out, "LavaSlime." + size, "LavaSlime", world, e -> slimeSize(e, size));
 		}
+		made(out, "XPOrb.network", () -> new ExperienceOrbEntity(world, 0.5, 100.0, 0.5, 5));
+		made(out, "FallingSand.network", () -> new FallingBlockEntity(world, 0.5, 100.0, 0.5, Blocks.SAND.getDefaultState()));
+		made(out, "FishingBobber.world", () -> new FishingBobberEntity(world));
+		for (Direction facing : new Direction[] {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST}) {
+			BlockPos at = new BlockPos(0, 100, 0);
+			made(out, "ItemFrame." + facing.getName(), () -> new ItemFrameEntity(world, at, facing));
+			for (String motive : new String[] {"Kebab", "Pool", "Wanderer", "Fighters", "Pointer", "Skeleton"}) {
+				made(out, "Painting." + motive + "." + facing.getName(), () -> new PaintingEntity(world, at, facing, motive));
+			}
+		}
 		try (Writer writer = Files.newBufferedWriter(new File(target, "render-range-189.json").toPath(), StandardCharsets.UTF_8)) {
 			GSON.toJson(out, writer);
 		} catch (IOException e) {
@@ -62,22 +81,33 @@ final class RenderRangeProbe {
 	}
 
 	private static void add(JsonArray out, String label, String name, World world, Consumer<Entity> tweak) {
+		measure(out, label, () -> name == null
+			? new OtherClientPlayerEntity(world, new GameProfile(new UUID(1L, 2L), "probe"))
+			: EntityType.createInstanceFromName(name, world), entity -> {
+				entity.updatePosition(0.0, 100.0, 0.0);
+				if (tweak != null) {
+					tweak.accept(entity);
+					entity.updatePosition(0.0, 100.0, 0.0);
+				}
+			});
+	}
+
+	private static void made(JsonArray out, String label, Supplier<Entity> make) {
+		measure(out, label, make, entity -> {
+		});
+	}
+
+	private static void measure(JsonArray out, String label, Supplier<Entity> make, Consumer<Entity> place) {
 		JsonObject row = new JsonObject();
 		row.addProperty("name", label);
 		try {
-			Entity entity = name == null
-				? new OtherClientPlayerEntity(world, new GameProfile(new UUID(1L, 2L), "probe"))
-				: EntityType.createInstanceFromName(name, world);
+			Entity entity = make.get();
 			if (entity == null) {
 				row.addProperty("error", "no instance");
 				out.add(row);
 				return;
 			}
-			entity.updatePosition(0.0, 100.0, 0.0);
-			if (tweak != null) {
-				tweak.accept(entity);
-				entity.updatePosition(0.0, 100.0, 0.0);
-			}
+			place.accept(entity);
 			Box box = entity.getBoundingBox();
 			row.addProperty("width", Float.floatToRawIntBits(entity.width));
 			row.addProperty("height", Float.floatToRawIntBits(entity.height));
