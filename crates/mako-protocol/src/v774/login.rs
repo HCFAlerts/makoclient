@@ -74,6 +74,59 @@ pub struct ProfileProperty {
     pub signature: Option<String>,
 }
 
+pub(super) fn read_properties_bounded<R: Read>(
+    r: &mut R,
+    max_props: usize,
+) -> Result<Vec<ProfileProperty>> {
+    let count = read_var_int(r)?;
+    let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
+    if count > max_props {
+        return Err(Error::TooManyEntries {
+            len: count,
+            max: max_props,
+        });
+    }
+    let mut properties = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = read_string(r, MAX_PROPERTY_NAME)?;
+        let value = read_string(r, MAX_STRING_CHARS)?;
+        let signature = if read_bool(r)? {
+            Some(read_string(r, MAX_PROPERTY_SIGNATURE)?)
+        } else {
+            None
+        };
+        properties.push(ProfileProperty {
+            name,
+            value,
+            signature,
+        });
+    }
+    Ok(properties)
+}
+
+pub(super) fn write_properties_bounded(
+    out: &mut Vec<u8>,
+    properties: &[ProfileProperty],
+    max_props: usize,
+) -> Result<()> {
+    if properties.len() > max_props {
+        return Err(Error::TooManyEntries {
+            len: properties.len(),
+            max: max_props,
+        });
+    }
+    write_var_int(out, properties.len() as i32);
+    for property in properties {
+        write_string(out, &property.name, MAX_PROPERTY_NAME)?;
+        write_string(out, &property.value, MAX_STRING_CHARS)?;
+        write_bool(out, property.signature.is_some());
+        if let Some(signature) = &property.signature {
+            write_string(out, signature, MAX_PROPERTY_SIGNATURE)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginSuccess {
     pub uuid: u128,
@@ -87,50 +140,13 @@ impl Packet for LoginSuccess {
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
         write_uuid(out, self.uuid);
         write_string(out, &self.name, 16)?;
-        if self.properties.len() > MAX_PROFILE_PROPERTIES {
-            return Err(Error::TooManyEntries {
-                len: self.properties.len(),
-                max: MAX_PROFILE_PROPERTIES,
-            });
-        }
-        write_var_int(out, self.properties.len() as i32);
-        for property in &self.properties {
-            write_string(out, &property.name, MAX_PROPERTY_NAME)?;
-            write_string(out, &property.value, MAX_STRING_CHARS)?;
-            write_bool(out, property.signature.is_some());
-            if let Some(signature) = &property.signature {
-                write_string(out, signature, MAX_PROPERTY_SIGNATURE)?;
-            }
-        }
-        Ok(())
+        write_properties_bounded(out, &self.properties, MAX_PROFILE_PROPERTIES)
     }
 
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         let uuid = read_uuid(r)?;
         let name = read_string(r, 16)?;
-        let count = read_var_int(r)?;
-        let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
-        if count > MAX_PROFILE_PROPERTIES {
-            return Err(Error::TooManyEntries {
-                len: count,
-                max: MAX_PROFILE_PROPERTIES,
-            });
-        }
-        let mut properties = Vec::with_capacity(count);
-        for _ in 0..count {
-            let name = read_string(r, MAX_PROPERTY_NAME)?;
-            let value = read_string(r, MAX_STRING_CHARS)?;
-            let signature = if read_bool(r)? {
-                Some(read_string(r, MAX_PROPERTY_SIGNATURE)?)
-            } else {
-                None
-            };
-            properties.push(ProfileProperty {
-                name,
-                value,
-                signature,
-            });
-        }
+        let properties = read_properties_bounded(r, MAX_PROFILE_PROPERTIES)?;
         Ok(Self {
             uuid,
             name,

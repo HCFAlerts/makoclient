@@ -41,6 +41,7 @@ pub mod sky;
 pub mod tile_mesh;
 pub mod tiles;
 pub mod ui;
+pub mod v774;
 pub mod vertex;
 pub mod visibility;
 pub mod water_overlay;

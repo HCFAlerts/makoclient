@@ -1,4 +1,7 @@
+pub mod entities;
+pub mod inventory;
 pub mod registry;
+pub mod ui_state;
 
 use mako_protocol::v774::chunk::{
     ChunkData, ChunkSection, LIGHT_ARRAY_BYTES, MAX_SECTIONS, Palette, SECTION_BIOMES,
@@ -10,7 +13,15 @@ use mako_protocol::v774::play::clientbound::{
 };
 use rustc_hash::FxHashMap;
 
+pub use entities::{AttributeInstance, Entity, EntityStore, MobEffect, PlayerInfo, PlayerList};
+pub use inventory::{
+    InventoryState, OpenContainer, PLAYER_MENU_SLOTS, player_inventory_slot_to_menu_index,
+};
 pub use registry::{BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, RegistryError};
+pub use ui_state::{
+    BossBar, DISPLAY_SLOT_BELOW_NAME, DISPLAY_SLOT_LIST, DISPLAY_SLOT_SIDEBAR, Objective,
+    ScoreEntry, Scoreboard, Team, TickingState, TitleState, UiState, WorldBorder,
+};
 
 pub type BlockState = u32;
 pub type BiomeId = u32;
@@ -287,6 +298,10 @@ fn apply_light_layer(
 pub struct World {
     pub dimension: Dimension,
     columns: FxHashMap<(i32, i32), Column>,
+    pub entities: EntityStore,
+    pub players: PlayerList,
+    pub ui: UiState,
+    pub inventory: InventoryState,
 }
 
 impl World {
@@ -294,12 +309,18 @@ impl World {
         Self {
             dimension,
             columns: FxHashMap::default(),
+            entities: EntityStore::new(),
+            players: PlayerList::new(),
+            ui: UiState::default(),
+            inventory: InventoryState::default(),
         }
     }
 
     pub fn reset(&mut self, dimension: Dimension) {
         self.dimension = dimension;
         self.columns.clear();
+        self.entities.clear();
+        self.inventory.open_container = None;
     }
 
     pub fn load_chunk(&mut self, chunk: &ChunkData) -> Result<(), WorldError> {
