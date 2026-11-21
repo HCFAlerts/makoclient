@@ -64,6 +64,8 @@ import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.inventory.slot.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NbtList;
+import net.minecraft.nbt.NbtString;
 import net.minecraft.network.Packet;
 import net.minecraft.network.packet.c2s.play.ClickWindowC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
@@ -895,6 +897,13 @@ public final class Oracle {
 		ItemStack stack = new ItemStack(Item.byRawId(spec.item), spec.count, spec.damage);
 		for (int[] ench : spec.ench) {
 			stack.addEnchantment(Enchantment.byRawId(ench[0]), ench[1]);
+		}
+		if (spec.canDestroy.length > 0) {
+			NbtList blocks = new NbtList();
+			for (String block : spec.canDestroy) {
+				blocks.add(new NbtString(block));
+			}
+			stack.putSubNbt("CanDestroy", blocks);
 		}
 		if (spec.name != null) {
 			stack.setCustomName(spec.name);

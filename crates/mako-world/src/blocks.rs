@@ -343,6 +343,15 @@ pub fn block_def(id: u16) -> &'static BlockDef {
     BLOCKS.get(usize::from(id)).unwrap_or(&UNKNOWN)
 }
 
+pub fn block_id(name: &str) -> Option<u16> {
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    if let Some(id) = BLOCKS.iter().position(|block| block.name == path) {
+        return u16::try_from(id).ok();
+    }
+    let id = path.parse::<u16>().ok()?;
+    (usize::from(id) < BLOCK_COUNT).then_some(id)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateRender {
     pub kind: RenderKind,
@@ -1215,5 +1224,17 @@ mod tests {
         assert_eq!(Face::East.shade(), 0.6);
         assert_eq!(Face::West.shade(), 0.6);
         assert_eq!(Face::Down.shade(), 0.5);
+    }
+
+    #[test]
+    fn block_ids_by_registry_name() {
+        assert_eq!(block_id("minecraft:stone"), Some(1));
+        assert_eq!(block_id("stone"), Some(1));
+        assert_eq!(block_id("minecraft:redstone_wire"), Some(55));
+        assert_eq!(block_id("dark_oak_door"), Some(197));
+        assert_eq!(block_id("1"), Some(1));
+        assert_eq!(block_id("198"), None);
+        assert_eq!(block_id("minecraft:unknown_block"), None);
+        assert_eq!(block_id("other:stone"), None);
     }
 }
