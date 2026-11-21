@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.TreeMap;
 import java.util.Map;
+import net.minecraft.block.Block;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.EnchantmentLevelEntry;
@@ -57,6 +58,29 @@ final class ChatItemProbe {
 			+ "CanDestroy:[\"stone\"],CanPlaceOn:[\"dirt\"]}}"},
 		{"hidden_attributes", "{id:\"minecraft:iron_pickaxe\",Count:1b,Damage:0s,tag:{HideFlags:2,Unbreakable:1b}}"},
 		{"unbreakable_zero", "{id:\"minecraft:iron_pickaxe\",Count:1b,Damage:0s,tag:{Unbreakable:0b}}"},
+		{"no_name", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ "{AttributeName:\"generic.attackDamage\",Amount:3.0d,Operation:0,UUIDMost:1L,UUIDLeast:1L},"
+			+ String.format(MODIFIER, "generic.maxHealth", "1.0d", 0, 2) + "]}}"},
+		{"bad_operation", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ String.format(MODIFIER, "generic.attackDamage", "3.0d", 3, 1) + ","
+			+ String.format(MODIFIER, "generic.maxHealth", "1.0d", 0, 2) + "]}}"},
+		{"zero_uuid", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ "{AttributeName:\"generic.attackDamage\",Name:\"z\",Amount:3.0d,Operation:0,UUIDMost:0L,UUIDLeast:0L},"
+			+ "{AttributeName:\"generic.maxHealth\",Name:\"z\",Amount:1.0d,Operation:0,UUIDMost:0L,UUIDLeast:7L},"
+			+ "{AttributeName:\"generic.followRange\",Name:\"z\",Amount:2.0d,Operation:0}]}}"},
+		{"many_values", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ String.format(MODIFIER, "generic.attackDamage", "1.0d", 0, 9) + ","
+			+ String.format(MODIFIER, "generic.attackDamage", "2.0d", 0, 3) + ","
+			+ String.format(MODIFIER, "generic.attackDamage", "3.0d", 0, 12) + ","
+			+ String.format(MODIFIER, "generic.attackDamage", "4.0d", 0, 6) + ","
+			+ String.format(MODIFIER, "generic.attackDamage", "5.0d", 0, 2) + ","
+			+ String.format(MODIFIER, "foo.bar", "1.5d", 0, 8) + "]}}"},
+		{"sharpness_smite", "{id:\"minecraft:diamond_sword\",Count:1b,Damage:0s,tag:{ench:[{id:16s,lvl:2s},{id:17s,lvl:5s},{id:18s,lvl:5s}]}}"},
+		{"sharpness_axe", "{id:\"minecraft:diamond_axe\",Count:1b,Damage:0s,tag:{ench:[{id:16s,lvl:3s}]}}"},
+		{"sharpness_stick", "{id:\"minecraft:stick\",Count:1b,Damage:0s,tag:{ench:[{id:16s,lvl:3s}]}}"},
+		{"weapon_uuid", "{id:\"minecraft:stick\",Count:1b,Damage:0s,tag:{ench:[{id:16s,lvl:1s}],AttributeModifiers:["
+			+ "{AttributeName:\"generic.attackDamage\",Name:\"w\",Amount:2.0d,Operation:0,UUIDMost:-3801225194067177672L,UUIDLeast:-6586624321849018929L},"
+			+ "{AttributeName:\"generic.attackDamage\",Name:\"w\",Amount:2.0d,Operation:1,UUIDMost:5L,UUIDLeast:1L}]}}"},
 		{"lore_and_lists", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{display:{Lore:[\"line\"]},"
 			+ "ench:[{id:16s,lvl:1s}],CanDestroy:[\"stone\"]}}"},
 	};
@@ -106,6 +130,14 @@ final class ChatItemProbe {
 			}
 			try (Writer writer = Files.newBufferedWriter(new File(target, "tooltips-189.json").toPath(), StandardCharsets.UTF_8)) {
 				GSON.toJson(tooltips, writer);
+			}
+			try (Writer writer = Files.newBufferedWriter(new File(target, "block-keys-189.txt").toPath(), StandardCharsets.UTF_8)) {
+				for (int id = 0; id < 256; id++) {
+					Block block = Block.getById(id);
+					if (block != null && (id == 0 || Block.getIdByBlock(block) == id)) {
+						writer.write(id + " " + block.getTranslationKey() + "\n");
+					}
+				}
 			}
 			try (Writer writer = Files.newBufferedWriter(new File(target, "item-registry-189.txt").toPath(), StandardCharsets.UTF_8)) {
 				for (Map.Entry<String, Integer> item : registry.entrySet()) {
