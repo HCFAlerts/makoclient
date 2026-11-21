@@ -410,6 +410,10 @@ impl ChatSigner {
         self.expires_at_ms
     }
 
+    pub fn is_expired_at(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+
     pub fn session_update_packet(&self) -> ChatSessionUpdate {
         ChatSessionUpdate {
             session_id: self.session_id,

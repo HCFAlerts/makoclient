@@ -130,11 +130,10 @@ impl ConfiguredSession {
 
     pub fn play(self) -> Result<PlaySession> {
         self.io.stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
-        let signer = self
-            .chat_keys
-            .as_ref()
-            .map(|keys| keys.signer(self.profile.uuid))
-            .transpose()?;
+        let signer = match self.chat_keys.as_ref() {
+            Some(keys) if !keys.is_expired_at(now_ms()?) => Some(keys.signer(self.profile.uuid)?),
+            _ => None,
+        };
         Ok(PlaySession {
             session: self,
             positioned: false,
@@ -295,6 +294,31 @@ impl PlaySession {
         self.chat.signer.is_some()
     }
 
+    pub fn needs_certificate_refresh(&self, now_ms: i64) -> bool {
+        self.session
+            .chat_keys
+            .as_ref()
+            .is_some_and(|keys| keys.is_expired_at(now_ms))
+    }
+
+    /// Swaps the chat signing keys during play and announces the new chat
+    /// session. Refreshed certificates come from
+    /// `mako_auth::Auth::fetch_certificates`; convert them with
+    /// `PlayerCertificates::to_chat_keys`.
+    pub fn update_chat_keys(&mut self, keys: &ChatKeys) -> Result<()> {
+        let signer = if keys.is_expired_at(now_ms()?) {
+            None
+        } else {
+            let signer = keys.signer(self.session.profile.uuid)?;
+            let io = &mut self.session.io;
+            status::send(&mut io.writer, &io.codec, &signer.session_update_packet())?;
+            Some(signer)
+        };
+        self.chat.signer = signer;
+        self.session.chat_keys = Some(keys.clone());
+        Ok(())
+    }
+
     pub fn send_chat(&mut self, message: &str) -> Result<()> {
         let len = message.chars().count();
         if len > MAX_CHAT_MESSAGE_CHARS {
@@ -306,10 +330,10 @@ impl PlaySession {
         let timestamp = now_ms()?;
         let salt = ChatSigner::random_salt()?;
         let packet = match self.chat.signer.as_mut() {
-            Some(signer) => {
+            Some(signer) if !signer.is_expired_at(timestamp) => {
                 signer.sign_message(message, timestamp, salt, &mut self.chat.last_seen)?
             }
-            None => {
+            _ => {
                 let (last_seen, _) = self.chat.last_seen.build_update();
                 hud_sb::ChatMessage {
                     message: message.into(),
@@ -342,9 +366,9 @@ impl PlaySession {
                 max: MAX_ARGUMENT_SIGNATURES,
             });
         }
+        let timestamp = now_ms()?;
         match self.chat.signer.as_mut() {
-            Some(signer) if !signed_args.is_empty() => {
-                let timestamp = now_ms()?;
+            Some(signer) if !signed_args.is_empty() && !signer.is_expired_at(timestamp) => {
                 let salt = ChatSigner::random_salt()?;
                 let packet = signer.sign_command(
                     command,
@@ -376,7 +400,9 @@ impl PlaySession {
             PlayPacket::Login(login) => {
                 self.chat.last_seen.reset();
                 self.chat.signatures.clear();
-                if let Some(signer) = &self.chat.signer {
+                if let Some(signer) = &self.chat.signer
+                    && !signer.is_expired_at(now_ms()?)
+                {
                     status::send(&mut io.writer, &io.codec, &signer.session_update_packet())?;
                 }
                 PlayEvent::Joined(login)
@@ -1514,6 +1540,176 @@ mod tests {
         ));
         play.send_chat("hi there").unwrap();
         play.send_command_signed("help", &[]).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn expired_chat_keys_are_never_announced_and_chat_goes_unsigned() {
+        use super::super::hud::serverbound as hsb;
+
+        let (mut keys, _) = chat_keys();
+        keys.expires_at_ms = 1;
+        let (port, server) = after_login(|s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            // The first client frame after Login must be the chat packet
+            // itself: an expired key is never announced.
+            let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(msg.message, "still hello");
+            assert!(msg.signature.is_none());
+        });
+        let options = ConnectOptions {
+            chat_keys: Some(keys),
+            ..ConnectOptions::default()
+        };
+        let mut play = connect("127.0.0.1", port, "Tester", UUID, None, &options)
+            .unwrap()
+            .play()
+            .unwrap();
+        assert!(!play.has_chat_signing());
+        assert!(play.needs_certificate_refresh(10));
+        assert!(!play.needs_certificate_refresh(0));
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Joined(_)
+        ));
+        play.send_chat("still hello").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn update_chat_keys_announces_a_session_and_signs_later_chat() {
+        use super::super::chat_sign::verify_chat_signature;
+        use super::super::hud::serverbound as hsb;
+        use super::super::play::clientbound as pcb;
+
+        let (keys, public_der) = chat_keys();
+        let expires_at = keys.expires_at_ms;
+        let key_signature = keys.key_signature.clone();
+        let (port, server) = after_login(move |s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            let update = hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
+            assert_ne!(update.session_id, 0);
+            assert_eq!(update.public_key, public_der);
+            assert_eq!(update.key_signature, key_signature);
+            assert_eq!(update.expires_at, expires_at);
+
+            let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(msg.message, "signed after refresh");
+            assert!(
+                verify_chat_signature(
+                    &update.public_key,
+                    UUID,
+                    update.session_id,
+                    0,
+                    msg.salt,
+                    msg.timestamp,
+                    "signed after refresh",
+                    &[],
+                    msg.signature.as_deref().unwrap(),
+                )
+                .unwrap()
+            );
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+        let options = ConnectOptions::default();
+        let mut play = connect_local(port).unwrap().play().unwrap();
+        assert!(!play.has_chat_signing());
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Joined(_)
+        ));
+        play.update_chat_keys(&keys).unwrap();
+        assert!(play.has_chat_signing());
+        assert!(!play.needs_certificate_refresh(keys.expires_at_ms - 1));
+        play.send_chat("signed after refresh").unwrap();
+        assert!(matches!(
+            play.next_event(&options).unwrap_err(),
+            Error::Kicked(ref m) if m == "done"
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn keys_expiring_mid_session_fall_back_to_unsigned_and_can_be_rotated() {
+        use super::super::chat_sign::verify_chat_signature;
+        use super::super::hud::serverbound as hsb;
+        use super::super::play::clientbound as pcb;
+        use super::super::play::serverbound as psb;
+
+        let (keys, _) = chat_keys();
+        let (fresh, fresh_public) = chat_keys();
+        let fresh_sig = fresh.key_signature.clone();
+        let fresh_expiry = fresh.expires_at_ms;
+        let (port, server) = after_login(move |s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
+
+            let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(msg.message, "no longer signed");
+            assert!(msg.signature.is_none());
+            let cmd = psb::ChatCommand::decode(&s.read()).unwrap();
+            assert_eq!(cmd.command, "say hi");
+
+            let rotated = hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
+            assert_eq!(rotated.public_key, fresh_public);
+            assert_eq!(rotated.key_signature, fresh_sig);
+            assert_eq!(rotated.expires_at, fresh_expiry);
+            let signed = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(signed.message, "signed again");
+            assert!(
+                verify_chat_signature(
+                    &rotated.public_key,
+                    UUID,
+                    rotated.session_id,
+                    0,
+                    signed.salt,
+                    signed.timestamp,
+                    "signed again",
+                    &[],
+                    signed.signature.as_deref().unwrap(),
+                )
+                .unwrap()
+            );
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+        let options = ConnectOptions {
+            chat_keys: Some(keys),
+            ..ConnectOptions::default()
+        };
+        let mut play = connect("127.0.0.1", port, "Tester", UUID, None, &options)
+            .unwrap()
+            .play()
+            .unwrap();
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Joined(_)
+        ));
+
+        // The certificate expiry arrives while the session is up.
+        let mut expired = play.session.chat_keys.clone().unwrap();
+        expired.expires_at_ms = 1;
+        play.chat.signer = Some(expired.signer(play.session.profile.uuid).unwrap());
+        play.session.chat_keys = Some(expired);
+        assert!(play.needs_certificate_refresh(10));
+        assert!(!play.needs_certificate_refresh(0));
+
+        play.send_chat("no longer signed").unwrap();
+        play.send_command_signed("say hi", &[("message", "hi")])
+            .unwrap();
+        play.update_chat_keys(&fresh).unwrap();
+        assert!(!play.needs_certificate_refresh(fresh.expires_at_ms - 1));
+        play.send_chat("signed again").unwrap();
+        assert!(matches!(
+            play.next_event(&options).unwrap_err(),
+            Error::Kicked(ref m) if m == "done"
+        ));
         server.join().unwrap();
     }
 
