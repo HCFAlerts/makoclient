@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mako_inventory::items::{DYES, language_key};
+use mako_inventory::items::{DYES, block_language_key, language_key};
 use mako_protocol::nbt::{Nbt, read_root};
 use mako_render::tile_mesh::pattern_file;
 use mako_render::{Color, Ui, rgb, rgba};
+use mako_world::blocks::block_id;
 use mako_world::item_data::max_damage;
 use mako_world::{Enchantment, ItemStack};
 
@@ -35,6 +36,13 @@ const LEVEL_TWO_BIT: u16 = 0x20;
 const EXTENDED_BIT: u16 = 0x40;
 const MUNDANE_BIT: u16 = 0x40;
 const HIDE_ADDITIONAL: i32 = 32;
+const HIDE_ATTRIBUTES: i32 = 2;
+const HIDE_UNBREAKABLE: i32 = 4;
+const HIDE_CAN_DESTROY: i32 = 8;
+const HIDE_CAN_PLACE_ON: i32 = 16;
+const MAX_ATTRIBUTE_LINES: usize = 32;
+const MAX_BLOCK_LINES: usize = 32;
+const ATTACK_DAMAGE: &str = "generic.attackDamage";
 const HARMFUL: [u8; 9] = [2, 4, 7, 9, 15, 17, 18, 19, 20];
 // Name id, effect id, duration in ticks for regular, level II and extended.
 const POTION_TYPES: [(u16, u8, [u32; 3]); 13] = [
@@ -193,6 +201,11 @@ fn display(stack: &ItemStack, tag: Option<&Nbt>) -> Display {
     }
 }
 
+fn translate_with(lang: &Translations, key: &str, args: &[String]) -> String {
+    let json = serde_json::json!({ "translate": key, "with": args }).to_string();
+    crate::chat::plain(&crate::chat::parse(&json, lang))
+}
+
 fn translate(lang: &Translations, key: &str) -> String {
     let json = serde_json::json!({ "translate": key }).to_string();
     crate::chat::plain(&crate::chat::parse(&json, lang))
@@ -279,6 +292,107 @@ fn potency(lang: &Translations, amplifier: u8) -> String {
         translate(lang, &format!("potion.potency.{amplifier}"))
     } else {
         (usize::from(amplifier) + 1).to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Modifier {
+    attribute: String,
+    amount: f64,
+    operation: i32,
+}
+
+fn default_attack(item: u16) -> Option<f64> {
+    let amount = match item {
+        269 | 284 => 1.0,
+        270 | 273 | 285 => 2.0,
+        256 | 271 | 274 | 286 => 3.0,
+        257 | 268 | 275 | 277 | 283 => 4.0,
+        258 | 272 | 278 => 5.0,
+        267 | 279 => 6.0,
+        276 => 7.0,
+        _ => return None,
+    };
+    Some(amount)
+}
+
+fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
+    if let Some(list) = tag.and_then(|tag| tag.get("AttributeModifiers")) {
+        let Some(list) = list.as_list() else {
+            return Vec::new();
+        };
+        return list
+            .iter()
+            .filter_map(|entry| {
+                Some(Modifier {
+                    attribute: entry.str("AttributeName")?.to_owned(),
+                    amount: match entry.get("Amount")? {
+                        Nbt::Double(v) => *v,
+                        Nbt::Float(v) => f64::from(*v),
+                        other => f64::from(other.as_int()?),
+                    },
+                    operation: entry.int("Operation").unwrap_or(0),
+                })
+            })
+            .take(MAX_ATTRIBUTE_LINES)
+            .collect();
+    }
+    default_attack(item)
+        .map(|amount| Modifier {
+            attribute: ATTACK_DAMAGE.to_owned(),
+            amount,
+            operation: 0,
+        })
+        .into_iter()
+        .collect()
+}
+
+fn modifier_amount(amount: f64) -> String {
+    let text = format!("{:.2}", amount.abs());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn modifier_line(lang: &Translations, modifier: &Modifier) -> Option<Line> {
+    let shown = if matches!(modifier.operation, 1 | 2) {
+        modifier.amount * 100.0
+    } else {
+        modifier.amount
+    };
+    let (sign, color) = if shown > 0.0 {
+        ("plus", BLUE)
+    } else if shown < 0.0 {
+        ("take", RED)
+    } else {
+        return None;
+    };
+    let name = translate(lang, &format!("attribute.name.{}", modifier.attribute));
+    let key = format!("attribute.modifier.{sign}.{}", modifier.operation);
+    Some(Line::plain(
+        translate_with(lang, &key, &[modifier_amount(shown), name]),
+        rgb(color),
+    ))
+}
+
+fn block_list(out: &mut Vec<Line>, lang: &Translations, tag: &Nbt, field: &str, title: &str) {
+    let Some(blocks) = tag.get(field).and_then(Nbt::as_list) else {
+        return;
+    };
+    let blocks: Vec<&str> = blocks.iter().filter_map(Nbt::as_str).collect();
+    if blocks.is_empty() {
+        return;
+    }
+    out.push(Line::plain(String::new(), rgb(WHITE)));
+    out.push(Line::plain(translate(lang, title), rgb(GRAY)));
+    for name in blocks.into_iter().take(MAX_BLOCK_LINES) {
+        let text = block_id(name)
+            .and_then(block_language_key)
+            .map_or_else(|| "missingno".to_owned(), |key| translate(lang, &key));
+        out.push(Line::plain(text, rgb(DARK_GRAY)));
     }
 }
 
@@ -528,6 +642,26 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         };
         out.push(Line::coded(lore, (rgb(DARK_PURPLE), italic)));
     }
+    if extra.hide_flags & HIDE_ATTRIBUTES == 0 {
+        let modifiers = attribute_modifiers(stack.item, tag.as_ref());
+        if !modifiers.is_empty() {
+            out.push(Line::plain(String::new(), rgb(WHITE)));
+        }
+        out.extend(modifiers.iter().filter_map(|m| modifier_line(lang, m)));
+    }
+    if let Some(tag) = &tag {
+        if extra.hide_flags & HIDE_UNBREAKABLE == 0
+            && tag.int("Unbreakable").is_some_and(|v| v != 0)
+        {
+            out.push(Line::plain(translate(lang, "item.unbreakable"), rgb(BLUE)));
+        }
+        if extra.hide_flags & HIDE_CAN_DESTROY == 0 {
+            block_list(&mut out, lang, tag, "CanDestroy", "item.canBreak");
+        }
+        if extra.hide_flags & HIDE_CAN_PLACE_ON == 0 {
+            block_list(&mut out, lang, tag, "CanPlaceOn", "item.canPlace");
+        }
+    }
     if advanced {
         let max = max_damage(stack.item);
         if max > 0 && stack.damage > 0 {
@@ -607,7 +741,7 @@ mod tests {
 
     fn lang() -> Translations {
         Translations::parse(
-            "item.swordIron.name=Iron Sword\nenchantment.damage.all=Sharpness\nenchantment.level.2=II\n",
+            "item.swordIron.name=Iron Sword\nenchantment.damage.all=Sharpness\nenchantment.level.2=II\nattribute.modifier.plus.0=+%s %s\nattribute.modifier.plus.1=+%s%% %s\nattribute.modifier.take.0=-%s %s\nattribute.name.generic.attackDamage=Attack Damage\nattribute.name.generic.movementSpeed=Speed\nitem.unbreakable=Unbreakable\nitem.canBreak=Can break:\nitem.canPlace=Can be placed on:\ntile.stone.name=Stone\ntile.dirt.name=Dirt\n",
         )
     }
 
@@ -631,8 +765,9 @@ mod tests {
     #[test]
     fn plain_item_shows_its_language_name() {
         let out = lines(&sword(), &lang());
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].text, "Iron Sword");
+        let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(text, ["Iron Sword", "", "+6 Attack Damage"]);
+        assert_eq!(out[2].color, rgb(BLUE));
     }
 
     #[test]
@@ -736,7 +871,7 @@ mod tests {
             Some("minecraft:iron_sword")
         );
         assert_eq!(out.last().map(|l| l.color), Some(rgb(DARK_GRAY)));
-        assert_eq!(lines_with(&sword(), &lang(), false).len(), 1);
+        assert_eq!(lines_with(&sword(), &lang(), false).len(), 3);
     }
 
     #[test]
@@ -744,8 +879,8 @@ mod tests {
         let mut stack = sword();
         stack.damage = 50;
         let out = lines_with(&stack, &lang(), true);
-        assert_eq!(out[1].text, "Durability: 200 / 250");
-        assert_eq!(out[2].text, "minecraft:iron_sword");
+        assert_eq!(out[3].text, "Durability: 200 / 250");
+        assert_eq!(out[4].text, "minecraft:iron_sword");
         let wool = lines_with(&item(35, 14), &lang(), true);
         assert_eq!(wool[0].text, "tile.cloth.red.name (#0035/14)");
         assert!(
@@ -774,7 +909,127 @@ mod tests {
     fn broken_tags_are_ignored() {
         let mut stack = sword();
         stack.raw_tag = Some(vec![10, 0, 0, 9, 255].into_boxed_slice());
-        assert_eq!(lines(&stack, &lang()).len(), 1);
+        assert_eq!(lines(&stack, &lang()), lines(&sword(), &lang()));
+    }
+
+    fn text_of(stack: &ItemStack) -> Vec<String> {
+        lines(stack, &lang()).into_iter().map(|l| l.text).collect()
+    }
+
+    fn with_tag(mut stack: ItemStack, fields: Vec<(&str, Nbt)>) -> ItemStack {
+        let fields = fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        stack.raw_tag = tagged(Nbt::Compound(fields));
+        stack.tag_hash = 1;
+        stack
+    }
+
+    fn strings(items: &[&str]) -> Nbt {
+        Nbt::List(items.iter().map(|s| Nbt::String((*s).to_owned())).collect())
+    }
+
+    fn modifier(name: &str, amount: f64, operation: i32) -> Nbt {
+        Nbt::Compound(vec![
+            ("AttributeName".to_owned(), Nbt::String(name.to_owned())),
+            ("Amount".to_owned(), Nbt::Double(amount)),
+            ("Operation".to_owned(), Nbt::Int(operation)),
+        ])
+    }
+
+    #[test]
+    fn tools_show_their_attack_damage() {
+        assert_eq!(text_of(&item(276, 0))[2], "+7 Attack Damage");
+        assert_eq!(text_of(&item(279, 0))[2], "+6 Attack Damage");
+        assert_eq!(text_of(&item(285, 0))[2], "+2 Attack Damage");
+        assert_eq!(text_of(&item(269, 0))[2], "+1 Attack Damage");
+        assert_eq!(text_of(&item(290, 0)).len(), 1);
+        assert_eq!(text_of(&item(1, 0)).len(), 1);
+    }
+
+    #[test]
+    fn custom_attribute_modifiers_replace_the_defaults() {
+        let stack = with_tag(
+            sword(),
+            vec![(
+                "AttributeModifiers",
+                Nbt::List(vec![
+                    modifier("generic.attackDamage", 2.5, 0),
+                    modifier("generic.movementSpeed", 0.125, 1),
+                    modifier("generic.attackDamage", -1.0, 0),
+                    modifier("generic.attackDamage", 0.0, 0),
+                ]),
+            )],
+        );
+        let out = lines(&stack, &lang());
+        let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "Iron Sword",
+                "",
+                "+2.5 Attack Damage",
+                "+12.5% Speed",
+                "-1 Attack Damage"
+            ]
+        );
+        assert_eq!(out[4].color, rgb(RED));
+        let none = with_tag(sword(), vec![("AttributeModifiers", Nbt::List(Vec::new()))]);
+        assert_eq!(text_of(&none), ["Iron Sword"]);
+    }
+
+    #[test]
+    fn unbreakable_and_block_lists_follow_the_attributes() {
+        let stack = with_tag(
+            sword(),
+            vec![
+                ("Unbreakable", Nbt::Byte(1)),
+                ("CanDestroy", strings(&["minecraft:stone", "nothing"])),
+                ("CanPlaceOn", strings(&["dirt"])),
+            ],
+        );
+        let out = lines(&stack, &lang());
+        let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "Iron Sword",
+                "",
+                "+6 Attack Damage",
+                "Unbreakable",
+                "",
+                "Can break:",
+                "Stone",
+                "missingno",
+                "",
+                "Can be placed on:",
+                "Dirt",
+            ]
+        );
+        assert_eq!(out[3].color, rgb(BLUE));
+        assert_eq!(out[5].color, rgb(GRAY));
+        assert_eq!(out[6].color, rgb(DARK_GRAY));
+    }
+
+    #[test]
+    fn hide_flags_hide_each_section() {
+        let fields = |flags: i32| {
+            vec![
+                ("HideFlags", Nbt::Int(flags)),
+                ("Unbreakable", Nbt::Byte(1)),
+                ("CanDestroy", strings(&["stone"])),
+                ("CanPlaceOn", strings(&["dirt"])),
+            ]
+        };
+        assert_eq!(
+            text_of(&with_tag(sword(), fields(2 | 4 | 8 | 16))),
+            ["Iron Sword"]
+        );
+        assert!(!text_of(&with_tag(sword(), fields(2))).contains(&"+6 Attack Damage".to_owned()));
+        assert!(!text_of(&with_tag(sword(), fields(4))).contains(&"Unbreakable".to_owned()));
+        assert!(!text_of(&with_tag(sword(), fields(8))).contains(&"Can break:".to_owned()));
+        assert!(!text_of(&with_tag(sword(), fields(16))).contains(&"Can be placed on:".to_owned()));
     }
 
     fn item(item: u16, damage: i16) -> ItemStack {

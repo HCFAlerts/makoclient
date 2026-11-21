@@ -227,6 +227,10 @@ pub fn is_stackable(stack: &ItemStack) -> bool {
     max_stack(stack.item) > 1 && !is_damaged(stack)
 }
 
+pub fn block_language_key(block: u16) -> Option<String> {
+    block_def(block).map(|def| format!("tile.{}.name", def.1))
+}
+
 pub fn language_key(stack: &ItemStack) -> Option<String> {
     let meta = usize::try_from(stack.damage).unwrap_or(0);
     if stack.item < 256 {

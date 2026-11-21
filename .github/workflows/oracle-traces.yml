@@ -6,6 +6,10 @@ on:
       scenarios:
         description: Scenario folder in the repo, for example crates/mako-difftest/scenarios/1.8.9-new
         required: true
+      chat_items:
+        description: Also record the chat item and tooltip fixtures (chat-show-item.json, tooltips-189.json)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +31,7 @@ jobs:
         shell: bash
         env:
           SCENARIOS: ${{ inputs.scenarios }}
+          CHAT_ITEMS: ${{ inputs.chat_items }}
         run: |
           set -o pipefail
           case "$SCENARIOS" in
@@ -38,9 +43,11 @@ jobs:
           root="$PWD"
           out="$root/oracle-traces"
           mkdir -p "$out"
+          extra=()
+          if [ "$CHAT_ITEMS" = "true" ]; then extra+=("-PchatItemOut=$out"); fi
           cd tools/oracle-189
           xvfb-run -a -s "-screen 0 1280x720x24" timeout 3600 ./gradlew --no-daemon runClient \
-            -PoracleScenarios="$root/$SCENARIOS" -PoracleOut="$out" 2>&1 | tee "$out/oracle.log" | tail -n 40
+            -PoracleScenarios="$root/$SCENARIOS" -PoracleOut="$out" "${extra[@]}" 2>&1 | tee "$out/oracle.log" | tail -n 40
           ls -la "$out"
           if grep -q "FAILED" "$out/oracle.log"; then echo "a scenario failed"; exit 1; fi
           ls "$out"/*.json >/dev/null 2>&1 || { echo "no traces written"; exit 1; }
