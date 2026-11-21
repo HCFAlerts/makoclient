@@ -107,20 +107,17 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         None => Vec::new(),
     };
     let name = spec.get("name").and_then(Value::as_str).unwrap_or("");
-    let can_destroy = match spec.get("can_destroy") {
-        Some(list) => list
-            .as_array()
-            .ok_or("can_destroy")?
-            .iter()
-            .map(|v| Ok(v.as_str().ok_or("can_destroy entry")?.to_owned()))
-            .collect::<Result<Vec<_>>>()?,
-        None => Vec::new(),
-    };
-    let tagged = !name.is_empty() || !enchantments.is_empty() || !can_destroy.is_empty();
+    let can_destroy = block_names(spec, "can_destroy")?;
+    let can_place_on = block_names(spec, "can_place_on")?;
+    let listed = !can_destroy.is_empty() || !can_place_on.is_empty();
+    let tagged = !name.is_empty() || !enchantments.is_empty() || listed;
     let tag_hash = if tagged {
         let seed = can_destroy.iter().fold(name_hash(name), |h, block| {
             h ^ name_hash(block).rotate_left(1)
         });
+        let seed = can_place_on
+            .iter()
+            .fold(seed, |h, block| h ^ name_hash(block).rotate_left(2));
         enchantments.iter().fold(seed, |h, e| {
             (h ^ u64::from(e.id as u16) << 16 ^ u64::from(e.level as u16))
                 .wrapping_mul(0x100_0000_01b3)
@@ -140,10 +137,10 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
         tag_hash,
-        raw_tag: if can_destroy.is_empty() {
-            (!name.is_empty()).then(|| display_name_tag(name))
+        raw_tag: if listed {
+            Some(block_list_tag(name, &can_destroy, &can_place_on))
         } else {
-            Some(can_destroy_tag(name, &can_destroy))
+            (!name.is_empty()).then(|| display_name_tag(name))
         },
         dye: None,
     })
@@ -160,11 +157,26 @@ fn display_name_tag(name: &str) -> Box<[u8]> {
     tag.into()
 }
 
-fn can_destroy_tag(name: &str, blocks: &[String]) -> Box<[u8]> {
-    let mut fields = vec![(
-        "CanDestroy".to_owned(),
-        Nbt::List(blocks.iter().cloned().map(Nbt::String).collect()),
-    )];
+fn block_names(spec: &Value, key: &str) -> Result<Vec<String>> {
+    let Some(list) = spec.get(key) else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or("block list")?
+        .iter()
+        .map(|v| Ok(v.as_str().ok_or("block list entry")?.to_owned()))
+        .collect()
+}
+
+fn block_list_tag(name: &str, can_destroy: &[String], can_place_on: &[String]) -> Box<[u8]> {
+    let list = |blocks: &[String]| Nbt::List(blocks.iter().cloned().map(Nbt::String).collect());
+    let mut fields = Vec::new();
+    if !can_destroy.is_empty() {
+        fields.push(("CanDestroy".to_owned(), list(can_destroy)));
+    }
+    if !can_place_on.is_empty() {
+        fields.push(("CanPlaceOn".to_owned(), list(can_place_on)));
+    }
     if !name.is_empty() {
         fields.push((
             "display".to_owned(),
