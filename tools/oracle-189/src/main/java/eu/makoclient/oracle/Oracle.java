@@ -905,6 +905,13 @@ public final class Oracle {
 			}
 			stack.putSubNbt("CanDestroy", blocks);
 		}
+		if (spec.canPlaceOn.length > 0) {
+			NbtList blocks = new NbtList();
+			for (String block : spec.canPlaceOn) {
+				blocks.add(new NbtString(block));
+			}
+			stack.putSubNbt("CanPlaceOn", blocks);
+		}
 		if (spec.name != null) {
 			stack.setCustomName(spec.name);
 		}
