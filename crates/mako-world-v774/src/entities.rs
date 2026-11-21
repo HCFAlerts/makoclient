@@ -13,6 +13,8 @@ use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::clientbound::SetEquipment;
 use rustc_hash::FxHashMap;
 
+use crate::registry::RegistryLookups;
+
 const REL_X: u32 = 1 << 0;
 const REL_Y: u32 = 1 << 1;
 const REL_Z: u32 = 1 << 2;
@@ -293,6 +295,10 @@ impl EntityStore {
 
     pub fn get(&self, id: i32) -> Option<&Entity> {
         self.entities.get(&id)
+    }
+
+    pub fn entity_name<'a>(&self, lookups: &'a RegistryLookups, id: i32) -> Option<&'a str> {
+        lookups.entity_type_name(self.entities.get(&id)?.kind)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
