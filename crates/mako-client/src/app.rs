@@ -6496,6 +6496,7 @@ impl App {
                 .map(|player| player.uuid),
         );
         self.menu.pump_icons(&gfx.renderer);
+        self.mod_menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]

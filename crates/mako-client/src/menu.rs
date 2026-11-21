@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
 use mako_integrated_server::Saves;
-use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
@@ -275,7 +274,7 @@ impl Icons {
         } else {
             favicon::decode(key)
         }?;
-        if self.next >= ICON_SLOTS {
+        if self.next >= crate::importer::ICON_SLOT_BASE {
             return None;
         }
         let slot = self.next;
@@ -300,7 +299,7 @@ impl Icons {
     }
 
     fn full(&self) -> bool {
-        self.next >= ICON_SLOTS
+        self.next >= crate::importer::ICON_SLOT_BASE
     }
 
     fn clear(&mut self) {
