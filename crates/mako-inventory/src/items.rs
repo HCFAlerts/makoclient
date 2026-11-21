@@ -1,5 +1,6 @@
 use mako_world::ItemStack;
 
+use crate::block_keys::BLOCK_KEYS;
 use crate::item_table::{BLOCK_ITEMS, ITEMS};
 
 pub const DEFAULT_MAX_STACK: u8 = 64;
@@ -225,6 +226,12 @@ pub fn is_damaged(stack: &ItemStack) -> bool {
 
 pub fn is_stackable(stack: &ItemStack) -> bool {
     max_stack(stack.item) > 1 && !is_damaged(stack)
+}
+
+pub fn block_language_key(block: u16) -> Option<String> {
+    BLOCK_KEYS
+        .get(usize::from(block))
+        .map(|key| format!("tile.{key}.name"))
 }
 
 pub fn language_key(stack: &ItemStack) -> Option<String> {
