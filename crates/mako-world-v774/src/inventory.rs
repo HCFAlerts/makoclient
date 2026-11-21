@@ -7,6 +7,8 @@ use mako_protocol::v774::slot::clientbound::{
 use mako_protocol::v774::slot::{MAX_CONTAINER_SLOTS, Slot};
 use rustc_hash::FxHashMap;
 
+use crate::registry::RegistryLookups;
+
 pub const PLAYER_MENU_SLOTS: usize = 46;
 
 const HOTBAR_START: usize = 36;
@@ -174,6 +176,26 @@ impl InventoryState {
 
     pub fn held_item(&self) -> &Slot {
         &self.player_slots[HOTBAR_START + usize::from(self.held_slot.min(8))]
+    }
+
+    pub fn held_item_name<'a>(&self, lookups: &'a RegistryLookups) -> Option<&'a str> {
+        let held = self.held_item();
+        if held.is_empty() {
+            return None;
+        }
+        lookups.item_name(held.item_id)
+    }
+
+    pub fn item_name<'a>(
+        &self,
+        lookups: &'a RegistryLookups,
+        menu_index: usize,
+    ) -> Option<&'a str> {
+        let slot = self.player_slots.get(menu_index)?;
+        if slot.is_empty() {
+            return None;
+        }
+        lookups.item_name(slot.item_id)
     }
 
     pub fn offhand_item(&self) -> &Slot {

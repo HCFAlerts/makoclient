@@ -5,19 +5,31 @@ use std::path::Path;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
+use mako_protocol::v774::ConfiguredSession;
+use mako_protocol::v774::configuration::{
+    MAX_REGISTRIES, MAX_REGISTRY_ENTRIES, MAX_TAG_ENTRIES, Registry, RegistryTags,
+};
+
 use crate::{AIR, BlockState};
 
 pub const MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_BLOCKS: usize = 8192;
 pub const MAX_STATE_ID: u32 = 65_536;
+pub const MAX_ITEMS: usize = 8192;
+pub const MAX_ENTITY_TYPES: usize = 4096;
+pub const MAX_ENTITY_TYPE_ID: u32 = 65_536;
+
+pub const REGISTRY_BLOCK: &str = "minecraft:block";
+pub const REGISTRY_ITEM: &str = "minecraft:item";
+pub const REGISTRY_ENTITY_TYPE: &str = "minecraft:entity_type";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    #[error("blocks report too large: {0} bytes")]
+    #[error("registry report too large: {0} bytes")]
     FileTooLarge(u64),
-    #[error("blocks report json: {0}")]
+    #[error("registry report json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("too many blocks: {0}")]
     TooManyBlocks(usize),
@@ -25,6 +37,39 @@ pub enum RegistryError {
     StateOutOfRange(u32),
     #[error("duplicate block state id {0}")]
     DuplicateState(u32),
+    #[error("too many items: {0}")]
+    TooManyItems(usize),
+    #[error("too many entity types: {0}")]
+    TooManyEntityTypes(usize),
+    #[error("entity type id {0} out of range")]
+    EntityTypeIdOutOfRange(u32),
+    #[error("duplicate entity type id {0}")]
+    DuplicateEntityType(u32),
+    #[error("too many registries: {0}")]
+    TooManyRegistries(usize),
+    #[error("too many registry entries: {0}")]
+    TooManyEntries(usize),
+    #[error("too many tags: {0}")]
+    TooManyTags(usize),
+}
+
+fn read_report_bytes(path: &Path) -> Result<Vec<u8>, RegistryError> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_REPORT_BYTES as u64 {
+        return Err(RegistryError::FileTooLarge(len));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_REPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_REPORT_BYTES {
+        return Err(RegistryError::FileTooLarge(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
+fn strip_minecraft_prefix(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,18 +124,7 @@ impl BlockRegistry {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, RegistryError> {
-        let file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len();
-        if len > MAX_REPORT_BYTES as u64 {
-            return Err(RegistryError::FileTooLarge(len));
-        }
-        let mut bytes = Vec::with_capacity(len as usize);
-        file.take(MAX_REPORT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_REPORT_BYTES {
-            return Err(RegistryError::FileTooLarge(bytes.len() as u64));
-        }
-        Self::from_blocks_report(&bytes)
+        Self::from_blocks_report(&read_report_bytes(path)?)
     }
 
     pub fn from_blocks_report(bytes: &[u8]) -> Result<Self, RegistryError> {
@@ -132,7 +166,7 @@ impl BlockRegistry {
                 continue;
             };
             let block_index = blocks.len() as u16;
-            let short_name = name.strip_prefix("minecraft:").unwrap_or(&name).to_string();
+            let short_name = strip_minecraft_prefix(&name).to_string();
             let render_class = classify_render_class(&short_name);
             by_name.insert(name.clone(), block_index);
             blocks.push(BlockEntry {
@@ -352,8 +386,408 @@ fn classify_render_class(short_name: &str) -> BlockRenderClass {
     BlockRenderClass::Opaque
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemEntry {
+    pub name: String,
+    pub short_name: String,
+    pub max_stack_size: i32,
+    pub max_damage: i32,
+    pub is_food: bool,
+    pub is_equippable: bool,
+    pub is_damageable: bool,
+    pub components: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ItemRegistry {
+    items: Vec<ItemEntry>,
+    by_name: FxHashMap<String, u16>,
+}
+
+#[derive(Deserialize)]
+struct RawItem {
+    #[serde(default)]
+    components: serde_json::Value,
+}
+
+fn components_map(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::Array(list) => list
+            .into_iter()
+            .filter_map(|entry| {
+                let kind = entry.get("type")?.as_str()?.to_string();
+                let value = entry.get("value").cloned()?;
+                Some((kind, value))
+            })
+            .collect(),
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn component_i64(
+    components: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<i64> {
+    components.get(key)?.as_i64()
+}
+
+impl ItemRegistry {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, RegistryError> {
+        Self::from_items_report(&read_report_bytes(path)?)
+    }
+
+    pub fn from_items_report(bytes: &[u8]) -> Result<Self, RegistryError> {
+        if bytes.len() > MAX_REPORT_BYTES {
+            return Err(RegistryError::FileTooLarge(bytes.len() as u64));
+        }
+        let raw: BTreeMap<String, RawItem> = serde_json::from_slice(bytes)?;
+        if raw.len() > MAX_ITEMS {
+            return Err(RegistryError::TooManyItems(raw.len()));
+        }
+
+        let mut items = Vec::with_capacity(raw.len());
+        let mut by_name = FxHashMap::default();
+        for (name, raw_item) in raw {
+            let components = components_map(raw_item.components);
+            let max_stack_size = component_i64(&components, "minecraft:max_stack_size")
+                .map(|v| v.clamp(1, 99) as i32)
+                .unwrap_or(64);
+            let max_damage = component_i64(&components, "minecraft:max_damage")
+                .map(|v| v.clamp(0, i64::from(i32::MAX)) as i32)
+                .unwrap_or(0);
+            by_name.insert(name.clone(), items.len() as u16);
+            items.push(ItemEntry {
+                short_name: strip_minecraft_prefix(&name).to_string(),
+                name,
+                max_stack_size,
+                max_damage,
+                is_food: components.contains_key("minecraft:consumable")
+                    || components.contains_key("minecraft:food"),
+                is_equippable: components.contains_key("minecraft:equippable"),
+                is_damageable: components.contains_key("minecraft:max_damage"),
+                components,
+            });
+        }
+        Ok(Self { items, by_name })
+    }
+
+    pub fn item(&self, index: u16) -> Option<&ItemEntry> {
+        self.items.get(usize::from(index))
+    }
+
+    pub fn name(&self, index: u16) -> Option<&str> {
+        self.item(index).map(|i| i.name.as_str())
+    }
+
+    pub fn index(&self, name: &str) -> Option<u16> {
+        if name.contains(':') {
+            self.by_name.get(name).copied()
+        } else {
+            self.by_name
+                .get(name)
+                .copied()
+                .or_else(|| self.by_name.get(&format!("minecraft:{name}")).copied())
+        }
+    }
+
+    pub fn by_name(&self, name: &str) -> Option<&ItemEntry> {
+        self.item(self.index(name)?)
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityTypeEntry {
+    pub name: String,
+    pub short_name: String,
+    pub id: u32,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EntityTypeRegistry {
+    types: Vec<Option<EntityTypeEntry>>,
+    by_name: FxHashMap<String, u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawRegistrySection {
+    #[serde(default)]
+    entries: BTreeMap<String, RawEntityType>,
+}
+
+#[derive(Deserialize)]
+struct RawEntityType {
+    protocol_id: u32,
+    #[serde(default)]
+    width: Option<f32>,
+    #[serde(default)]
+    height: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct RawRegistries {
+    #[serde(default, rename = "minecraft:entity_type")]
+    entity_type: RawRegistrySection,
+}
+
+impl EntityTypeRegistry {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, RegistryError> {
+        Self::from_registries_report(&read_report_bytes(path)?)
+    }
+
+    pub fn from_registries_report(bytes: &[u8]) -> Result<Self, RegistryError> {
+        if bytes.len() > MAX_REPORT_BYTES {
+            return Err(RegistryError::FileTooLarge(bytes.len() as u64));
+        }
+        let raw: RawRegistries = serde_json::from_slice(bytes)?;
+        let entries = raw.entity_type.entries;
+        if entries.len() > MAX_ENTITY_TYPES {
+            return Err(RegistryError::TooManyEntityTypes(entries.len()));
+        }
+
+        let mut max_id = 0u32;
+        let mut any = false;
+        for entry in entries.values() {
+            if entry.protocol_id >= MAX_ENTITY_TYPE_ID {
+                return Err(RegistryError::EntityTypeIdOutOfRange(entry.protocol_id));
+            }
+            max_id = max_id.max(entry.protocol_id);
+            any = true;
+        }
+
+        let mut types = if any {
+            vec![None; max_id as usize + 1]
+        } else {
+            Vec::new()
+        };
+        let mut by_name = FxHashMap::default();
+        for (name, raw) in entries {
+            let slot = &mut types[raw.protocol_id as usize];
+            if slot.is_some() {
+                return Err(RegistryError::DuplicateEntityType(raw.protocol_id));
+            }
+            by_name.insert(name.clone(), raw.protocol_id);
+            *slot = Some(EntityTypeEntry {
+                short_name: strip_minecraft_prefix(&name).to_string(),
+                name,
+                id: raw.protocol_id,
+                width: raw.width,
+                height: raw.height,
+            });
+        }
+        Ok(Self { types, by_name })
+    }
+
+    pub fn entity_type(&self, id: u32) -> Option<&EntityTypeEntry> {
+        self.types.get(id as usize)?.as_ref()
+    }
+
+    pub fn name(&self, id: u32) -> Option<&str> {
+        self.entity_type(id).map(|e| e.name.as_str())
+    }
+
+    pub fn short_name(&self, id: u32) -> Option<&str> {
+        self.entity_type(id).map(|e| e.short_name.as_str())
+    }
+
+    pub fn size(&self, id: u32) -> Option<(f32, f32)> {
+        let entry = self.entity_type(id)?;
+        Some((entry.width?, entry.height?))
+    }
+
+    pub fn id(&self, name: &str) -> Option<u32> {
+        if name.contains(':') {
+            self.by_name.get(name).copied()
+        } else {
+            self.by_name
+                .get(name)
+                .copied()
+                .or_else(|| self.by_name.get(&format!("minecraft:{name}")).copied())
+        }
+    }
+
+    pub fn by_name(&self, name: &str) -> Option<&EntityTypeEntry> {
+        self.entity_type(self.id(name)?)
+    }
+
+    pub fn entity_type_count(&self) -> usize {
+        self.types.len()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RegistryOrder {
+    names: Vec<Box<str>>,
+    by_name: FxHashMap<Box<str>, u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RegistryLookups {
+    orders: FxHashMap<String, RegistryOrder>,
+    tags: FxHashMap<String, FxHashMap<String, Box<[i32]>>>,
+}
+
+impl RegistryLookups {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn from_session(session: &ConfiguredSession) -> Result<Self, RegistryError> {
+        Self::from_registries(&session.registries, &session.tags)
+    }
+
+    pub fn from_registries(
+        registries: &[Registry],
+        tags: &[RegistryTags],
+    ) -> Result<Self, RegistryError> {
+        if registries.len() > MAX_REGISTRIES {
+            return Err(RegistryError::TooManyRegistries(registries.len()));
+        }
+        let mut orders = FxHashMap::default();
+        for registry in registries {
+            if registry.entries.len() > MAX_REGISTRY_ENTRIES {
+                return Err(RegistryError::TooManyEntries(registry.entries.len()));
+            }
+            let mut order = RegistryOrder {
+                names: Vec::with_capacity(registry.entries.len()),
+                by_name: FxHashMap::default(),
+            };
+            for entry in &registry.entries {
+                let id = order.names.len() as u32;
+                order.by_name.insert(entry.id.as_str().into(), id);
+                order.names.push(entry.id.as_str().into());
+            }
+            orders.insert(registry.id.clone(), order);
+        }
+        if tags.len() > MAX_REGISTRIES {
+            return Err(RegistryError::TooManyRegistries(tags.len()));
+        }
+        let mut tag_map: FxHashMap<String, FxHashMap<String, Box<[i32]>>> = FxHashMap::default();
+        for registry in tags {
+            if registry.tags.len() > MAX_REGISTRY_ENTRIES {
+                return Err(RegistryError::TooManyTags(registry.tags.len()));
+            }
+            let mut sets = FxHashMap::default();
+            for tag in &registry.tags {
+                if tag.entries.len() > MAX_TAG_ENTRIES {
+                    return Err(RegistryError::TooManyEntries(tag.entries.len()));
+                }
+                sets.insert(tag.name.clone(), tag.entries.as_slice().into());
+            }
+            tag_map.insert(registry.registry.clone(), sets);
+        }
+        Ok(Self {
+            orders,
+            tags: tag_map,
+        })
+    }
+
+    pub fn entries(&self, registry: &str) -> usize {
+        self.orders.get(registry).map_or(0, |o| o.names.len())
+    }
+
+    pub fn name(&self, registry: &str, id: i32) -> Option<&str> {
+        let index = usize::try_from(id).ok()?;
+        self.orders
+            .get(registry)?
+            .names
+            .get(index)
+            .map(|n| n.as_ref())
+    }
+
+    pub fn id(&self, registry: &str, name: &str) -> Option<u32> {
+        let order = self.orders.get(registry)?;
+        if name.contains(':') {
+            order.by_name.get(name).copied()
+        } else {
+            order.by_name.get(name).copied().or_else(|| {
+                order
+                    .by_name
+                    .get(format!("minecraft:{name}").as_str())
+                    .copied()
+            })
+        }
+    }
+
+    pub fn item_name(&self, id: i32) -> Option<&str> {
+        self.name(REGISTRY_ITEM, id)
+    }
+
+    pub fn block_name(&self, id: i32) -> Option<&str> {
+        self.name(REGISTRY_BLOCK, id)
+    }
+
+    pub fn entity_type_name(&self, id: i32) -> Option<&str> {
+        self.name(REGISTRY_ENTITY_TYPE, id)
+    }
+
+    pub fn item_id(&self, name: &str) -> Option<u32> {
+        self.id(REGISTRY_ITEM, name)
+    }
+
+    pub fn block_id(&self, name: &str) -> Option<u32> {
+        self.id(REGISTRY_BLOCK, name)
+    }
+
+    pub fn entity_type_id(&self, name: &str) -> Option<u32> {
+        self.id(REGISTRY_ENTITY_TYPE, name)
+    }
+
+    pub fn tag(&self, registry: &str, name: &str) -> Option<&[i32]> {
+        let sets = self.tags.get(registry)?;
+        let tag = if name.contains(':') {
+            sets.get(name)
+        } else {
+            sets.get(name)
+                .or_else(|| sets.get(&format!("minecraft:{name}")))
+        }?;
+        Some(tag.as_ref())
+    }
+
+    pub fn item_tag(&self, name: &str) -> Option<&[i32]> {
+        self.tag(REGISTRY_ITEM, name)
+    }
+
+    pub fn block_tag(&self, name: &str) -> Option<&[i32]> {
+        self.tag(REGISTRY_BLOCK, name)
+    }
+
+    pub fn entity_type_tag(&self, name: &str) -> Option<&[i32]> {
+        self.tag(REGISTRY_ENTITY_TYPE, name)
+    }
+
+    pub fn item_in_tag(&self, name: &str, id: i32) -> bool {
+        self.item_tag(name).is_some_and(|ids| ids.contains(&id))
+    }
+
+    pub fn block_in_tag(&self, name: &str, id: i32) -> bool {
+        self.block_tag(name).is_some_and(|ids| ids.contains(&id))
+    }
+
+    pub fn entity_type_in_tag(&self, name: &str, id: i32) -> bool {
+        self.entity_type_tag(name)
+            .is_some_and(|ids| ids.contains(&id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use mako_protocol::v774::configuration::{RegistryEntry, TagSet};
+
     use super::*;
 
     const SAMPLE_REPORT: &[u8] = br#"{
@@ -434,5 +868,391 @@ mod tests {
             BlockRegistry::from_blocks_report(b"not json"),
             Err(RegistryError::Json(_))
         ));
+    }
+
+    const ITEMS_REPORT: &[u8] = br#"{
+        "minecraft:stick": {
+            "components": {"minecraft:max_stack_size": 64}
+        },
+        "minecraft:diamond_pickaxe": {
+            "components": {
+                "minecraft:max_stack_size": 1,
+                "minecraft:max_damage": 1561,
+                "minecraft:tool": {"rules": []}
+            }
+        },
+        "minecraft:apple": {
+            "components": {
+                "minecraft:max_stack_size": 64,
+                "minecraft:consumable": {},
+                "minecraft:food": {"nutrition": 4}
+            }
+        },
+        "minecraft:iron_chestplate": {
+            "components": {
+                "minecraft:max_stack_size": 1,
+                "minecraft:max_damage": 240,
+                "minecraft:equippable": {"slot": "chest"}
+            }
+        },
+        "minecraft:air": {}
+    }"#;
+
+    #[test]
+    fn parses_items_report_components_and_flags() {
+        let reg = ItemRegistry::from_items_report(ITEMS_REPORT).unwrap();
+        assert_eq!(reg.item_count(), 5);
+
+        let pickaxe = reg.by_name("minecraft:diamond_pickaxe").unwrap();
+        assert_eq!(pickaxe.short_name, "diamond_pickaxe");
+        assert_eq!(pickaxe.max_stack_size, 1);
+        assert_eq!(pickaxe.max_damage, 1561);
+        assert!(pickaxe.is_damageable);
+        assert!(!pickaxe.is_food);
+        assert!(!pickaxe.is_equippable);
+        assert_eq!(
+            pickaxe.components.get("minecraft:tool"),
+            Some(&serde_json::json!({"rules": []}))
+        );
+
+        let apple = reg.by_name("apple").unwrap();
+        assert!(apple.is_food);
+        assert_eq!(apple.max_stack_size, 64);
+        assert_eq!(apple.max_damage, 0);
+
+        let chest = reg.by_name("minecraft:iron_chestplate").unwrap();
+        assert!(chest.is_equippable);
+        assert!(chest.is_damageable);
+
+        let air = reg.by_name("minecraft:air").unwrap();
+        assert_eq!(air.max_stack_size, 64);
+        assert!(air.components.is_empty());
+        assert!(!air.is_food);
+
+        let idx = reg.index("minecraft:stick").unwrap();
+        assert_eq!(reg.name(idx), Some("minecraft:stick"));
+        assert_eq!(reg.item(idx), Some(reg.by_name("minecraft:stick").unwrap()));
+        assert_eq!(reg.by_name("minecraft:missing"), None);
+    }
+
+    #[test]
+    fn items_report_supports_tagged_pair_components_and_limits() {
+        let tagged = br#"{
+            "minecraft:apple": {
+                "components": [
+                    {"type": "minecraft:max_stack_size", "value": 64},
+                    {"type": "minecraft:food", "value": {"nutrition": 4}},
+                    {"type": "broken"}
+                ]
+            }
+        }"#;
+        let reg = ItemRegistry::from_items_report(tagged).unwrap();
+        let apple = reg.by_name("minecraft:apple").unwrap();
+        assert_eq!(apple.max_stack_size, 64);
+        assert!(apple.is_food);
+        assert_eq!(apple.components.len(), 2);
+
+        let mut many = String::from("{");
+        for i in 0..=MAX_ITEMS {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("\"minecraft:i{i}\": {{}}"));
+        }
+        many.push('}');
+        assert!(matches!(
+            ItemRegistry::from_items_report(many.as_bytes()),
+            Err(RegistryError::TooManyItems(_))
+        ));
+
+        assert!(matches!(
+            ItemRegistry::from_items_report(b"not json"),
+            Err(RegistryError::Json(_))
+        ));
+    }
+
+    const REGISTRIES_REPORT: &[u8] = br#"{
+        "minecraft:entity_type": {
+            "protocol_id": 5,
+            "entries": {
+                "minecraft:item": {"protocol_id": 0},
+                "minecraft:zombie": {"protocol_id": 7, "width": 0.6, "height": 1.95},
+                "minecraft:creeper": {"protocol_id": 9}
+            }
+        },
+        "minecraft:item": {
+            "protocol_id": 7,
+            "entries": {"minecraft:stick": {"protocol_id": 100}}
+        }
+    }"#;
+
+    #[test]
+    fn parses_entity_types_from_registries_report() {
+        let reg = EntityTypeRegistry::from_registries_report(REGISTRIES_REPORT).unwrap();
+        assert_eq!(reg.entity_type_count(), 10);
+
+        assert_eq!(reg.name(0), Some("minecraft:item"));
+        assert_eq!(reg.short_name(7), Some("zombie"));
+        assert_eq!(reg.entity_type(9).unwrap().name, "minecraft:creeper");
+        assert_eq!(reg.entity_type(1), None);
+        assert_eq!(reg.size(7), Some((0.6, 1.95)));
+        assert_eq!(reg.size(9), None);
+        assert_eq!(reg.id("minecraft:zombie"), Some(7));
+        assert_eq!(reg.id("zombie"), Some(7));
+        assert_eq!(reg.by_name("creeper").unwrap().id, 9);
+        assert_eq!(reg.by_name("minecraft:missing"), None);
+    }
+
+    #[test]
+    fn entity_types_reject_duplicates_out_of_range_and_caps() {
+        let dup = br#"{"minecraft:entity_type": {"entries": {
+            "minecraft:a": {"protocol_id": 3},
+            "minecraft:b": {"protocol_id": 3}
+        }}}"#;
+        assert!(matches!(
+            EntityTypeRegistry::from_registries_report(dup),
+            Err(RegistryError::DuplicateEntityType(3))
+        ));
+
+        let big = format!(
+            r#"{{"minecraft:entity_type": {{"entries": {{"minecraft:a": {{"protocol_id": {MAX_ENTITY_TYPE_ID}}}}}}}}}"#
+        );
+        assert!(matches!(
+            EntityTypeRegistry::from_registries_report(big.as_bytes()),
+            Err(RegistryError::EntityTypeIdOutOfRange(MAX_ENTITY_TYPE_ID))
+        ));
+
+        let mut many = String::from(r#"{"minecraft:entity_type": {"entries": {"#);
+        for i in 0..=MAX_ENTITY_TYPES {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("\"minecraft:e{i}\": {{\"protocol_id\": {i}}}"));
+        }
+        many.push_str("}}}");
+        assert!(matches!(
+            EntityTypeRegistry::from_registries_report(many.as_bytes()),
+            Err(RegistryError::TooManyEntityTypes(_))
+        ));
+
+        let empty = br#"{"minecraft:dimension_type": {"entries": {}}}"#;
+        let reg = EntityTypeRegistry::from_registries_report(empty).unwrap();
+        assert_eq!(reg.entity_type_count(), 0);
+        assert_eq!(reg.name(0), None);
+    }
+
+    fn lookups_fixture() -> RegistryLookups {
+        let registries = vec![
+            Registry {
+                id: REGISTRY_ITEM.into(),
+                entries: vec![
+                    RegistryEntry {
+                        id: "minecraft:air".into(),
+                        data: None,
+                    },
+                    RegistryEntry {
+                        id: "minecraft:stick".into(),
+                        data: None,
+                    },
+                    RegistryEntry {
+                        id: "minecraft:apple".into(),
+                        data: None,
+                    },
+                ],
+            },
+            Registry {
+                id: REGISTRY_ENTITY_TYPE.into(),
+                entries: vec![
+                    RegistryEntry {
+                        id: "minecraft:item".into(),
+                        data: None,
+                    },
+                    RegistryEntry {
+                        id: "minecraft:zombie".into(),
+                        data: None,
+                    },
+                ],
+            },
+            Registry {
+                id: REGISTRY_BLOCK.into(),
+                entries: vec![
+                    RegistryEntry {
+                        id: "minecraft:air".into(),
+                        data: None,
+                    },
+                    RegistryEntry {
+                        id: "minecraft:stone".into(),
+                        data: None,
+                    },
+                    RegistryEntry {
+                        id: "minecraft:oak_log".into(),
+                        data: None,
+                    },
+                ],
+            },
+        ];
+        let tags = vec![
+            RegistryTags {
+                registry: REGISTRY_BLOCK.into(),
+                tags: vec![TagSet {
+                    name: "minecraft:logs".into(),
+                    entries: vec![2],
+                }],
+            },
+            RegistryTags {
+                registry: REGISTRY_ITEM.into(),
+                tags: vec![TagSet {
+                    name: "minecraft:foods".into(),
+                    entries: vec![2],
+                }],
+            },
+            RegistryTags {
+                registry: REGISTRY_ENTITY_TYPE.into(),
+                tags: vec![TagSet {
+                    name: "minecraft:undead".into(),
+                    entries: vec![1],
+                }],
+            },
+        ];
+        RegistryLookups::from_registries(&registries, &tags).unwrap()
+    }
+
+    #[test]
+    fn lookups_resolve_ids_names_and_tags() {
+        let lookups = lookups_fixture();
+
+        assert_eq!(lookups.item_name(1), Some("minecraft:stick"));
+        assert_eq!(lookups.item_name(3), None);
+        assert_eq!(lookups.item_name(-1), None);
+        assert_eq!(lookups.entity_type_name(1), Some("minecraft:zombie"));
+        assert_eq!(lookups.block_name(2), Some("minecraft:oak_log"));
+        assert_eq!(lookups.name("minecraft:missing", 0), None);
+
+        assert_eq!(lookups.item_id("minecraft:apple"), Some(2));
+        assert_eq!(lookups.item_id("apple"), Some(2));
+        assert_eq!(lookups.entity_type_id("zombie"), Some(1));
+        assert_eq!(lookups.block_id("minecraft:stone"), Some(1));
+        assert_eq!(lookups.item_id("minecraft:missing"), None);
+        assert_eq!(lookups.entries(REGISTRY_ITEM), 3);
+        assert_eq!(lookups.entries("minecraft:fluid"), 0);
+
+        assert_eq!(lookups.item_tag("minecraft:foods"), Some(&[2][..]));
+        assert_eq!(lookups.item_tag("foods"), Some(&[2][..]));
+        assert_eq!(lookups.block_tag("minecraft:logs"), Some(&[2][..]));
+        assert_eq!(lookups.entity_type_tag("minecraft:undead"), Some(&[1][..]));
+        assert_eq!(lookups.item_tag("minecraft:missing"), None);
+        assert_eq!(lookups.tag("minecraft:fluid", "minecraft:x"), None);
+
+        assert!(lookups.item_in_tag("minecraft:foods", 2));
+        assert!(!lookups.item_in_tag("minecraft:foods", 1));
+        assert!(lookups.block_in_tag("logs", 2));
+        assert!(lookups.entity_type_in_tag("minecraft:undead", 1));
+        assert!(!lookups.item_in_tag("minecraft:missing", 2));
+    }
+
+    #[test]
+    fn lookups_enforce_registry_entry_and_tag_caps() {
+        let registries: Vec<_> = (0..=MAX_REGISTRIES)
+            .map(|i| Registry {
+                id: format!("minecraft:r{i}"),
+                entries: Vec::new(),
+            })
+            .collect();
+        assert!(matches!(
+            RegistryLookups::from_registries(&registries, &[]),
+            Err(RegistryError::TooManyRegistries(_))
+        ));
+
+        let too_many_entries = vec![Registry {
+            id: REGISTRY_ITEM.into(),
+            entries: (0..=MAX_REGISTRY_ENTRIES)
+                .map(|i| RegistryEntry {
+                    id: format!("minecraft:i{i}"),
+                    data: None,
+                })
+                .collect(),
+        }];
+        assert!(matches!(
+            RegistryLookups::from_registries(&too_many_entries, &[]),
+            Err(RegistryError::TooManyEntries(_))
+        ));
+
+        let too_many_tags = vec![RegistryTags {
+            registry: REGISTRY_BLOCK.into(),
+            tags: vec![TagSet {
+                name: "minecraft:big".into(),
+                entries: vec![0; MAX_TAG_ENTRIES + 1],
+            }],
+        }];
+        assert!(matches!(
+            RegistryLookups::from_registries(&[], &too_many_tags),
+            Err(RegistryError::TooManyEntries(_))
+        ));
+
+        let too_many_tag_sets = vec![RegistryTags {
+            registry: REGISTRY_BLOCK.into(),
+            tags: (0..=MAX_REGISTRY_ENTRIES)
+                .map(|i| TagSet {
+                    name: format!("minecraft:t{i}"),
+                    entries: Vec::new(),
+                })
+                .collect(),
+        }];
+        assert!(matches!(
+            RegistryLookups::from_registries(&[], &too_many_tag_sets),
+            Err(RegistryError::TooManyTags(_))
+        ));
+    }
+
+    #[test]
+    fn world_resolves_entity_and_item_names_through_lookups() {
+        use mako_protocol::v774::entities::LpVec3;
+        use mako_protocol::v774::entities::clientbound::SpawnEntity;
+        use mako_protocol::v774::slot::Slot;
+        use mako_protocol::v774::slot::clientbound::SetPlayerInventory;
+
+        use crate::{Dimension, World};
+
+        let mut world = World::new(Dimension::OVERWORLD);
+        world.registries = lookups_fixture();
+
+        world.entities.spawn(&SpawnEntity {
+            entity_id: 10,
+            uuid: 1,
+            kind: 1,
+            position: [0.0; 3],
+            velocity: LpVec3([0.0; 3]),
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        });
+        assert_eq!(
+            world.entities.entity_name(&world.registries, 10),
+            Some("minecraft:zombie")
+        );
+        assert_eq!(world.entity_name(10), Some("minecraft:zombie"));
+        assert_eq!(world.entity_name(999), None);
+        assert!(world.entity_in_tag(10, "minecraft:undead"));
+        assert!(!world.entity_in_tag(10, "minecraft:arthropods"));
+
+        assert!(world.inventory.apply_player_inventory(&SetPlayerInventory {
+            slot: 0,
+            item: Slot {
+                count: 3,
+                item_id: 2,
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
+        }));
+        assert_eq!(world.held_item_name(), Some("minecraft:apple"));
+        assert_eq!(world.item_name(2), Some("minecraft:apple"));
+        assert_eq!(world.item_name(77), None);
+        assert_eq!(
+            world.inventory.item_name(&world.registries, 36),
+            Some("minecraft:apple")
+        );
+        assert_eq!(world.inventory.item_name(&world.registries, 9), None);
+        assert!(world.registries.item_in_tag("minecraft:foods", 2));
     }
 }
