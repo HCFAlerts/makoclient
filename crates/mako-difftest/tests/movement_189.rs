@@ -6,8 +6,8 @@ use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
     Aabb, Abilities, Attribute, Boat, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue,
     DigStatus, EntityAction, Input, Modifier, MovePacket, Pick, Player, SentState, Target, TickEnd,
-    TickOutput, TickStart, Walker, break_cue, entity_box, fall_damage, hit_cue, landing_multiplier,
-    mounted_offset, pick,
+    TickOutput, TickStart, Walker, adventure_outline, break_cue, entity_box, fall_damage, hit_cue,
+    landing_multiplier, mounted_offset, pick,
 };
 use mako_protocol::Packet;
 use mako_protocol::nbt::{Nbt, write_root};
@@ -1390,6 +1390,26 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
         if let Some(slot) = clicker.sync_slot(world.inventory.selected()) {
             ours.push(format!("held_item {slot}"));
+        }
+        if let Some(outline) = expected.get("outline").and_then(Value::as_bool) {
+            let picked = pick(
+                &world,
+                player.eye_position(),
+                player.head_yaw,
+                player.pitch,
+                false,
+                Vec::new(),
+                &mut scratch,
+            );
+            let shown = match picked {
+                Pick::Block { block, .. } => world.inventory.held().is_some_and(|stack| {
+                    adventure_outline(stack, world.block(block[0], block[1], block[2]).id())
+                }),
+                _ => false,
+            };
+            if shown != outline {
+                diff.push(format!("tick {tick}: outline {shown}, java {outline}"));
+            }
         }
         if let Some(target) = expected.get("target") {
             let picked = pick(

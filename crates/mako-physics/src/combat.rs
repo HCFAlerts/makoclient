@@ -1633,6 +1633,12 @@ fn listed(cache: &mut Option<(u64, Box<[u16]>)>, world: &World, field: &str, id:
     ids.contains(&id)
 }
 
+pub fn adventure_outline(stack: &ItemStack, id: u16) -> bool {
+    stack.tag_hash != 0
+        && (block_list(stack, "CanDestroy").contains(&id)
+            || block_list(stack, "CanPlaceOn").contains(&id))
+}
+
 fn block_list(stack: &ItemStack, field: &str) -> Box<[u16]> {
     let mut raw = stack.raw_tag.as_deref().unwrap_or_default();
     let Some(tag) = read_root(&mut raw).ok().flatten() else {
