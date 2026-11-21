@@ -182,6 +182,16 @@ public final class Oracle {
 		}
 	}
 
+	private static boolean outlineShown(MinecraftClient mc) {
+		try {
+			java.lang.reflect.Method method = net.minecraft.client.render.GameRenderer.class.getDeclaredMethod("shouldRenderBlockOutline");
+			method.setAccessible(true);
+			return (Boolean) method.invoke(mc.gameRenderer);
+		} catch (ReflectiveOperationException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
 	public void beforeTick(MinecraftClient mc) {
 		if (!enabled) {
 			return;
@@ -399,6 +409,9 @@ public final class Oracle {
 				if (combat) {
 					state.put("entities", boxes);
 					state.put("target", target(mc.result));
+				}
+				if (scenario.adventure) {
+					state.put("outline", outlineShown(mc));
 				}
 				trace.add(state);
 				tick++;

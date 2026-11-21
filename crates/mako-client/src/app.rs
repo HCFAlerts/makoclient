@@ -14,8 +14,8 @@ use mako_integrated_server::{
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, dragon_parts,
-    entity_box, eye_medium, outline_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget,
+    adventure_outline, dragon_parts, entity_box, eye_medium, outline_box, pick,
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
@@ -3086,19 +3086,22 @@ impl App {
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
-        if !self.in_game || !self.physics_active() || self.gamemode >= 2 || self.hud.hidden {
+        if !self.in_game || !self.physics_active() || self.gamemode >= 3 || self.hud.hidden {
             return None;
         }
         let player = &self.sim.player;
         let (x, y, z) = player.interpolated_position(self.sim.alpha());
         let eye = [x, y + f64::from(player.eye_height()), z];
-        block_outline(
+        let adventure = self.gamemode == 2;
+        let held = self.world.inventory.held();
+        block_outline_where(
             &self.world,
             eye,
             (player.yaw, player.pitch),
             self.gamemode == 1,
             self.vehicle,
             &mut self.outline_boxes,
+            |id| !adventure || held.is_some_and(|stack| adventure_outline(stack, id)),
         )
     }
 
@@ -4430,7 +4433,7 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
-            if let Some(range) = entity.mob_render_range()
+            if let Some(range) = entity.render_range()
                 && sample.position.distance_squared(camera.position) >= range * range
             {
                 continue;
@@ -4666,6 +4669,11 @@ impl App {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            if let Some(range) = entity.render_range()
+                && pos.distance_squared(camera.position) >= range * range
+            {
+                continue;
+            }
             let reach = match entity.kind {
                 EntityKind::Object {
                     kind: OBJECT_BOBBER,
@@ -5053,6 +5061,11 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if entity.render_range().is_some_and(|range| {
+                sample.position.distance_squared(camera.position) >= range * range
+            }) {
+                continue;
+            }
             if !frustum.intersects_aabb(
                 sample.position - PLAYER_CULL_BELOW,
                 sample.position + PLAYER_CULL_ABOVE,
@@ -5284,7 +5297,7 @@ impl App {
                     Vec3::new(x as f32, y as f32, z as f32)
                 });
             if entity
-                .mob_render_range()
+                .render_range()
                 .is_some_and(|range| position.distance_squared(viewer) >= range * range)
             {
                 continue;
@@ -7235,10 +7248,22 @@ fn crack_model(world: &World, block: [i32; 3]) -> Option<mako_render::block_mode
 pub fn block_outline(
     world: &World,
     eye: [f64; 3],
+    rotation: (f32, f32),
+    creative: bool,
+    vehicle: Option<i32>,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Vec3, Vec3)> {
+    block_outline_where(world, eye, rotation, creative, vehicle, scratch, |_| true)
+}
+
+fn block_outline_where(
+    world: &World,
+    eye: [f64; 3],
     (yaw, pitch): (f32, f32),
     creative: bool,
     vehicle: Option<i32>,
     scratch: &mut Vec<Aabb>,
+    shown: impl Fn(u16) -> bool,
 ) -> Option<(Vec3, Vec3)> {
     if eye_medium(world, eye) == Medium::Water {
         return None;
@@ -7255,6 +7280,9 @@ pub fn block_outline(
     let Pick::Block { block, .. } = picked else {
         return None;
     };
+    if !shown(world.block(block[0], block[1], block[2]).id()) {
+        return None;
+    }
     let b = outline_box(world, block, scratch)?;
     Some((
         Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
@@ -7396,6 +7424,31 @@ mod tests {
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn adventure_outlines_need_the_block_in_a_held_list() {
+        use mako_protocol::nbt::{Nbt, write_root};
+        let tagged = |field: &str| {
+            let mut raw = Vec::new();
+            let list = Nbt::List(vec![Nbt::String("stone".to_owned())]);
+            write_root(
+                &mut raw,
+                Some(&Nbt::Compound(vec![(field.to_owned(), list)])),
+            );
+            let mut stack = mako_world::ItemStack::new(280, 1, 0);
+            stack.raw_tag = Some(raw.into_boxed_slice());
+            stack.tag_hash = 1;
+            stack
+        };
+        assert!(adventure_outline(&tagged("CanDestroy"), 1));
+        assert!(adventure_outline(&tagged("CanPlaceOn"), 1));
+        assert!(!adventure_outline(&tagged("CanDestroy"), 3));
+        assert!(!adventure_outline(&tagged("Lore"), 1));
+        assert!(!adventure_outline(
+            &mako_world::ItemStack::new(280, 1, 0),
+            1
+        ));
+    }
 
     fn back_button() -> mako_mods::KeyBind {
         mako_mods::KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)

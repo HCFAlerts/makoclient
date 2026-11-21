@@ -150,6 +150,7 @@ final class ChatItemProbe {
 					writer.write(item.getKey() + " " + item.getValue() + "\n");
 				}
 			}
+			RenderRangeProbe.write(mc, new File(target));
 		} catch (IOException e) {
 			throw new IllegalStateException(e);
 		}
