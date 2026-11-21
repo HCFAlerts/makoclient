@@ -6,6 +6,12 @@ export const CLIENT_ICONS = {
   vanilla: "cube",
 };
 
+export function logoUrl(icon) {
+  return typeof icon === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(icon)
+    ? icon
+    : "";
+}
+
 export const IMPORT_PATH = "Mods → Settings → Import";
 
 export function plural(count, word) {
@@ -69,6 +75,7 @@ export function rowModel(source, entry) {
       return {
         state: "importing",
         icon,
+        image: logoUrl(source.icon),
         text: offerText(source.label, source.source),
         summary: "",
         actions: [{ id: "busy", label: "Importing…", button: true }],
@@ -97,6 +104,7 @@ export function rowModel(source, entry) {
       return {
         state: "offer",
         icon,
+        image: logoUrl(source.icon),
         text: offerText(source.label, source.source),
         summary: "",
         actions: [

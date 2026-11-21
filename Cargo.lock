@@ -3280,6 +3280,7 @@ name = "mako-import"
 version = "0.1.0"
 dependencies = [
  "mako-mods",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

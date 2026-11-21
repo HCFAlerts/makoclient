@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use mako_import::{Applied, Backup, Client, Env, HintState, ImportPlan, Install, Player, Support};
+use base64::Engine;
+use mako_import::{
+    Applied, Backup, Client, Env, HintState, IconSearch, ImportPlan, Install, Player, Support,
+};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -10,19 +13,32 @@ pub struct Source {
     pub profile: Option<String>,
     pub minecraft_version: Option<String>,
     pub supported: bool,
+    pub icon: Option<String>,
 }
 
 fn config_dir() -> Result<PathBuf, String> {
     mako_mods::config_dir().ok_or_else(|| "Could not find the Mako settings folder.".to_string())
 }
 
+fn icon_data_url(png: &[u8]) -> String {
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    )
+}
+
 pub fn detect() -> Vec<Source> {
+    let search = IconSearch::from_process();
+    let cache = config_dir().ok().map(|dir| dir.join("client-icons"));
     mako_import::detect(&Env::from_process())
         .iter()
         .map(|install| {
             let supported = install.support == Support::Supported;
             let report = supported.then(|| mako_import::import(install));
+            let icon = mako_import::cached_client_icon(install.client, &search, cache.as_deref())
+                .map(|png| icon_data_url(&png));
             Source {
+                icon,
                 source: install.client,
                 label: install.client.name(),
                 profile: report
@@ -90,6 +106,7 @@ mod tests {
             profile: Some("pvp".into()),
             minecraft_version: None,
             supported: true,
+            icon: None,
         };
         assert_eq!(
             serde_json::to_value(&source).ok(),
@@ -99,8 +116,14 @@ mod tests {
                 "profile": "pvp",
                 "minecraft_version": null,
                 "supported": true,
+                "icon": null,
             }))
         );
         assert!(find("../lunar").is_err());
+    }
+
+    #[test]
+    fn icons_become_png_data_urls() {
+        assert_eq!(icon_data_url(&[1, 2, 3]), "data:image/png;base64,AQID");
     }
 }

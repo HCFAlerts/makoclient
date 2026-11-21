@@ -1017,6 +1017,10 @@ main {
 img.entry-icon {
   image-rendering: pixelated;
 }
+img.client-logo {
+  object-fit: contain;
+  image-rendering: auto;
+}
 .entry-text {
   flex: 1;
   min-width: 0;
