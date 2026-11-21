@@ -132,7 +132,7 @@ mod tests {
         }
         slots.begin_frame();
         slots.acquire(0, 1, 0);
-        assert_eq!(slots.acquire(100, 1, 0), Some((1, true)));
+        assert_eq!(slots.acquire(i32::from(MAP_SLOTS), 1, 0), Some((1, true)));
         assert_eq!(slots.acquire(0, 1, 0), Some((0, false)));
         assert_eq!(slots.acquire(1, 1, 0), Some((2, true)));
     }
