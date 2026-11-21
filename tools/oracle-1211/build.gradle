@@ -1,0 +1,31 @@
+plugins {
+	id "net.fabricmc.fabric-loom-remap" version "${loom_version}"
+}
+
+version = "0.1.0"
+group = "eu.makoclient"
+base { archivesName = "mako-oracle-1211" }
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.encoding = "UTF-8"
+	it.options.release = 21
+}
+
+loom {
+	runs {
+		client {
+			vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.21.11').absolutePath}"
+			vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.21.11').absolutePath}"
+		}
+	}
+}

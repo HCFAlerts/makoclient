@@ -287,6 +287,42 @@ pub fn verify_chat_signature(
     Ok(verifying_key.verify(&payload, &sig).is_ok())
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatKeys {
+    pub private_key_der: Vec<u8>,
+    pub public_key_der: Vec<u8>,
+    pub key_signature: Vec<u8>,
+    pub expires_at_ms: i64,
+}
+
+impl fmt::Debug for ChatKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatKeys")
+            .field("private_key_len", &self.private_key_der.len())
+            .field("public_key_len", &self.public_key_der.len())
+            .field("key_signature_len", &self.key_signature.len())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+impl ChatKeys {
+    pub fn is_expired_at(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+
+    pub fn signer(&self, sender: u128) -> Result<ChatSigner> {
+        ChatSigner::new(
+            sender,
+            ChatSigner::random_session_id()?,
+            &self.private_key_der,
+            self.public_key_der.clone(),
+            self.key_signature.clone(),
+            self.expires_at_ms,
+        )
+    }
+}
+
 pub struct ChatSigner {
     sender: u128,
     session_id: u128,
@@ -372,6 +408,10 @@ impl ChatSigner {
 
     pub fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
+    }
+
+    pub fn is_expired_at(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
     }
 
     pub fn session_update_packet(&self) -> ChatSessionUpdate {

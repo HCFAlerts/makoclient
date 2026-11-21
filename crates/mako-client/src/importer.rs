@@ -1,21 +1,37 @@
 use std::collections::HashSet;
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use mako_assets::Image;
 use mako_import::{
-    Backup, Client, Env, Group, HintState, ImportPlan, ImportReport, ItemValue, LiveApplied,
-    Player, Reason, Restored, Support,
+    Backup, Client, Env, Group, HintState, IconSearch, ImportPlan, ImportReport, ItemValue,
+    LiveApplied, Player, Reason, Restored, Support,
 };
 use mako_mods::ModConfig;
+use mako_render::Renderer;
+use mako_render::ui::{ICON_SIZE, ICON_SLOTS};
 
 use crate::keybinds::code_label;
 
 pub const OFFER: &str =
     "Coming from {label}? Import your settings and play like you always do, with better FPS.";
+pub const ICON_SLOT_BASE: u16 = ICON_SLOTS - 1 - Client::ALL.len() as u16;
+const MAX_ICON_BYTES: usize = 1024 * 1024;
+const MAX_ICON_EDGE: u32 = 1024;
+
+pub fn icon_slot(client: Client) -> u16 {
+    let offset = Client::ALL
+        .iter()
+        .position(|&candidate| candidate == client)
+        .unwrap_or(0) as u16;
+    ICON_SLOT_BASE + offset
+}
 
 pub struct Source {
     pub client: Client,
     pub detail: String,
+    pub icon_slot: Option<u16>,
     report: Option<ImportReport>,
 }
 
@@ -31,6 +47,7 @@ impl Source {
 
 struct Scan {
     sources: Vec<Source>,
+    icons: Vec<(u16, Image)>,
     backups: Vec<Backup>,
     hint: HintState,
 }
@@ -69,6 +86,7 @@ pub struct Importer {
     pub status: Status,
     pub last_backup: Option<Backup>,
     pub hud_changed: bool,
+    pending_icons: Vec<(u16, Image)>,
     job: Option<Job>,
 }
 
@@ -225,7 +243,80 @@ fn summary(plan: &ImportPlan, applied: &[String]) -> String {
     )
 }
 
+fn decode_client_icon(bytes: &[u8]) -> Option<Image> {
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if info.width == 0
+        || info.height == 0
+        || info.width > MAX_ICON_EDGE
+        || info.height > MAX_ICON_EDGE
+    {
+        return None;
+    }
+    drop(reader);
+    let image = mako_assets::decode_png(bytes).ok()?;
+    fit_icon(&image)
+}
+
+fn fit_icon(image: &Image) -> Option<Image> {
+    let (w, h) = (image.width, image.height);
+    if w == 0 || h == 0 || image.rgba.len() != (w * h * 4) as usize {
+        return None;
+    }
+    if w == ICON_SIZE && h == ICON_SIZE {
+        return Some(image.clone());
+    }
+    let edge = ICON_SIZE;
+    let longest = w.max(h);
+    let cols = ((edge * w + longest / 2) / longest).clamp(1, edge);
+    let rows = ((edge * h + longest / 2) / longest).clamp(1, edge);
+    let (left, top) = ((edge - cols) / 2, (edge - rows) / 2);
+    let mut rgba = vec![0u8; (edge * edge * 4) as usize];
+    for dy in 0..rows {
+        for dx in 0..cols {
+            let (x0, x1) = (dx * w / cols, ((dx + 1) * w / cols).max(dx * w / cols + 1));
+            let (y0, y1) = (dy * h / rows, ((dy + 1) * h / rows).max(dy * h / rows + 1));
+            let mut sum = [0u64; 3];
+            let mut alpha = 0u64;
+            let mut count = 0u64;
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let at = ((y * w + x) * 4) as usize;
+                    let a = u64::from(image.rgba[at + 3]);
+                    for (channel, &src) in sum.iter_mut().zip(&image.rgba[at..at + 3]) {
+                        *channel += u64::from(src) * a;
+                    }
+                    alpha += a;
+                    count += 1;
+                }
+            }
+            if count == 0 || alpha == 0 {
+                continue;
+            }
+            let dst = (((top + dy) * edge + left + dx) * 4) as usize;
+            for (dst_c, &channel) in rgba[dst..dst + 3].iter_mut().zip(&sum) {
+                *dst_c = (channel / alpha) as u8;
+            }
+            rgba[dst + 3] = (alpha / count) as u8;
+        }
+    }
+    Some(Image {
+        width: edge,
+        height: edge,
+        rgba,
+    })
+}
+
 fn scan(dir: Option<PathBuf>) -> Scan {
+    let search = IconSearch::from_process();
+    let cache = dir.as_deref().map(|dir| dir.join("client-icons"));
+    let mut icons = Vec::new();
+    let mut uploaded = HashSet::new();
     let sources = mako_import::detect(&Env::from_process())
         .into_iter()
         .map(|install| {
@@ -246,6 +337,19 @@ fn scan(dir: Option<PathBuf>) -> Scan {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
+            let slot = icon_slot(install.client);
+            let icon_slot = if uploaded.contains(&slot) {
+                Some(slot)
+            } else if let Some(image) =
+                mako_import::cached_client_icon(install.client, &search, cache.as_deref())
+                    .and_then(|png| decode_client_icon(&png))
+            {
+                uploaded.insert(slot);
+                icons.push((slot, image));
+                Some(slot)
+            } else {
+                None
+            };
             Source {
                 client: install.client,
                 detail: if detail.is_empty() {
@@ -253,6 +357,7 @@ fn scan(dir: Option<PathBuf>) -> Scan {
                 } else {
                     detail
                 },
+                icon_slot,
                 report,
             }
         })
@@ -266,6 +371,7 @@ fn scan(dir: Option<PathBuf>) -> Scan {
     };
     Scan {
         sources,
+        icons,
         backups,
         hint,
     }
@@ -287,7 +393,14 @@ impl Importer {
             status: Status::Idle,
             last_backup: None,
             hud_changed: false,
+            pending_icons: Vec::new(),
             job: None,
+        }
+    }
+
+    pub fn pump_icons(&mut self, renderer: &Renderer) {
+        for (slot, image) in self.pending_icons.drain(..) {
+            renderer.set_server_icon(slot, &image);
         }
     }
 
@@ -479,6 +592,7 @@ impl Importer {
             Job::Scan(receiver) => match receiver.try_recv() {
                 Ok(scan) => {
                     self.sources = scan.sources;
+                    self.pending_icons.extend(scan.icons);
                     self.backups = scan.backups;
                     self.hint = self.hint.max(scan.hint);
                     if !self.scanned {
@@ -631,11 +745,13 @@ impl Importer {
             Source {
                 client: Client::Lunar,
                 detail: "Profile default · Minecraft 1.8.9".into(),
+                icon_slot: None,
                 report: Some(report),
             },
             Source {
                 client: Client::Badlion,
                 detail: "Settings found".into(),
+                icon_slot: None,
                 report: None,
             },
         ];
@@ -711,5 +827,51 @@ mod tests {
         assert_eq!(item_label("key:key.hotbar.1", "key.hotbar.1"), "Hotbar 1");
         assert_eq!(item_label("option:fov", "FOV"), "FOV");
         assert_eq!(sentence("the backup is damaged"), "The backup is damaged.");
+    }
+
+    #[test]
+    fn client_icon_slots_are_unique_and_leave_room_for_servers_and_logo() {
+        let mut seen = HashSet::new();
+        for client in Client::ALL {
+            let slot = icon_slot(client);
+            assert!(slot >= ICON_SLOT_BASE);
+            assert!(slot < ICON_SLOTS - 1);
+            assert!(seen.insert(slot));
+        }
+        const { assert!(ICON_SLOT_BASE > 64) };
+    }
+
+    #[test]
+    fn client_icons_decode_fit_aspect_ratio_and_reject_bad_input() {
+        let wide = Image {
+            width: 128,
+            height: 64,
+            rgba: [40, 120, 220, 255].repeat(128 * 64),
+        };
+        let bytes = mako_assets::encode_png(&wide).unwrap();
+        let fitted = decode_client_icon(&bytes).unwrap();
+        assert_eq!((fitted.width, fitted.height), (ICON_SIZE, ICON_SIZE));
+        let top_row_alpha = fitted.rgba[3];
+        let center = (((ICON_SIZE / 2) * ICON_SIZE + ICON_SIZE / 2) * 4) as usize;
+        assert_eq!(top_row_alpha, 0);
+        assert_eq!(&fitted.rgba[center..center + 4], &[40, 120, 220, 255]);
+
+        let exact = Image {
+            width: ICON_SIZE,
+            height: ICON_SIZE,
+            rgba: [10, 20, 30, 255].repeat((ICON_SIZE * ICON_SIZE) as usize),
+        };
+        let exact_bytes = mako_assets::encode_png(&exact).unwrap();
+        assert_eq!(decode_client_icon(&exact_bytes), Some(exact));
+
+        assert!(decode_client_icon(&[]).is_none());
+        assert!(decode_client_icon(b"not a png").is_none());
+        let huge = Image {
+            width: MAX_ICON_EDGE + 1,
+            height: 1,
+            rgba: vec![255; ((MAX_ICON_EDGE + 1) * 4) as usize],
+        };
+        let huge_bytes = mako_assets::encode_png(&huge).unwrap();
+        assert!(decode_client_icon(&huge_bytes).is_none());
     }
 }

@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
 use mako_integrated_server::Saves;
-use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
@@ -275,7 +274,7 @@ impl Icons {
         } else {
             favicon::decode(key)
         }?;
-        if self.next >= ICON_SLOTS {
+        if self.next >= crate::importer::ICON_SLOT_BASE {
             return None;
         }
         let slot = self.next;
@@ -300,7 +299,7 @@ impl Icons {
     }
 
     fn full(&self) -> bool {
-        self.next >= ICON_SLOTS
+        self.next >= crate::importer::ICON_SLOT_BASE
     }
 
     fn clear(&mut self) {
@@ -1475,22 +1474,27 @@ impl Menu {
                 crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 if let Some(offer) = &self.import_offer {
-                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.65), 0.0);
                     let (import_x, _) = Self::offer_buttons_x(w);
                     let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
-                    let text = if font.rendered_width(ui, offer) <= max {
-                        offer.as_str()
-                    } else {
-                        offer.split_inclusive('?').next().unwrap_or(offer)
-                    };
-                    if let Some(line) = wrap(ui, font, text, max).first() {
-                        font.draw(
-                            ui,
-                            OFFER_MARGIN,
-                            (OFFER_BANNER_H - 8.0) / 2.0,
-                            line,
-                            rgb(WHITE),
-                        );
+                    let lines = offer_lines(ui, font, offer, max);
+                    let banner_h = offer_banner_height(lines.len());
+                    ui.rect(0.0, 0.0, w, banner_h, mako_render::rgba(0, 0.65), 0.0);
+                    if !lines.is_empty() {
+                        let start_y = if lines.len() == 1 {
+                            (banner_h - 8.0) / 2.0
+                        } else {
+                            let text_h = lines.len() as f32 * LINE;
+                            ((banner_h - text_h) / 2.0).floor().max(2.0)
+                        };
+                        for (i, line) in lines.iter().enumerate() {
+                            font.draw(
+                                ui,
+                                OFFER_MARGIN,
+                                start_y + i as f32 * LINE,
+                                line,
+                                rgb(WHITE),
+                            );
+                        }
                     }
                 }
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
@@ -1880,6 +1884,33 @@ fn wrap(ui: &mut Ui, font: &BitmapFont, text: &str, max: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+fn offer_lines(ui: &mut Ui, font: &BitmapFont, offer: &str, max: f32) -> Vec<String> {
+    if max <= 0.0 {
+        return Vec::new();
+    }
+    if font.rendered_width(ui, offer) <= max {
+        return vec![offer.to_string()];
+    }
+    if let Some((head, tail)) = offer.split_once('?') {
+        let first = format!("{head}?").trim().to_string();
+        let second = tail.trim();
+        if !second.is_empty()
+            && font.rendered_width(ui, &first) <= max
+            && font.rendered_width(ui, second) <= max
+        {
+            return vec![first, second.to_string()];
+        }
+    }
+    wrap(ui, font, offer, max)
+}
+
+fn offer_banner_height(lines: usize) -> f32 {
+    if lines <= 1 {
+        return OFFER_BANNER_H;
+    }
+    (lines as f32 * LINE + 8.0).max(OFFER_BANNER_H)
 }
 
 #[cfg(test)]
@@ -2274,6 +2305,43 @@ mod tests {
         m.set_safe_mode_notice(true);
         assert_eq!(m.key(KeyCode::Enter, None, false, &lang), None);
         assert!(has_label(&m, size, "Singleplayer"));
+    }
+
+    #[test]
+    fn the_import_offer_wraps_the_full_message_at_large_gui_scales() {
+        let offer = crate::importer::OFFER.replace("{label}", "Lunar Client");
+        let font = BitmapFont::from_atlas(&[]);
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 3.0);
+
+        for width in [320.0, 427.0, 480.0, 640.0, 800.0] {
+            let (import_x, _) = Menu::offer_buttons_x(width);
+            let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
+            let lines = offer_lines(&mut ui, &font, &offer, max);
+            assert!(!lines.is_empty());
+            assert_eq!(lines.join(" "), offer);
+            for line in &lines {
+                assert!(
+                    font.rendered_width(&mut ui, line) <= max,
+                    "line {line:?} exceeded {max} at width {width}"
+                );
+            }
+            let banner_h = offer_banner_height(lines.len());
+            let text_h = lines.len() as f32 * LINE;
+            assert!(banner_h >= OFFER_BANNER_H);
+            assert!(banner_h >= text_h + 8.0);
+        }
+
+        let second = offer.split_once('?').unwrap().1.trim();
+        let sentence_max = font.rendered_width(&mut ui, second) + 2.0;
+        assert_eq!(
+            offer_lines(&mut ui, &font, &offer, sentence_max),
+            vec!["Coming from Lunar Client?".to_string(), second.to_string()]
+        );
+        assert_eq!(offer_banner_height(1), OFFER_BANNER_H);
+        assert_eq!(offer_banner_height(2), 2.0 * LINE + 8.0);
+        assert!(offer_banner_height(3) > offer_banner_height(2));
+        assert!(offer_lines(&mut ui, &font, &offer, 0.0).is_empty());
     }
 
     #[test]

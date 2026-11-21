@@ -16,6 +16,8 @@ pub const MAX_SECTIONS: usize = 4064 / 16;
 const MAX_HEIGHTMAPS: usize = 16;
 const MAX_HEIGHTMAP_LONGS: usize = 1024;
 const MAX_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BIOME_CHUNKS: usize = 1024;
+const MAX_BIOME_DATA_BYTES: usize = 1 << 20;
 const MAX_BLOCK_ENTITIES: usize = 1 << 16;
 const MAX_LIGHT_MASK_LONGS: usize = 64;
 const MAX_LIGHT_ARRAYS: usize = MAX_SECTIONS + 2;
@@ -347,6 +349,78 @@ impl Packet for UnloadChunk {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkBiomeData {
+    pub x: i32,
+    pub z: i32,
+    pub biomes: Vec<PalettedContainer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkBiomes {
+    pub chunks: Vec<ChunkBiomeData>,
+}
+
+impl Packet for ChunkBiomes {
+    const ID: i32 = 0x0d;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.chunks.len() > MAX_BIOME_CHUNKS {
+            return Err(Error::TooManyEntries {
+                len: self.chunks.len(),
+                max: MAX_BIOME_CHUNKS,
+            });
+        }
+        write_var_int(out, self.chunks.len() as i32);
+        for chunk in &self.chunks {
+            write_i32(out, chunk.z);
+            write_i32(out, chunk.x);
+            let mut data = Vec::new();
+            for container in &chunk.biomes {
+                container.write(&mut data);
+            }
+            if data.len() > MAX_BIOME_DATA_BYTES {
+                return Err(Error::TooManyEntries {
+                    len: data.len(),
+                    max: MAX_BIOME_DATA_BYTES,
+                });
+            }
+            write_var_int(out, data.len() as i32);
+            out.extend_from_slice(&data);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        whole_body(r, |s| {
+            let n = count(s, MAX_BIOME_CHUNKS)?;
+            let mut chunks = Vec::with_capacity(n.min(256));
+            for _ in 0..n {
+                let z = read_i32(s)?;
+                let x = read_i32(s)?;
+                let len = count(s, MAX_BIOME_DATA_BYTES)?;
+                if s.len() < len {
+                    return Err(Error::UnexpectedEof);
+                }
+                let (mut data, rest) = s.split_at(len);
+                *s = rest;
+                let mut biomes = Vec::new();
+                while !data.is_empty() {
+                    if biomes.len() >= MAX_SECTIONS {
+                        return Err(Error::TooManyEntries {
+                            len: biomes.len() + 1,
+                            max: MAX_SECTIONS,
+                        });
+                    }
+                    biomes.push(PalettedContainer::read(&mut data, SECTION_BIOMES, 4)?);
+                }
+                chunks.push(ChunkBiomeData { x, z, biomes });
+            }
+            Ok(Self { chunks })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,10 +531,9 @@ mod tests {
         assert_eq!(back, chunk);
         assert_eq!(back.sections(1).unwrap()[0].block(0, 3, 0), Some(9));
         let unload = UnloadChunk { x: 4, z: -9 };
-        assert_eq!(
-            UnloadChunk::decode(&unload.encode().unwrap()).unwrap(),
-            unload
-        );
+        let unload_bytes = unload.encode().unwrap();
+        assert_eq!(unload_bytes, vec![0x25, 0xff, 0xff, 0xff, 0xf7, 0, 0, 0, 4]);
+        assert_eq!(UnloadChunk::decode(&unload_bytes).unwrap(), unload);
 
         let mut bad = vec![0x2c];
         write_i32(&mut bad, 0);
@@ -478,5 +551,59 @@ mod tests {
         write_i16(&mut bits, 0);
         write_u8(&mut bits, 40);
         assert!(read_sections(&bits, 1).is_err());
+    }
+
+    #[test]
+    fn chunk_biomes_read_paletted_sections_and_reject_bad_sizes() {
+        let flat = flat_section();
+        let values: Vec<i32> = (0..SECTION_BIOMES as i32).map(|i| i % 3).collect();
+        let biomes = vec![
+            flat.biomes.clone(),
+            PalettedContainer {
+                bits: 2,
+                palette: Palette::Indirect(vec![1, 40, 7]),
+                data: pack(&values, 2),
+                entries: SECTION_BIOMES,
+            },
+        ];
+        let packet = ChunkBiomes {
+            chunks: vec![
+                ChunkBiomeData {
+                    x: -2,
+                    z: 7,
+                    biomes: biomes.clone(),
+                },
+                ChunkBiomeData {
+                    x: 0,
+                    z: 0,
+                    biomes: Vec::new(),
+                },
+            ],
+        };
+        let bytes = packet.encode().unwrap();
+        assert_eq!(ChunkBiomes::decode(&bytes).unwrap(), packet);
+
+        let mut too_many = vec![ChunkBiomes::ID as u8];
+        write_var_int(&mut too_many, (MAX_BIOME_CHUNKS + 1) as i32);
+        assert!(matches!(
+            ChunkBiomes::decode(&too_many),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut huge_data = vec![ChunkBiomes::ID as u8];
+        write_var_int(&mut huge_data, 1);
+        write_i32(&mut huge_data, 0);
+        write_i32(&mut huge_data, 0);
+        write_var_int(&mut huge_data, i32::MAX);
+        assert!(matches!(
+            ChunkBiomes::decode(&huge_data),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut garbage = vec![ChunkBiomes::ID as u8];
+        write_var_int(&mut garbage, 1);
+        write_i32(&mut garbage, 0);
+        write_i32(&mut garbage, 0);
+        write_var_int(&mut garbage, 1);
+        garbage.push(0);
+        assert!(ChunkBiomes::decode(&garbage).is_err());
     }
 }
