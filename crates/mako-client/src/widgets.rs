@@ -104,17 +104,17 @@ pub fn title_button(
     let tinted = |color: Color, alpha: f32| [color[0], color[1], color[2], alpha];
     let (fill, edge, text) = match (enabled, hover) {
         (false, _) => (
-            tinted(palette.panel, 0.7),
+            tinted(palette.lobby, 0.8),
             tinted(palette.highlight, 0.1),
             rgb(DISABLED),
         ),
         (true, false) => (
-            tinted(palette.panel, 0.86),
+            tinted(palette.lobby, 0.92),
             tinted(palette.highlight, 0.3),
             rgb(TEXT),
         ),
         (true, true) => (
-            tinted(palette.selected, 0.92),
+            tinted(palette.lobby_hover, 0.95),
             palette.highlight,
             palette.hover_text,
         ),
