@@ -189,7 +189,7 @@ pub struct LightData {
 }
 
 impl LightData {
-    fn read(r: &mut &[u8]) -> Result<Self> {
+    pub(super) fn read(r: &mut &[u8]) -> Result<Self> {
         let sky_mask = read_longs(r, MAX_LIGHT_MASK_LONGS)?;
         let block_mask = read_longs(r, MAX_LIGHT_MASK_LONGS)?;
         let empty_sky_mask = read_longs(r, MAX_LIGHT_MASK_LONGS)?;
@@ -222,7 +222,7 @@ impl LightData {
         })
     }
 
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(super) fn write(&self, out: &mut Vec<u8>) {
         for mask in [
             &self.sky_mask,
             &self.block_mask,

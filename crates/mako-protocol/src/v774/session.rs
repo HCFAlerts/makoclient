@@ -88,18 +88,33 @@ impl ConfiguredSession {
         let _ = self.io.stream.shutdown(Shutdown::Both);
     }
 
-    pub fn dimension_sections(&self, dimension_type: i32) -> Option<usize> {
+    pub fn dimension_info(&self, dimension_type: i32) -> Option<(i32, u32)> {
         let entry = self
             .registry("minecraft:dimension_type")?
             .entries
             .get(usize::try_from(dimension_type).ok()?)?;
-        let height = match entry.data.as_ref()?.get("height")? {
+        let data = entry.data.as_ref()?;
+        let min_y = match data.get("min_y")? {
+            super::nbt::Nbt::Int(y) => *y,
+            _ => return None,
+        };
+        let height = match data.get("height")? {
             super::nbt::Nbt::Int(h) => *h,
             _ => return None,
         };
-        usize::try_from(height / 16)
-            .ok()
-            .filter(|&n| n > 0 && height % 16 == 0 && n <= super::chunk::MAX_SECTIONS)
+        if min_y.rem_euclid(16) != 0 || height <= 0 || height % 16 != 0 {
+            return None;
+        }
+        let sections = usize::try_from(height / 16).ok()?;
+        if sections > super::chunk::MAX_SECTIONS {
+            return None;
+        }
+        Some((min_y, height as u32))
+    }
+
+    pub fn dimension_sections(&self, dimension_type: i32) -> Option<usize> {
+        self.dimension_info(dimension_type)
+            .map(|(_, height)| (height / 16) as usize)
     }
 
     pub fn play(self) -> Result<PlaySession> {
@@ -120,6 +135,21 @@ pub enum PlayEvent {
     ChunkBatch(i32),
     Chunk(Box<ChunkData>),
     Unload(UnloadChunk),
+    BlockUpdate(play_cb::BlockUpdate),
+    SectionBlocksUpdate(play_cb::SectionBlocksUpdate),
+    LightUpdate(Box<play_cb::UpdateLight>),
+    BlockEntity(Box<play_cb::BlockEntityData>),
+    Respawn(Box<play_cb::Respawn>),
+    ChunkCenter { x: i32, z: i32 },
+    ViewDistance(i32),
+    SimulationDistance(i32),
+    SpawnPosition(Box<play_cb::SetDefaultSpawnPosition>),
+    Time(play_cb::UpdateTime),
+    GameEvent(play_cb::GameEvent),
+    Abilities(play_cb::PlayerAbilities),
+    Health(play_cb::SetHealth),
+    Experience(play_cb::SetExperience),
+    HeldSlot(i32),
     Reconfigured,
     Other(i32),
 }
@@ -137,6 +167,10 @@ impl PlaySession {
 
     pub fn close(&self) {
         self.session.close();
+    }
+
+    pub fn send<P: Packet>(&mut self, packet: &P) -> Result<()> {
+        status::send(&mut self.session.io.writer, &self.session.io.codec, packet)
     }
 
     pub fn next_event(&mut self, options: &ConnectOptions) -> Result<PlayEvent> {
@@ -195,6 +229,24 @@ impl PlaySession {
             }
             PlayPacket::ChunkData(chunk) => PlayEvent::Chunk(chunk),
             PlayPacket::UnloadChunk(unload) => PlayEvent::Unload(unload),
+            PlayPacket::BlockEntityData(be) => PlayEvent::BlockEntity(be),
+            PlayPacket::BlockUpdate(u) => PlayEvent::BlockUpdate(u),
+            PlayPacket::GameEvent(e) => PlayEvent::GameEvent(e),
+            PlayPacket::PlayerAbilities(a) => PlayEvent::Abilities(a),
+            PlayPacket::Respawn(r) => PlayEvent::Respawn(r),
+            PlayPacket::SectionBlocksUpdate(u) => PlayEvent::SectionBlocksUpdate(u),
+            PlayPacket::SetChunkCacheCenter(c) => PlayEvent::ChunkCenter {
+                x: c.chunk_x,
+                z: c.chunk_z,
+            },
+            PlayPacket::SetChunkCacheRadius(r) => PlayEvent::ViewDistance(r.view_distance),
+            PlayPacket::SetDefaultSpawnPosition(p) => PlayEvent::SpawnPosition(p),
+            PlayPacket::SetExperience(e) => PlayEvent::Experience(e),
+            PlayPacket::SetHealth(h) => PlayEvent::Health(h),
+            PlayPacket::SetHeldSlot(s) => PlayEvent::HeldSlot(s.slot),
+            PlayPacket::SetSimulationDistance(d) => PlayEvent::SimulationDistance(d.distance),
+            PlayPacket::UpdateLight(l) => PlayEvent::LightUpdate(l),
+            PlayPacket::UpdateTime(t) => PlayEvent::Time(t),
             PlayPacket::ChunkBatchStart => PlayEvent::Other(play_cb::ChunkBatchStart::ID),
             PlayPacket::BundleDelimiter => PlayEvent::Other(play_cb::BundleDelimiter::ID),
             PlayPacket::Other(id) => PlayEvent::Other(id),
@@ -879,6 +931,117 @@ mod tests {
             action_bar: false
         }));
         assert_eq!(play.configured().registries.len(), 1);
+        assert_eq!(play.configured().dimension_info(0), Some((-64, 384)));
+        assert_eq!(play.configured().dimension_sections(0), Some(24));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn play_session_sends_packets_and_receives_world_updates() {
+        use super::super::chunk::{LIGHT_ARRAY_BYTES, LightData};
+        use super::super::play::clientbound as pcb;
+        use super::super::play::serverbound as psb;
+        use super::super::play::{BlockPos, SectionBlockChange, SectionPos};
+
+        let (port, server) = after_login(|s| {
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.finish();
+            let pos = psb::MovePlayerPos {
+                x: 1.0,
+                y: 64.0,
+                z: -2.0,
+                flags: psb::MOVEMENT_ON_GROUND,
+            };
+            assert_eq!(psb::MovePlayerPos::decode(&s.read()).unwrap(), pos);
+
+            s.send(&pcb::BlockUpdate {
+                location: BlockPos { x: 4, y: -60, z: 7 },
+                block_state: 9,
+            });
+            s.send(&pcb::SectionBlocksUpdate {
+                section: SectionPos { x: 0, y: -4, z: 0 },
+                records: vec![SectionBlockChange {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    state: 42,
+                }],
+            });
+            s.send(&pcb::UpdateLight {
+                chunk_x: 0,
+                chunk_z: 0,
+                light: LightData {
+                    sky_mask: vec![1],
+                    sky: vec![vec![0xff; LIGHT_ARRAY_BYTES]],
+                    ..LightData::default()
+                },
+            });
+            s.send(&pcb::Respawn {
+                spawn: super::super::play::tests::login().spawn,
+                copy_metadata: 0,
+            });
+            s.send(&pcb::UpdateTime {
+                world_age: 100,
+                time_of_day: 6000,
+                tick_day_time: true,
+            });
+            s.send(&pcb::SetHealth {
+                health: 20.0,
+                food: 20,
+                saturation: 5.0,
+            });
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+
+        let options = ConnectOptions::default();
+        let mut play = connect_local(port).unwrap().play().unwrap();
+        assert_eq!(play.configured().dimension_info(0), Some((-64, 384)));
+        play.send(&play_sb::MovePlayerPos {
+            x: 1.0,
+            y: 64.0,
+            z: -2.0,
+            flags: play_sb::MOVEMENT_ON_GROUND,
+        })
+        .unwrap();
+
+        let mut events = Vec::new();
+        let err = loop {
+            match play.next_event(&options) {
+                Ok(event) => events.push(event),
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(err, Error::Kicked(ref m) if m == "done"));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::BlockUpdate(u) if u.block_state == 9))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::SectionBlocksUpdate(s) if s.records.len() == 1))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::LightUpdate(l) if l.chunk_x == 0))
+        );
+        assert!(events.iter().any(|e| matches!(e, PlayEvent::Respawn(_))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::Time(t) if t.time_of_day == 6000))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayEvent::Health(h) if h.food == 20))
+        );
         server.join().unwrap();
     }
 
