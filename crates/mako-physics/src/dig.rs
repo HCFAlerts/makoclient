@@ -315,6 +315,14 @@ pub fn is_sword(item: u16) -> bool {
     )
 }
 
+pub fn unbroken_wear(amount: i16, unbreaking: i16, mut below: impl FnMut(u32) -> u32) -> i16 {
+    if unbreaking <= 0 {
+        return amount;
+    }
+    let odds = u32::from(unbreaking.unsigned_abs()) + 1;
+    (0..amount.max(0)).filter(|_| below(odds) == 0).count() as i16
+}
+
 pub fn tool_wear(item: u16) -> u16 {
     match tool_of(item) {
         Some(Tool {
@@ -503,5 +511,26 @@ mod tests {
         }
         assert_eq!(damage_per_tick(&world, 7, true, eye), Some(0.0));
         assert_eq!(damage_per_tick(&world, 166, true, eye), Some(0.0));
+    }
+
+    #[test]
+    fn unbreaking_spares_a_point_unless_the_roll_is_zero() {
+        assert_eq!(unbroken_wear(2, 0, |_| 1), 2);
+        assert_eq!(unbroken_wear(2, 3, |_| 0), 2);
+        assert_eq!(unbroken_wear(2, 3, |_| 1), 0);
+        let mut bounds = Vec::new();
+        let mut n = 0;
+        let worn: i16 = (0..400)
+            .map(|_| {
+                unbroken_wear(1, 3, |bound| {
+                    bounds.push(bound);
+                    n += 1;
+                    n % bound
+                })
+            })
+            .sum();
+        assert_eq!(worn, 100);
+        assert!(bounds.iter().all(|&b| b == 4));
+        assert_eq!(unbroken_wear(1, i16::MIN, |_| 0), 1);
     }
 }

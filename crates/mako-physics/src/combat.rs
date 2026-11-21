@@ -15,7 +15,9 @@ use crate::using::{
 };
 
 use crate::aabb::Aabb;
-use crate::dig::{crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear};
+use crate::dig::{
+    crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear, unbroken_wear,
+};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{blocks_movement, collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -298,6 +300,7 @@ pub struct Clicker {
     next_map_id: i16,
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
+    rng: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -333,6 +336,7 @@ impl Default for Clicker {
             next_map_id: 0,
             love: Vec::new(),
             turn: None,
+            rng: clock_seed(),
         }
     }
 }
@@ -1236,8 +1240,11 @@ impl Clicker {
 
     fn wear_held_by(&mut self, world: &mut World, durability: i16, amount: i16) {
         let mut cracked = None;
+        let rng = &mut self.rng;
         let broke = world.inventory.held_mut().is_some_and(|stack| {
-            if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
+            let level = stack.enchantment_level(ENCHANTMENT_UNBREAKING);
+            let amount = unbroken_wear(amount, level, |bound| next_below(rng, bound));
+            if amount == 0 {
                 return false;
             }
             stack.damage = stack.damage.saturating_add(amount);
@@ -1599,6 +1606,22 @@ fn horse_food(item: u16) -> (f32, i32, i32) {
         ITEM_GOLDEN_APPLE => (10.0, 240, 10),
         _ => (0.0, 0, 0),
     }
+}
+
+fn clock_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
+        | 1
+}
+
+fn next_below(state: &mut u64, bound: u32) -> u32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    ((x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32) % bound.max(1)
 }
 
 fn display_name(stack: &ItemStack) -> Option<String> {
