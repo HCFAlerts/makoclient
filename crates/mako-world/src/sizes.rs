@@ -1,5 +1,5 @@
 use crate::OBJECT_ARMOR_STAND;
-use crate::hanging::OBJECT_LEASH_KNOT;
+use crate::hanging::{OBJECT_LEASH_KNOT, PAINTING_PIXELS};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EntitySize {
@@ -144,6 +144,8 @@ fn scaled(size: EntitySize, width: f32, height: f32) -> EntitySize {
 
 pub const ENTITY_RENDER_RANGE: f32 = 64.0;
 const PLAYER_RENDER_WEIGHT: f32 = 10.0;
+const ITEM_FRAME_RENDER_RANGE: f32 = 1024.0;
+const OBJECT_BOBBER: u8 = 90;
 
 // Box and render distance weight of objects whose range the real client was measured for.
 fn object_render_box(kind: u8) -> Option<(f32, f32, f32)> {
@@ -151,13 +153,14 @@ fn object_render_box(kind: u8) -> Option<(f32, f32, f32)> {
         1 => (1.5, 0.6, 1.0),
         2 => (0.25, 0.25, 1.0),
         10 => (0.98, 0.7, 1.0),
-        50 => (0.98, 0.98, 1.0),
+        50 | 70 => (0.98, 0.98, 1.0),
         51 => (2.0, 2.0, 1.0),
         60 => (0.5, 0.5, 10.0),
         61 | 62 | 65 | 72 | 73 | 75 | 76 => (0.25, 0.25, 4.0),
         63 => (1.0, 1.0, 4.0),
         64 | 66 => (0.3125, 0.3125, 4.0),
         OBJECT_LEASH_KNOT => (0.5, 0.5, 1.0),
+        OBJECT_BOBBER => (0.25, 0.25, 4.0),
         OBJECT_ARMOR_STAND => (0.5, 1.975, 4.0),
         _ => return None,
     };
@@ -167,6 +170,16 @@ fn object_render_box(kind: u8) -> Option<(f32, f32, f32)> {
 impl crate::Entity {
     pub fn render_range(&self) -> Option<f32> {
         let (width, height, weight) = match self.kind {
+            crate::EntityKind::Object {
+                kind: crate::OBJECT_ITEM_FRAME,
+                ..
+            } => return Some(ITEM_FRAME_RENDER_RANGE),
+            crate::EntityKind::Painting { motive, .. } => {
+                let (width, height) = *PAINTING_PIXELS.get(usize::from(motive))?;
+                let edges = (width + height) as f32 / 16.0 + 1.0 / 16.0;
+                return Some(edges / 3.0 * ENTITY_RENDER_RANGE);
+            }
+            crate::EntityKind::XpOrb { .. } => (0.5, 0.5, 1.0),
             crate::EntityKind::Mob { kind } => {
                 let size = self.mob_box(kind)?;
                 (size.width, size.height, 1.0)
@@ -187,7 +200,6 @@ impl crate::Entity {
                     }
                 }
             }
-            _ => return None,
         };
         let average_edge = (width + height + width) / 3.0;
         Some(average_edge * ENTITY_RENDER_RANGE * weight)
@@ -350,6 +362,26 @@ mod tests {
             cases.push((format!("Slime.{size}"), with_meta(mob(55), 16, size)));
             cases.push((format!("LavaSlime.{size}"), with_meta(mob(62), 16, size)));
         }
+        let object = |kind| entity(EntityKind::Object { kind, data: 0 });
+        cases.push((
+            "XPOrb.network".to_owned(),
+            entity(EntityKind::XpOrb { count: 5 }),
+        ));
+        cases.push(("FallingSand.network".to_owned(), object(70)));
+        cases.push(("FishingBobber.world".to_owned(), object(90)));
+        for (direction, facing) in ["south", "west", "north", "east"].into_iter().enumerate() {
+            cases.push((format!("ItemFrame.{facing}"), object(71)));
+            for name in [
+                "Kebab", "Pool", "Wanderer", "Fighters", "Pointer", "Skeleton",
+            ] {
+                let motive = crate::painting_motive(name).unwrap();
+                let painting = EntityKind::Painting {
+                    motive,
+                    direction: direction as u8,
+                };
+                cases.push((format!("Painting.{name}.{facing}"), entity(painting)));
+            }
+        }
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/render-range-189.json")).unwrap();
         let rows = fixture.as_array().unwrap();
@@ -380,9 +412,17 @@ mod tests {
         near(EntityKind::Object { kind: 10, data: 0 }, 56.746_67);
         near(EntityKind::Object { kind: 1, data: 0 }, 76.8);
         near(EntityKind::Object { kind: 78, data: 0 }, 253.866_67);
-        assert_eq!(range(EntityKind::Object { kind: 70, data: 0 }), None);
-        assert_eq!(range(EntityKind::Object { kind: 71, data: 0 }), None);
-        assert_eq!(range(EntityKind::XpOrb { count: 1 }), None);
+        near(EntityKind::Object { kind: 70, data: 0 }, 62.72);
+        near(EntityKind::Object { kind: 71, data: 0 }, 1024.0);
+        near(EntityKind::Object { kind: 90, data: 0 }, 64.0);
+        near(EntityKind::XpOrb { count: 1 }, 32.0);
+        near(
+            EntityKind::Painting {
+                motive: 0,
+                direction: 2,
+            },
+            44.0,
+        );
     }
 
     #[test]
