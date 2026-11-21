@@ -439,6 +439,11 @@ function popover(button, panel, allowed = () => true) {
 
 const versionMenu = popover($("#game-version"), $("#version-list"));
 
+const VERSION_ART = {
+  "1.8.9": ["breach", "128,62"],
+  "1.21.11": ["isle", "124,70"],
+};
+
 function versionOption(version, selected) {
   const item = document.createElement("li");
   item.className = "menu-item version-option";
@@ -447,12 +452,25 @@ function versionOption(version, selected) {
   item.dataset.value = version.id;
   item.setAttribute("aria-selected", String(version.id === selected));
   if (!version.available) item.setAttribute("aria-disabled", "true");
+  const [art, focus] = VERSION_ART[version.id] ?? ["dusk", "120,70"];
+  const picture = document.createElement("span");
+  picture.className = "version-art";
+  picture.dataset.art = art;
+  picture.dataset.focus = focus;
+  if (!version.available) {
+    const soon = document.createElement("span");
+    soon.className = "version-soon";
+    soon.textContent = "Coming soon";
+    picture.append(soon);
+  }
+  const info = document.createElement("span");
+  info.className = "version-info";
   const text = document.createElement("span");
   text.className = "option-text";
   text.append(
     Object.assign(document.createElement("span"), {
       className: "option-name",
-      textContent: version.name,
+      textContent: `Mako ${version.id}`,
     }),
     Object.assign(document.createElement("span"), {
       className: "option-summary",
@@ -461,9 +479,10 @@ function versionOption(version, selected) {
   );
   const mark = document.createElement("span");
   mark.className = "option-state";
-  if (!version.available) mark.textContent = "Coming soon";
-  else if (version.id === selected) mark.dataset.icon = "check";
-  item.append(text, mark);
+  if (version.available)
+    mark.dataset.icon = version.id === selected ? "check" : "play";
+  info.append(text, mark);
+  item.append(picture, info);
   return item;
 }
 
@@ -475,6 +494,9 @@ function renderVersions() {
     ),
   );
   decorate($("#version-list"));
+  document
+    .querySelectorAll("#version-list [data-art]")
+    .forEach((art) => artObserver.observe(art));
   const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
   $("#launch-version").textContent = `Mako Client ${selected}`;

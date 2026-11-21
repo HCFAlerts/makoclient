@@ -378,3 +378,8 @@ The icon-rail layout from earlier the same day was reverted (the founder found t
 - **Scene.** The sky gradient gets two lighter blues and a glow along the horizon, so the hills and the lighthouse stand out from the sky.
 
 Validation: browser preview at 1180x780 and 1920x1080 with sample servers; real launcher on Windows 11. Not checked: the account menu when signed in, narrow windows, and WebKitGTK on Linux.
+
+### Version cards and frameless tabs (2026-11-21)
+
+- The arrow next to PLAY opens a small panel above the button with one card per version, like the version grid on Lunar Client: our own pixel art on top (1.8.9: `breach`, 1.21.11: `isle`, others `dusk`; Lunar's official Minecraft key art cannot be used), then "Mako <version>", the summary and a check (selected) or play icon. Versions that are not available yet are dimmed with a "Coming soon" tag. Art height follows the window (`clamp(7rem, 26vh, 12.5rem)`).
+- The tabs in the top bar have no frame around them any more; only the active tab keeps its filled pill.
