@@ -5,6 +5,8 @@ use crate::widgets::Rect;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub panel: Color,
+    pub lobby: Color,
+    pub lobby_hover: Color,
     pub border: Color,
     pub card: Color,
     pub card_hover: Color,
@@ -33,6 +35,8 @@ impl Palette {
         let white = rgb(0xffffff);
         Self {
             panel: rgba(0x111317, 0.72),
+            lobby: rgb(0x08090a),
+            lobby_hover: rgb(0x23262b),
             border: rgba(0xffffff, 0.16),
             card: rgba(0xffffff, 0.035),
             card_hover: rgba(0xffffff, 0.09),

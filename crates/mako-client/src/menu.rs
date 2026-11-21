@@ -1434,7 +1434,7 @@ impl Menu {
                 crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 if let Some(offer) = &self.import_offer {
-                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.45), 0.0);
+                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.65), 0.0);
                     let (import_x, _) = Self::offer_buttons_x(w);
                     let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
                     let text = if font.rendered_width(ui, offer) <= max {
@@ -1465,7 +1465,7 @@ impl Menu {
                     list.top,
                     w,
                     list.bottom - list.top,
-                    mako_render::rgba(0, 0.45),
+                    mako_render::rgba(0, 0.65),
                     0.0,
                 );
                 let drag = self.drag.filter(|d| d.active);
