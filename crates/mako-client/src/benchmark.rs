@@ -9,6 +9,44 @@ use crate::game_options::SmoothLighting;
 use crate::screenshot;
 use crate::world_start::{Report, ms};
 use mako_render::Screenshot;
+use winit::event::{ElementState, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+pub const CANCEL_EXIT_CODE: i32 = 3;
+const MAX_STEP_CHARS: usize = 80;
+pub const OVERLAY_TITLE: &str = "Optimizing for your PC... please don't touch";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Cancel,
+    Drop,
+    Pass,
+}
+
+fn is_cancel(code: KeyCode, state: ElementState) -> bool {
+    code == KeyCode::Escape && state == ElementState::Pressed
+}
+
+pub fn gate(event: &WindowEvent) -> Gate {
+    match event {
+        WindowEvent::KeyboardInput { event, .. } => match event.physical_key {
+            PhysicalKey::Code(code) if is_cancel(code, event.state) => Gate::Cancel,
+            _ => Gate::Drop,
+        },
+        WindowEvent::MouseInput { .. }
+        | WindowEvent::MouseWheel { .. }
+        | WindowEvent::CursorMoved { .. }
+        | WindowEvent::CursorEntered { .. }
+        | WindowEvent::CursorLeft { .. }
+        | WindowEvent::ModifiersChanged(_)
+        | WindowEvent::Ime(_)
+        | WindowEvent::Touch(_)
+        | WindowEvent::DroppedFile(_)
+        | WindowEvent::HoveredFile(_)
+        | WindowEvent::HoveredFileCancelled => Gate::Drop,
+        _ => Gate::Pass,
+    }
+}
 
 pub const SEED: i64 = 1_808_009;
 pub const WORLD_NAME: &str = "Benchmark";
@@ -25,6 +63,8 @@ pub struct Settings {
     pub warmup: u64,
     pub size: (u32, u32),
     pub fullscreen: bool,
+    pub quick_setup: bool,
+    pub step: Option<String>,
     pub backend: Option<String>,
     pub mobs: bool,
     pub far: Option<u16>,
@@ -136,11 +176,14 @@ impl Settings {
                 _ => bail!("--smooth-lighting must be off, min or max"),
             })
             .transpose()?;
+        let quick_setup = has("--quick-setup");
         Ok(Self {
             seconds,
             warmup: number("--warmup", DEFAULT_WARMUP)?,
             size,
-            fullscreen: has("--fullscreen"),
+            fullscreen: has("--fullscreen") || quick_setup,
+            quick_setup,
+            step: value("--step").map(|step| clean_step(&step)),
             backend: value("--backend"),
             mobs: !has("--no-mobs"),
             far,
@@ -179,6 +222,13 @@ impl Settings {
         self.seconds = self.seconds.min(MAX_SECONDS_WITHOUT_SIGN_IN);
         self.warmup = self.warmup.min(MAX_SECONDS_WITHOUT_SIGN_IN - self.seconds);
     }
+}
+
+fn clean_step(step: &str) -> String {
+    step.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(MAX_STEP_CHARS)
+        .collect()
 }
 
 fn parse_size(size: &str) -> Option<(u32, u32)> {
@@ -617,6 +667,54 @@ mod tests {
             height: 1,
             rgba,
         }
+    }
+
+    fn parsed(args: &[&str]) -> Settings {
+        let value = |flag: &str| {
+            args.iter()
+                .position(|a| *a == flag)
+                .and_then(|i| args.get(i + 1))
+                .map(|v| (*v).to_string())
+        };
+        let has = |flag: &str| args.contains(&flag);
+        Settings::parse(value, has).expect("valid flags")
+    }
+
+    #[test]
+    fn quick_setup_forces_fullscreen_and_cleans_the_step_text() {
+        let plain = parsed(&["--benchmark"]);
+        assert!(!plain.quick_setup && !plain.fullscreen && plain.step.is_none());
+        let quick = parsed(&[
+            "--benchmark",
+            "--quick-setup",
+            "--step",
+            "Testing Vulkan\u{1}é (1 of 2)",
+        ]);
+        assert!(quick.quick_setup && quick.fullscreen);
+        assert_eq!(quick.step.as_deref(), Some("Testing Vulkan (1 of 2)"));
+        let long = parsed(&["--benchmark", "--step", &"x".repeat(200)]);
+        assert_eq!(long.step.map(|s| s.len()), Some(MAX_STEP_CHARS));
+    }
+
+    #[test]
+    fn quick_setup_drops_input_and_only_escape_cancels() {
+        assert!(is_cancel(KeyCode::Escape, ElementState::Pressed));
+        assert!(!is_cancel(KeyCode::Escape, ElementState::Released));
+        assert!(!is_cancel(KeyCode::KeyW, ElementState::Pressed));
+        assert_eq!(
+            gate(&WindowEvent::ModifiersChanged(Default::default())),
+            Gate::Drop
+        );
+        assert_eq!(
+            gate(&WindowEvent::DroppedFile(PathBuf::from("a"))),
+            Gate::Drop
+        );
+        assert_eq!(gate(&WindowEvent::Focused(true)), Gate::Pass);
+        assert_eq!(gate(&WindowEvent::CloseRequested), Gate::Pass);
+        assert_eq!(
+            gate(&WindowEvent::Resized(winit::dpi::PhysicalSize::new(1, 1))),
+            Gate::Pass
+        );
     }
 
     #[test]

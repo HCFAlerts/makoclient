@@ -532,6 +532,27 @@ fn fullscreen_mode(window: &Window, mode: FullscreenMode) -> Fullscreen {
     }
 }
 
+fn draw_quick_setup_overlay(
+    ui: &mut mako_render::Ui,
+    font: &BitmapFont,
+    settings: &crate::benchmark::Settings,
+    gui_width: f32,
+) {
+    if !settings.quick_setup {
+        return;
+    }
+    let lines = [
+        Some(crate::benchmark::OVERLAY_TITLE),
+        settings.step.as_deref(),
+    ];
+    ui.rect(0.0, 0.0, gui_width, 28.0, mako_render::rgba(0, 0.55), 0.0);
+    let mut y = 5.0;
+    for line in lines.into_iter().flatten() {
+        font.draw_centered(ui, gui_width / 2.0, y, line, mako_render::rgb(0x00FF_FFFF));
+        y += 11.0;
+    }
+}
+
 fn fullscreen_kind(fullscreen: Option<&Fullscreen>) -> Option<bool> {
     fullscreen.map(|f| matches!(f, Fullscreen::Exclusive(_)))
 }
@@ -5695,6 +5716,13 @@ impl App {
         }
     }
 
+    fn quick_setup(&self) -> bool {
+        self.options
+            .benchmark
+            .as_ref()
+            .is_some_and(|b| b.quick_setup)
+    }
+
     fn set_grab(&mut self, grab: bool) {
         if !grab {
             self.cinematic_mouse = [0.0; 2];
@@ -5702,6 +5730,11 @@ impl App {
             self.mods.sneak.release();
         }
         let Some(gfx) = &self.gfx else { return };
+        if self.quick_setup() {
+            gfx.window.set_cursor_visible(false);
+            self.grabbed = grab;
+            return;
+        }
         if grab {
             let result = gfx
                 .window
@@ -6362,6 +6395,10 @@ impl App {
         );
         let health_preview = self.mod_menu.draw(ui, view, &self.mods, &frame);
         crate::cosmetics::end_frame();
+        if let Some(settings) = &self.options.benchmark {
+            let gui_scale = scale_for(width, height, self.game_options.gui_scale);
+            draw_quick_setup_overlay(ui, &self.font, settings, width as f32 / gui_scale);
+        }
         if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
         }
@@ -6627,6 +6664,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.quick_setup() {
+            match crate::benchmark::gate(&event) {
+                crate::benchmark::Gate::Cancel => {
+                    std::process::exit(crate::benchmark::CANCEL_EXIT_CODE)
+                }
+                crate::benchmark::Gate::Drop => return,
+                crate::benchmark::Gate::Pass => {}
+            }
+        }
         if matches!(
             event,
             WindowEvent::Focused(false) | WindowEvent::CloseRequested

@@ -86,7 +86,6 @@ struct QuickSetupView {
     can_undo: bool,
     on_battery: bool,
     apis: &'static [preferences::GraphicsApi],
-    targets: [u32; 3],
 }
 
 impl Launcher {
@@ -106,7 +105,6 @@ impl Launcher {
                 can_undo: quick_setup::can_undo(&self.undo_path()),
                 on_battery: mako_sysmem::power::on_battery(),
                 apis: preferences::GraphicsApi::offered(),
-                targets: quick_setup::TARGETS,
             },
             game_files: GameFilesView {
                 ready: self.game_files_ready,
@@ -194,7 +192,7 @@ fn save_preferences(
 fn start_quick_setup(
     app: tauri::AppHandle,
     state: State<'_, Mutex<Launcher>>,
-    target: Option<u32>,
+    mode: quick_setup::Mode,
 ) -> CommandResult {
     with_launcher(state, |launcher| {
         if launcher.process.status()?.running || launcher.launch_in_progress {
@@ -203,11 +201,17 @@ fn start_quick_setup(
         if !launcher.client_path.is_file() {
             anyhow::bail!("Client executable was not found.");
         }
+        if launcher.preferences.quick_setup_mode != mode {
+            let mut preferences = launcher.preferences.clone();
+            preferences.quick_setup_mode = mode;
+            preferences::save(&launcher.config_path, &preferences)?;
+            launcher.preferences = preferences;
+        }
         let work_dir = launcher.config_path.with_file_name("quick-setup");
         let job = quick_setup::Job {
             client: launcher.client_path.clone(),
             work_dir,
-            target,
+            mode,
             crash_reports: launcher.preferences.crash_reports,
             minecraft_dir: match resolve_game_files(&launcher.minecraft_dir) {
                 download::GameFiles::Own(dir) => Some(dir),

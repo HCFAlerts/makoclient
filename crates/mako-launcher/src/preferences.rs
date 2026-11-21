@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::DEV_BUILD;
 use crate::mods::{self, ModKey};
+use crate::quick_setup::Mode;
 use crate::update::Channel;
 use crate::versions;
 
@@ -54,6 +55,7 @@ pub struct Preferences {
     pub graphics_api: Option<GraphicsApi>,
     pub graphics_failures: u8,
     pub quick_setup_offered: bool,
+    pub quick_setup_mode: Mode,
     pub import_hint: HintState,
 }
 
@@ -71,6 +73,7 @@ impl Default for Preferences {
             graphics_api: None,
             graphics_failures: 0,
             quick_setup_offered: false,
+            quick_setup_mode: Mode::default(),
             import_hint: HintState::Open,
         }
     }

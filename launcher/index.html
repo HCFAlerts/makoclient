@@ -614,20 +614,36 @@
       <h2 id="quick-setup-title">Optimize for your PC</h2>
       <section data-stage="intro">
         <p class="dialog-description">
-          Mako tests each graphics API and a few video settings, then keeps the
-          best-looking ones that stay smooth. It takes about 30 seconds and
-          opens a game window a few times.
+          Pick a mode. Mako tests each graphics API in a full-screen game window
+          and applies the best settings for that mode. It takes about 30
+          seconds. Do not touch the keyboard or mouse while it runs. Press Esc
+          to cancel.
         </p>
         <p class="quick-setup-warning" id="quick-setup-battery" hidden>
           Your laptop is on battery. Plug in the charger first, or the results
           will be too low.
         </p>
-        <label class="quick-setup-target" for="quick-setup-target">
-          <span>Target FPS</span>
-          <select id="quick-setup-target" class="select">
-            <option value="">Auto (2× your monitor)</option>
-          </select>
-        </label>
+        <fieldset class="quick-setup-modes">
+          <legend class="sr-only">Mode</legend>
+          <label class="quick-setup-mode"
+            ><input type="radio" name="quick-setup-mode" value="max" checked /><span
+              ><strong>Max performance</strong
+              ><small>The highest FPS. Picks the fastest graphics API and light video settings that stay playable.</small></span
+            ></label
+          >
+          <label class="quick-setup-mode"
+            ><input type="radio" name="quick-setup-mode" value="balanced" /><span
+              ><strong>Balanced</strong
+              ><small>The best-looking settings that stay smooth on your monitor.</small></span
+            ></label
+          >
+          <label class="quick-setup-mode"
+            ><input type="radio" name="quick-setup-mode" value="power_saver" /><span
+              ><strong>Power saver</strong
+              ><small>Caps FPS at your monitor refresh rate and uses light settings. Less heat and battery use.</small></span
+            ></label
+          >
+        </fieldset>
         <div class="dialog-actions consent-actions">
           <button class="btn" id="quick-setup-later" type="button">Later</button>
           <button class="btn accent" id="quick-setup-start" type="button" autofocus>Start</button>
