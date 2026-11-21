@@ -328,7 +328,7 @@ fn tag_long(tag: &Nbt, key: &str) -> i64 {
     }
 }
 
-fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
+fn attribute_modifiers(item: u16, tag: Option<&Nbt>, sharpness: i16) -> Vec<Modifier> {
     if let Some(list) = tag.and_then(|tag| tag.get("AttributeModifiers")) {
         let Some(list) = list.as_list() else {
             return Vec::new();
@@ -336,6 +336,15 @@ fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
         let read = list
             .iter()
             .filter_map(|entry| {
+                let operation = entry.int("Operation").unwrap_or(0);
+                let uuid = (tag_long(entry, "UUIDMost"), tag_long(entry, "UUIDLeast"));
+                if entry.str("Name").is_none_or(str::is_empty)
+                    || !(0..=2).contains(&operation)
+                    || uuid.0 == 0
+                    || uuid.1 == 0
+                {
+                    return None;
+                }
                 Some(Modifier {
                     attribute: entry.str("AttributeName")?.to_owned(),
                     amount: match entry.get("Amount")? {
@@ -343,8 +352,8 @@ fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
                         Nbt::Float(v) => f64::from(*v),
                         other => f64::from(other.as_int()?),
                     },
-                    operation: entry.int("Operation").unwrap_or(0),
-                    uuid: (tag_long(entry, "UUIDMost"), tag_long(entry, "UUIDLeast")),
+                    operation,
+                    uuid,
                 })
             })
             .take(MAX_ATTRIBUTE_LINES)
@@ -354,7 +363,7 @@ fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
     default_attack(item)
         .map(|amount| Modifier {
             attribute: ATTACK_DAMAGE.to_owned(),
-            amount,
+            amount: amount + f64::from(sharpness.max(0)) * 1.25,
             operation: 0,
             uuid: WEAPON_UUID,
         })
@@ -711,13 +720,8 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         out.push(Line::coded(lore, (rgb(DARK_PURPLE), italic)));
     }
     if extra.hide_flags & HIDE_ATTRIBUTES == 0 {
-        let mut modifiers = attribute_modifiers(stack.item, tag.as_ref());
         let sharpness = stack.enchantment_level(ENCHANTMENT_SHARPNESS);
-        if sharpness > 0 {
-            for modifier in modifiers.iter_mut().filter(|m| m.uuid == WEAPON_UUID) {
-                modifier.amount += f64::from(sharpness) * 1.25;
-            }
-        }
+        let modifiers = attribute_modifiers(stack.item, tag.as_ref(), sharpness);
         if !modifiers.is_empty() {
             out.push(Line::plain(String::new(), rgb(WHITE)));
         }
@@ -1117,6 +1121,70 @@ mod tests {
         assert!(!text_of(&with_tag(sword(), fields(4))).contains(&"Unbreakable".to_owned()));
         assert!(!text_of(&with_tag(sword(), fields(8))).contains(&"Can break:".to_owned()));
         assert!(!text_of(&with_tag(sword(), fields(16))).contains(&"Can be placed on:".to_owned()));
+    }
+
+    const CODES: [u32; 16] = [
+        0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xffaa00, 0xaaaaaa, 0x555555,
+        0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
+    ];
+
+    fn last_color(raw: &str) -> Color {
+        let mut color = rgb(GRAY);
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{a7}'
+                && let Some(code) = chars.next().and_then(|code| code.to_digit(16))
+            {
+                color = rgb(CODES[code as usize]);
+            }
+        }
+        color
+    }
+
+    #[test]
+    fn tooltips_match_the_real_client() -> anyhow::Result<()> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tooltips-189.json"))?;
+        let lang = Translations::parse(
+            "enchantment.damage.all=Sharpness\nenchantment.damage.undead=Smite\n\
+             enchantment.damage.arthropods=Bane of Arthropods\nenchantment.level.1=I\n\
+             enchantment.level.2=II\nenchantment.level.3=III\nenchantment.level.5=V\n\
+             attribute.modifier.plus.0=+%s %s\nattribute.modifier.plus.1=+%s%% %s\n\
+             attribute.modifier.plus.2=+%s%% %s\nattribute.modifier.take.0=-%s %s\n\
+             attribute.name.generic.attackDamage=Attack Damage\n\
+             attribute.name.generic.movementSpeed=Speed\n\
+             attribute.name.generic.maxHealth=Max Health\n\
+             attribute.name.generic.knockbackResistance=Knockback Resistance\n\
+             item.unbreakable=Unbreakable\nitem.canBreak=Can break:\n\
+             item.canPlace=Can be placed on:\ntile.stone.name=Stone\ntile.dirt.name=Dirt\n\
+             tile.redstoneDust.name=Redstone Dust\ntile.cloth.name=Wool\n\
+             tile.wood.name=Wooden Planks",
+        );
+        let samples = fixture
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("fixture is not an object"))?;
+        for (name, sample) in samples {
+            let slot = sample["slot"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing slot in {name}"))?;
+            let wire: Vec<u8> = (0..slot.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&slot[i..i + 2], 16))
+                .collect::<Result<_, _>>()?;
+            let stack = mako_protocol::slot::read_slot(&mut wire.as_slice())?
+                .ok_or_else(|| anyhow::anyhow!("empty slot in {name}"))?;
+            let expected: Vec<String> = serde_json::from_value(sample["tooltip"].clone())?;
+            let actual = lines_with(&stack, &lang, false);
+            let text: Vec<&str> = actual[1..].iter().map(|l| l.text.as_str()).collect();
+            let want: Vec<String> = expected[1..].iter().map(|l| strip_codes(l)).collect();
+            assert_eq!(text, want, "{name}");
+            for (line, raw) in actual[1..].iter().zip(&expected[1..]) {
+                if !raw.is_empty() {
+                    assert_eq!(line.color, last_color(raw), "{name}: {raw}");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn item(item: u16, damage: i16) -> ItemStack {

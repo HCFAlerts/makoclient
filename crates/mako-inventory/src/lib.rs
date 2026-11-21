@@ -1,3 +1,4 @@
+mod block_keys;
 mod click;
 pub mod crafting;
 mod crafting_special;

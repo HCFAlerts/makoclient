@@ -68,6 +68,12 @@ final class ChatItemProbe {
 			+ "{AttributeName:\"generic.attackDamage\",Name:\"z\",Amount:3.0d,Operation:0,UUIDMost:0L,UUIDLeast:0L},"
 			+ "{AttributeName:\"generic.maxHealth\",Name:\"z\",Amount:1.0d,Operation:0,UUIDMost:0L,UUIDLeast:7L},"
 			+ "{AttributeName:\"generic.followRange\",Name:\"z\",Amount:2.0d,Operation:0}]}}"},
+		{"zero_least", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ "{AttributeName:\"generic.attackDamage\",Name:\"z\",Amount:3.0d,Operation:0,UUIDMost:5L,UUIDLeast:0L},"
+			+ String.format(MODIFIER, "generic.maxHealth", "1.0d", 0, 2) + "]}}"},
+		{"empty_name", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
+			+ "{AttributeName:\"generic.attackDamage\",Name:\"\",Amount:3.0d,Operation:0,UUIDMost:5L,UUIDLeast:1L},"
+			+ String.format(MODIFIER, "generic.maxHealth", "1.0d", 0, 2) + "]}}"},
 		{"many_values", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{AttributeModifiers:["
 			+ String.format(MODIFIER, "generic.attackDamage", "1.0d", 0, 9) + ","
 			+ String.format(MODIFIER, "generic.attackDamage", "2.0d", 0, 3) + ","
