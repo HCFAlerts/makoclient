@@ -68,7 +68,7 @@ fn read_resources(file: &mut File) -> Option<Resources> {
         return None;
     }
     let table = read_at(file, pe_offset + 24 + optional_size as u64, sections * 40)?;
-    for section in table.chunks_exact(40) {
+    for section in table.as_chunks::<40>().0 {
         let virtual_size = u32_at(section, 8)?;
         let virtual_address = u32_at(section, 12)?;
         let raw_size = u32_at(section, 16)?;
@@ -110,10 +110,10 @@ fn entries(bytes: &[u8], directory: usize) -> Option<Vec<(u32, u32)>> {
 }
 
 fn subdirectory(target: u32) -> Option<usize> {
-    (target & 0x8000_0000 != 0).then(|| (target & 0x7FFF_FFFF) as usize)
+    (target & 0x8000_0000 != 0).then_some((target & 0x7FFF_FFFF) as usize)
 }
 
-fn find<'a>(resources: &'a Resources, kind: u32, name: Option<u32>) -> Option<&'a [u8]> {
+fn find(resources: &Resources, kind: u32, name: Option<u32>) -> Option<&[u8]> {
     let bytes = &resources.bytes;
     let types = entries(bytes, 0)?;
     let (_, target) = types
