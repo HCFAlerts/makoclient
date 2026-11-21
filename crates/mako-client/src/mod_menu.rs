@@ -8,7 +8,7 @@ use mako_mods::{
     KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
     SettingValue, Wallpaper, codes_to_ampersand,
 };
-use mako_render::{Color, Ui, Weight, rgb, rgba};
+use mako_render::{Color, Renderer, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
@@ -1817,6 +1817,12 @@ impl ModMenu {
         let options = self.game.to_text();
         if let Some(importer) = &mut self.importer {
             importer.quick(source, &options, &mods.config);
+        }
+    }
+
+    pub fn pump_icons(&mut self, renderer: &Renderer) {
+        if let Some(importer) = &mut self.importer {
+            importer.pump_icons(renderer);
         }
     }
 
@@ -4534,20 +4540,47 @@ impl ModMenu {
         (label, hint): (&str, &str),
         color: Color,
     ) {
+        self.import_text_with_icon(ui, rect, right, (label, hint), color, None);
+    }
+
+    fn import_text_with_icon(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        right: f32,
+        (label, hint): (&str, &str),
+        color: Color,
+        icon: Option<u16>,
+    ) {
         ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 5.0);
-        let max = (right - rect.x - 18.0).max(0.0);
+        let text_x = match icon {
+            Some(slot) => {
+                const SIZE: f32 = 16.0;
+                ui.icon(
+                    rect.x + 8.0,
+                    rect.y + (rect.h - SIZE) / 2.0,
+                    SIZE,
+                    SIZE,
+                    slot,
+                    rgb(TEXT),
+                );
+                rect.x + 30.0
+            }
+            None => rect.x + 10.0,
+        };
+        let max = (right - text_x - 8.0).max(0.0);
         let label = fit(ui, label, 6.0, Weight::Regular, max);
         if hint.is_empty() {
             let ty = rect.y + (rect.h - ui.line_height(6.0)) / 2.0;
-            ui.text(rect.x + 10.0, ty, &label, 6.0, Weight::Regular, color);
+            ui.text(text_x, ty, &label, 6.0, Weight::Regular, color);
             return;
         }
         let top = rect.y + (rect.h - ui.line_height(6.0) - ui.line_height(5.0) + 1.0) / 2.0;
-        ui.text(rect.x + 10.0, top, &label, 6.0, Weight::Regular, color);
+        ui.text(text_x, top, &label, 6.0, Weight::Regular, color);
         let hint = fit(ui, hint, 5.0, Weight::Regular, max);
         let below = top + ui.line_height(6.0) - 1.0;
         let muted = self.palette.muted;
-        ui.text(rect.x + 10.0, below, &hint, 5.0, Weight::Regular, muted);
+        ui.text(text_x, below, &hint, 5.0, Weight::Regular, muted);
     }
 
     fn draw_import_line(&mut self, ui: &mut Ui, rect: Rect, line: ImportLine, importer: &Importer) {
@@ -4584,13 +4617,27 @@ impl ModMenu {
                         (Hit::ImportChoose(i), "Choose what to import", false),
                     ];
                     let right = Self::import_right(ui, rect, &buttons);
-                    self.import_text(ui, rect, right, (source.label(), &source.detail), white);
+                    self.import_text_with_icon(
+                        ui,
+                        rect,
+                        right,
+                        (source.label(), &source.detail),
+                        white,
+                        source.icon_slot,
+                    );
                     self.import_buttons(ui, rect, &buttons);
                 } else {
                     let note = "Not supported yet";
                     let w = ui.text_width(note, 5.0, Weight::SemiBold);
                     let right = rect.x + rect.w - 8.0 - w;
-                    self.import_text(ui, rect, right, (source.label(), &source.detail), white);
+                    self.import_text_with_icon(
+                        ui,
+                        rect,
+                        right,
+                        (source.label(), &source.detail),
+                        white,
+                        source.icon_slot,
+                    );
                     let ty = rect.y + (rect.h - ui.line_height(5.0)) / 2.0;
                     let muted = self.palette.muted;
                     ui.text(right, ty, note, 5.0, Weight::SemiBold, muted);
@@ -6617,7 +6664,9 @@ mod tests {
         let mut menu = ModMenu::new();
         menu.open(Page::Settings);
         menu.show_section("Import");
-        menu.set_importer(Importer::scene("import"));
+        let mut importer = Importer::scene("import");
+        importer.sources[0].icon_slot = Some(importer::icon_slot(mako_import::Client::Lunar));
+        menu.set_importer(importer);
         draw(&mut menu, &mods, &fixture);
         let has = |menu: &ModMenu, hit: Hit| menu.hits.iter().any(|&(_, h)| h == hit);
         assert!(has(&menu, Hit::ImportQuick(0)));

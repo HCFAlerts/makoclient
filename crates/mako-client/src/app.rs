@@ -6446,6 +6446,7 @@ impl App {
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         self.menu.pump_icons(&gfx.renderer);
+        self.mod_menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]
