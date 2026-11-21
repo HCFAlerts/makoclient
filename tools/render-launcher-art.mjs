@@ -114,6 +114,8 @@ function ocean() {
     "#0e274b",
     "#11305a",
     "#153a6a",
+    "#1a4479",
+    "#215089",
   ]);
   const WATER = inks([
     "#0f3060",
@@ -153,7 +155,9 @@ function ocean() {
       const v = y / HORIZON;
       for (let x = 0; x < W; x++) {
         const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
-        put(x, y, band(SKY, v * (0.62 + 0.38 * v) + glow * glow * 0.16, x, y));
+        const horizon = Math.exp(-(HORIZON - y) / 16) * 0.2;
+        const base = Math.pow(v, 1.25) * 0.8;
+        put(x, y, band(SKY, base + horizon + glow * glow * 0.16, x, y));
       }
     }
   }
@@ -384,7 +388,8 @@ function ocean() {
         const k = smooth(1 - off) * cloud * fade;
         if (k < 0.2) continue;
         const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
-        const base = v * (0.62 + 0.38 * v) + glow * glow * 0.16;
+        const horizon = Math.exp(-(HORIZON - y) / 16) * 0.2;
+        const base = Math.pow(v, 1.25) * 0.8 + horizon + glow * glow * 0.16;
         put(x, y, band(SKY, base + k * 0.2, x, y));
       }
     }

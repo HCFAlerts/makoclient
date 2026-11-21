@@ -367,3 +367,14 @@ Validation: launcher built and run on Windows 11 at 1180x780; browser preview at
 - Also removed the stale `launch_singleplayer` and `launch_benchmark` entries from `build.rs` and `capabilities/main.json`.
 
 Validation: `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (45 passed, 1 ignored; new tests for address validation, the saved-server loader and `--connect` arguments). The real launcher on Windows 11 read a test `servers.json` (via `MAKO_CONFIG_DIR`) and showed a local status responder as "1,337 online" and an unreachable address as "Offline". Browser preview at 1180x780 and 1920x1080 with `?servers` (sample rows, preview only) and without (empty state); the news cards open the changelog and the Servers page; no console errors. Not checked: joining a real server from a row (needs sign-in and a running server), narrow windows below 1180 px, and WebKitGTK on Linux.
+
+## Top tabs, hero card and panels: 2026-11-21
+
+The icon-rail layout from earlier the same day was reverted (the founder found the rail odd). From three static concepts the founder picked the one with tabs at the top and asked for PLAY on the left and a better scene.
+
+- **Top bar.** Mark and "MAKO" on the left; Play, Mods, Servers and Settings as one segmented control in the middle (the Servers tab is new); badge, account and window controls on the right. The wordmark had picked up a broken size (`calc(var(--play-h) * 0.32)` outside `.hero`); it is a fixed 1 rem again.
+- **Hero card.** The ocean banner keeps its rounded card. Bottom left: the version title (`#hero-title`, from the catalogue name), its summary (`#hero-meta`) and the PLAY split button: PLAY in the brand font with a play icon, and the arrow segment for the version list. `#launch-version` is gone. The shade is lighter (bottom 70%, left 45%) and the art may lose at most 30 rows at the top (`data-top="30"`, focus `240,110`) so the moon is not cut off.
+- **Panels.** `.play-row` holds two `.panel`s under the card: "Your servers" with the saved count (`#servers-note`) and rows with icon, name and live player count, and "What's new" with three cards (art on top, tag, title, one line of text).
+- **Scene.** The sky gradient gets two lighter blues and a glow along the horizon, so the hills and the lighthouse stand out from the sky.
+
+Validation: browser preview at 1180x780 and 1920x1080 with sample servers; real launcher on Windows 11. Not checked: the account menu when signed in, narrow windows, and WebKitGTK on Linux.

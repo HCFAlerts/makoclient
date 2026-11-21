@@ -477,7 +477,8 @@ function renderVersions() {
   decorate($("#version-list"));
   const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
-  $("#launch-version").textContent = name;
+  $("#hero-title").textContent = name;
+  $("#hero-meta").textContent = currentVersion()?.summary ?? "";
   $("#instance-version").textContent = name;
   $("#about-game").textContent = selected;
 }
@@ -898,6 +899,9 @@ function renderServers() {
   } else box.replaceChildren(...savedServers.map(serverButton));
   decorate(box);
   box.hidden = false;
+  $("#servers-note").textContent = savedServers.length
+    ? `${savedServers.length} saved`
+    : "";
   updateSession();
 }
 
