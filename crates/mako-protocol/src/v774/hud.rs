@@ -22,7 +22,7 @@ pub const MAX_SERVER_ICON_BYTES: usize = 1 << 20;
 pub const MAX_CHAT_KEY_BYTES: usize = 4096;
 pub const MAX_CHAT_MESSAGE_CHARS: usize = 256;
 
-fn bounded_count(r: &mut &[u8], max: usize) -> Result<usize> {
+pub(super) fn bounded_count(r: &mut &[u8], max: usize) -> Result<usize> {
     let n = read_var_int(r)?;
     usize::try_from(n)
         .ok()
@@ -33,7 +33,7 @@ fn bounded_count(r: &mut &[u8], max: usize) -> Result<usize> {
         })
 }
 
-fn check_len(len: usize, max: usize) -> Result<i32> {
+pub(super) fn check_len(len: usize, max: usize) -> Result<i32> {
     if len > max {
         return Err(Error::TooManyEntries { len, max });
     }
@@ -46,7 +46,7 @@ fn read_fixed_bytes<const N: usize>(r: &mut &[u8]) -> Result<[u8; N]> {
     Ok(buf)
 }
 
-fn read_opt_nbt(r: &mut &[u8]) -> Result<Option<Nbt>> {
+pub(super) fn read_opt_nbt(r: &mut &[u8]) -> Result<Option<Nbt>> {
     if read_bool(r)? {
         read_network_nbt(r).map(Some)
     } else {
@@ -54,7 +54,7 @@ fn read_opt_nbt(r: &mut &[u8]) -> Result<Option<Nbt>> {
     }
 }
 
-fn write_opt_nbt(out: &mut Vec<u8>, value: Option<&Nbt>) -> Result<()> {
+pub(super) fn write_opt_nbt(out: &mut Vec<u8>, value: Option<&Nbt>) -> Result<()> {
     write_bool(out, value.is_some());
     if let Some(nbt) = value {
         write_network_nbt(out, nbt)?;
@@ -62,7 +62,7 @@ fn write_opt_nbt(out: &mut Vec<u8>, value: Option<&Nbt>) -> Result<()> {
     Ok(())
 }
 
-fn read_opt_plus_one(r: &mut &[u8]) -> Result<Option<i32>> {
+pub(super) fn read_opt_plus_one(r: &mut &[u8]) -> Result<Option<i32>> {
     let raw = read_var_int(r)?;
     if raw < 0 {
         return Err(Error::NegativeLength(i64::from(raw)));
@@ -70,7 +70,7 @@ fn read_opt_plus_one(r: &mut &[u8]) -> Result<Option<i32>> {
     Ok((raw > 0).then_some(raw - 1))
 }
 
-fn write_opt_plus_one(out: &mut Vec<u8>, value: Option<i32>) -> Result<()> {
+pub(super) fn write_opt_plus_one(out: &mut Vec<u8>, value: Option<i32>) -> Result<()> {
     match value {
         None => write_var_int(out, 0),
         Some(id) => {
@@ -87,7 +87,7 @@ fn write_opt_plus_one(out: &mut Vec<u8>, value: Option<i32>) -> Result<()> {
     Ok(())
 }
 
-fn write_plus_one(out: &mut Vec<u8>, id: i32) -> Result<()> {
+pub(super) fn write_plus_one(out: &mut Vec<u8>, id: i32) -> Result<()> {
     write_opt_plus_one(out, Some(id))
 }
 

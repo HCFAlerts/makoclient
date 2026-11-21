@@ -146,7 +146,15 @@ fn main() -> ExitCode {
                 | PlayEvent::TabList(_)
                 | PlayEvent::TakeItemEntity(_)
                 | PlayEvent::TickingState(_)
-                | PlayEvent::TickingStep(_),
+                | PlayEvent::TickingStep(_)
+                | PlayEvent::ContainerSetContent(_)
+                | PlayEvent::ContainerSetData(_)
+                | PlayEvent::ContainerSetSlot(_)
+                | PlayEvent::Cooldown(_)
+                | PlayEvent::SetCursorItem(_)
+                | PlayEvent::SetEntityData(_)
+                | PlayEvent::SetEquipment(_)
+                | PlayEvent::SetPlayerInventory(_),
             ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {

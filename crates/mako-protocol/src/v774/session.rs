@@ -15,8 +15,10 @@ use super::login::{
     CookieRequest, CookieResponse, EncryptionRequest, LoginAcknowledged, LoginPluginRequest,
     LoginPluginResponse, LoginStart, LoginSuccess, ProfileProperty,
 };
+use super::metadata::clientbound as meta_cb;
 use super::play::clientbound::{self as play_cb, Login, PlayPacket, SyncPosition};
 use super::play::serverbound as play_sb;
+use super::slot::clientbound as slot_cb;
 use crate::client::{Reader, SessionJoin, Writer, start_encryption};
 use crate::codec::{read_string, write_string};
 use crate::crypto::{CipherReader, CipherWriter};
@@ -210,6 +212,14 @@ pub enum PlayEvent {
     TakeItemEntity(hud_cb::TakeItemEntity),
     TickingState(hud_cb::TickingState),
     TickingStep(hud_cb::TickingStep),
+    ContainerSetContent(Box<slot_cb::ContainerSetContent>),
+    ContainerSetData(slot_cb::ContainerSetData),
+    ContainerSetSlot(Box<slot_cb::ContainerSetSlot>),
+    Cooldown(slot_cb::Cooldown),
+    SetCursorItem(Box<slot_cb::SetCursorItem>),
+    SetEntityData(meta_cb::SetEntityData),
+    SetEquipment(slot_cb::SetEquipment),
+    SetPlayerInventory(Box<slot_cb::SetPlayerInventory>),
     Reconfigured,
     Other(i32),
 }
@@ -365,6 +375,14 @@ impl PlaySession {
             PlayPacket::TakeItemEntity(t) => PlayEvent::TakeItemEntity(t),
             PlayPacket::TickingState(t) => PlayEvent::TickingState(t),
             PlayPacket::TickingStep(t) => PlayEvent::TickingStep(t),
+            PlayPacket::ContainerSetContent(c) => PlayEvent::ContainerSetContent(c),
+            PlayPacket::ContainerSetData(d) => PlayEvent::ContainerSetData(d),
+            PlayPacket::ContainerSetSlot(s) => PlayEvent::ContainerSetSlot(s),
+            PlayPacket::Cooldown(c) => PlayEvent::Cooldown(c),
+            PlayPacket::SetCursorItem(c) => PlayEvent::SetCursorItem(c),
+            PlayPacket::SetEntityData(d) => PlayEvent::SetEntityData(d),
+            PlayPacket::SetEquipment(e) => PlayEvent::SetEquipment(e),
+            PlayPacket::SetPlayerInventory(i) => PlayEvent::SetPlayerInventory(i),
             PlayPacket::ChunkBatchStart => PlayEvent::Other(play_cb::ChunkBatchStart::ID),
             PlayPacket::BundleDelimiter => PlayEvent::Other(play_cb::BundleDelimiter::ID),
             PlayPacket::Other(id) => PlayEvent::Other(id),

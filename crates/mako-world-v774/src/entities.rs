@@ -6,7 +6,11 @@ use mako_protocol::v774::entities::clientbound::{
     TeleportEntity, UpdateAttributes, UpdateMobEffect,
 };
 use mako_protocol::v774::login::ProfileProperty;
+use mako_protocol::v774::metadata::EntityDataValue;
+use mako_protocol::v774::metadata::clientbound::SetEntityData;
 use mako_protocol::v774::nbt::Nbt;
+use mako_protocol::v774::slot::Slot;
+use mako_protocol::v774::slot::clientbound::SetEquipment;
 use rustc_hash::FxHashMap;
 
 const REL_X: u32 = 1 << 0;
@@ -73,6 +77,8 @@ pub struct Entity {
     pub passengers: Vec<i32>,
     pub attributes: FxHashMap<i32, AttributeInstance>,
     pub effects: FxHashMap<i32, MobEffect>,
+    pub metadata: FxHashMap<u8, EntityDataValue>,
+    pub equipment: FxHashMap<u8, Slot>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -102,6 +108,8 @@ impl EntityStore {
                 passengers: Vec::new(),
                 attributes: FxHashMap::default(),
                 effects: FxHashMap::default(),
+                metadata: FxHashMap::default(),
+                equipment: FxHashMap::default(),
             },
         );
     }
@@ -261,6 +269,26 @@ impl EntityStore {
             return false;
         };
         e.effects.remove(&p.effect_id).is_some()
+    }
+
+    pub fn apply_metadata(&mut self, p: &SetEntityData) -> bool {
+        let Some(e) = self.entities.get_mut(&p.entity_id) else {
+            return false;
+        };
+        for entry in &p.entries {
+            e.metadata.insert(entry.index, entry.value.clone());
+        }
+        true
+    }
+
+    pub fn apply_equipment(&mut self, p: &SetEquipment) -> bool {
+        let Some(e) = self.entities.get_mut(&p.entity_id) else {
+            return false;
+        };
+        for (slot, item) in &p.slots {
+            e.equipment.insert(*slot, item.clone());
+        }
+        true
     }
 
     pub fn get(&self, id: i32) -> Option<&Entity> {
@@ -511,6 +539,38 @@ mod tests {
             effect_id: 1,
         }));
         assert!(!store.get(10).unwrap().effects.contains_key(&1));
+
+        assert!(store.apply_metadata(&SetEntityData {
+            entity_id: 10,
+            entries: vec![mako_protocol::v774::metadata::EntityDataEntry {
+                index: 9,
+                value: EntityDataValue::Float(20.0),
+            }],
+        }));
+        assert_eq!(
+            store.get(10).unwrap().metadata.get(&9),
+            Some(&EntityDataValue::Float(20.0))
+        );
+        assert!(!store.apply_metadata(&SetEntityData {
+            entity_id: 999,
+            entries: Vec::new(),
+        }));
+
+        let helm = Slot {
+            count: 1,
+            item_id: 310,
+            added: Vec::new(),
+            removed: Vec::new(),
+        };
+        assert!(store.apply_equipment(&SetEquipment {
+            entity_id: 10,
+            slots: vec![(5, helm.clone())],
+        }));
+        assert_eq!(store.get(10).unwrap().equipment.get(&5), Some(&helm));
+        assert!(!store.apply_equipment(&SetEquipment {
+            entity_id: 999,
+            slots: vec![(0, Slot::empty())],
+        }));
 
         assert_eq!(
             store.remove(&RemoveEntities {

@@ -58,6 +58,8 @@ pub enum Error {
     InvalidAction { what: &'static str, value: i32 },
     #[error("nbt nesting is too deep")]
     NbtTooDeep,
+    #[error("slot nesting is too deep")]
+    SlotTooDeep,
     #[error("invalid nbt: {0}")]
     InvalidNbt(&'static str),
     #[error("login rejected: {0}")]
