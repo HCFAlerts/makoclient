@@ -18,7 +18,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
-pub use backend::{BackendConfig, Me};
+pub use backend::{BackendConfig, Equipped, MAX_LOOKUP, Me, PlayerCosmetics};
 pub use browser::BrowserSignIn;
 pub use error::{AuthError, XboxProblem};
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
