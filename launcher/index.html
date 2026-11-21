@@ -31,26 +31,39 @@
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
-  <body>
-    <header class="topbar" data-tauri-drag-region>
-      <div class="topbar-start" data-tauri-drag-region>
-        <a class="brand" href="#play" aria-label="Mako Launcher home"
-          ><img src="assets/mark.svg" alt="" /><span class="wordmark"
-            >Mako <span>Launcher</span></span
-          ></a
-        >
-      </div>
+  <body data-page="play">
+    <aside class="rail" data-tauri-drag-region>
+      <a class="brand" href="#play" aria-label="Mako Launcher home"
+        ><img src="assets/mark.svg" alt="" /><span class="wordmark"
+          >Mako</span
+        ></a
+      >
       <nav aria-label="Main navigation">
-        <button class="nav-item active" data-page="play" aria-current="page">
-          Play
+        <button
+          class="nav-item active"
+          data-page="play"
+          aria-current="page"
+          aria-label="Play"
+        >
+          <span data-icon="play"></span><span class="nav-tip">Play</span>
         </button>
-        <button class="nav-item" data-page="mods">Mods</button>
-        <button class="nav-item settings-nav" data-page="settings">
-          Settings
+        <button class="nav-item" data-page="mods" aria-label="Mods">
+          <span data-icon="cube"></span><span class="nav-tip">Mods</span>
+        </button>
+        <button class="nav-item" data-page="servers" aria-label="Servers">
+          <span data-icon="server"></span
+          ><span class="nav-tip">Servers</span>
         </button>
       </nav>
-      <div class="topbar-end" data-tauri-drag-region>
+      <div class="rail-end">
         <span class="env-badge" id="env-badge" hidden></span>
+        <button
+          class="nav-item settings-nav"
+          data-page="settings"
+          aria-label="Settings"
+        >
+          <span data-icon="gear"></span><span class="nav-tip">Settings</span>
+        </button>
         <div class="menu-anchor account-anchor">
           <button
             class="profile account-button"
@@ -95,32 +108,34 @@
             </button>
           </div>
         </div>
-        <div class="window-controls" id="window-controls" hidden>
-          <button
-            class="window-button"
-            id="window-minimize"
-            aria-label="Minimize"
-            title="Minimize"
-          >
-            <span data-icon="minimize"></span>
-          </button>
-          <button
-            class="window-button"
-            id="window-maximize"
-            aria-label="Maximize"
-            title="Maximize"
-          >
-            <span data-icon="maximize"></span>
-          </button>
-          <button
-            class="window-button close"
-            id="window-close"
-            aria-label="Close"
-            title="Close"
-          >
-            <span data-icon="close"></span>
-          </button>
-        </div>
+      </div>
+    </aside>
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="window-controls" id="window-controls" hidden>
+        <button
+          class="window-button"
+          id="window-minimize"
+          aria-label="Minimize"
+          title="Minimize"
+        >
+          <span data-icon="minimize"></span>
+        </button>
+        <button
+          class="window-button"
+          id="window-maximize"
+          aria-label="Maximize"
+          title="Maximize"
+        >
+          <span data-icon="maximize"></span>
+        </button>
+        <button
+          class="window-button close"
+          id="window-close"
+          aria-label="Close"
+          title="Close"
+        >
+          <span data-icon="close"></span>
+        </button>
       </div>
     </header>
 
@@ -131,18 +146,15 @@
           <div class="scene-clip" aria-hidden="true">
             <canvas class="scene" id="scene"></canvas>
           </div>
-          <div class="hero">
+          <section class="glass-panel servers-panel" aria-labelledby="servers-label">
+            <h2 class="panel-label" id="servers-label">Your servers</h2>
+            <div class="quick-servers" id="quick-servers" hidden></div>
+          </section>
+          <div class="dock">
             <div class="launch-split menu-anchor">
-              <button id="launch" class="launch-button" disabled>
-                <span class="launch-icon" data-icon="play"></span
-                ><span class="launch-text"
-                  ><span id="launch-label">Play</span
-                  ><small id="launch-version">Minecraft 1.8.9</small></span
-                >
-              </button>
               <button
                 id="game-version"
-                class="launch-arrow"
+                class="version-button"
                 type="button"
                 aria-haspopup="listbox"
                 aria-expanded="false"
@@ -150,7 +162,14 @@
                 aria-label="Choose Minecraft version"
                 title="Choose Minecraft version"
               >
-                <span data-icon="chevron"></span>
+                <span data-icon="cube"></span
+                ><span id="version-name">1.8.9</span
+                ><span data-icon="chevron"></span>
+              </button>
+              <span class="dock-divider" aria-hidden="true"></span>
+              <button id="launch" class="launch-button" disabled>
+                <span id="launch-label">Play</span
+                ><span class="launch-icon" data-icon="play"></span>
               </button>
               <ul
                 class="menu version-list"
@@ -160,7 +179,6 @@
                 hidden
               ></ul>
             </div>
-            <div class="quick-servers" id="quick-servers" hidden></div>
           </div>
           <div class="hero-corner start">
             <div class="launch-status" id="launch-status" hidden>
@@ -184,63 +202,63 @@
               <span data-icon="sliders"></span><span>Instance Settings</span>
             </button>
           </div>
+          <section class="glass-panel whats-new" aria-labelledby="update-heading">
+            <div class="section-heading">
+              <h2 id="update-heading">What’s new</h2>
+              <button class="link" id="whats-new">
+                Changelog <span data-icon="arrow"></span>
+              </button>
+            </div>
+            <div class="news-grid">
+              <button class="news-card" type="button" data-news="changelog">
+                <span
+                  class="news-art"
+                  data-art="breach"
+                  data-focus="150,48"
+                  aria-hidden="true"
+                ></span
+                ><span class="news-body"
+                  ><span class="news-tag">Update</span
+                  ><span class="news-title" id="news-release"
+                    >Mako Launcher 0.1.0</span
+                  ><span class="news-text"
+                    >Microsoft sign-in, automatic updates and a new Play page.</span
+                  ></span
+                >
+              </button>
+              <button class="news-card" type="button" data-page="servers">
+                <span
+                  class="news-art"
+                  data-art="isle"
+                  data-focus="118,52"
+                  aria-hidden="true"
+                ></span
+                ><span class="news-body"
+                  ><span class="news-tag">In game</span
+                  ><span class="news-title">Server browser</span
+                  ><span class="news-text"
+                    >Browse, join and save servers from the title screen.</span
+                  ></span
+                >
+              </button>
+              <button class="news-card" type="button" data-page="mods">
+                <span
+                  class="news-art"
+                  data-art="dusk"
+                  data-focus="80,78"
+                  aria-hidden="true"
+                ></span
+                ><span class="news-body"
+                  ><span class="news-tag">Coming soon</span
+                  ><span class="news-title">Peakstone Mods</span
+                  ><span class="news-text"
+                    >Fair mods that any server can turn off.</span
+                  ></span
+                >
+              </button>
+            </div>
+          </section>
         </div>
-        <section class="whats-new" aria-labelledby="update-heading">
-          <div class="section-heading">
-            <h2 id="update-heading">What’s new</h2>
-            <button class="link" id="whats-new">
-              Changelog <span data-icon="arrow"></span>
-            </button>
-          </div>
-          <div class="news-grid">
-            <button class="news-card" type="button" data-news="changelog">
-              <span
-                class="news-art"
-                data-art="breach"
-                data-focus="150,48"
-                aria-hidden="true"
-              ></span
-              ><span class="news-body"
-                ><span class="news-tag">Update</span
-                ><span class="news-title" id="news-release"
-                  >Mako Launcher 0.1.0</span
-                ><span class="news-text"
-                  >Microsoft sign-in, automatic updates and a new Play page.</span
-                ></span
-              >
-            </button>
-            <button class="news-card" type="button" data-page="servers">
-              <span
-                class="news-art"
-                data-art="isle"
-                data-focus="118,52"
-                aria-hidden="true"
-              ></span
-              ><span class="news-body"
-                ><span class="news-tag">In game</span
-                ><span class="news-title">Server browser</span
-                ><span class="news-text"
-                  >Browse, join and save servers from the title screen.</span
-                ></span
-              >
-            </button>
-            <button class="news-card" type="button" data-page="mods">
-              <span
-                class="news-art"
-                data-art="dusk"
-                data-focus="80,78"
-                aria-hidden="true"
-              ></span
-              ><span class="news-body"
-                ><span class="news-tag">Coming soon</span
-                ><span class="news-title">Peakstone Mods</span
-                ><span class="news-text"
-                  >Fair mods that any server can turn off.</span
-                ></span
-              >
-            </button>
-          </div>
-        </section>
       </section>
       <section
         id="page-servers"

@@ -367,3 +367,15 @@ Validation: launcher built and run on Windows 11 at 1180x780; browser preview at
 - Also removed the stale `launch_singleplayer` and `launch_benchmark` entries from `build.rs` and `capabilities/main.json`.
 
 Validation: `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (45 passed, 1 ignored; new tests for address validation, the saved-server loader and `--connect` arguments). The real launcher on Windows 11 read a test `servers.json` (via `MAKO_CONFIG_DIR`) and showed a local status responder as "1,337 online" and an unreachable address as "Offline". Browser preview at 1180x780 and 1920x1080 with `?servers` (sample rows, preview only) and without (empty state); the news cards open the changelog and the Servers page; no console errors. Not checked: joining a real server from a row (needs sign-in and a running server), narrow windows below 1180 px, and WebKitGTK on Linux.
+
+## Icon rail, full scene and bottom dock: 2026-11-21
+
+The founder asked for a new layout after an outside concept (left icon rail, one pill with the version and Play at the bottom, calm full-bleed scene). A low-poly scene drawn in code was tried in a separate prototype and rejected; the pixel-art ocean stays.
+
+- **Rail.** The top bar is gone. A 4.75 rem glass rail on the left holds the mark and "MAKO", Play, Mods and Servers as icon buttons with tooltips, and at the bottom the build badge, Settings (new `gear` icon) and the account button. The account name shows as a tooltip; its menu opens to the right of the rail. The rail is the drag region; minimize, maximize and close float at the top right (`.titlebar`).
+- **Play.** The ocean scene fills the whole area next to the rail (`#page-play .banner` is absolutely positioned inside `main`; `main` has no padding on Play and the footer floats over the scene). A dark gradient rises from the bottom for readability.
+- **Dock.** One glass pill at the bottom centre: the version button (`#game-version`: cube, the version id, chevron; the list opens upward) and PLAY, a Mako-blue pill in the brand font. Sizes come from `--dock-h`.
+- **Panels.** "Your servers" (saved servers with live status) and "What's new" (three art items) are glass panels in the bottom corners (`--side-panel`, `--stage-bottom`, `--stage-gap`). Client Log and Instance Settings moved to the top right, the running status to the top left.
+- `#launch-version` and the old arrow segment are gone; `body` starts with `data-page="play"`.
+
+Validation: browser preview at 1024x640, 1180x780 and 1920x1080 (Play with sample servers, Settings); real launcher on Windows 11 with a test `servers.json` showing one online and one offline server. Not checked: the account menu position when signed in, the starting and running dock states, and WebKitGTK on Linux.
