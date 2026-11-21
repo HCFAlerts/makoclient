@@ -635,14 +635,6 @@ main {
   flex-direction: column;
   align-items: flex-start;
 }
-.hero-title {
-  margin: 0 0 1.25rem;
-  font-size: clamp(2rem, 3.6vh + 0.75rem, 3.25rem);
-  font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  text-shadow: 0 2px 18px rgba(var(--night), 0.8);
-}
 .quick-servers {
   display: grid;
   gap: 0.3125rem;
@@ -774,9 +766,11 @@ main {
   font-weight: 600;
   letter-spacing: 0;
 }
-.launch-version svg {
-  width: 1.1em;
-  height: 1.1em;
+.launch-mark {
+  width: 1.45em;
+  height: auto;
+  filter: brightness(0) invert(1);
+  opacity: 0.9;
 }
 #launch-label {
   line-height: 1.1;

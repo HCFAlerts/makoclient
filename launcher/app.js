@@ -477,8 +477,7 @@ function renderVersions() {
   decorate($("#version-list"));
   const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
-  $("#hero-title").textContent = name;
-  $("#launch-version").textContent = name;
+  $("#launch-version").textContent = `Mako Client ${selected}`;
   $("#instance-version").textContent = name;
   $("#about-game").textContent = selected;
 }
