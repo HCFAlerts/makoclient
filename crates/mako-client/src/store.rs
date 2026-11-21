@@ -17,6 +17,13 @@ pub struct Item {
     pub price: &'static str,
     pub page: &'static str,
     pub preview: Preview,
+    pub grant: &'static str,
+}
+
+impl Item {
+    pub fn owned(&self) -> bool {
+        crate::cosmetics::owned().is_some_and(|owned| owned.has(self.grant))
+    }
 }
 
 pub const ITEMS: [Item; 2] = [
@@ -26,6 +33,7 @@ pub const ITEMS: [Item; 2] = [
         price: "15 USD",
         page: "beta",
         preview: Preview::Beta,
+        grant: crate::cosmetics::BETA,
     },
     Item {
         name: "Mako Beta cape",
@@ -33,6 +41,7 @@ pub const ITEMS: [Item; 2] = [
         price: "With beta",
         page: "beta",
         preview: Preview::Cape,
+        grant: "mako_beta",
     },
 ];
 
@@ -103,6 +112,12 @@ mod tests {
     #[test]
     fn the_cape_preview_has_pixels() {
         assert!(cape_back().len() > CAPE_W * CAPE_H / 2);
+    }
+
+    #[test]
+    fn every_item_grants_something_the_owned_list_knows() {
+        let all = crate::cosmetics::Owned::from_items(ITEMS.iter().map(|item| item.grant));
+        assert!(ITEMS.iter().all(|item| all.has(item.grant)));
     }
 
     #[test]

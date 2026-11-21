@@ -38,6 +38,13 @@ impl CapeChoice {
         }
     }
 
+    fn locked_hint(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::MakoBeta => "Get beta access to unlock it",
+        }
+    }
+
     pub fn item(self) -> Option<&'static str> {
         match self {
             Self::None => None,
@@ -74,6 +81,13 @@ impl CapeChoice {
 }
 
 static CHOICE: AtomicU8 = AtomicU8::new(0);
+static OWNED: AtomicU8 = AtomicU8::new(0);
+
+const OWNED_KNOWN: u8 = 1;
+const OWNED_BETA: u8 = 2;
+const OWNED_MAKO_BETA: u8 = 4;
+
+pub const BETA: &str = "beta";
 
 pub fn current() -> CapeChoice {
     CapeChoice::from_index(CHOICE.load(Ordering::Relaxed))
@@ -81,6 +95,61 @@ pub fn current() -> CapeChoice {
 
 pub fn set(choice: CapeChoice) {
     CHOICE.store(choice.index(), Ordering::Relaxed);
+}
+
+pub fn effective() -> CapeChoice {
+    let choice = current();
+    if unlocked(choice) {
+        choice
+    } else {
+        CapeChoice::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Owned(u8);
+
+impl Owned {
+    pub fn from_items<'a>(items: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut bits = OWNED_KNOWN;
+        for item in items {
+            bits |= match item {
+                BETA => OWNED_BETA,
+                "mako_beta" => OWNED_MAKO_BETA,
+                _ => 0,
+            };
+        }
+        Self(bits)
+    }
+
+    pub fn has(self, item: &str) -> bool {
+        let bit = match item {
+            BETA => OWNED_BETA,
+            "mako_beta" => OWNED_MAKO_BETA,
+            _ => return false,
+        };
+        self.0 & bit != 0
+    }
+}
+
+pub fn set_owned(owned: Owned) {
+    OWNED.store(owned.0, Ordering::Relaxed);
+}
+
+pub fn owned() -> Option<Owned> {
+    let bits = OWNED.load(Ordering::Relaxed);
+    (bits & OWNED_KNOWN != 0).then_some(Owned(bits))
+}
+
+pub fn unlocked(choice: CapeChoice) -> bool {
+    unlocked_in(choice, owned())
+}
+
+fn unlocked_in(choice: CapeChoice, owned: Option<Owned>) -> bool {
+    match (choice.item(), owned) {
+        (None, _) | (_, None) => true,
+        (Some(item), Some(owned)) => owned.has(item),
+    }
 }
 
 struct Layout {
@@ -111,31 +180,40 @@ pub fn draw(ui: &mut Ui, area: Rect, palette: &Palette) {
         for (n, &choice) in CapeChoice::ALL.iter().enumerate() {
             let y = area.y + n as f32 * (ROW_H + ROW_GAP);
             let rect = Rect::new(area.x, y, (area.w - ROW_MARGIN).max(0.0), ROW_H);
-            let fill = if choice == selected {
+            let open = unlocked(choice);
+            let fill = if open && choice == selected {
                 alpha(palette.accent, 0.85)
-            } else if rect.contains(pointer) {
+            } else if open && rect.contains(pointer) {
                 palette.card_hover
             } else {
                 palette.card
             };
             ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
             let line = ui.line_height(5.8);
+            let (title, hint) = if open {
+                (palette.accent_text, choice.hint())
+            } else {
+                (palette.muted, choice.locked_hint())
+            };
             ui.text(
                 rect.x + 8.0,
                 rect.y + 3.0,
                 choice.label(),
                 5.8,
                 Weight::SemiBold,
-                palette.accent_text,
+                title,
             );
             ui.text(
                 rect.x + 8.0,
                 rect.y + 3.0 + line,
-                choice.hint(),
+                hint,
                 4.4,
                 Weight::Regular,
                 palette.muted,
             );
+            if !open {
+                continue;
+            }
             layout.building.push((rect, choice));
         }
     });
@@ -189,6 +267,21 @@ mod tests {
             assert_eq!(CapeChoice::from_index(choice.index()), choice);
         }
         assert_eq!(CapeChoice::from_index(200), CapeChoice::None);
+    }
+
+    #[test]
+    fn owned_items_lock_capes_only_once_known() {
+        let none = Owned::from_items([]);
+        assert!(!none.has("mako_beta"));
+        assert!(!none.has(BETA));
+        let beta = Owned::from_items(["beta", "mako_beta", "future"]);
+        assert!(beta.has(BETA) && beta.has("mako_beta"));
+        assert!(!beta.has("future"));
+
+        assert!(unlocked_in(CapeChoice::MakoBeta, None));
+        assert!(!unlocked_in(CapeChoice::MakoBeta, Some(none)));
+        assert!(unlocked_in(CapeChoice::None, Some(none)));
+        assert!(unlocked_in(CapeChoice::MakoBeta, Some(beta)));
     }
 
     #[test]
