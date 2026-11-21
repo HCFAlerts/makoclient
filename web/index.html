@@ -88,6 +88,12 @@
   .privacy summary { margin-top: 14px; font-size: 14px; cursor: pointer; }
   .privacy .signup { margin-top: 12px; }
   footer { max-width: 1120px; margin: 0 auto; padding: 72px 24px 32px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; color: var(--dim); font-size: 12px; }
+  footer a { color: var(--muted); }
+  .official { max-width: 680px; margin-top: 28px; padding: 4px 0 4px 20px; border-left: 3px solid var(--blue); }
+  .official p { margin: 0; color: var(--muted); font-size: 16px; }
+  .official p + p { margin-top: 10px; }
+  .official a { color: var(--blue-light); }
+  .official strong { color: var(--text); font-weight: 600; }
   @media (max-width: 640px) {
     .phase { grid-template-columns: 1fr; gap: 12px; }
   }
@@ -189,6 +195,16 @@
     </div>
   </section>
 
+  <section class="block" id="download">
+    <p class="kicker">Download</p>
+    <h2>Only download from makoclient.com.</h2>
+    <p class="lead">Mako Client is not released yet. When it is, makoclient.com is the only official place to get it.</p>
+    <div class="official">
+      <p><strong>Fake client sites exist and they spread malware.</strong> If a site, video or Discord message offers Mako Client somewhere else, do not run it.</p>
+      <p>The launcher has no ads and does not sell your data. See the <a href="privacy.html">privacy page</a> for everything it can send.</p>
+    </div>
+  </section>
+
   <section class="block" id="waitlist">
     <p class="kicker">Waitlist</p>
     <h2>Hear first when beta access opens.</h2>
@@ -203,7 +219,7 @@
     <div class="privacy">
       <h3>What we keep</h3>
       <p>Only your email address and the time you signed up. No IP address, no name, no cookies and no trackers. We use the address only to write to you about access to Mako Client, and we never sell or share it. It is stored in our own database at Cloudflare, inside the EU.</p>
-      <p>The address stays until you remove it, and we delete the whole list after the public release. If you are under 15, ask a parent before you sign up. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ).</p>
+      <p>The address stays until you remove it, and we delete the whole list after the public release. If you are under 15, ask a parent before you sign up. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ). <a href="privacy.html">Full privacy page</a>.</p>
       <details>
         <summary>Remove my address</summary>
         <form class="signup" action="https://waitlist.makoclient.com/v1/leave" method="post" data-done="If this address was on the list, it is removed now.">
@@ -241,7 +257,7 @@
 </main>
 
 <footer>
-  <span>© 2026 Mako Client</span>
+  <span>© 2026 Mako Client · <a href="privacy.html">Privacy</a></span>
   <span>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</span>
 </footer>
 <script src="scene.js"></script>
