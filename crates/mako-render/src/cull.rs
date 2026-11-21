@@ -32,6 +32,27 @@ const FAILED: u8 = 3;
 const NO_PAGE: u32 = u32::MAX;
 const SORT_EVERY: Duration = Duration::from_millis(250);
 const HIZ_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+const HIZ_MAX_LEVELS: usize = 16;
+
+type LevelSizes = [[u32; 4]; HIZ_MAX_LEVELS / 2];
+
+fn hiz_level_sizes(depth: (u32, u32)) -> Vec<(u32, u32)> {
+    let base = (depth.0.div_ceil(2).max(1), depth.1.div_ceil(2).max(1));
+    let levels = (32 - base.0.max(base.1).leading_zeros()) as usize;
+    (0..levels.min(HIZ_MAX_LEVELS))
+        .map(|mip| ((base.0 >> mip).max(1), (base.1 >> mip).max(1)))
+        .collect()
+}
+
+fn pack_level_sizes(sizes: &[(u32, u32)]) -> LevelSizes {
+    let mut packed = [[0; 4]; HIZ_MAX_LEVELS / 2];
+    for (mip, &(width, height)) in sizes.iter().take(HIZ_MAX_LEVELS).enumerate() {
+        let at = mip % 2 * 2;
+        packed[mip / 2][at] = width;
+        packed[mip / 2][at + 1] = height;
+    }
+    packed
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
@@ -53,6 +74,7 @@ struct Params {
     eye_chunk: [i32; 4],
     hiz: [u32; 4],
     pages: [u32; 4],
+    levels: LevelSizes,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -66,6 +88,7 @@ pub struct CullStats {
 struct Hiz {
     size: (u32, u32),
     levels: u32,
+    sizes: Vec<(u32, u32)>,
     full: wgpu::TextureView,
     steps: Vec<wgpu::BindGroup>,
 }
@@ -641,8 +664,9 @@ impl GpuCull {
     }
 
     pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
-        let size = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
-        let levels = 32 - size.0.max(size.1).leading_zeros();
+        let sizes = hiz_level_sizes((width, height));
+        let levels = sizes.len() as u32;
+        let size = sizes.first().copied().unwrap_or((1, 1));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hiz"),
             size: wgpu::Extent3d {
@@ -704,6 +728,7 @@ impl GpuCull {
         self.hiz = Some(Hiz {
             size: (width, height),
             levels,
+            sizes,
             full: texture.create_view(&Default::default()),
             steps,
         });
@@ -778,6 +803,7 @@ impl GpuCull {
                 self.command_cap,
                 self.blocks_used * GROUP,
             ],
+            levels: pack_level_sizes(&hiz.sizes),
         };
         uniforms.set(Slot::Cull, bytemuck::bytes_of(&params));
     }
@@ -820,10 +846,8 @@ impl GpuCull {
                 timestamp_writes: None,
             });
             if self.occlusion {
-                let (mut width, mut height) = (hiz.size.0, hiz.size.1);
-                for (mip, step) in hiz.steps.iter().enumerate() {
-                    width = width.div_ceil(2).max(1);
-                    height = height.div_ceil(2).max(1);
+                for (mip, (step, &(width, height))) in hiz.steps.iter().zip(&hiz.sizes).enumerate()
+                {
                     pass.set_pipeline(if mip == 0 {
                         &self.from_depth
                     } else {
@@ -909,6 +933,60 @@ impl GpuCull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiz_levels_follow_the_texture_mip_chain() {
+        for depth in [
+            (1600u32, 900u32),
+            (1280, 720),
+            (1920, 1080),
+            (3840, 2160),
+            (854, 480),
+            (1281, 721),
+            (64, 48),
+            (3, 5),
+            (2, 1),
+            (1, 1),
+        ] {
+            let base = wgpu::Extent3d {
+                width: depth.0.div_ceil(2).max(1),
+                height: depth.1.div_ceil(2).max(1),
+                depth_or_array_layers: 1,
+            };
+            let sizes = hiz_level_sizes(depth);
+            assert_eq!(
+                sizes.len() as u32,
+                base.max_mips(wgpu::TextureDimension::D2)
+            );
+            for (mip, &(width, height)) in sizes.iter().enumerate() {
+                let level = base.mip_level_size(mip as u32, wgpu::TextureDimension::D2);
+                assert_eq!(
+                    (width, height),
+                    (level.width, level.height),
+                    "{depth:?} level {mip}"
+                );
+            }
+            assert_eq!(sizes.last(), Some(&(1, 1)));
+        }
+    }
+
+    #[test]
+    fn hiz_level_sizes_round_down_like_the_texture() {
+        let sizes = hiz_level_sizes((1600, 900));
+        assert_eq!(sizes[6], (12, 7));
+        assert_eq!(sizes[7], (6, 3));
+        assert_eq!(sizes[8], (3, 1));
+    }
+
+    #[test]
+    fn packed_level_sizes_hold_two_levels_per_row() {
+        let packed = pack_level_sizes(&hiz_level_sizes((1600, 900)));
+        assert_eq!(packed[0], [800, 450, 400, 225]);
+        assert_eq!(packed[1], [200, 112, 100, 56]);
+        assert_eq!(packed[3], [12, 7, 6, 3]);
+        assert_eq!(packed[4], [3, 1, 1, 1]);
+        assert_eq!(packed[5], [0; 4]);
+    }
 
     #[test]
     #[ignore = "needs a real GPU, run with --ignored --nocapture"]
