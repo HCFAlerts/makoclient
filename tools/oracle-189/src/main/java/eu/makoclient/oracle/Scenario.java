@@ -48,6 +48,8 @@ final class Scenario {
 		int damage;
 		int[][] ench = new int[0][];
 		String name;
+		@SerializedName("can_destroy")
+		String[] canDestroy = new String[0];
 		boolean silent;
 		boolean container;
 	}

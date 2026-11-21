@@ -1,4 +1,5 @@
-use mako_protocol::nbt::read_root;
+use mako_protocol::nbt::{Nbt, read_root};
+use mako_world::blocks::block_id;
 use mako_world::entities::{META_ALWAYS_NAME, META_CUSTOM_NAME};
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::item_data::max_damage;
@@ -300,6 +301,7 @@ pub struct Clicker {
     next_map_id: i16,
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
+    can_destroy: Option<(u64, Box<[u16]>)>,
     rng: u64,
 }
 
@@ -336,6 +338,7 @@ impl Default for Clicker {
             next_map_id: 0,
             love: Vec::new(),
             turn: None,
+            can_destroy: None,
             rng: clock_seed(),
         }
     }
@@ -1341,6 +1344,25 @@ impl Clicker {
         }
     }
 
+    fn may_destroy(&mut self, world: &World, id: u16) -> bool {
+        let Some(stack) = world.inventory.held() else {
+            return false;
+        };
+        if stack.tag_hash == 0 {
+            return false;
+        }
+        let ids = match &self.can_destroy {
+            Some((hash, ids)) if *hash == stack.tag_hash => ids,
+            _ => {
+                &self
+                    .can_destroy
+                    .insert((stack.tag_hash, can_destroy(stack)))
+                    .1
+            }
+        };
+        ids.contains(&id)
+    }
+
     fn hitting_position(&self, world: &World, block: [i32; 3]) -> bool {
         self.current == block && same_held_item(self.hit_item.as_ref(), world.inventory.held())
     }
@@ -1389,7 +1411,7 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
-        if env.adventure {
+        if env.adventure && !self.may_destroy(world, id) {
             return false;
         }
         if env.creative {
@@ -1443,9 +1465,6 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
-        if env.adventure {
-            return false;
-        }
         if self.delay > 0 {
             self.delay -= 1;
             return true;
@@ -1606,6 +1625,20 @@ fn horse_food(item: u16) -> (f32, i32, i32) {
         ITEM_GOLDEN_APPLE => (10.0, 240, 10),
         _ => (0.0, 0, 0),
     }
+}
+
+fn can_destroy(stack: &ItemStack) -> Box<[u16]> {
+    let mut raw = stack.raw_tag.as_deref().unwrap_or_default();
+    let Some(tag) = read_root(&mut raw).ok().flatten() else {
+        return Box::default();
+    };
+    tag.get("CanDestroy")
+        .and_then(Nbt::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Nbt::as_str)
+        .filter_map(block_id)
+        .collect()
 }
 
 fn clock_seed() -> u64 {
@@ -2066,6 +2099,63 @@ mod sound_tests {
             heard.extend(clicker.drain_sounds().map(|sound| (n, sound)));
         }
         heard
+    }
+
+    fn hold_can_destroy(world: &mut World, blocks: &[&str]) {
+        let mut stack = ItemStack::new(280, 1, 0);
+        let list = blocks
+            .iter()
+            .map(|b| Nbt::String((*b).to_owned()))
+            .collect();
+        let mut raw = Vec::new();
+        mako_protocol::nbt::write_root(
+            &mut raw,
+            Some(&Nbt::Compound(vec![(
+                "CanDestroy".to_owned(),
+                Nbt::List(list),
+            )])),
+        );
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        stack.tag_hash = 7;
+        world.inventory.set_slot(HOTBAR_START, Some(stack));
+    }
+
+    fn adventure_dig(world: &mut World, ticks: usize) -> usize {
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let env = ClickEnv {
+            adventure: true,
+            ..env(false)
+        };
+        let mut digs = 0;
+        for n in 0..ticks {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(world, &aim(), input, &env, &mut out);
+            digs += out
+                .drain(..)
+                .filter(|action| matches!(action, ClickAction::Dig { .. }))
+                .count();
+        }
+        digs
+    }
+
+    #[test]
+    fn adventure_mode_digs_only_blocks_the_held_item_can_destroy() {
+        let mut world = world_with(DIRT);
+        assert_eq!(adventure_dig(&mut world, 24), 0);
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+
+        hold_can_destroy(&mut world, &["minecraft:stone"]);
+        assert_eq!(adventure_dig(&mut world, 24), 0);
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+
+        hold_can_destroy(&mut world, &["minecraft:sand", "dirt"]);
+        assert_eq!(adventure_dig(&mut world, 24), 2);
+        assert_eq!(world.block(1, 60, 1).id(), 0);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use mako_physics::{
     mounted_offset, pick,
 };
 use mako_protocol::Packet;
+use mako_protocol::nbt::{Nbt, write_root};
 use mako_protocol::play::clientbound::{
     AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
     PlayerAbilities as AbilitiesIn, RemoveEntityEffect,
@@ -106,9 +107,20 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         None => Vec::new(),
     };
     let name = spec.get("name").and_then(Value::as_str).unwrap_or("");
-    let tagged = !name.is_empty() || !enchantments.is_empty();
+    let can_destroy = match spec.get("can_destroy") {
+        Some(list) => list
+            .as_array()
+            .ok_or("can_destroy")?
+            .iter()
+            .map(|v| Ok(v.as_str().ok_or("can_destroy entry")?.to_owned()))
+            .collect::<Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let tagged = !name.is_empty() || !enchantments.is_empty() || !can_destroy.is_empty();
     let tag_hash = if tagged {
-        let seed = name_hash(name);
+        let seed = can_destroy.iter().fold(name_hash(name), |h, block| {
+            h ^ name_hash(block).rotate_left(1)
+        });
         enchantments.iter().fold(seed, |h, e| {
             (h ^ u64::from(e.id as u16) << 16 ^ u64::from(e.level as u16))
                 .wrapping_mul(0x100_0000_01b3)
@@ -128,7 +140,11 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
         tag_hash,
-        raw_tag: (!name.is_empty()).then(|| display_name_tag(name)),
+        raw_tag: if can_destroy.is_empty() {
+            (!name.is_empty()).then(|| display_name_tag(name))
+        } else {
+            Some(can_destroy_tag(name, &can_destroy))
+        },
         dye: None,
     })
 }
@@ -141,6 +157,22 @@ fn display_name_tag(name: &str) -> Box<[u8]> {
     tag.extend_from_slice(&(name.len() as u16).to_be_bytes());
     tag.extend_from_slice(name.as_bytes());
     tag.extend_from_slice(&[0, 0]);
+    tag.into()
+}
+
+fn can_destroy_tag(name: &str, blocks: &[String]) -> Box<[u8]> {
+    let mut fields = vec![(
+        "CanDestroy".to_owned(),
+        Nbt::List(blocks.iter().cloned().map(Nbt::String).collect()),
+    )];
+    if !name.is_empty() {
+        fields.push((
+            "display".to_owned(),
+            Nbt::Compound(vec![("Name".to_owned(), Nbt::String(name.to_owned()))]),
+        ));
+    }
+    let mut tag = Vec::new();
+    write_root(&mut tag, Some(&Nbt::Compound(fields)));
     tag.into()
 }
 
