@@ -302,6 +302,7 @@ pub struct Clicker {
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
     can_destroy: Option<(u64, Box<[u16]>)>,
+    can_place_on: Option<(u64, Box<[u16]>)>,
     rng: u64,
 }
 
@@ -339,6 +340,7 @@ impl Default for Clicker {
             love: Vec::new(),
             turn: None,
             can_destroy: None,
+            can_place_on: None,
             rng: clock_seed(),
         }
     }
@@ -577,7 +579,7 @@ impl Clicker {
                         eye: env.eye,
                         yaw: env.yaw,
                         cursor: offsets,
-                        adventure: env.adventure,
+                        adventure: env.adventure && !self.may_place_on(world, block),
                     };
                     let placement = stack.as_ref().map(|s| {
                         place(world, s, block, face, &view, &env.player_box, env.blockers)
@@ -1130,7 +1132,7 @@ impl Clicker {
         let Some((cell, face)) = use_trace(world, env, reach, mode) else {
             return;
         };
-        if env.adventure {
+        if env.adventure && !self.may_place_on(world, cell) {
             return;
         }
         if holds == 0 {
@@ -1345,22 +1347,12 @@ impl Clicker {
     }
 
     fn may_destroy(&mut self, world: &World, id: u16) -> bool {
-        let Some(stack) = world.inventory.held() else {
-            return false;
-        };
-        if stack.tag_hash == 0 {
-            return false;
-        }
-        let ids = match &self.can_destroy {
-            Some((hash, ids)) if *hash == stack.tag_hash => ids,
-            _ => {
-                &self
-                    .can_destroy
-                    .insert((stack.tag_hash, can_destroy(stack)))
-                    .1
-            }
-        };
-        ids.contains(&id)
+        listed(&mut self.can_destroy, world, "CanDestroy", id)
+    }
+
+    fn may_place_on(&mut self, world: &World, block: [i32; 3]) -> bool {
+        let id = world.block(block[0], block[1], block[2]).id();
+        listed(&mut self.can_place_on, world, "CanPlaceOn", id)
     }
 
     fn hitting_position(&self, world: &World, block: [i32; 3]) -> bool {
@@ -1627,12 +1619,26 @@ fn horse_food(item: u16) -> (f32, i32, i32) {
     }
 }
 
-fn can_destroy(stack: &ItemStack) -> Box<[u16]> {
+fn listed(cache: &mut Option<(u64, Box<[u16]>)>, world: &World, field: &str, id: u16) -> bool {
+    let Some(stack) = world.inventory.held() else {
+        return false;
+    };
+    if stack.tag_hash == 0 {
+        return false;
+    }
+    let ids = match cache {
+        Some((hash, ids)) if *hash == stack.tag_hash => ids,
+        _ => &cache.insert((stack.tag_hash, block_list(stack, field))).1,
+    };
+    ids.contains(&id)
+}
+
+fn block_list(stack: &ItemStack, field: &str) -> Box<[u16]> {
     let mut raw = stack.raw_tag.as_deref().unwrap_or_default();
     let Some(tag) = read_root(&mut raw).ok().flatten() else {
         return Box::default();
     };
-    tag.get("CanDestroy")
+    tag.get(field)
         .and_then(Nbt::as_list)
         .unwrap_or_default()
         .iter()
@@ -2102,7 +2108,10 @@ mod sound_tests {
     }
 
     fn hold_can_destroy(world: &mut World, blocks: &[&str]) {
-        let mut stack = ItemStack::new(280, 1, 0);
+        hold_listed(world, ItemStack::new(280, 1, 0), "CanDestroy", blocks);
+    }
+
+    fn hold_listed(world: &mut World, mut stack: ItemStack, field: &str, blocks: &[&str]) {
         let list = blocks
             .iter()
             .map(|b| Nbt::String((*b).to_owned()))
@@ -2110,10 +2119,7 @@ mod sound_tests {
         let mut raw = Vec::new();
         mako_protocol::nbt::write_root(
             &mut raw,
-            Some(&Nbt::Compound(vec![(
-                "CanDestroy".to_owned(),
-                Nbt::List(list),
-            )])),
+            Some(&Nbt::Compound(vec![(field.to_owned(), Nbt::List(list))])),
         );
         stack.raw_tag = Some(raw.into_boxed_slice());
         stack.tag_hash = 7;
@@ -2472,6 +2478,22 @@ mod sound_tests {
         assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
         assert!(!out.contains(&ClickAction::Swing));
         assert!(matches!(out[1], ClickAction::UseItem { .. }));
+    }
+
+    #[test]
+    fn adventure_mode_places_on_blocks_the_held_item_can_place_on() {
+        let mut env = env(false);
+        env.adventure = true;
+        let mut world = world_with(DIRT);
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["stone", "sand"]);
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::AIR);
+        assert!(!out.contains(&ClickAction::Swing));
+
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(out.contains(&ClickAction::Swing));
     }
 
     #[test]
