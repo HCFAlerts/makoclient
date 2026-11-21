@@ -365,7 +365,7 @@ public final class Oracle {
 			Holder<net.minecraft.world.level.dimension.DimensionType> overworld =
 					types.getOrThrow(BuiltinDimensionTypes.OVERWORLD);
 			Map<ResourceKey<LevelStem>, LevelStem> stems = new HashMap<>();
-			WorldDimensions.withOverworld(stems, overworld, new FlatLevelSource(settings));
+			stems.put(LevelStem.OVERWORLD, new LevelStem(overworld, new FlatLevelSource(settings)));
 			return new WorldDimensions(stems);
 		}, mc.screen);
 		phase = Phase.WAIT_WORLD;
