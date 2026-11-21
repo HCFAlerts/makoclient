@@ -26,7 +26,6 @@ const COMMANDS: &[&str] = &[
     "import_detect",
     "import_preview",
     "import_apply",
-    "import_backups",
     "import_undo",
     "import_hint",
     "import_hint_mark",

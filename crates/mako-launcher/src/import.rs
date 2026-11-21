@@ -66,10 +66,6 @@ pub fn apply(
     Ok(applied)
 }
 
-pub fn backups() -> Result<Vec<Backup>, String> {
-    mako_import::list_backups(&config_dir()?).map_err(|error| error.to_string())
-}
-
 pub fn hint() -> HintState {
     config_dir().map_or(HintState::Shown, |dir| mako_import::load_hint(&dir))
 }

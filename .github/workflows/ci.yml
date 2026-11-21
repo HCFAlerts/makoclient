@@ -34,6 +34,9 @@ jobs:
           node-version: '22'
       - run: node --check launcher/app.js
       - run: node --check launcher/icons.js
+      - run: node --check launcher/import-ui.js
+      - run: node --test
+        working-directory: launcher
       - run: node --test
         working-directory: services/waitlist-worker
       - run: node --test

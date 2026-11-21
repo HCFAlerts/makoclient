@@ -198,12 +198,12 @@ def run(args):
                 driver.wait("document.querySelector('.settings-nav').getAttribute('aria-current') === 'page'")
                 assert driver.execute("return document.querySelector('#checker-setting').hidden") == (not initial['account']['dev_build'])
                 driver.fill('#player-name', 'LauncherTest')
-                driver.click('#vsync')
+                driver.click('#crash-reports')
                 driver.wait("document.querySelector('#settings-feedback').textContent.startsWith('Saved.')")
                 assert driver.execute("return !document.querySelector('#save-settings')")
                 driver.screenshot(args.screenshots / 'settings.png')
                 preferences = driver.ipc('get_state')['ok']['preferences']
-                assert preferences['player_name'] == 'LauncherTest' and not preferences['vsync'] and not preferences['checker'] and preferences['auto_update']
+                assert preferences['player_name'] == 'LauncherTest' and preferences['crash_reports'] != initial['preferences']['crash_reports'] and not preferences['checker'] and preferences['auto_update']
                 for invalid in ({'player_name': '--bad name'}, {'game_version': '1.21.11'}, {'game_version': '--connect'},
                                 {'enabled_mods': [{'source': 'builtin', 'id': 'keystrokes'}]}):
                     assert 'error' in driver.ipc('save_preferences', {'preferences': {**preferences, **invalid}}), invalid
@@ -230,7 +230,7 @@ def run(args):
                 driver.close()
                 driver.start(executable)
                 persisted = driver.ipc('get_state')['ok']['preferences']
-                assert persisted['player_name'] == 'LauncherTest' and not persisted['vsync'] and persisted['game_version'] == '1.8.9'
+                assert persisted['player_name'] == 'LauncherTest' and 'vsync' not in persisted and persisted['game_version'] == '1.8.9'
                 assert 'servers' not in old.read_text()
                 print(f'Launcher {args.backend}: old preferences, version picker, Mods page, validation, persistence/restart, launch to main menu, duplicate prevention, log, unexpected exit and stop passed.')
             except Exception:

@@ -84,9 +84,6 @@ pub fn arguments(
     if session.is_some() {
         args.push("--session-from-stdin".into());
     }
-    if !preferences.vsync {
-        args.push("--no-vsync".into());
-    }
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
     }
@@ -418,11 +415,10 @@ mod tests {
     #[test]
     fn builds_only_valid_client_arguments() -> Result<()> {
         let mut preferences = Preferences {
-            vsync: false,
             checker: true,
             ..Preferences::default()
         };
-        let mut expected = vec!["--name", "MakoDev", "--game-version", "1.8.9", "--no-vsync"];
+        let mut expected = vec!["--name", "MakoDev", "--game-version", "1.8.9"];
         if crate::account::DEV_BUILD {
             expected.push("--checker");
         }
