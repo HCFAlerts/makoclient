@@ -735,12 +735,12 @@ main {
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   gap: 0.125rem;
-  min-width: clamp(13rem, 18vw, 17rem);
+  min-width: clamp(14rem, 19vw, 18rem);
   height: 100%;
-  padding: 0 2.25rem;
+  padding: 0 2rem 0 1.375rem;
   overflow: hidden;
   background: var(--accent);
   border-radius: 12px 0 0 12px;
@@ -790,14 +790,8 @@ main {
 .launch-arrow svg {
   width: calc(var(--play-h) * 0.36);
   height: calc(var(--play-h) * 0.36);
-  transform: rotate(180deg);
-  transition: transform 0.2s var(--ease);
 }
-.launch-arrow[aria-expanded="true"] svg {
-  transform: none;
-}
-.launch-arrow:hover:not(:disabled),
-.launch-arrow[aria-expanded="true"] {
+.launch-arrow:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 .launch-arrow:focus-visible {
@@ -850,13 +844,12 @@ main {
   font-size: calc(var(--play-h) * 0.26);
 }
 .version-list {
-  top: auto;
-  bottom: calc(100% + 0.625rem);
-  left: 0;
-  grid-template-columns: repeat(2, 10.5rem);
-  gap: 0.5rem;
-  width: max-content;
-  padding: 0.625rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.875rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .version-option {
   flex-direction: column;
@@ -884,7 +877,7 @@ main {
 .version-art {
   position: relative;
   display: block;
-  height: clamp(7rem, 26vh, 12.5rem);
+  height: clamp(9rem, 30vh, 14rem);
 }
 .version-soon {
   position: absolute;
@@ -1489,6 +1482,9 @@ dialog::backdrop {
 }
 #build-dialog {
   width: min(36rem, calc(100vw - 48px));
+}
+#version-dialog {
+  width: min(62rem, calc(100vw - 48px));
 }
 #log-dialog {
   width: min(52rem, calc(100vw - 48px));

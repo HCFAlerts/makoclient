@@ -437,7 +437,21 @@ function popover(button, panel, allowed = () => true) {
   return { close };
 }
 
-const versionMenu = popover($("#game-version"), $("#version-list"));
+const versionDialog = $("#version-dialog");
+$("#game-version").addEventListener("click", () => {
+  if ($("#game-version").disabled) return;
+  versionDialog.showModal();
+  (
+    $("#version-list [aria-selected=true]") ??
+    $("#version-list [role=option]")
+  )?.focus();
+});
+$("#close-versions").addEventListener("click", () => versionDialog.close());
+$("#version-list").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  document.activeElement?.closest("[role=option]")?.click();
+});
 
 const VERSION_ART = {
   "1.8.9": ["breach", "128,62"],
@@ -448,7 +462,7 @@ function versionOption(version, selected) {
   const item = document.createElement("li");
   item.className = "menu-item version-option";
   item.setAttribute("role", "option");
-  item.tabIndex = -1;
+  item.tabIndex = 0;
   item.dataset.value = version.id;
   item.setAttribute("aria-selected", String(version.id === selected));
   if (!version.available) item.setAttribute("aria-disabled", "true");
@@ -511,7 +525,7 @@ $("#version-list").addEventListener("click", async (event) => {
     notify(`${item.querySelector(".option-name").textContent} is coming soon.`);
     return;
   }
-  versionMenu.close();
+  versionDialog.close();
   if (actionBusy() || item.dataset.value === state.preferences.game_version)
     return;
   pending = "version";
