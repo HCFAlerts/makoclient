@@ -31,7 +31,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (3.0 survival entity reach, up to 6.0 in creative, eye ray, hitbox border, selection outlines of plants, torches, slabs, snow layers, fences, gates, walls, panes) | 🟡 | oracle | |
+| Pick target under crosshair (3.0 survival entity reach, up to 6.0 in creative, eye ray, hitbox border, selection outlines of plants, torches, slabs, snow layers, fences, gates, walls, panes; scenarios `24_attack_reach_edge`, `30_attack_far_entity_before_wall`, `428_attack_creative_reach`, `32` to `44` and `429`) | ✅ | oracle | |
 | Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
 | Mobs and objects as targets: every mob kind with a hitbox, with the size read from metadata (babies are half size, slime and magma cube size, wither skeleton, small and marker armor stands; see docs/04); elder guardian (2.35x), falling blocks, item frames and paintings (box from block, facing and pixel size), leash knots and ender dragon parts (seven parts laid out from the dragon's 64-tick movement trail, ids after the dragon id) added, pinned by the oracle (scenarios 530-535: falling block, leash knot, item frame, painting, elder guardian, all seven dragon part boxes, bit for bit) | ✅ | oracle | |
