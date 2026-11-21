@@ -323,6 +323,7 @@ pub struct App {
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Skins,
+    cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
     saturation: f32,
@@ -959,6 +960,14 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
+            crate::cosmetics_sync::CosmeticsSync::start(
+                mako_auth::Endpoints::default(),
+                options.session.clone(),
+            )
+        } else {
+            crate::cosmetics_sync::CosmeticsSync::disabled()
+        };
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
@@ -1065,6 +1074,7 @@ impl App {
             needles: Needles::default(),
             spawn_point: None,
             skins: Skins::new(cache_dir()),
+            cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
             saturation: 5.0,
@@ -5038,7 +5048,16 @@ impl App {
                 let textures = info
                     .and_then(|i| i.textures.as_ref())
                     .filter(|_| !hide_skin);
-                let look = self.skins.look(uuid, textures);
+                let mut look = self.skins.look(uuid, textures);
+                if !hide_skin
+                    && self.mods.cosmetics_allowed()
+                    && let Some((key, png)) = self
+                        .cosmetics_sync
+                        .cape(uuid)
+                        .and_then(crate::cosmetics::CapeChoice::texture)
+                {
+                    look.cape = self.skins.embedded_cape(key, png);
+                }
                 let cape = look
                     .cape
                     .filter(|_| info.is_some() && entity.skin_parts & SKIN_PART_CAPE != 0)
@@ -5268,6 +5287,7 @@ impl App {
     fn own_look(&self) -> Look {
         let mut look = self.own_skin_look();
         if !self.mods.nick_hides_skin()
+            && self.mods.cosmetics_allowed()
             && let Some((key, png)) = crate::cosmetics::current().texture()
         {
             look.cape = self.skins.embedded_cape(key, png);
@@ -6445,6 +6465,18 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
+        let allowed = self.mods.cosmetics_allowed();
+        self.cosmetics_sync.tick(
+            Instant::now(),
+            crate::cosmetics::current(),
+            own_uuid,
+            self.world
+                .players
+                .iter()
+                .filter(|_| allowed)
+                .map(|player| player.uuid),
+        );
         self.menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);

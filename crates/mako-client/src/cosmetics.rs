@@ -38,6 +38,19 @@ impl CapeChoice {
         }
     }
 
+    pub fn item(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::MakoBeta => Some("mako_beta"),
+        }
+    }
+
+    pub fn from_item(item: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.item() == Some(item))
+    }
+
     pub fn texture(self) -> Option<(&'static str, &'static [u8])> {
         match self {
             Self::None => None,

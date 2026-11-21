@@ -84,3 +84,4 @@ pub const FLY_BOOST: &str = "fly_boost";
 pub const BLOCK_INFO: &str = "block_info";
 pub const TNT_COUNTDOWN: &str = "tnt_countdown";
 pub const ENVIRONMENT: &str = "environment";
+pub const COSMETICS: &str = "cosmetics";

@@ -19,6 +19,7 @@ mod chunk_ram;
 mod clipboard;
 mod containers;
 mod cosmetics;
+mod cosmetics_sync;
 mod crash;
 mod crash_log;
 mod crosshair;
