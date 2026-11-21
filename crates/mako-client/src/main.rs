@@ -71,6 +71,7 @@ mod particles;
 mod pickup;
 mod plugin_channels;
 mod projectiles;
+mod safe_mode;
 mod sandbox;
 mod saves;
 mod scoreboard_ui;
@@ -150,6 +151,9 @@ fn main() -> Result<()> {
         analytics: has("--analytics"),
         crash_reports: !has("--no-crash-reports"),
     });
+    if has("--safe-mode") {
+        safe_mode::enter();
+    }
     let session = if has("--session-from-stdin") {
         Some(
             GameSession::read_from(std::io::stdin().lock())

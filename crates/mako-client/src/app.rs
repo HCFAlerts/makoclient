@@ -963,6 +963,9 @@ impl App {
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let mut game_options = GameOptions::load(options_path().as_deref());
+        if crate::safe_mode::active() {
+            game_options.reset_graphics();
+        }
         if let Some(benchmark) = &options.benchmark {
             benchmark.apply(&mut game_options);
         }
@@ -974,7 +977,11 @@ impl App {
         );
         camera.fov_y = game_options.fov_radians();
         let uuid = options.session.as_ref().map(|s| s.uuid.as_str());
-        let mods = Mods::load(mods_path(uuid, &options.name));
+        let mods = if crate::safe_mode::active() {
+            Mods::paused()
+        } else {
+            Mods::load(mods_path(uuid, &options.name))
+        };
         let mut mod_menu = ModMenu::new();
         let mut importer = Importer::new(
             config_dir(),
@@ -1045,6 +1052,7 @@ impl App {
             menu: {
                 let mut menu = Menu::new(&options.name);
                 menu.set_direct_address(game_options.last_server.replace('_', ":"));
+                menu.set_safe_mode_notice(crate::safe_mode::active());
                 menu
             },
             in_game: false,
@@ -1432,7 +1440,10 @@ impl App {
     }
 
     fn save_options(&mut self) {
-        if let Err(error) = self.game_options.save(options_path().as_deref()) {
+        if let Err(error) = self
+            .game_options
+            .save(crate::safe_mode::options_save_path(options_path()).as_deref())
+        {
             log::warn!("cannot save options: {error}");
         }
         self.send_client_settings();
@@ -2001,7 +2012,11 @@ impl App {
     }
 
     fn offer_import(&mut self) {
-        if self.import_offered || self.in_game || self.menu.page != Page::Title {
+        if self.import_offered
+            || self.in_game
+            || self.menu.page != Page::Title
+            || crate::safe_mode::active()
+        {
             return;
         }
         let options = self.game_options.to_text();
@@ -3315,7 +3330,10 @@ impl App {
             }
             self.local_packs = local;
             self.game_options.resource_packs = names;
-            if let Err(error) = self.game_options.save(options_path().as_deref()) {
+            if let Err(error) = self
+                .game_options
+                .save(crate::safe_mode::options_save_path(options_path()).as_deref())
+            {
                 log::warn!("cannot save resource pack selection: {error}");
             }
         }

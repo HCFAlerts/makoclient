@@ -710,7 +710,7 @@ pub fn apply(
     write_atomic(undo_path, &serde_json::to_vec(&undo)?)
         .context("Could not save the undo data.")?;
     preferences.graphics_api = Some(choice.api);
-    preferences.graphics_failures = 0;
+    preferences.failed_sessions = 0;
     Ok(())
 }
 
@@ -733,7 +733,7 @@ pub fn undo(
     preferences.graphics_api = undo
         .graphics_api
         .filter(|api| GraphicsApi::offered().contains(api));
-    preferences.graphics_failures = 0;
+    preferences.failed_sessions = 0;
     fs::remove_file(undo_path).context("Could not remove the undo data.")?;
     Ok(())
 }

@@ -93,6 +93,10 @@ impl Mods {
         mods
     }
 
+    pub fn paused() -> Self {
+        Self::new(ModConfig::default(), None)
+    }
+
     pub fn load(path: Option<PathBuf>) -> Self {
         let config = match path.as_deref().map(ModConfig::load) {
             Some(Ok(config)) => config,

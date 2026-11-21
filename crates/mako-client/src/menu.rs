@@ -42,6 +42,11 @@ const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
 const OFFER_IMPORT_W: f32 = 90.0;
 const OFFER_LATER_W: f32 = 50.0;
 const OFFER_MARGIN: f32 = 6.0;
+const SAFE_LINE_H: f32 = 10.0;
+const SAFE_PAD: f32 = 8.0;
+const SAFE_PANEL_W: f32 = 260.0;
+const SAFE_BUTTON_W: f32 = 80.0;
+const YELLOW: u32 = 0xffff55;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -239,6 +244,7 @@ pub struct Menu {
     icons_dirty: bool,
     default_icon: Option<u16>,
     import_offer: Option<String>,
+    safe_mode_notice: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -351,6 +357,7 @@ enum Action {
     Reconnect,
     ImportNow,
     ImportLater,
+    DismissSafeMode,
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -418,11 +425,24 @@ impl Menu {
             icons_dirty: true,
             default_icon: None,
             import_offer: None,
+            safe_mode_notice: false,
         }
     }
 
     pub fn set_import_offer(&mut self, offer: Option<String>) {
         self.import_offer = offer;
+    }
+
+    pub fn set_safe_mode_notice(&mut self, shown: bool) {
+        self.safe_mode_notice = shown;
+    }
+
+    fn safe_mode_panel(h: f32) -> (f32, f32, f32) {
+        let lines = crate::safe_mode::NOTICE.len() as f32;
+        let text_h = lines * SAFE_LINE_H;
+        let height = text_h + BUTTON_H + SAFE_PAD * 3.0;
+        let top = ((h - height) / 2.0).max(0.0);
+        (top, height, top + SAFE_PAD + text_h + SAFE_PAD)
     }
 
     fn offer_buttons_x(w: f32) -> (f32, f32) {
@@ -786,6 +806,17 @@ impl Menu {
                 id,
             };
         match &self.page {
+            Page::Title if self.safe_mode_notice => {
+                let (_, _, button_y) = Self::safe_mode_panel(h);
+                vec![item(
+                    cx - SAFE_BUTTON_W / 2.0,
+                    button_y,
+                    SAFE_BUTTON_W,
+                    "OK",
+                    true,
+                    Action::DismissSafeMode,
+                )]
+            }
             Page::Title => {
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
                 let mut items = vec![
@@ -1074,6 +1105,7 @@ impl Menu {
                 self.import_offer = None;
                 return Some(MenuEvent::Import);
             }
+            (Action::DismissSafeMode, _) => self.safe_mode_notice = false,
             (Action::ImportLater, _) => {
                 self.import_offer = None;
                 return Some(MenuEvent::ImportLater);
@@ -1316,6 +1348,15 @@ impl Menu {
             let outcome = worlds.key(code, text, self.last_size);
             return self.worlds_outcome(outcome);
         }
+        if self.safe_mode_notice && self.page == Page::Title {
+            if matches!(
+                code,
+                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+            ) {
+                self.safe_mode_notice = false;
+            }
+            return None;
+        }
         match code {
             KeyCode::Escape => {
                 let back = match self.page {
@@ -1456,6 +1497,29 @@ impl Menu {
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);
                 font.draw(ui, w - width - 4.0, h - 13.0, note, rgb(WHITE));
+                if self.safe_mode_notice {
+                    ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.6), 0.0);
+                    let (top, height, _) = Self::safe_mode_panel(h);
+                    let panel_w = SAFE_PANEL_W.min(w - 8.0);
+                    ui.rect(
+                        (w - panel_w) / 2.0,
+                        top,
+                        panel_w,
+                        height,
+                        mako_render::rgba(0, 0.85),
+                        0.0,
+                    );
+                    for (index, line) in crate::safe_mode::NOTICE.iter().enumerate() {
+                        let color = if index == 0 { YELLOW } else { WHITE };
+                        font.draw_centered(
+                            ui,
+                            w / 2.0,
+                            top + SAFE_PAD + index as f32 * SAFE_LINE_H,
+                            line,
+                            rgb(color),
+                        );
+                    }
+                }
             }
             Page::Servers { selected } => {
                 let list = self.list(size);
@@ -2186,6 +2250,30 @@ mod tests {
             Some(MenuEvent::ImportLater)
         );
         assert!(!has_label(&m, size, "Not now"));
+    }
+
+    #[test]
+    fn the_safe_mode_notice_blocks_the_title_until_ok_and_always_fits() {
+        let lang = Arc::new(Translations::default());
+        let mut m = menu();
+        m.set_safe_mode_notice(true);
+        for size in [(320.0, 180.0), (427.0, 240.0), (854.0, 480.0)] {
+            let items = m.items(size);
+            assert_eq!(items.len(), 1);
+            let (top, height, _) = Menu::safe_mode_panel(size.1);
+            assert!(top >= 0.0);
+            assert!(items[0].rect.y + BUTTON_H <= top + height);
+            assert!(items[0].rect.y + BUTTON_H <= size.1);
+        }
+        let size = (427.0, 240.0);
+        assert!(!has_label(&m, size, "Singleplayer"));
+        assert_eq!(m.key(KeyCode::ShiftRight, None, true, &lang), None);
+        assert!(!has_label(&m, size, "Singleplayer"));
+        assert_eq!(click_label(&mut m, size, "OK"), None);
+        assert!(has_label(&m, size, "Singleplayer"));
+        m.set_safe_mode_notice(true);
+        assert_eq!(m.key(KeyCode::Enter, None, false, &lang), None);
+        assert!(has_label(&m, size, "Singleplayer"));
     }
 
     #[test]
