@@ -300,7 +300,11 @@ struct Modifier {
     attribute: String,
     amount: f64,
     operation: i32,
+    uuid: (i64, i64),
 }
+
+const WEAPON_UUID: (i64, i64) = (-3801225194067177672, -6586624321849018929);
+const ENCHANTMENT_SHARPNESS: i16 = 16;
 
 fn default_attack(item: u16) -> Option<f64> {
     let amount = match item {
@@ -316,12 +320,20 @@ fn default_attack(item: u16) -> Option<f64> {
     Some(amount)
 }
 
+fn tag_long(tag: &Nbt, key: &str) -> i64 {
+    match tag.get(key) {
+        Some(Nbt::Long(v)) => *v,
+        Some(other) => other.as_int().map_or(0, i64::from),
+        None => 0,
+    }
+}
+
 fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
     if let Some(list) = tag.and_then(|tag| tag.get("AttributeModifiers")) {
         let Some(list) = list.as_list() else {
             return Vec::new();
         };
-        return list
+        let read = list
             .iter()
             .filter_map(|entry| {
                 Some(Modifier {
@@ -332,19 +344,75 @@ fn attribute_modifiers(item: u16, tag: Option<&Nbt>) -> Vec<Modifier> {
                         other => f64::from(other.as_int()?),
                     },
                     operation: entry.int("Operation").unwrap_or(0),
+                    uuid: (tag_long(entry, "UUIDMost"), tag_long(entry, "UUIDLeast")),
                 })
             })
             .take(MAX_ATTRIBUTE_LINES)
             .collect();
+        return java_order(read);
     }
     default_attack(item)
         .map(|amount| Modifier {
             attribute: ATTACK_DAMAGE.to_owned(),
             amount,
             operation: 0,
+            uuid: WEAPON_UUID,
         })
         .into_iter()
         .collect()
+}
+
+fn java_string_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |h, unit| {
+        h.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
+}
+
+fn java_uuid_hash((most, least): (i64, i64)) -> i32 {
+    let hilo = most ^ least;
+    ((hilo >> 32) as i32) ^ (hilo as i32)
+}
+
+fn hash_index(hash: i32, capacity: usize) -> usize {
+    let hash = hash as u32;
+    ((hash ^ (hash >> 16)) as usize) & (capacity - 1)
+}
+
+fn hash_capacity(initial: usize, count: usize) -> usize {
+    let mut capacity = initial;
+    while count > capacity * 3 / 4 {
+        capacity *= 2;
+    }
+    capacity
+}
+
+fn java_order(modifiers: Vec<Modifier>) -> Vec<Modifier> {
+    let mut groups: Vec<(i32, Vec<Modifier>)> = Vec::new();
+    for modifier in modifiers {
+        match groups
+            .iter_mut()
+            .find(|(_, group)| group[0].attribute == modifier.attribute)
+        {
+            Some((_, group)) => {
+                if !group.iter().any(|m| m.uuid == modifier.uuid) {
+                    group.push(modifier);
+                }
+            }
+            None => groups.push((java_string_hash(&modifier.attribute), vec![modifier])),
+        }
+    }
+    let keys = hash_capacity(16, groups.len());
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_by_key(|&n| (hash_index(groups[n].0, keys), n));
+    let mut out = Vec::new();
+    for n in order {
+        let group = std::mem::take(&mut groups[n].1);
+        let values = hash_capacity(4, group.len());
+        let mut inner: Vec<(usize, Modifier)> = group.into_iter().enumerate().collect();
+        inner.sort_by_key(|(n, m)| (hash_index(java_uuid_hash(m.uuid), values), *n));
+        out.extend(inner.into_iter().map(|(_, m)| m));
+    }
+    out
 }
 
 fn modifier_amount(amount: f64) -> String {
@@ -643,7 +711,13 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         out.push(Line::coded(lore, (rgb(DARK_PURPLE), italic)));
     }
     if extra.hide_flags & HIDE_ATTRIBUTES == 0 {
-        let modifiers = attribute_modifiers(stack.item, tag.as_ref());
+        let mut modifiers = attribute_modifiers(stack.item, tag.as_ref());
+        let sharpness = stack.enchantment_level(ENCHANTMENT_SHARPNESS);
+        if sharpness > 0 {
+            for modifier in modifiers.iter_mut().filter(|m| m.uuid == WEAPON_UUID) {
+                modifier.amount += f64::from(sharpness) * 1.25;
+            }
+        }
         if !modifiers.is_empty() {
             out.push(Line::plain(String::new(), rgb(WHITE)));
         }
@@ -930,11 +1004,14 @@ mod tests {
         Nbt::List(items.iter().map(|s| Nbt::String((*s).to_owned())).collect())
     }
 
-    fn modifier(name: &str, amount: f64, operation: i32) -> Nbt {
+    fn modifier(name: &str, amount: f64, operation: i32, most: i64) -> Nbt {
         Nbt::Compound(vec![
             ("AttributeName".to_owned(), Nbt::String(name.to_owned())),
+            ("Name".to_owned(), Nbt::String("probe".to_owned())),
             ("Amount".to_owned(), Nbt::Double(amount)),
             ("Operation".to_owned(), Nbt::Int(operation)),
+            ("UUIDMost".to_owned(), Nbt::Long(most)),
+            ("UUIDLeast".to_owned(), Nbt::Long(1)),
         ])
     }
 
@@ -955,10 +1032,10 @@ mod tests {
             vec![(
                 "AttributeModifiers",
                 Nbt::List(vec![
-                    modifier("generic.attackDamage", 2.5, 0),
-                    modifier("generic.movementSpeed", 0.125, 1),
-                    modifier("generic.attackDamage", -1.0, 0),
-                    modifier("generic.attackDamage", 0.0, 0),
+                    modifier("generic.attackDamage", 2.5, 0, 1),
+                    modifier("generic.movementSpeed", 0.125, 1, 2),
+                    modifier("generic.attackDamage", -1.0, 0, 4),
+                    modifier("generic.attackDamage", 0.0, 0, 5),
                 ]),
             )],
         );
@@ -969,14 +1046,24 @@ mod tests {
             [
                 "Iron Sword",
                 "",
-                "+2.5 Attack Damage",
                 "+12.5% Speed",
+                "+2.5 Attack Damage",
                 "-1 Attack Damage"
             ]
         );
         assert_eq!(out[4].color, rgb(RED));
         let none = with_tag(sword(), vec![("AttributeModifiers", Nbt::List(Vec::new()))]);
         assert_eq!(text_of(&none), ["Iron Sword"]);
+    }
+
+    #[test]
+    fn sharpness_adds_to_the_weapon_damage_only() {
+        let mut sword = item(267, 0);
+        sword.enchantments.push(Enchantment { id: 16, level: 1 });
+        assert_eq!(text_of(&sword)[3], "+7.25 Attack Damage");
+        let mut stick = item(280, 0);
+        stick.enchantments.push(Enchantment { id: 16, level: 3 });
+        assert_eq!(text_of(&stick).len(), 2);
     }
 
     #[test]
