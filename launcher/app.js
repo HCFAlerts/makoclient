@@ -53,6 +53,34 @@ const previewCatalogue = {
       protocol: 774,
       available: false,
     },
+    {
+      id: "1.20.6",
+      name: "Minecraft 1.20.6",
+      summary: "Modern",
+      protocol: 766,
+      available: false,
+    },
+    {
+      id: "1.16.5",
+      name: "Minecraft 1.16.5",
+      summary: "Modern PvP",
+      protocol: 754,
+      available: false,
+    },
+    {
+      id: "1.12.2",
+      name: "Minecraft 1.12.2",
+      summary: "Classic",
+      protocol: 340,
+      available: false,
+    },
+    {
+      id: "1.7.10",
+      name: "Minecraft 1.7.10",
+      summary: "Old-school PvP",
+      protocol: 5,
+      available: false,
+    },
   ],
 };
 
@@ -64,6 +92,7 @@ const ART = {
   breach: [240, 135],
   isle: [240, 135],
   dusk: [240, 135],
+  storm: [240, 135],
 };
 function fitArt(element) {
   const size = ART[element.dataset.art];
@@ -456,6 +485,10 @@ $("#version-list").addEventListener("keydown", (event) => {
 const VERSION_ART = {
   "1.8.9": ["breach", "128,62"],
   "1.21.11": ["isle", "124,70"],
+  "1.20.6": ["dusk", "70,80"],
+  "1.16.5": ["storm", "120,70"],
+  "1.12.2": ["ocean", "100,120"],
+  "1.7.10": ["dusk", "190,80"],
 };
 
 function versionOption(version, selected) {
@@ -471,12 +504,6 @@ function versionOption(version, selected) {
   picture.className = "version-art";
   picture.dataset.art = art;
   picture.dataset.focus = focus;
-  if (!version.available) {
-    const soon = document.createElement("span");
-    soon.className = "version-soon";
-    soon.textContent = "Coming soon";
-    picture.append(soon);
-  }
   const info = document.createElement("span");
   info.className = "version-info";
   const text = document.createElement("span");
@@ -497,6 +524,12 @@ function versionOption(version, selected) {
     mark.dataset.icon = version.id === selected ? "check" : "play";
   info.append(text, mark);
   item.append(picture, info);
+  if (!version.available) {
+    const soon = document.createElement("span");
+    soon.className = "version-soon";
+    soon.textContent = "Coming soon";
+    item.append(soon);
+  }
   return item;
 }
 

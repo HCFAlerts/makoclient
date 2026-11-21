@@ -26,6 +26,34 @@ pub const VERSIONS: &[GameVersion] = &[
         protocol: 774,
         available: false,
     },
+    GameVersion {
+        id: "1.20.6",
+        name: "Minecraft 1.20.6",
+        summary: "Modern",
+        protocol: 766,
+        available: false,
+    },
+    GameVersion {
+        id: "1.16.5",
+        name: "Minecraft 1.16.5",
+        summary: "Modern PvP",
+        protocol: 754,
+        available: false,
+    },
+    GameVersion {
+        id: "1.12.2",
+        name: "Minecraft 1.12.2",
+        summary: "Classic",
+        protocol: 340,
+        available: false,
+    },
+    GameVersion {
+        id: "1.7.10",
+        name: "Minecraft 1.7.10",
+        summary: "Old-school PvP",
+        protocol: 5,
+        available: false,
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static GameVersion> {
@@ -49,6 +77,10 @@ mod tests {
         assert_eq!(playable(DEFAULT).map(|version| version.protocol), Some(47));
         assert!(find("1.21.11").is_some());
         assert!(playable("1.21.11").is_none());
+        assert_eq!(
+            VERSIONS.iter().filter(|version| version.available).count(),
+            1
+        );
         assert!(find("--help").is_none());
     }
 }
