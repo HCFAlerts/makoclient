@@ -90,7 +90,7 @@ struct QuickSetupView {
 
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
-        self.track_graphics_failures()?;
+        self.track_crashes()?;
         Ok(Snapshot {
             preferences: self.preferences.clone(),
             catalogue: &CATALOGUE,
@@ -127,20 +127,26 @@ impl Launcher {
         crash::client_dir().map(|dir| dir.join("options.txt"))
     }
 
-    fn track_graphics_failures(&mut self) -> Result<()> {
+    fn track_crashes(&mut self) -> Result<()> {
         let Some(ended) = self.process.take_ended()? else {
             return Ok(());
         };
         let before = self.preferences.clone();
-        if self.preferences.record_session(ended.failed) {
-            self.warning = Some(
-                "The game did not start with the graphics API Quick setup chose, so Mako is back on automatic.".into(),
+        let recovery = self.preferences.record_session(ended.failed);
+        if recovery.safe_mode {
+            let mut warning = String::from(
+                "The game crashed twice in a row, so Mako is in safe mode. All mods are off and graphics are on default settings. Nothing was deleted.",
             );
+            if recovery.api_dropped {
+                warning.push_str(" The graphics API is back on automatic.");
+            }
+            warning.push_str(" Press Turn them back on when you are ready.");
+            self.warning = Some(warning);
         }
         if self.preferences != before
             && let Err(error) = preferences::save(&self.config_path, &self.preferences)
         {
-            eprintln!("Cannot save the graphics failure count: {error:#}");
+            eprintln!("Cannot save the crash count: {error:#}");
         }
         Ok(())
     }
@@ -177,6 +183,9 @@ fn save_preferences(
     with_launcher(state, |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
+        }
+        if launcher.preferences.safe_mode && !preferences.safe_mode {
+            preferences.leave_safe_mode();
         }
         preferences::save(&launcher.config_path, &preferences)?;
         if launcher.preferences.update_channel != preferences.update_channel {

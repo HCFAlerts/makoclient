@@ -32,7 +32,8 @@ fn pack_with_limit(mut tiles: Vec<(String, Image)>, max_size: u32) -> Result<Blo
 
     let mut opaque_leaves = Vec::new();
     for (name, frame) in &frames {
-        if !name.starts_with("leaves_") || name.ends_with("_opaque") {
+        let is_leaves = name.starts_with("leaves_") || name.ends_with("_leaves");
+        if !is_leaves || name.ends_with("_opaque") {
             continue;
         }
         let opaque_name = format!("{name}_opaque");
@@ -289,5 +290,16 @@ mod tests {
         let atlas = pack_atlas(vec![("stone".to_string(), solid(4, 4, [7, 7, 7, 255]))]).unwrap();
         assert_eq!(atlas.tiles.len(), 1);
         assert!(!atlas.tiles.contains_key("stone_opaque"));
+    }
+
+    #[test]
+    fn synthesizes_opaque_leaves_for_modern_leaf_names() {
+        let mut leaf = solid(4, 4, [3, 8, 4, 255]);
+        leaf.rgba[3] = 0;
+        let atlas = pack_atlas(vec![("oak_leaves".to_string(), leaf)]).unwrap();
+        assert!(atlas.tiles.contains_key("oak_leaves"));
+        assert!(atlas.tiles.contains_key("oak_leaves_opaque"));
+        assert_eq!(tile_pixel(&atlas, "oak_leaves", 0, 0)[3], 0);
+        assert_eq!(tile_pixel(&atlas, "oak_leaves_opaque", 0, 0)[3], 255);
     }
 }

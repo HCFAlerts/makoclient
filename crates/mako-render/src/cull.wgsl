@@ -5,6 +5,7 @@ struct Params {
     eye_chunk: vec4<i32>,
     hiz: vec4<u32>,
     pages: vec4<u32>,
+    levels: array<vec4<u32>, 8>,
 };
 
 struct Record {
@@ -63,8 +64,13 @@ fn in_frustum(mn: vec3<f32>, mx: vec3<f32>) -> bool {
     return inside;
 }
 
+fn hiz_dims(level: u32) -> vec2<i32> {
+    let pair = params.levels[level >> 1u];
+    return vec2<i32>(select(pair.xy, pair.zw, (level & 1u) != 0u));
+}
+
 fn hiz_depth(at: vec2<i32>, level: u32) -> f32 {
-    let dims = vec2<i32>(textureDimensions(hiz, level));
+    let dims = hiz_dims(level);
     return textureLoad(hiz, min(at, dims - 1), i32(level)).r;
 }
 

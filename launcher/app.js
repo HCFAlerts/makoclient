@@ -50,7 +50,8 @@ const defaults = {
   analytics: null,
   crash_reports: true,
   graphics_api: null,
-  graphics_failures: 0,
+  failed_sessions: 0,
+  safe_mode: false,
   quick_setup_offered: false,
   quick_setup_mode: "max",
   import_hint: "open",
@@ -310,6 +311,8 @@ function updateSession() {
   const session = state.session;
   const busy = actionBusy();
   const [phase, label] = launchLabel(session);
+  $("#safe-mode").hidden = !state.preferences.safe_mode;
+  $("#safe-mode-leave").disabled = busy || session.running;
   const launch = $("#launch");
   renderBetaGate();
   launch.disabled =
@@ -2077,6 +2080,14 @@ $("#import-hint-undo").addEventListener("click", async () => {
     error: true,
   };
   showHintResult(result, result.error ? backup : null);
+});
+$("#safe-mode-leave").addEventListener("click", async () => {
+  try {
+    await save({ ...state.preferences, safe_mode: false });
+    notify("Your mods and graphics settings are back on.");
+  } catch (error) {
+    notice(errorText(error), true);
+  }
 });
 $("#import-hint-dismiss").addEventListener("click", () => {
   if (importHint.result) showHintResult(null);

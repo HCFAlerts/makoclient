@@ -1,0 +1,8 @@
+# Reward capes
+
+| Cape | Intended recipient | In-game texture (64 × 32) | HD artwork (1024 × 512) |
+| --- | --- | --- | --- |
+| Beta | Beta players | [Beta](../../crates/mako-client/assets/capes/mako-beta.png) | [Beta HD](hd/beta.png) |
+| Invited | Players who redeem an invitation | [Invited](vanilla/invited.png) | [Invited HD](hd/invited.png) |
+
+The client draws the back of a cape on a 10 × 16 pixel face. Both in-game textures use a short mark in place of the lettering. The HD textures preserve the full wordmarks from the [Beta](../concepts/beta-cape-concept.webp) and [Invited](../concepts/invited-cape.webp) artwork.

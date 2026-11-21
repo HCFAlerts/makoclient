@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 const MAX_PARENTS: usize = 16;
+const MAX_WHEN_DEPTH: usize = 8;
 const MODEL_ROOT: &str = "assets/minecraft/models/";
 const STATE_ROOT: &str = "assets/minecraft/blockstates/";
 
@@ -133,7 +134,7 @@ pub struct BakedModel {
     pub particle: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Variant {
     pub model: String,
     pub x: u32,
@@ -141,35 +142,168 @@ pub struct Variant {
     pub uvlock: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    All(Vec<When>),
+    Any(Vec<When>),
+    Match(Vec<(String, Vec<String>)>),
+}
+
+impl When {
+    pub fn matches(&self, properties: &[(&str, &str)]) -> bool {
+        match self {
+            When::All(list) => list.iter().all(|w| w.matches(properties)),
+            When::Any(list) => list.iter().any(|w| w.matches(properties)),
+            When::Match(conds) => conds.iter().all(|(key, values)| {
+                properties
+                    .iter()
+                    .any(|(pk, pv)| pk == key && values.iter().any(|v| v == pv))
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultipartCase {
+    pub when: Option<When>,
+    pub apply: Variant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockstateKind {
+    Variants(Vec<(String, Variant)>),
+    Multipart(Vec<MultipartCase>),
+}
+
+impl Default for BlockstateKind {
+    fn default() -> Self {
+        Self::Variants(Vec::new())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Blockstate {
-    variants: Vec<(String, Variant)>,
+    kind: BlockstateKind,
 }
 
 impl Blockstate {
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let root: Value = serde_json::from_slice(bytes).ok()?;
-        let variants = root.get("variants")?.as_object()?;
-        let mut out = Vec::with_capacity(variants.len());
-        for (key, value) in variants {
-            let first = match value {
+        if let Some(variants) = root.get("variants").and_then(Value::as_object) {
+            let mut out = Vec::with_capacity(variants.len());
+            for (key, value) in variants {
+                let first = match value {
+                    Value::Array(list) => list.first()?,
+                    other => other,
+                };
+                out.push((key.clone(), parse_variant(first)?));
+            }
+            return Some(Self {
+                kind: BlockstateKind::Variants(out),
+            });
+        }
+        let cases = root.get("multipart")?.as_array()?;
+        let mut out = Vec::with_capacity(cases.len());
+        for case in cases {
+            let when = match case.get("when") {
+                Some(w) => Some(parse_when(w, 0)?),
+                None => None,
+            };
+            let apply_val = match case.get("apply")? {
                 Value::Array(list) => list.first()?,
                 other => other,
             };
-            out.push((key.clone(), parse_variant(first)?));
+            let apply = parse_variant(apply_val)?;
+            out.push(MultipartCase { when, apply });
         }
-        Some(Self { variants: out })
+        Some(Self {
+            kind: BlockstateKind::Multipart(out),
+        })
     }
 
     pub fn variant(&self, key: &str) -> Option<&Variant> {
-        let find = |wanted: &str| {
-            self.variants
-                .iter()
-                .find(|(k, _)| k == wanted)
-                .map(|(_, v)| v)
+        let BlockstateKind::Variants(variants) = &self.kind else {
+            return None;
         };
+        let find = |wanted: &str| variants.iter().find(|(k, _)| k == wanted).map(|(_, v)| v);
         find(key).or_else(|| find("normal")).or_else(|| find(""))
     }
+
+    pub fn resolve<'a>(&'a self, properties: &[(&str, &str)]) -> Vec<&'a Variant> {
+        match &self.kind {
+            BlockstateKind::Multipart(cases) => cases
+                .iter()
+                .filter(|c| c.when.as_ref().is_none_or(|w| w.matches(properties)))
+                .map(|c| &c.apply)
+                .collect(),
+            BlockstateKind::Variants(variants) => {
+                let mut best: Option<(usize, &'a Variant)> = None;
+                for (key, v) in variants {
+                    if key.is_empty() || key == "normal" {
+                        continue;
+                    }
+                    let mut count = 0usize;
+                    let mut matched = true;
+                    for part in key.split(',') {
+                        let Some((k, val)) = part.split_once('=') else {
+                            matched = false;
+                            break;
+                        };
+                        if properties.iter().any(|(pk, pv)| *pk == k && *pv == val) {
+                            count += 1;
+                        } else {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    if matched && best.is_none_or(|(best_count, _)| count > best_count) {
+                        best = Some((count, v));
+                    }
+                }
+                if let Some((_, v)) = best {
+                    return vec![v];
+                }
+                variants
+                    .iter()
+                    .find(|(k, _)| k == "normal")
+                    .or_else(|| variants.iter().find(|(k, _)| k.is_empty()))
+                    .map_or_else(Vec::new, |(_, v)| vec![v])
+            }
+        }
+    }
+}
+
+fn parse_when(value: &Value, depth: usize) -> Option<When> {
+    if depth >= MAX_WHEN_DEPTH {
+        return None;
+    }
+    let obj = value.as_object()?;
+    if let Some(or_list) = obj.get("OR").and_then(Value::as_array) {
+        let mut children = Vec::with_capacity(or_list.len());
+        for item in or_list {
+            children.push(parse_when(item, depth + 1)?);
+        }
+        return Some(When::Any(children));
+    }
+    if let Some(and_list) = obj.get("AND").and_then(Value::as_array) {
+        let mut children = Vec::with_capacity(and_list.len());
+        for item in and_list {
+            children.push(parse_when(item, depth + 1)?);
+        }
+        return Some(When::All(children));
+    }
+    let mut conds = Vec::with_capacity(obj.len());
+    for (k, v) in obj {
+        let raw = match v {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => return None,
+        };
+        let vals = raw.split('|').map(str::to_string).collect();
+        conds.push((k.clone(), vals));
+    }
+    Some(When::Match(conds))
 }
 
 fn parse_variant(value: &Value) -> Option<Variant> {
@@ -199,12 +333,24 @@ fn model_path(path: &str) -> String {
     format!("{MODEL_ROOT}{path}.json")
 }
 
+fn normalize_model_path(raw: &str, prepend_block: bool) -> Option<String> {
+    let s = raw.strip_prefix("minecraft:").unwrap_or(raw);
+    if s.is_empty() || s.contains(':') || s.starts_with("builtin/") {
+        return None;
+    }
+    if prepend_block && !s.contains('/') {
+        Some(format!("block/{s}"))
+    } else {
+        Some(s.to_string())
+    }
+}
+
 pub fn bake(
     read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     variant: &Variant,
 ) -> Option<BakedModel> {
     let mut chain: Vec<Value> = Vec::new();
-    let mut path = format!("block/{}", variant.model);
+    let mut path = normalize_model_path(&variant.model, true)?;
     while chain.len() < MAX_PARENTS {
         let bytes = read(&model_path(&path))?;
         let json: Value = serde_json::from_slice(&bytes).ok()?;
@@ -213,9 +359,9 @@ pub fn bake(
             .and_then(Value::as_str)
             .map(str::to_string);
         chain.push(json);
-        match parent {
-            Some(next) if !next.starts_with("builtin/") => path = next,
-            _ => break,
+        match parent.and_then(|p| normalize_model_path(&p, false)) {
+            Some(next) => path = next,
+            None => break,
         }
     }
     let elements = chain
@@ -250,7 +396,34 @@ pub fn bake(
     })
 }
 
+pub fn bake_variants(
+    read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    variants: &[&Variant],
+) -> Option<BakedModel> {
+    let mut quads = Vec::new();
+    let mut ambient_occlusion = None;
+    let mut particle = None;
+    let mut any = false;
+    for variant in variants {
+        let Some(baked) = bake(read, variant) else {
+            continue;
+        };
+        any = true;
+        ambient_occlusion = Some(ambient_occlusion.unwrap_or(baked.ambient_occlusion));
+        if particle.is_none() {
+            particle = baked.particle;
+        }
+        quads.extend(baked.quads);
+    }
+    any.then(|| BakedModel {
+        quads,
+        ambient_occlusion: ambient_occlusion.unwrap_or(true),
+        particle,
+    })
+}
+
 fn texture_name(path: &str) -> String {
+    let path = path.strip_prefix("minecraft:").unwrap_or(path);
     path.rsplit_once('/')
         .map_or(path, |(_, name)| name)
         .to_string()
@@ -268,29 +441,54 @@ fn vec3(value: Option<&Value>) -> Option<[f32; 3]> {
     Some(out)
 }
 
+enum RotationAngles {
+    Single { axis: usize, angle: f32 },
+    Euler([f32; 3]),
+}
+
 struct ElementRotation {
     origin: [f32; 3],
-    axis: usize,
-    angle: f32,
+    angles: RotationAngles,
     rescale: bool,
 }
 
 fn element_rotation(value: &Value) -> Option<ElementRotation> {
     let rotation = value.get("rotation")?;
-    let axis = match rotation.get("axis")?.as_str()? {
-        "x" => 0,
-        "y" => 1,
-        "z" => 2,
-        _ => return None,
-    };
+    let origin = vec3(rotation.get("origin"))?;
+    let rescale = rotation
+        .get("rescale")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(axis_name) = rotation.get("axis").and_then(Value::as_str) {
+        let axis = match axis_name {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            _ => return None,
+        };
+        return Some(ElementRotation {
+            origin,
+            angles: RotationAngles::Single {
+                axis,
+                angle: rotation.get("angle")?.as_f64()? as f32,
+            },
+            rescale,
+        });
+    }
+    let rx = rotation.get("x").and_then(Value::as_f64);
+    let ry = rotation.get("y").and_then(Value::as_f64);
+    let rz = rotation.get("z").and_then(Value::as_f64);
+    if rx.is_none() && ry.is_none() && rz.is_none() {
+        return None;
+    }
     Some(ElementRotation {
-        origin: vec3(rotation.get("origin"))?,
-        axis,
-        angle: rotation.get("angle")?.as_f64()? as f32,
-        rescale: rotation
-            .get("rescale")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        origin,
+        angles: RotationAngles::Euler([
+            rx.unwrap_or(0.0) as f32,
+            ry.unwrap_or(0.0) as f32,
+            rz.unwrap_or(0.0) as f32,
+        ]),
+        rescale,
     })
 }
 
@@ -388,32 +586,60 @@ fn bake_element(
         }
         let mut normal = dir.normal();
         if let Some(rot) = &rotation {
-            let scale = if rot.rescale {
-                1.0 / rot.angle.to_radians().cos().abs().max(0.01)
-            } else {
-                1.0
-            };
-            for corner in &mut corners {
-                let rel = [
-                    corner[0] - rot.origin[0],
-                    corner[1] - rot.origin[1],
-                    corner[2] - rot.origin[2],
-                ];
-                let mut r = rotate_about(rot.axis, rot.angle, rel);
-                if rot.rescale {
-                    for (i, value) in r.iter_mut().enumerate() {
-                        if i != rot.axis {
-                            *value *= scale;
+            match rot.angles {
+                RotationAngles::Single { axis, angle } => {
+                    let scale = if rot.rescale {
+                        1.0 / angle.to_radians().cos().abs().max(0.01)
+                    } else {
+                        1.0
+                    };
+                    for corner in &mut corners {
+                        let rel = [
+                            corner[0] - rot.origin[0],
+                            corner[1] - rot.origin[1],
+                            corner[2] - rot.origin[2],
+                        ];
+                        let mut r = rotate_about(axis, angle, rel);
+                        if rot.rescale {
+                            for (i, value) in r.iter_mut().enumerate() {
+                                if i != axis {
+                                    *value *= scale;
+                                }
+                            }
+                        }
+                        *corner = [
+                            r[0] + rot.origin[0],
+                            r[1] + rot.origin[1],
+                            r[2] + rot.origin[2],
+                        ];
+                    }
+                    normal = rotate_about(axis, angle, normal);
+                }
+                RotationAngles::Euler(angles) => {
+                    for corner in &mut corners {
+                        let mut rel = [
+                            corner[0] - rot.origin[0],
+                            corner[1] - rot.origin[1],
+                            corner[2] - rot.origin[2],
+                        ];
+                        for (axis, &angle) in angles.iter().enumerate() {
+                            if angle != 0.0 {
+                                rel = rotate_about(axis, angle, rel);
+                            }
+                        }
+                        *corner = [
+                            rel[0] + rot.origin[0],
+                            rel[1] + rot.origin[1],
+                            rel[2] + rot.origin[2],
+                        ];
+                    }
+                    for (axis, &angle) in angles.iter().enumerate() {
+                        if angle != 0.0 {
+                            normal = rotate_about(axis, angle, normal);
                         }
                     }
                 }
-                *corner = [
-                    r[0] + rot.origin[0],
-                    r[1] + rot.origin[1],
-                    r[2] + rot.origin[2],
-                ];
             }
-            normal = rotate_about(rot.axis, rot.angle, normal);
         }
         let mut final_dir = dir;
         if turns_x != 0 || turns_y != 0 {
@@ -682,5 +908,98 @@ mod tests {
     #[test]
     fn missing_model_files_give_none() {
         assert!(bake(&mut reader(&[]), &variant("nope", 0, 0, false)).is_none());
+    }
+
+    #[test]
+    fn namespaced_models_textures_and_unordered_variants_resolve() {
+        let files = [
+            (
+                "block/cube",
+                r##"{
+                    "textures": {"particle": "#all"},
+                    "elements": [{
+                        "from": [0, 0, 0], "to": [16, 16, 16],
+                        "faces": {"up": {"texture": "#all", "cullface": "up"}}
+                    }]
+                }"##,
+            ),
+            (
+                "block/stone",
+                r##"{"parent": "minecraft:block/cube", "textures": {"all": "minecraft:block/stone"}}"##,
+            ),
+            (
+                "block/chest",
+                r##"{"parent": "minecraft:builtin/entity", "textures": {"particle": "minecraft:block/oak_planks"}}"##,
+            ),
+        ];
+        let state = Blockstate::parse(
+            br#"{"variants": {
+                "waterlogged=false,facing=north": {"model": "minecraft:block/stone", "y": 90},
+                "": {"model": "minecraft:block/chest"}
+            }}"#,
+        )
+        .unwrap();
+        let resolved = state.resolve(&[("facing", "north"), ("waterlogged", "false")]);
+        assert_eq!(resolved.len(), 1);
+        let baked = bake(&mut reader(&files), resolved[0]).unwrap();
+        assert_eq!(baked.quads.len(), 1);
+        assert_eq!(baked.quads[0].texture, "stone");
+        assert_eq!(baked.particle.as_deref(), Some("stone"));
+
+        let fallback = state.resolve(&[("facing", "south"), ("waterlogged", "true")]);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].model, "minecraft:block/chest");
+        assert!(bake(&mut reader(&files), fallback[0]).is_none());
+    }
+
+    #[test]
+    fn multipart_blockstates_match_conditions_and_merge_quads() {
+        let files = [
+            (
+                "block/post",
+                r##"{"textures": {"t": "minecraft:block/oak_planks"}, "elements": [{
+                    "from": [6, 0, 6], "to": [10, 16, 10],
+                    "faces": {"up": {"texture": "#t"}}
+                }]}"##,
+            ),
+            (
+                "block/side",
+                r##"{"textures": {"t": "minecraft:block/oak_planks"}, "elements": [{
+                    "from": [7, 6, 0], "to": [9, 15, 6],
+                    "faces": {"up": {"texture": "#t"}}
+                }]}"##,
+            ),
+        ];
+        let state = Blockstate::parse(
+            br#"{
+                "multipart": [
+                    {"apply": {"model": "minecraft:block/post"}},
+                    {"when": {"north": true}, "apply": {"model": "minecraft:block/side", "uvlock": true}},
+                    {"when": {"OR": [{"east": "low|tall"}, {"AND": [{"west": "true"}, {"up": "false"}]}]}, "apply": [{"model": "minecraft:block/side", "y": 90}]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(state.variant("").is_none());
+
+        let only_post = state.resolve(&[
+            ("north", "false"),
+            ("east", "none"),
+            ("west", "false"),
+            ("up", "true"),
+        ]);
+        assert_eq!(only_post.len(), 1);
+        assert_eq!(only_post[0].model, "minecraft:block/post");
+
+        let post_and_two = state.resolve(&[
+            ("north", "true"),
+            ("east", "tall"),
+            ("west", "false"),
+            ("up", "true"),
+        ]);
+        assert_eq!(post_and_two.len(), 3);
+        let merged = bake_variants(&mut reader(&files), &post_and_two).unwrap();
+        assert_eq!(merged.quads.len(), 3);
+        assert_eq!(merged.quads[0].texture, "oak_planks");
     }
 }

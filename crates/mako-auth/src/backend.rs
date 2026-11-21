@@ -7,6 +7,7 @@ const BACKEND: &str = "the Mako account server";
 const MAX_TOKEN_LEN: usize = 512;
 const MAX_ITEMS: usize = 256;
 const MAX_ITEM_LEN: usize = 64;
+pub const MAX_LOOKUP: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct BackendConfig {
@@ -19,6 +20,37 @@ pub struct Me {
     pub name: String,
     pub entitlements: Vec<String>,
     pub cosmetics: Vec<String>,
+    #[serde(default)]
+    pub equipped: Equipped,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Equipped {
+    #[serde(default)]
+    pub cape: Option<String>,
+}
+
+impl Equipped {
+    fn valid(&self) -> bool {
+        self.cape.as_deref().is_none_or(valid_item)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PlayerCosmetics {
+    pub uuid: String,
+    #[serde(default)]
+    pub cape: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EquipReply {
+    equipped: Equipped,
+}
+
+#[derive(Deserialize)]
+struct LookupReply {
+    players: Vec<PlayerCosmetics>,
 }
 
 impl Me {
@@ -111,10 +143,59 @@ impl Auth {
             || !valid_name(&me.name)
             || !items_ok(&me.entitlements)
             || !items_ok(&me.cosmetics)
+            || !me.equipped.valid()
         {
             return Err(AuthError::Unexpected(BACKEND));
         }
         Ok(me)
+    }
+
+    pub fn backend_equip(&self, token: &Secret, cape: Option<&str>) -> Result<Equipped, AuthError> {
+        if cape.is_some_and(|item| !valid_item(item)) {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        let url = format!("{}/v1/me/equipped", self.endpoints().backend);
+        let reply = self.send(
+            self.http()
+                .put(url)
+                .bearer_auth(token.expose())
+                .json(&json!({ "cape": cape })),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => {}
+            401 => return Err(AuthError::InvalidSession),
+            status => return Err(status_error(status)),
+        }
+        let EquipReply { equipped } = reply.json(BACKEND)?;
+        if !equipped.valid() {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(equipped)
+    }
+
+    pub fn backend_lookup(&self, uuids: &[String]) -> Result<Vec<PlayerCosmetics>, AuthError> {
+        if uuids.len() > MAX_LOOKUP || !uuids.iter().all(|uuid| valid_uuid(uuid)) {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        let url = format!("{}/v1/cosmetics/lookup", self.endpoints().backend);
+        let reply = self.send(self.http().post(url).json(&json!({ "uuids": uuids })))?;
+        if !reply.status.is_success() {
+            return Err(status_error(reply.status.as_u16()));
+        }
+        let LookupReply { mut players } = reply.json(BACKEND)?;
+        if players.len() > uuids.len() {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        for player in &mut players {
+            player.uuid.make_ascii_lowercase();
+        }
+        players.retain(|player| {
+            uuids
+                .iter()
+                .any(|uuid| uuid.eq_ignore_ascii_case(&player.uuid))
+                && player.cape.as_deref().is_none_or(valid_item)
+        });
+        Ok(players)
     }
 }
 
@@ -274,6 +355,125 @@ mod tests {
         assert_eq!(
             auth(&server).backend_me(&token).err(),
             Some(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn me_reads_the_equipped_cape() {
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID,
+                    "name": "Notch",
+                    "entitlements": [],
+                    "cosmetics": ["mako_beta"],
+                    "equipped": {"cape": "mako_beta"}
+                }),
+            )
+        });
+        let me = auth(&server)
+            .backend_me(&Secret::new("m1.a.b".into()))
+            .unwrap();
+        assert_eq!(me.equipped.cape.as_deref(), Some("mako_beta"));
+    }
+
+    #[test]
+    fn equip_sends_the_cape_with_the_token() {
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            assert_eq!(request.json(), serde_json::json!({"cape": "mako_beta"}));
+            json(200, serde_json::json!({"equipped": {"cape": "mako_beta"}}))
+        });
+        let token = Secret::new("m1.a.b".into());
+        let equipped = auth(&server)
+            .backend_equip(&token, Some("mako_beta"))
+            .unwrap();
+        assert_eq!(equipped.cape.as_deref(), Some("mako_beta"));
+        assert_eq!(server.paths(), ["PUT /v1/me/equipped"]);
+
+        let server = MockServer::start(|request| {
+            assert_eq!(request.json(), serde_json::json!({"cape": null}));
+            json(200, serde_json::json!({"equipped": {"cape": null}}))
+        });
+        assert_eq!(
+            auth(&server).backend_equip(&token, None),
+            Ok(Equipped::default())
+        );
+    }
+
+    #[test]
+    fn equip_errors_are_clear() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|_| json(403, serde_json::json!({"error": "not_owned"})));
+        assert_eq!(
+            auth(&server).backend_equip(&token, Some("mako_beta")),
+            Err(AuthError::Status {
+                service: BACKEND,
+                status: 403
+            })
+        );
+        let server = MockServer::start(|_| json(401, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_equip(&token, None),
+            Err(AuthError::InvalidSession)
+        );
+        let server = MockServer::start(|_| panic!("must not be called"));
+        assert_eq!(
+            auth(&server).backend_equip(&token, Some("Bad Item")),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn lookup_keeps_only_requested_players_with_valid_items() {
+        let other = "f".repeat(32);
+        let server = MockServer::start(move |request| {
+            assert!(request.header("authorization").is_none());
+            assert_eq!(request.json()["uuids"].as_array().map(Vec::len), Some(2));
+            json(
+                200,
+                serde_json::json!({"players": [
+                    {"uuid": UUID.to_uppercase(), "cape": "mako_beta"},
+                    {"uuid": "e".repeat(32), "cape": "mako_beta"}
+                ]}),
+            )
+        });
+        let players = auth(&server)
+            .backend_lookup(&[UUID.to_string(), other])
+            .unwrap();
+        assert_eq!(
+            players,
+            [PlayerCosmetics {
+                uuid: UUID.to_lowercase(),
+                cape: Some("mako_beta".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn lookup_rejects_bad_requests_and_answers() {
+        let server = MockServer::start(|_| panic!("must not be called"));
+        let too_many = vec![UUID.to_string(); MAX_LOOKUP + 1];
+        assert!(auth(&server).backend_lookup(&too_many).is_err());
+        assert!(auth(&server).backend_lookup(&["nope".into()]).is_err());
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({"players": [
+                    {"uuid": UUID, "cape": "x"},
+                    {"uuid": UUID, "cape": "y"}
+                ]}),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_lookup(&[UUID.to_string()]),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+        let server = MockServer::start(|_| json(429, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_lookup(&[UUID.to_string()]),
+            Err(AuthError::RateLimited)
         );
     }
 }

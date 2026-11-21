@@ -2844,7 +2844,12 @@ impl ModMenu {
                     self.select_section(n);
                 }
             }
-            Hit::StoreBuy(i) => outcome.store = crate::store::ITEMS.get(i).map(|item| item.page),
+            Hit::StoreBuy(i) => {
+                outcome.store = crate::store::ITEMS
+                    .get(i)
+                    .filter(|item| !item.owned())
+                    .map(|item| item.page)
+            }
             Hit::Section(n) => {
                 if self.page != Page::Settings {
                     self.show(Page::Settings);
@@ -3893,13 +3898,18 @@ impl ModMenu {
             );
             let row_y = y + h - pad - STORE_BUTTON_H;
             let price_y = row_y + (STORE_BUTTON_H - ui.line_height(7.0)) / 2.0;
+            let owned = item.owned();
             ui.text(
                 x + pad,
                 price_y,
-                item.price,
+                if owned { "Owned" } else { item.price },
                 7.0,
                 Weight::SemiBold,
-                rgb(TEXT),
+                if owned {
+                    self.palette.accent
+                } else {
+                    rgb(TEXT)
+                },
             );
             let buy = Rect::new(
                 x + w - pad - STORE_BUTTON_W,
@@ -3907,7 +3917,9 @@ impl ModMenu {
                 STORE_BUTTON_W,
                 STORE_BUTTON_H,
             );
-            self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
+            if !owned {
+                self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
+            }
         }
         let note = Rect::new(
             body.x,
