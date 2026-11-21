@@ -15,7 +15,7 @@ on:
         description: Scenario folder in the repo, for example crates/mako-difftest/scenarios/1.8.9-new
         required: true
       chat_items:
-        description: Also record the chat item and tooltip fixtures (chat-show-item.json, tooltips-189.json)
+        description: Also record the probe fixtures (chat-show-item.json, tooltips-189.json, render-range-189.json)
         type: boolean
         default: false
 
