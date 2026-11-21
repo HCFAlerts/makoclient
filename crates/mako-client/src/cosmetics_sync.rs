@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use mako_auth::{Auth, AuthError, Endpoints, GameSession, MAX_LOOKUP, PlayerCosmetics, Secret};
 
-use crate::cosmetics::CapeChoice;
+use crate::cosmetics::{CapeChoice, Owned};
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -13,10 +13,23 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 const TOKEN_REUSE: Duration = Duration::from_secs(50 * 60);
 const MAX_BATCHES_PER_SCAN: usize = 2;
 const MAX_KNOWN: usize = 4096;
+const OWNED_EVERY: Duration = Duration::from_secs(5 * 60);
 
 enum Job {
     Equip(CapeChoice),
     Lookup(Vec<u128>),
+    Refresh,
+}
+
+enum Answer {
+    Capes(Found),
+    Owned(Owned),
+}
+
+impl From<Found> for Answer {
+    fn from(found: Found) -> Self {
+        Self::Capes(found)
+    }
 }
 
 struct Found {
@@ -31,11 +44,13 @@ struct Entry {
 
 pub struct CosmeticsSync {
     jobs: Option<Sender<Job>>,
-    found: Option<Receiver<Found>>,
+    found: Option<Receiver<Answer>>,
     known: HashMap<u128, Entry>,
     pending: HashSet<u128>,
     sent: Option<CapeChoice>,
     next_scan: Option<Instant>,
+    next_refresh: Option<Instant>,
+    owned_known: bool,
 }
 
 impl CosmeticsSync {
@@ -47,6 +62,8 @@ impl CosmeticsSync {
             pending: HashSet::new(),
             sent: None,
             next_scan: None,
+            next_refresh: None,
+            owned_known: false,
         }
     }
 
@@ -87,7 +104,10 @@ impl CosmeticsSync {
             return;
         };
         self.receive(now);
-        if self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
+        if self.next_refresh.is_none_or(|at| now >= at) && jobs.send(Job::Refresh).is_ok() {
+            self.next_refresh = Some(now + OWNED_EVERY);
+        }
+        if self.owned_known && self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
             self.sent = Some(own);
         }
         if self.next_scan.is_some_and(|at| now < at) {
@@ -135,7 +155,11 @@ impl CosmeticsSync {
         };
         loop {
             match found.try_recv() {
-                Ok(answer) => self.apply(answer, now),
+                Ok(Answer::Capes(found)) => self.apply(found, now),
+                Ok(Answer::Owned(owned)) => {
+                    crate::cosmetics::set_owned(owned);
+                    self.owned_known = true;
+                }
                 Err(TryRecvError::Empty) => {
                     self.found = Some(found);
                     return;
@@ -189,7 +213,12 @@ impl CosmeticsSync {
     }
 }
 
-fn worker(endpoints: Endpoints, session: GameSession, inbox: Receiver<Job>, outbox: Sender<Found>) {
+fn worker(
+    endpoints: Endpoints,
+    session: GameSession,
+    inbox: Receiver<Job>,
+    outbox: Sender<Answer>,
+) {
     let auth = match Auth::new(endpoints) {
         Ok(auth) => auth,
         Err(error) => {
@@ -200,10 +229,30 @@ fn worker(endpoints: Endpoints, session: GameSession, inbox: Receiver<Job>, outb
     let mut token: Option<(Secret, Instant)> = None;
     while let Ok(job) = inbox.recv() {
         match job {
-            Job::Equip(cape) => equip(&auth, &session, &mut token, cape),
+            Job::Equip(cape) => {
+                if let Err(error) = signed_in(&auth, &session, &mut token, |secret| {
+                    auth.backend_equip(secret, cape.item())
+                }) {
+                    log::info!("cannot save the equipped cape: {error}");
+                }
+            }
+            Job::Refresh => {
+                match signed_in(&auth, &session, &mut token, |secret| {
+                    auth.backend_me(secret)
+                }) {
+                    Ok(me) => {
+                        let items = me.entitlements.iter().chain(&me.cosmetics);
+                        let owned = Owned::from_items(items.map(String::as_str));
+                        if outbox.send(Answer::Owned(owned)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => log::info!("cannot read owned cosmetics: {error}"),
+                }
+            }
             Job::Lookup(asked) => {
                 let capes = lookup(&auth, &asked);
-                if outbox.send(Found { asked, capes }).is_err() {
+                if outbox.send(Found { asked, capes }.into()).is_err() {
                     return;
                 }
             }
@@ -211,37 +260,28 @@ fn worker(endpoints: Endpoints, session: GameSession, inbox: Receiver<Job>, outb
     }
 }
 
-fn equip(
+fn signed_in<T>(
     auth: &Auth,
     session: &GameSession,
     token: &mut Option<(Secret, Instant)>,
-    cape: CapeChoice,
-) {
+    call: impl Fn(&Secret) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
     for attempt in 0..2 {
         if token
             .as_ref()
             .is_none_or(|(_, at)| at.elapsed() >= TOKEN_REUSE)
         {
-            match auth.backend_login(session) {
-                Ok(fresh) => *token = Some((fresh, Instant::now())),
-                Err(error) => {
-                    log::info!("cosmetics sign-in failed: {error}");
-                    return;
-                }
-            }
+            *token = Some((auth.backend_login(session)?, Instant::now()));
         }
         let Some((secret, _)) = token.as_ref() else {
-            return;
+            break;
         };
-        match auth.backend_equip(secret, cape.item()) {
-            Ok(_) => return,
+        match call(secret) {
             Err(AuthError::InvalidSession) if attempt == 0 => *token = None,
-            Err(error) => {
-                log::info!("cannot save the equipped cape: {error}");
-                return;
-            }
+            result => return result,
         }
     }
+    Err(AuthError::InvalidSession)
 }
 
 fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, CapeChoice)>> {
@@ -265,12 +305,13 @@ fn remote_cape(player: &PlayerCosmetics) -> Option<(u128, CapeChoice)> {
 mod tests {
     use super::*;
 
-    fn sync() -> (CosmeticsSync, Receiver<Job>, Sender<Found>) {
+    fn sync() -> (CosmeticsSync, Receiver<Job>, Sender<Answer>) {
         let (jobs, inbox) = mpsc::channel();
         let (outbox, found) = mpsc::channel();
         let sync = CosmeticsSync {
             jobs: Some(jobs),
             found: Some(found),
+            owned_known: true,
             ..CosmeticsSync::disabled()
         };
         (sync, inbox, outbox)
@@ -281,7 +322,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Lookup(uuids) => Some(uuids),
-                Job::Equip(_) => None,
+                Job::Equip(_) | Job::Refresh => None,
             })
             .collect()
     }
@@ -300,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn equip_waits_for_the_owned_list_and_refresh_repeats() {
+        let (mut sync, inbox, _outbox) = sync();
+        sync.owned_known = false;
+        let now = Instant::now();
+        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        let jobs: Vec<Job> = inbox.try_iter().collect();
+        assert_eq!(jobs.len(), 1);
+        assert!(matches!(jobs.first(), Some(Job::Refresh)));
+        sync.tick(
+            now + OWNED_EVERY,
+            CapeChoice::MakoBeta,
+            None,
+            std::iter::empty(),
+        );
+        assert!(matches!(inbox.try_iter().next(), Some(Job::Refresh)));
+    }
+
+    #[test]
     fn equip_is_sent_once_per_change() {
         let (mut sync, inbox, _outbox) = sync();
         let now = Instant::now();
@@ -310,7 +370,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Equip(cape) => Some(cape),
-                Job::Lookup(_) => None,
+                Job::Lookup(_) | Job::Refresh => None,
             })
             .collect();
         assert_eq!(equips, [CapeChoice::MakoBeta, CapeChoice::None]);
@@ -332,10 +392,10 @@ mod tests {
         assert!(lookups(&inbox).is_empty());
 
         outbox
-            .send(Found {
+            .send(Answer::Capes(Found {
                 asked: vec![1, 2],
                 capes: Some(vec![(1, CapeChoice::MakoBeta)]),
-            })
+            }))
             .unwrap();
         let later = now + SCAN_EVERY * 2;
         sync.tick(later, CapeChoice::None, Some(7), [1, 2, 3].into_iter());
@@ -374,19 +434,19 @@ mod tests {
         let now = Instant::now();
         sync.tick(now, CapeChoice::None, None, [1].into_iter());
         outbox
-            .send(Found {
+            .send(Answer::Capes(Found {
                 asked: vec![1],
                 capes: Some(vec![(1, CapeChoice::MakoBeta)]),
-            })
+            }))
             .unwrap();
         let stale = now + FRESH_FOR + SCAN_EVERY;
         sync.tick(stale, CapeChoice::None, None, [1].into_iter());
         lookups(&inbox);
         outbox
-            .send(Found {
+            .send(Answer::Capes(Found {
                 asked: vec![1],
                 capes: None,
-            })
+            }))
             .unwrap();
         let after = stale + SCAN_EVERY;
         sync.tick(after, CapeChoice::None, None, [1].into_iter());

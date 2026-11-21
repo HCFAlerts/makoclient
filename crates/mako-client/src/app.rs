@@ -5288,7 +5288,7 @@ impl App {
         let mut look = self.own_skin_look();
         if !self.mods.nick_hides_skin()
             && self.mods.cosmetics_allowed()
-            && let Some((key, png)) = crate::cosmetics::current().texture()
+            && let Some((key, png)) = crate::cosmetics::effective().texture()
         {
             look.cape = self.skins.embedded_cape(key, png);
         }
@@ -6469,7 +6469,7 @@ impl App {
         let allowed = self.mods.cosmetics_allowed();
         self.cosmetics_sync.tick(
             Instant::now(),
-            crate::cosmetics::current(),
+            crate::cosmetics::effective(),
             own_uuid,
             self.world
                 .players
