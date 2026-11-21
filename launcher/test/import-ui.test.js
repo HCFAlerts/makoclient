@@ -5,6 +5,7 @@ import {
   changedIds,
   groupSummary,
   importErrorMessage,
+  logoUrl,
   rowModel,
   importedMessage,
   offerSources,
@@ -86,6 +87,22 @@ test("offer row has Import settings and Not now", () => {
   assert.equal(model.state, "offer");
   assert.equal(model.icon, "moon");
   assert.deepEqual(labels(model), ["Import settings", "Not now"]);
+});
+
+test("rows show the client logo only for a safe PNG data URL", () => {
+  const logo = "data:image/png;base64,AQID";
+  assert.equal(rowModel({ ...lunar, icon: logo }, undefined).image, logo);
+  assert.equal(rowModel({ ...lunar, icon: logo }, { kind: "importing" }).image, logo);
+  assert.equal(rowModel(lunar, undefined).image, "");
+  assert.equal(rowModel({ ...lunar, icon: null }, undefined).image, "");
+  for (const bad of [
+    "https://example.com/logo.png",
+    "data:image/svg+xml;base64,AQID",
+    'data:image/png;base64,AQID" onerror="x',
+    "javascript:alert(1)",
+    42,
+  ])
+    assert.equal(logoUrl(bad), "", String(bad));
 });
 
 test("busy row shows a disabled Importing button", () => {

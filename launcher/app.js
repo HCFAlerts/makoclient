@@ -1618,13 +1618,30 @@ function previewState() {
   };
 }
 
+const previewLogo = (() => {
+  if (!preview) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#7a4dff";
+  context.beginPath();
+  context.arc(32, 32, 30, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = "#fff";
+  context.font = "bold 36px sans-serif";
+  context.textAlign = "center";
+  context.fillText("L", 32, 45);
+  return canvas.toDataURL("image/png");
+})();
+
 const previewImport = {
   applied: new Set(),
   backups: [],
   sources() {
     if (previewOptions.get("import") === "none") return [];
     return [
-      { source: "lunar", label: "Lunar Client", profile: "default", minecraft_version: "1.8.9", supported: true },
+      { source: "lunar", label: "Lunar Client", profile: "default", minecraft_version: "1.8.9", supported: true, icon: previewLogo },
       { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: null, supported: false },
       { source: "vanilla", label: "Minecraft", profile: null, minecraft_version: "1.8.9", supported: true },
     ];
@@ -1771,7 +1788,17 @@ function sourceRow(source) {
   text.append(importNode("span", "", model.text));
   if (model.summary)
     text.append(importNode("span", "option-summary", model.summary));
-  row.append(importIcon(model.icon, "entry-icon"), text);
+  const fallback = importIcon(model.icon, "entry-icon");
+  if (model.image) {
+    const logo = importNode("img", "entry-icon client-logo");
+    logo.alt = "";
+    logo.src = model.image;
+    logo.addEventListener("error", () => {
+      logo.replaceWith(fallback);
+      decorate(row);
+    });
+    row.append(logo, text);
+  } else row.append(fallback, text);
   for (const action of model.actions) {
     const control = importNode(
       "button",
