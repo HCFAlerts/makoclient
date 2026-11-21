@@ -425,7 +425,7 @@ fn java_order(modifiers: Vec<Modifier>) -> Vec<Modifier> {
 }
 
 fn modifier_amount(amount: f64) -> String {
-    let text = format!("{:.2}", amount.abs());
+    let text = format!("{:.3}", amount.abs());
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text.is_empty() {
         "0".to_owned()
