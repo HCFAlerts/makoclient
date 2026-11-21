@@ -93,7 +93,9 @@ pub fn arguments(
     if !preferences.crash_reports {
         args.push("--no-crash-reports".into());
     }
-    if let Some(api) = preferences.graphics_api {
+    if preferences.safe_mode {
+        args.push("--safe-mode".into());
+    } else if let Some(api) = preferences.graphics_api {
         args.push("--prefer-backend".into());
         args.push(api.flag().into());
     }
@@ -468,6 +470,29 @@ mod tests {
         assert_eq!(args(None, false)?, expected);
         expected.insert(base.len(), "--analytics");
         assert_eq!(args(Some(true), false)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn safe_mode_passes_its_flag_and_skips_the_graphics_api() -> Result<()> {
+        let api = crate::preferences::GraphicsApi::offered()[0];
+        let preferences = Preferences {
+            graphics_api: Some(api),
+            ..Preferences::default()
+        };
+        let normal = arguments(&preferences, None, Start::Multiplayer)?;
+        assert!(normal.iter().any(|arg| arg == "--prefer-backend"));
+        assert!(!normal.iter().any(|arg| arg == "--safe-mode"));
+        let safe = arguments(
+            &Preferences {
+                safe_mode: true,
+                ..preferences
+            },
+            None,
+            Start::Multiplayer,
+        )?;
+        assert!(safe.iter().any(|arg| arg == "--safe-mode"));
+        assert!(!safe.iter().any(|arg| arg == "--prefer-backend"));
         Ok(())
     }
 }

@@ -15,7 +15,7 @@ use mako_integrated_server::{PlayerData, SavedTiles};
 use mako_inventory::items::armor_points;
 use mako_physics::{
     Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, hardness, landing_multiplier,
-    tool_wear,
+    tool_wear, unbroken_wear,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
@@ -46,6 +46,7 @@ const LAVA: [u16; 2] = [10, 11];
 const FIRE: [u16; 1] = [51];
 const BLAST_TOOL: u16 = 278;
 const ENCHANT_SILK_TOUCH: i16 = 33;
+const ENCHANT_UNBREAKING: i16 = 34;
 const TOSS_SPEED: f64 = 0.3;
 const TOSS_LIFT: f64 = 0.1;
 const TOSS_WOBBLE: f64 = 0.02;
@@ -371,7 +372,7 @@ impl Survival {
                 let centre = at.map(|axis| f64::from(axis) + 0.5);
                 self.award_experience(world, centre, owed);
             }
-            wear_tool(world, state.id());
+            wear_tool(world, state.id(), &mut self.rng);
             self.vitals.exert(Exertion::BreakBlock);
         }
         self.cascade(world, at, state, changed);
@@ -487,7 +488,7 @@ impl Survival {
 
     pub fn wear_held(&mut self, world: &mut World, wear: i16) {
         if self.is_survival() {
-            wear_held(world, wear);
+            wear_held(world, wear, &mut self.rng);
         }
     }
 
@@ -605,7 +606,7 @@ fn surroundings(world: &World, player: &Player) -> Surroundings {
     }
 }
 
-fn wear_tool(world: &mut World, block: u16) {
+fn wear_tool(world: &mut World, block: u16, rng: &mut Rng) {
     if !hardness(block).is_some_and(|hardness| hardness > 0.0) {
         return;
     }
@@ -613,16 +614,18 @@ fn wear_tool(world: &mut World, block: u16) {
         return;
     };
     let wear = tool_wear(stack.item);
-    wear_held(world, wear as i16);
+    wear_held(world, wear as i16, rng);
 }
 
-fn wear_held(world: &mut World, wear: i16) {
-    if wear <= 0 {
-        return;
-    }
+fn wear_held(world: &mut World, wear: i16, rng: &mut Rng) {
     let Some(stack) = world.inventory.held_mut() else {
         return;
     };
+    let level = stack.enchantment_level(ENCHANT_UNBREAKING);
+    let wear = unbroken_wear(wear, level, |bound| rng.below(bound));
+    if wear <= 0 {
+        return;
+    }
     stack.damage = stack.damage.saturating_add(wear);
     if i32::from(stack.damage) > i32::from(max_damage(stack.item)) {
         world.inventory.clear_held();

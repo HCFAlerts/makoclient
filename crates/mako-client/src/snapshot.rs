@@ -2842,8 +2842,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if panorama_ready {
         renderer.set_panorama(true, PANORAMA_SCENE_SECONDS);
     }
-    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura" | "title-import"))
-        || (scene.name == Some("title-panorama") && !panorama_ready)
+    let title_wallpaper = if matches!(
+        scene.name,
+        Some("title" | "title-sakura" | "title-import" | "title-safe-mode")
+    ) || (scene.name == Some("title-panorama") && !panorama_ready)
     {
         load_wallpaper(
             &mut renderer,
@@ -3039,9 +3041,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "title-import" | "servers" | "servers-drag"
-        | "servers-hover" | "title-panorama" | "servers-panorama" | "worlds"
-        | "worlds-create" | "worlds-delete"),
+        name @ ("title" | "title-sakura" | "title-import" | "title-safe-mode" | "servers"
+        | "servers-drag" | "servers-hover" | "title-panorama" | "servers-panorama"
+        | "worlds" | "worlds-create" | "worlds-delete"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -3052,6 +3054,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 crate::importer::OFFER.replace("{label}", "Lunar Client"),
             ));
         }
+        title.set_safe_mode_notice(name == "title-safe-mode");
         if name.starts_with("servers") {
             servers_scene(
                 &mut title,
