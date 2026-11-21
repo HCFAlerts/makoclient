@@ -54,7 +54,7 @@ import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
@@ -378,7 +378,7 @@ public final class Oracle {
 		if (index >= scenarioFiles.size()) {
 			phase = Phase.DONE;
 			log("all scenarios recorded");
-			mc.scheduleStop();
+			mc.stop();
 			return;
 		}
 		File file = scenarioFiles.get(index);
@@ -486,9 +486,9 @@ public final class Oracle {
 					: target.spectator ? GameType.SPECTATOR
 					: target.creative ? GameType.CREATIVE : GameType.SURVIVAL;
 			if (mode != modeNow || abilitiesTouched) {
-				player.gameMode.setGameModeForPlayer(mode, player.gameMode.getGameModeForPlayer());
-				player.getAbilities().flyingSpeed = 0.05F;
-				player.getAbilities().walkingSpeed = 0.1F;
+				player.setGameMode(mode);
+				player.getAbilities().setFlyingSpeed(0.05F);
+				player.getAbilities().setWalkingSpeed(0.1F);
 				player.onUpdateAbilities();
 				modeNow = mode;
 				abilitiesTouched = false;
@@ -541,10 +541,10 @@ public final class Oracle {
 						abilities.flying = spec.flying;
 					}
 					if (spec.flySpeed != null) {
-						abilities.flyingSpeed = spec.flySpeed;
+						abilities.setFlyingSpeed(spec.flySpeed);
 					}
 					if (spec.walkSpeed != null) {
-						abilities.walkingSpeed = spec.walkSpeed;
+						abilities.setWalkingSpeed(spec.walkSpeed);
 					}
 					if (spec.invulnerable != null) {
 						abilities.invulnerable = spec.invulnerable;
@@ -583,7 +583,7 @@ public final class Oracle {
 				modeNow = mode;
 				server.execute(() -> {
 					ServerPlayer player = serverPlayer(mc);
-					player.gameMode.setGameModeForPlayer(mode, player.gameMode.getGameModeForPlayer());
+					player.setGameMode(mode);
 					player.onUpdateAbilities();
 				});
 			}
@@ -622,7 +622,11 @@ public final class Oracle {
 	private void clearServerEntities(Minecraft mc) {
 		IntegratedServer server = mc.getSingleplayerServer();
 		server.execute(() -> {
-			for (Entity entity : new ArrayList<>(entities(server.overworld()))) {
+			List<Entity> snapshot = new ArrayList<>();
+			for (Entity entity : entities(server.overworld())) {
+				snapshot.add(entity);
+			}
+			for (Entity entity : snapshot) {
 				if (!(entity instanceof net.minecraft.world.entity.player.Player)) {
 					entity.remove(Entity.RemovalReason.DISCARDED);
 				}
@@ -631,7 +635,7 @@ public final class Oracle {
 	}
 
 	private static Iterable<Entity> entities(ServerLevel world) {
-		return world.getEntities().getAll();
+		return world.getAllEntities();
 	}
 
 	private boolean stuck(String why) {
@@ -814,7 +818,8 @@ public final class Oracle {
 				throw new IllegalStateException("cannot create entity " + t.type + " " + t.name);
 			}
 			entity.setPos(t.x, t.y, t.z);
-			entity.setRot(0.0F, 0.0F);
+			entity.setYRot(0.0F);
+			entity.setXRot(0.0F);
 			entity.setId(FIRST_ENTITY_ID + i);
 			mc.level.addEntity(entity);
 			targets.add(entity);
@@ -832,7 +837,8 @@ public final class Oracle {
 			throw new IllegalStateException("cannot create mount " + m.name);
 		}
 		entity.setPos(m.x, m.y, m.z);
-		entity.setRot(m.yaw, 0.0F);
+		entity.setYRot(m.yaw);
+		entity.setXRot(0.0F);
 		entity.setId(FIRST_ENTITY_ID + 50);
 		mc.level.addEntity(entity);
 		mc.player.startRiding(entity);
@@ -964,7 +970,7 @@ public final class Oracle {
 			p.put("window", ((ServerboundContainerClosePacket) packet).getContainerId());
 		} else if (packet instanceof ServerboundSetCreativeModeSlotPacket) {
 			p.put("type", "creative_action");
-			p.put("slot", (int) ((ServerboundSetCreativeModeSlotPacket) packet).slot());
+			p.put("slot", (int) ((ServerboundSetCreativeModeSlotPacket) packet).slotNum());
 			if (scenario.wire) {
 				p.put("wire", packetWire(packet));
 			}
@@ -1049,8 +1055,8 @@ public final class Oracle {
 		a.put("allow_flying", abilities.mayfly);
 		a.put("invulnerable", abilities.invulnerable);
 		a.put("creative_mode", abilities.instabuild);
-		a.put("fly_speed", Integer.toHexString(Float.floatToRawIntBits(abilities.flyingSpeed)));
-		a.put("walk_speed", Integer.toHexString(Float.floatToRawIntBits(abilities.walkingSpeed)));
+		a.put("fly_speed", Integer.toHexString(Float.floatToRawIntBits(abilities.getFlyingSpeed())));
+		a.put("walk_speed", Integer.toHexString(Float.floatToRawIntBits(abilities.getWalkingSpeed())));
 		return a;
 	}
 
@@ -1113,7 +1119,7 @@ public final class Oracle {
 	private void fail(Minecraft mc, String reason) {
 		log("FAILED " + scenario.name + ": " + reason);
 		phase = Phase.DONE;
-		mc.scheduleStop();
+		mc.stop();
 	}
 
 	private static ServerPlayer serverPlayer(Minecraft mc) {

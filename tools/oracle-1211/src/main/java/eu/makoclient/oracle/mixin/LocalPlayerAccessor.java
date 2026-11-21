@@ -22,13 +22,13 @@ public interface LocalPlayerAccessor {
 	@Accessor("xRotLast")
 	float makoLastPitch();
 
-	@Accessor("ticksSinceLastPositionPacketSent")
+	@Accessor("positionReminder")
 	int makoTicksSincePosition();
 
-	@Accessor("lastSprinting")
+	@Accessor("wasSprinting")
 	boolean makoLastSprinting();
 
-	@Accessor("inSneakingPose")
+	@Accessor("crouching")
 	boolean makoLastSneaking();
 
 	@Accessor("lastOnGround")
@@ -37,6 +37,6 @@ public interface LocalPlayerAccessor {
 	@Accessor("lastHorizontalCollision")
 	boolean makoLastHorizontalCollision();
 
-	@Accessor("lastPlayerInput")
+	@Accessor("lastSentInput")
 	Input makoLastInput();
 }
