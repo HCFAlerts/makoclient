@@ -50,6 +50,8 @@ final class Scenario {
 		String name;
 		@SerializedName("can_destroy")
 		String[] canDestroy = new String[0];
+		@SerializedName("can_place_on")
+		String[] canPlaceOn = new String[0];
 		boolean silent;
 		boolean container;
 	}
