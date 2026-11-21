@@ -139,6 +139,16 @@
         <dt>Microsoft sign-in</dt>
         <dd><p>You sign in with Microsoft, and the launcher talks to Microsoft and Mojang directly. The refresh token is kept in your operating system's keychain. The access token stays in memory. None of it comes to us. Sign-out deletes the stored token.</p></dd>
       </div>
+      <div class="row">
+        <dt>Mako account and cosmetics<small>When you play signed in</small></dt>
+        <dd>
+          <p>The launcher and the game sign in to account.makoclient.com with Mojang's own check: your game tells Mojang it joins a one-time code, and our server asks Mojang to confirm it. Your Microsoft and Minecraft tokens never come to us.</p>
+          <p><strong>What we store:</strong> your Minecraft UUID and name, the time of your first and last sign-in, what you own (beta access, cosmetics), how you got it, and which cape you wear. No email, no IP address.</p>
+          <p><strong>Other players' capes:</strong> to show Mako capes, the game sends the UUIDs of the players it sees, at most 64 at a time. It sends no server address and no names. We do not store these requests. Servers can turn Mako cosmetics off for their players.</p>
+          <p><strong>Mojang checks:</strong> Mojang blocks requests from Cloudflare, so our server reaches Mojang through our own machine at Oracle Cloud in Frankfurt. It passes the sign-in check and name lookups and stores nothing.</p>
+          <p><strong>Kept:</strong> while the account exists. Write to us and we delete it.</p>
+        </dd>
+      </div>
     </dl>
     <p class="text">For crash reports, statistics, benchmark results and update checks we do not store your IP address, user agent, player name, account, chat or the servers you play on. Your IP address is used in memory only, to limit how fast one computer can send, and is never written to our database.</p>
   </section>
@@ -151,7 +161,8 @@
         <dt>Stripe</dt>
         <dd>
           <p>You pay on Stripe's checkout page. Stripe handles your card data and your email address for the receipt. We never see your card.</p>
-          <p>We store your Minecraft name, what you bought and the payment reference. We use the name only to give the beta access and cosmetics to your account. A refund removes them.</p>
+          <p>We store your Minecraft UUID and name, what you bought and the payment reference. We use the name only to give the beta access and cosmetics to your account, and we look up the UUID for it at Mojang. A refund removes them.</p>
+          <p>If you answer <strong>Where did you find us?</strong> on the checkout page, Stripe keeps the answer with the payment. We use it only to count which channels bring buyers.</p>
         </dd>
       </div>
     </dl>
