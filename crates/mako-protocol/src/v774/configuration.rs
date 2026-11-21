@@ -631,10 +631,8 @@ pub mod serverbound {
         }
     }
 
-    impl Packet for ClientInformation {
-        const ID: i32 = 0x00;
-
-        fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+    impl ClientInformation {
+        pub(in crate::v774) fn write_fields(&self, out: &mut Vec<u8>) -> Result<()> {
             write_string(out, &self.locale, MAX_CLIENT_LOCALE)?;
             write_i8(out, self.view_distance);
             write_var_int(out, self.chat_mode);
@@ -647,7 +645,7 @@ pub mod serverbound {
             Ok(())
         }
 
-        fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        pub(in crate::v774) fn read_fields<R: Read>(r: &mut R) -> Result<Self> {
             Ok(Self {
                 locale: read_string(r, MAX_CLIENT_LOCALE)?,
                 view_distance: read_i8(r)?,
@@ -659,6 +657,18 @@ pub mod serverbound {
                 server_listings: read_bool(r)?,
                 particle_status: read_var_int(r)?,
             })
+        }
+    }
+
+    impl Packet for ClientInformation {
+        const ID: i32 = 0x00;
+
+        fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+            self.write_fields(out)
+        }
+
+        fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+            Self::read_fields(r)
         }
     }
 

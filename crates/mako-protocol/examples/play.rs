@@ -66,6 +66,10 @@ fn main() -> ExitCode {
             Ok(PlayEvent::Chat { text, action_bar }) => {
                 println!("{}: {text}", if action_bar { "action bar" } else { "chat" });
             }
+            Ok(PlayEvent::PlayerChat(c)) => println!("player chat: {}", c.plain_text()),
+            Ok(PlayEvent::DisguisedChat(c)) => {
+                println!("disguised chat: {}", c.message.plain_text())
+            }
             Ok(PlayEvent::ChunkBatch(size)) => chunks += size,
             Ok(PlayEvent::Respawn(r)) => {
                 dimension_type = r.spawn.dimension_type;
@@ -106,7 +110,43 @@ fn main() -> ExitCode {
                 | PlayEvent::PlayerInfoRemove(_)
                 | PlayEvent::OpenScreen(_)
                 | PlayEvent::CloseContainer(_)
-                | PlayEvent::AcknowledgeBlockChange(_),
+                | PlayEvent::AcknowledgeBlockChange(_)
+                | PlayEvent::Animate(_)
+                | PlayEvent::BlockDestruction(_)
+                | PlayEvent::BlockEvent(_)
+                | PlayEvent::BossEvent(_)
+                | PlayEvent::ChangeDifficulty(_)
+                | PlayEvent::ClearTitles(_)
+                | PlayEvent::DamageEvent(_)
+                | PlayEvent::DeleteChat(_)
+                | PlayEvent::InitializeBorder(_)
+                | PlayEvent::LevelEvent(_)
+                | PlayEvent::PongResponse(_)
+                | PlayEvent::PlayerCombatKill(_)
+                | PlayEvent::PlayerRotation(_)
+                | PlayEvent::ResetScore(_)
+                | PlayEvent::ServerData(_)
+                | PlayEvent::ActionBar(_)
+                | PlayEvent::BorderCenter(_)
+                | PlayEvent::BorderLerpSize(_)
+                | PlayEvent::BorderSize(_)
+                | PlayEvent::BorderWarningDelay(_)
+                | PlayEvent::BorderWarningDistance(_)
+                | PlayEvent::Camera(_)
+                | PlayEvent::DisplayObjective(_)
+                | PlayEvent::Objective(_)
+                | PlayEvent::Team(_)
+                | PlayEvent::Score(_)
+                | PlayEvent::Subtitle(_)
+                | PlayEvent::Title(_)
+                | PlayEvent::TitleTimes(_)
+                | PlayEvent::Sound(_)
+                | PlayEvent::SoundEntity(_)
+                | PlayEvent::StopSound(_)
+                | PlayEvent::TabList(_)
+                | PlayEvent::TakeItemEntity(_)
+                | PlayEvent::TickingState(_)
+                | PlayEvent::TickingStep(_),
             ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {
