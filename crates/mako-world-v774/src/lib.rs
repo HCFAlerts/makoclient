@@ -1,3 +1,4 @@
+pub mod entities;
 pub mod registry;
 
 use mako_protocol::v774::chunk::{
@@ -10,6 +11,7 @@ use mako_protocol::v774::play::clientbound::{
 };
 use rustc_hash::FxHashMap;
 
+pub use entities::{AttributeInstance, Entity, EntityStore, MobEffect, PlayerInfo, PlayerList};
 pub use registry::{BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, RegistryError};
 
 pub type BlockState = u32;
@@ -287,6 +289,8 @@ fn apply_light_layer(
 pub struct World {
     pub dimension: Dimension,
     columns: FxHashMap<(i32, i32), Column>,
+    pub entities: EntityStore,
+    pub players: PlayerList,
 }
 
 impl World {
@@ -294,12 +298,15 @@ impl World {
         Self {
             dimension,
             columns: FxHashMap::default(),
+            entities: EntityStore::new(),
+            players: PlayerList::new(),
         }
     }
 
     pub fn reset(&mut self, dimension: Dimension) {
         self.dimension = dimension;
         self.columns.clear();
+        self.entities.clear();
     }
 
     pub fn load_chunk(&mut self, chunk: &ChunkData) -> Result<(), WorldError> {

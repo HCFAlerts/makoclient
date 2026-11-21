@@ -814,34 +814,56 @@ pub mod clientbound {
         }
     }
 
+    use super::super::entities::clientbound as entity_cb;
+
     #[derive(Debug, Clone, PartialEq)]
     pub enum PlayPacket {
         BundleDelimiter,
+        AcknowledgeBlockChange(entity_cb::AcknowledgeBlockChange),
         BlockEntityData(Box<BlockEntityData>),
         BlockUpdate(BlockUpdate),
         ChunkBatchStart,
         ChunkBatchFinished(ChunkBatchFinished),
         ChunkData(Box<ChunkData>),
+        CloseContainer(entity_cb::CloseContainer),
         Disconnect(Disconnect),
+        EntityEvent(entity_cb::EntityEvent),
         GameEvent(GameEvent),
+        HurtAnimation(entity_cb::HurtAnimation),
         KeepAlive(KeepAlive),
         Login(Box<Login>),
+        MoveEntityPos(entity_cb::MoveEntityPos),
+        MoveEntityPosRot(entity_cb::MoveEntityPosRot),
+        MoveEntityRot(entity_cb::MoveEntityRot),
+        OpenScreen(entity_cb::OpenScreen),
         Ping(Ping),
         PlayerAbilities(PlayerAbilities),
+        PlayerInfoRemove(entity_cb::PlayerInfoRemove),
+        PlayerInfoUpdate(entity_cb::PlayerInfoUpdate),
+        RemoveEntities(entity_cb::RemoveEntities),
+        RemoveMobEffect(entity_cb::RemoveMobEffect),
         Respawn(Box<Respawn>),
+        RotateHead(entity_cb::RotateHead),
         SectionBlocksUpdate(SectionBlocksUpdate),
         SetChunkCacheCenter(SetChunkCacheCenter),
         SetChunkCacheRadius(SetChunkCacheRadius),
         SetDefaultSpawnPosition(Box<SetDefaultSpawnPosition>),
+        SetEntityMotion(entity_cb::SetEntityMotion),
         SetExperience(SetExperience),
         SetHealth(SetHealth),
         SetHeldSlot(SetHeldSlot),
+        SetPassengers(entity_cb::SetPassengers),
         SetSimulationDistance(SetSimulationDistance),
+        SpawnEntity(Box<entity_cb::SpawnEntity>),
         StartConfiguration,
+        SyncEntityPosition(entity_cb::SyncEntityPosition),
         SyncPosition(SyncPosition),
         SystemChat(SystemChat),
+        TeleportEntity(entity_cb::TeleportEntity),
         UnloadChunk(UnloadChunk),
+        UpdateAttributes(entity_cb::UpdateAttributes),
         UpdateLight(Box<UpdateLight>),
+        UpdateMobEffect(entity_cb::UpdateMobEffect),
         UpdateTime(UpdateTime),
         Other(i32),
     }
@@ -849,6 +871,9 @@ pub mod clientbound {
     pub fn decode(payload: &[u8]) -> Result<PlayPacket> {
         Ok(match packet_id(payload)? {
             BundleDelimiter::ID => PlayPacket::BundleDelimiter,
+            entity_cb::AcknowledgeBlockChange::ID => PlayPacket::AcknowledgeBlockChange(
+                entity_cb::AcknowledgeBlockChange::decode(payload)?,
+            ),
             BlockEntityData::ID => {
                 PlayPacket::BlockEntityData(Box::new(BlockEntityData::decode(payload)?))
             }
@@ -861,13 +886,49 @@ pub mod clientbound {
                 PlayPacket::ChunkBatchFinished(ChunkBatchFinished::decode(payload)?)
             }
             ChunkData::ID => PlayPacket::ChunkData(Box::new(ChunkData::decode(payload)?)),
+            entity_cb::CloseContainer::ID => {
+                PlayPacket::CloseContainer(entity_cb::CloseContainer::decode(payload)?)
+            }
             Disconnect::ID => PlayPacket::Disconnect(Disconnect::decode(payload)?),
+            entity_cb::EntityEvent::ID => {
+                PlayPacket::EntityEvent(entity_cb::EntityEvent::decode(payload)?)
+            }
             GameEvent::ID => PlayPacket::GameEvent(GameEvent::decode(payload)?),
+            entity_cb::HurtAnimation::ID => {
+                PlayPacket::HurtAnimation(entity_cb::HurtAnimation::decode(payload)?)
+            }
             KeepAlive::ID => PlayPacket::KeepAlive(KeepAlive::decode(payload)?),
             Login::ID => PlayPacket::Login(Box::new(Login::decode(payload)?)),
+            entity_cb::MoveEntityPos::ID => {
+                PlayPacket::MoveEntityPos(entity_cb::MoveEntityPos::decode(payload)?)
+            }
+            entity_cb::MoveEntityPosRot::ID => {
+                PlayPacket::MoveEntityPosRot(entity_cb::MoveEntityPosRot::decode(payload)?)
+            }
+            entity_cb::MoveEntityRot::ID => {
+                PlayPacket::MoveEntityRot(entity_cb::MoveEntityRot::decode(payload)?)
+            }
+            entity_cb::OpenScreen::ID => {
+                PlayPacket::OpenScreen(entity_cb::OpenScreen::decode(payload)?)
+            }
             Ping::ID => PlayPacket::Ping(Ping::decode(payload)?),
             PlayerAbilities::ID => PlayPacket::PlayerAbilities(PlayerAbilities::decode(payload)?),
+            entity_cb::PlayerInfoRemove::ID => {
+                PlayPacket::PlayerInfoRemove(entity_cb::PlayerInfoRemove::decode(payload)?)
+            }
+            entity_cb::PlayerInfoUpdate::ID => {
+                PlayPacket::PlayerInfoUpdate(entity_cb::PlayerInfoUpdate::decode(payload)?)
+            }
+            entity_cb::RemoveEntities::ID => {
+                PlayPacket::RemoveEntities(entity_cb::RemoveEntities::decode(payload)?)
+            }
+            entity_cb::RemoveMobEffect::ID => {
+                PlayPacket::RemoveMobEffect(entity_cb::RemoveMobEffect::decode(payload)?)
+            }
             Respawn::ID => PlayPacket::Respawn(Box::new(Respawn::decode(payload)?)),
+            entity_cb::RotateHead::ID => {
+                PlayPacket::RotateHead(entity_cb::RotateHead::decode(payload)?)
+            }
             SectionBlocksUpdate::ID => {
                 PlayPacket::SectionBlocksUpdate(SectionBlocksUpdate::decode(payload)?)
             }
@@ -880,20 +941,41 @@ pub mod clientbound {
             SetDefaultSpawnPosition::ID => PlayPacket::SetDefaultSpawnPosition(Box::new(
                 SetDefaultSpawnPosition::decode(payload)?,
             )),
+            entity_cb::SetEntityMotion::ID => {
+                PlayPacket::SetEntityMotion(entity_cb::SetEntityMotion::decode(payload)?)
+            }
             SetExperience::ID => PlayPacket::SetExperience(SetExperience::decode(payload)?),
             SetHealth::ID => PlayPacket::SetHealth(SetHealth::decode(payload)?),
             SetHeldSlot::ID => PlayPacket::SetHeldSlot(SetHeldSlot::decode(payload)?),
+            entity_cb::SetPassengers::ID => {
+                PlayPacket::SetPassengers(entity_cb::SetPassengers::decode(payload)?)
+            }
             SetSimulationDistance::ID => {
                 PlayPacket::SetSimulationDistance(SetSimulationDistance::decode(payload)?)
+            }
+            entity_cb::SpawnEntity::ID => {
+                PlayPacket::SpawnEntity(Box::new(entity_cb::SpawnEntity::decode(payload)?))
             }
             StartConfiguration::ID => {
                 StartConfiguration::decode(payload)?;
                 PlayPacket::StartConfiguration
             }
+            entity_cb::SyncEntityPosition::ID => {
+                PlayPacket::SyncEntityPosition(entity_cb::SyncEntityPosition::decode(payload)?)
+            }
             SyncPosition::ID => PlayPacket::SyncPosition(SyncPosition::decode(payload)?),
             SystemChat::ID => PlayPacket::SystemChat(SystemChat::decode(payload)?),
+            entity_cb::TeleportEntity::ID => {
+                PlayPacket::TeleportEntity(entity_cb::TeleportEntity::decode(payload)?)
+            }
             UnloadChunk::ID => PlayPacket::UnloadChunk(UnloadChunk::decode(payload)?),
+            entity_cb::UpdateAttributes::ID => {
+                PlayPacket::UpdateAttributes(entity_cb::UpdateAttributes::decode(payload)?)
+            }
             UpdateLight::ID => PlayPacket::UpdateLight(Box::new(UpdateLight::decode(payload)?)),
+            entity_cb::UpdateMobEffect::ID => {
+                PlayPacket::UpdateMobEffect(entity_cb::UpdateMobEffect::decode(payload)?)
+            }
             UpdateTime::ID => PlayPacket::UpdateTime(UpdateTime::decode(payload)?),
             id => PlayPacket::Other(id),
         })
@@ -1342,8 +1424,8 @@ pub(crate) mod tests {
     #[test]
     fn unknown_play_packets_are_skipped_and_bad_ones_fail() {
         assert_eq!(
-            cb::decode(&[0x63, 1, 2, 3]).unwrap(),
-            PlayPacket::Other(0x63)
+            cb::decode(&[0x1a, 1, 2, 3]).unwrap(),
+            PlayPacket::Other(0x1a)
         );
         let mut long = cb::KeepAlive { id: 5 }.encode().unwrap();
         long.push(0);
