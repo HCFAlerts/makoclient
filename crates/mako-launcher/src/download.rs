@@ -356,8 +356,13 @@ impl VersionDownloader {
             .map(|h| normalize_sha1(h, "version metadata sha1"))
             .transpose()?;
 
-        let json_path = version_dir(minecraft_dir, version_id).join(format!("{version_id}.json"));
-        let jar_path = version_dir(minecraft_dir, version_id).join(format!("{version_id}.jar"));
+        let dirs = MinecraftDir::at(minecraft_dir);
+        let json_path = dirs
+            .version_json_path(version_id)
+            .map_err(|_| DownloadError::InvalidVersion(version_id.to_string()))?;
+        let jar_path = dirs
+            .version_jar_path(version_id)
+            .map_err(|_| DownloadError::InvalidVersion(version_id.to_string()))?;
 
         on_progress(running(version_id, DownloadPhase::VersionMeta, 0, 1, 0, 0));
         let mut total_bytes_downloaded = 0u64;
@@ -757,6 +762,21 @@ pub fn resolve(existing: Option<&MinecraftDir>, own_dir: &Path) -> GameFiles {
     } else {
         GameFiles::Missing
     }
+}
+
+pub fn is_version_installed(minecraft_dir: &Path, version_id: &str) -> bool {
+    let dir = MinecraftDir::at(minecraft_dir);
+    if !dir.has_version(version_id) {
+        return false;
+    }
+    let Ok(index_id) = dir.asset_index_for_version(version_id) else {
+        return false;
+    };
+    minecraft_dir
+        .join("assets")
+        .join("indexes")
+        .join(format!("{index_id}.json"))
+        .is_file()
 }
 
 #[derive(Default)]
