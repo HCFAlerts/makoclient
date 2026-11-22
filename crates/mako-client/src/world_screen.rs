@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use mako_integrated_server::{
-    GameMode, MAX_NAME_CHARS, SaveError, Saves, WorldEntry, WorldSettings, WorldType, now_ms,
-    random_seed, seed_from_text,
+    Difficulty, GameMode, MAX_NAME_CHARS, SaveError, Saves, WorldEntry, WorldSettings, WorldType,
+    now_ms, random_seed, seed_from_text,
 };
 use mako_render::{Ui, rgb};
 use winit::keyboard::KeyCode;
@@ -22,6 +22,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 pub enum Outcome {
     Close,
     Play(String),
+    Copy(String),
 }
 
 enum Mode {
@@ -33,9 +34,12 @@ enum Mode {
         cheats_set: bool,
         more: bool,
     },
-    Rename {
+    Edit {
         folder: String,
         name: Field,
+        seed: i64,
+        settings: WorldSettings,
+        copied: bool,
     },
     Delete {
         folder: String,
@@ -48,11 +52,13 @@ enum Action {
     Play,
     CreateNew,
     Recreate,
-    Rename,
+    Edit,
     Delete,
     Cancel,
     ToggleMode,
     ToggleCheats,
+    ToggleDifficulty,
+    CopySeed,
     ToggleMore,
     Unavailable,
     Confirm,
@@ -118,7 +124,7 @@ impl WorldScreen {
     }
 
     pub fn editing(&self) -> bool {
-        matches!(self.mode, Mode::Rename { .. } | Mode::Delete { .. })
+        matches!(self.mode, Mode::Edit { .. } | Mode::Delete { .. })
     }
 
     pub fn refresh(&mut self) {
@@ -171,7 +177,7 @@ impl WorldScreen {
     fn fields((w, _): (f32, f32), mode: &Mode) -> Vec<Rect> {
         match mode {
             Mode::Create { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
-            Mode::Rename { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
+            Mode::Edit { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
             _ => Vec::new(),
         }
     }
@@ -208,9 +214,9 @@ impl WorldScreen {
                         cx - 154.0,
                         h - 28.0,
                         72.0,
-                        "Rename".into(),
+                        "Edit".into(),
                         self.playable(),
-                        Action::Rename,
+                        Action::Edit,
                     ),
                     item(
                         cx - 76.0,
@@ -325,7 +331,39 @@ impl WorldScreen {
                 ));
                 items
             }
-            Mode::Rename { name, .. } => vec![
+            Mode::Edit { name, settings, .. } => vec![
+                item(
+                    cx - 155.0,
+                    100.0,
+                    150.0,
+                    format!("Game Mode: {}", mode_label(settings.game_mode)),
+                    true,
+                    Action::ToggleMode,
+                ),
+                item(
+                    cx + 5.0,
+                    100.0,
+                    150.0,
+                    format!("Difficulty: {}", difficulty_label(settings.difficulty)),
+                    true,
+                    Action::ToggleDifficulty,
+                ),
+                item(
+                    cx - 155.0,
+                    124.0,
+                    150.0,
+                    format!("Allow Cheats: {}", on_off(settings.cheats)),
+                    true,
+                    Action::ToggleCheats,
+                ),
+                item(
+                    cx + 5.0,
+                    124.0,
+                    150.0,
+                    "Copy Seed".into(),
+                    true,
+                    Action::CopySeed,
+                ),
                 item(
                     cx - 100.0,
                     h - 52.0,
@@ -444,7 +482,7 @@ impl WorldScreen {
             Mode::Create {
                 name, seed, more, ..
             } => Some(if *more { seed } else { name }),
-            Mode::Rename { name, .. } => Some(name),
+            Mode::Edit { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -484,13 +522,16 @@ impl WorldScreen {
                     self.message = None;
                 }
             }
-            (Action::Rename, Mode::List) if playable => {
+            (Action::Edit, Mode::List) if playable => {
                 if let Some(entry) = self.selected_entry()
                     && let Ok(meta) = &entry.meta
                 {
-                    self.mode = Mode::Rename {
+                    self.mode = Mode::Edit {
                         folder: entry.folder.clone(),
                         name: Field::new(&meta.name, MAX_NAME_CHARS),
+                        seed: meta.seed,
+                        settings: meta.settings(),
+                        copied: false,
                     };
                     self.message = None;
                 }
@@ -519,6 +560,19 @@ impl WorldScreen {
                 if !*cheats_set {
                     settings.cheats = settings.game_mode == GameMode::Creative;
                 }
+            }
+            (Action::ToggleMode, Mode::Edit { settings, .. }) => {
+                settings.game_mode = settings.game_mode.toggled();
+            }
+            (Action::ToggleDifficulty, Mode::Edit { settings, .. }) => {
+                settings.difficulty = settings.difficulty.next();
+            }
+            (Action::ToggleCheats, Mode::Edit { settings, .. }) => {
+                settings.cheats = !settings.cheats;
+            }
+            (Action::CopySeed, Mode::Edit { seed, copied, .. }) => {
+                *copied = true;
+                return Some(Outcome::Copy(seed.to_string()));
             }
             (
                 Action::ToggleCheats,
@@ -555,8 +609,16 @@ impl WorldScreen {
                     Err(error) => self.fail(&error),
                 }
             }
-            (Action::Confirm, Mode::Rename { folder, name }) if !name.text.trim().is_empty() => {
-                let result = self.saves.rename(folder, &name.text);
+            (
+                Action::Confirm,
+                Mode::Edit {
+                    folder,
+                    name,
+                    settings,
+                    ..
+                },
+            ) if !name.text.trim().is_empty() => {
+                let result = self.saves.edit(folder, &name.text, *settings);
                 let folder = folder.clone();
                 self.mode = Mode::List;
                 match result {
@@ -677,12 +739,31 @@ impl WorldScreen {
                     font.draw_centered(ui, w / 2.0, h - 42.0, &shown, rgb(RED));
                 }
             }
-            Mode::Rename { name, .. } => {
+            Mode::Edit {
+                name, seed, copied, ..
+            } => {
                 widgets::background(ui);
                 font.draw_centered(ui, w / 2.0, 20.0, "Edit World", rgb(WHITE));
                 let fields = Self::fields(size, &self.mode);
                 font.draw(ui, fields[0].x, fields[0].y - 12.0, "World Name", rgb(GRAY));
                 name.draw(ui, font, fields[0], true, blink);
+                let line = if *copied {
+                    format!("Seed: {seed} (copied)")
+                } else {
+                    format!("Seed: {seed}")
+                };
+                font.draw_centered(ui, w / 2.0, 152.0, &line, rgb(GRAY));
+                font.draw_centered(
+                    ui,
+                    w / 2.0,
+                    164.0,
+                    "Use Re-Create to start again from a new seed",
+                    rgb(DARK_GRAY),
+                );
+                if let Some(message) = &self.message {
+                    let shown = fit(ui, font, &capital(message), w - 20.0);
+                    font.draw_centered(ui, w / 2.0, 176.0, &shown, rgb(RED));
+                }
             }
             Mode::Delete { name, .. } => {
                 widgets::background(ui);
@@ -743,6 +824,15 @@ fn mode_label(mode: GameMode) -> &'static str {
     match mode {
         GameMode::Survival => "Survival",
         GameMode::Creative => "Creative",
+    }
+}
+
+fn difficulty_label(difficulty: Difficulty) -> &'static str {
+    match difficulty {
+        Difficulty::Peaceful => "Peaceful",
+        Difficulty::Easy => "Easy",
+        Difficulty::Normal => "Normal",
+        Difficulty::Hard => "Hard",
     }
 }
 
@@ -911,7 +1001,7 @@ mod tests {
             [
                 ("Play Selected World".to_string(), cx - 154.0, 188.0, 150.0),
                 ("Create New World".to_string(), cx + 4.0, 188.0, 150.0),
-                ("Rename".to_string(), cx - 154.0, 212.0, 72.0),
+                ("Edit".to_string(), cx - 154.0, 212.0, 72.0),
                 ("Delete".to_string(), cx - 76.0, 212.0, 72.0),
                 ("Re-Create".to_string(), cx + 4.0, 212.0, 72.0),
                 ("Cancel".to_string(), cx + 82.0, 212.0, 72.0),
@@ -991,19 +1081,36 @@ mod tests {
     }
 
     #[test]
-    fn rename_and_delete_with_confirmation() {
+    fn edit_and_delete_with_confirmation() {
         let (_guard, mut screen) = screen();
         screen
             .saves
-            .create("Old", 1, GameMode::Survival, 10)
+            .create("Old", -77, GameMode::Survival, 10)
             .expect("create");
         screen.refresh();
         screen.key(KeyCode::ArrowDown, None, SIZE);
-        press(&mut screen, "Rename");
+        press(&mut screen, "Edit");
         type_name(&mut screen, "Fresh");
+        press(&mut screen, "Game Mode: Survival");
+        press(&mut screen, "Difficulty: Normal");
+        press(&mut screen, "Allow Cheats: OFF");
+        assert_eq!(
+            press(&mut screen, "Copy Seed"),
+            Some(Outcome::Copy("-77".into()))
+        );
+        assert!(matches!(screen.mode, Mode::Edit { copied: true, .. }));
         press(&mut screen, "Save");
-        assert_eq!(screen.entries[0].meta.as_ref().expect("meta").name, "Fresh");
+        let meta = screen.entries[0].meta.as_ref().expect("meta");
+        assert_eq!(meta.name, "Fresh");
+        assert_eq!(meta.seed, -77);
+        assert_eq!(meta.game_mode, GameMode::Creative);
+        assert_eq!(meta.difficulty, Difficulty::Hard);
+        assert!(meta.cheats);
         assert_eq!(screen.selected, Some(0));
+        press(&mut screen, "Edit");
+        press(&mut screen, "Allow Cheats: ON");
+        press(&mut screen, "Cancel");
+        assert!(screen.entries[0].meta.as_ref().expect("meta").cheats);
         press(&mut screen, "Delete");
         assert!(matches!(screen.mode, Mode::Delete { .. }));
         press(&mut screen, "Cancel");
@@ -1067,9 +1174,12 @@ mod tests {
                 cheats_set: false,
                 more: true,
             },
-            Mode::Rename {
+            Mode::Edit {
                 folder: "Draw".into(),
                 name: Field::new("x", 32),
+                seed: -42,
+                settings: WorldSettings::default(),
+                copied: true,
             },
             Mode::Delete {
                 folder: "Draw".into(),

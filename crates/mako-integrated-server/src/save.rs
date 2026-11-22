@@ -692,10 +692,13 @@ impl Saves {
             .unwrap_or(base)
     }
 
-    pub fn rename(&self, folder: &str, name: &str) -> Result<(), SaveError> {
+    pub fn edit(&self, folder: &str, name: &str, settings: WorldSettings) -> Result<(), SaveError> {
         let dir = self.dir(folder)?;
         let mut meta = read_meta(&dir)?;
         meta.name = clean_name(name)?;
+        meta.game_mode = settings.game_mode;
+        meta.cheats = settings.cheats;
+        meta.difficulty = settings.difficulty;
         write_meta(&dir, &meta)
     }
 
@@ -1024,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn create_list_rename_delete() {
+    fn create_list_edit_delete() {
         let (_guard, saves) = saves();
         let (folder, meta) = saves
             .create("My World", 42, GameMode::Creative, 1000)
@@ -1038,10 +1041,33 @@ mod tests {
         let listed = saves.list();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].folder, "My World-1");
-        saves.rename(&folder, "Renamed").expect("rename");
+        let edited = WorldSettings {
+            game_mode: GameMode::Survival,
+            cheats: true,
+            difficulty: Difficulty::Peaceful,
+            world_type: WorldType::Flat,
+            structures: false,
+            bonus_chest: true,
+        };
+        saves.edit(&folder, "Renamed", edited).expect("edit");
         let (opened, chunks) = saves.open(&folder).expect("open");
         assert_eq!(opened.name, "Renamed");
+        assert_eq!(opened.seed, 42);
+        assert_eq!(
+            opened.settings(),
+            WorldSettings {
+                world_type: WorldType::Default,
+                structures: true,
+                bonus_chest: false,
+                ..edited
+            },
+            "only name, game mode, cheats and difficulty change after creation"
+        );
         assert!(chunks.is_empty());
+        assert!(matches!(
+            saves.edit(&folder, "  ", edited),
+            Err(SaveError::InvalidName)
+        ));
         saves.delete(&folder).expect("delete");
         assert_eq!(saves.list().len(), 1);
     }

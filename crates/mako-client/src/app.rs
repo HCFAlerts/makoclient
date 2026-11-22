@@ -1704,6 +1704,7 @@ impl App {
         };
         let (session, world, spawn) = sandbox::open(terrain, store, start);
         self.reset_world();
+        self.difficulty = Some(meta.difficulty.id());
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
             if !benchmark.mobs {
@@ -1995,6 +1996,9 @@ impl App {
             }
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
+            MenuEvent::Copy(text) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &text);
+            }
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
