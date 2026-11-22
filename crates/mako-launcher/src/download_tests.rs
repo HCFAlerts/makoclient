@@ -259,9 +259,11 @@ fn downloads_verifies_deduplicates_reuses_and_repairs() {
     let downloader = downloader(&server);
 
     assert_eq!(resolve(None, &dir), GameFiles::Missing);
+    assert!(!is_version_installed(&dir, VERSION));
     let (summary, seen) = install(&downloader, &dir).unwrap();
     assert_eq!(summary.version_id, VERSION);
     assert_eq!(summary.asset_index_id, INDEX);
+    assert!(is_version_installed(&dir, VERSION));
     assert!(summary.jar_downloaded);
     assert_eq!(summary.objects_downloaded, 2);
     assert_eq!(summary.objects_reused, 0);

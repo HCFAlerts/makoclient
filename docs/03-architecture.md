@@ -38,9 +38,10 @@ One Cargo workspace. One job per crate.
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Holds the 1.8.9 block model (id and meta). (Planned name was `mako-core`.) |
 | `mako-world-v774` | The 1.21.11 world, kept apart from `mako-world` (decision 2026-11-20): `u32` block state ids, 4×4×4 biome sections, nibble sky/block light sections, block entities, per-dimension minimum y and height, incremental block/section/light updates, `EntityStore` (with metadata & equipment), `PlayerList`, `UiState` (scoreboard/teams, boss bars, titles, world border, ticking, tab list), `InventoryState` (player menu slots, cursor, open containers, cooldowns), compact sections filled from `mako-protocol::v774`, and runtime `BlockRegistry` parsed from `reports/blocks.json`, `ItemRegistry` (`reports/items.json`), `EntityTypeRegistry` (`reports/registries.json`) and `RegistryLookups` resolving server-sent registry order and Update Tags. |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
+| `mako-physics-v774` | Isolated 1.21.11 movement, poses, swept collision/step-up (`WorldCollider`), `PlayerAttributes`, and combat (`AttackCooldown`, mace/spear/shield/sweep) kept apart from `mako-physics` until verified against a 1.21.11 Java oracle. |
 | `mako-particles` | Particle simulation (motion, collision, lifetime, colour, sprite) and the render batch fill. Tick rules are fitted from oracle recordings and checked by `mako-difftest/tests/particles_189.rs`. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
-| `mako-assets` | Load textures, models (including `multipart` blockstates and 1.21.11 namespaced paths) and sounds from the player's install. |
+| `mako-assets` | Load textures, models (including `multipart` blockstates and 1.21.11 namespaced paths), `.lang` and `.json` translations (`read_language_json`), asset-index lookup (`asset_index_for_version`), `reports/blocks.json` paths, and sounds from the player's install. |
 | `mako-render` | wgpu rendering: 1.8.9 chunks/entities/particles/sky plus `v774` model baker and chunk mesher (`ModelSetV774`, `MesherV774`). |
 | `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
 | `mako-sysmem` | Process and total memory on Windows through `windows-sys`; the only crate with `unsafe` (two calls, SAFETY notes). |
@@ -50,7 +51,7 @@ One Cargo workspace. One job per crate.
 | `mako-import` | Reads settings of other clients (Lunar, Feather, Dawn, vanilla) from a fixed list of files and maps them to Mako options and mods. Never writes and never opens account files ([plan](plans/2026-11-20-client-importer.md)). |
 | `mako-social` | Client for our backend. |
 | `mako-client` | Main binary: window, input, game loop. Ties everything together. |
-| `mako-launcher` | Tauri app. |
+| `mako-launcher` | Tauri app: account management, self-updates, version downloader (`download.rs`: SHA-1 verified Mojang manifest/jar/asset installer), Quick setup, mod settings, and `mako-client` process runner. |
 | `mako-backend` | Our server. |
 | `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
 | `mako-bench` | Performance benchmarks. |

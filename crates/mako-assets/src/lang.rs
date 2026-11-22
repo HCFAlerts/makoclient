@@ -6,6 +6,8 @@ use crate::{AssetStore, Error, Result, VersionJar};
 
 const MAX_META_BYTES: usize = 1024 * 1024;
 const MAX_LANG_BYTES: usize = 1024 * 1024;
+const MAX_JSON_LANG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LANG_ENTRIES: usize = 65_536;
 const MAX_LANGUAGES: usize = 1024;
 const MAX_CODE_LEN: usize = 16;
 const EN_US: &str = "en_US";
@@ -80,6 +82,39 @@ pub fn read_language(jar: &mut VersionJar, store: &AssetStore, code: &str) -> Re
         )));
     }
     Ok(bytes)
+}
+
+pub fn read_language_json(
+    jar: &mut VersionJar,
+    store: &AssetStore,
+    code: &str,
+) -> Result<HashMap<String, String>> {
+    if !valid_code(code) {
+        return Err(Error::MissingFile(format!("minecraft/lang/{code}.json")));
+    }
+    let lower = code.to_ascii_lowercase();
+    let bytes = if lower == "en_us" {
+        jar.read("assets/minecraft/lang/en_us.json")?
+    } else {
+        match store.read(&format!("minecraft/lang/{lower}.json")) {
+            Ok(bytes) => bytes,
+            Err(Error::MissingFile(_)) => {
+                jar.read(&format!("assets/minecraft/lang/{lower}.json"))?
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if bytes.len() > MAX_JSON_LANG_BYTES {
+        return Err(Error::AssetTooLarge(lower));
+    }
+    let entries: HashMap<String, String> = serde_json::from_slice(&bytes)
+        .map_err(|e| Error::InvalidMetadata(format!("{lower}.json: {e}")))?;
+    if entries.len() > MAX_LANG_ENTRIES {
+        return Err(Error::InvalidMetadata(format!(
+            "{lower}.json has too many entries"
+        )));
+    }
+    Ok(entries)
 }
 
 fn merge_meta(map: &mut HashMap<String, LanguageInfo>, bytes: &[u8]) -> Result<()> {
@@ -342,6 +377,46 @@ mod tests {
         assert!(matches!(
             read_language(&mut jar, &store, "cs_CZ"),
             Err(Error::UnsupportedImage(_))
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reads_json_languages_for_modern_versions() {
+        let root = scratch("json");
+        let store = write_store(
+            &root,
+            &[(
+                "minecraft/lang/cs_cz.json",
+                br#"{"menu.game":"Hra"}"#.to_vec(),
+            )],
+        );
+        let mut jar = write_jar(
+            &root,
+            &[(
+                "assets/minecraft/lang/en_us.json",
+                br#"{"menu.game":"Game"}"#.to_vec(),
+            )],
+        );
+
+        let en = read_language_json(&mut jar, &store, "en_US").unwrap();
+        assert_eq!(en.get("menu.game").map(String::as_str), Some("Game"));
+
+        let cs = read_language_json(&mut jar, &store, "cs_CZ").unwrap();
+        assert_eq!(cs.get("menu.game").map(String::as_str), Some("Hra"));
+
+        assert!(matches!(
+            read_language_json(&mut jar, &store, "../evil"),
+            Err(Error::MissingFile(_))
+        ));
+
+        let bad_store = write_store(
+            &root,
+            &[("minecraft/lang/de_de.json", b"{not json".to_vec())],
+        );
+        assert!(matches!(
+            read_language_json(&mut jar, &bad_store, "de_de"),
+            Err(Error::InvalidMetadata(_))
         ));
         let _ = std::fs::remove_dir_all(root);
     }
