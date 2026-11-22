@@ -17,6 +17,7 @@ mod chat_item;
 mod chat_view;
 mod chunk_ram;
 mod clipboard;
+mod commands;
 mod containers;
 mod cosmetics;
 mod cosmetics_sync;

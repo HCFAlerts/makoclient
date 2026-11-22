@@ -9,8 +9,8 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    ChunkStore, GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player,
-    read_tiles,
+    ChunkStore, GameMode, GameRules, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed,
+    read_player, read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
@@ -59,6 +59,7 @@ use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
+use crate::commands::{self, Change};
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::debug_screen::{self, DebugInfo, DebugSample};
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -105,7 +106,7 @@ use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::smooth_scroll::wheel_lines;
 use crate::sound::Sounds;
-use crate::survival::{self, Survival};
+use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
 use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
@@ -1737,6 +1738,11 @@ impl App {
             .is_some()
             .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
         let mut survival = Survival::new(mode, world_spawn, start);
+        survival.set_keep_inventory(meta.rules.keep_inventory);
+        survival.set_daylight_cycle(meta.rules.daylight_cycle);
+        if !meta.rules.mob_spawning {
+            self.mobs.set_spawning(false);
+        }
         survival.restore(&mut self.world, &player_data);
         survival.restore_tiles(&saved_tiles);
         let columns: Vec<_> = self
@@ -4275,6 +4281,9 @@ impl App {
     fn local_chat(&mut self, text: &str) {
         let now = Instant::now();
         let white = mako_render::rgb(0xffffff);
+        if text.starts_with('/') && self.local_command(text) {
+            return;
+        }
         if text.starts_with('/') {
             let message = self
                 .lang
@@ -4292,10 +4301,131 @@ impl App {
     }
 
     fn tab_complete_chat(&mut self, mut text: String) {
-        if self.tab_completion.tab(&mut text) {
+        let request = self.tab_completion.tab(&mut text);
+        let local = request && self.net.is_none();
+        if request && !local {
             self.request_tab_complete(&text);
         }
+        let matches = if local {
+            self.with_command_context(|context| commands::complete(&text, context))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         self.hud.screen = Screen::Chat(text);
+        if local {
+            self.apply_tab_matches(matches, Instant::now());
+        }
+    }
+
+    fn with_command_context<R>(&self, run: impl FnOnce(&commands::Context) -> R) -> Option<R> {
+        let meta = self.world_save.as_ref()?.meta();
+        let survival = self.survival.as_ref()?;
+        let effects: Vec<u8> = self.world.effects.iter().map(|effect| effect.id).collect();
+        let player = &self.sim.player;
+        Some(run(&commands::Context {
+            player: &self.player_name,
+            position: [player.x, player.y, player.z],
+            rotation: [player.yaw, player.pitch],
+            seed: meta.seed,
+            cheats: meta.cheats,
+            ticks: survival.total_ticks(),
+            rules: meta.rules,
+            effects: &effects,
+        }))
+    }
+
+    fn local_command(&mut self, text: &str) -> bool {
+        let Some(run) = self.with_command_context(|context| commands::run(text, context)) else {
+            return false;
+        };
+        let line = commands::render(&run.reply, &self.lang);
+        let mut save = false;
+        for change in run.changes {
+            save |= matches!(
+                change,
+                Change::GameMode(_) | Change::Difficulty(_) | Change::Rules(_)
+            );
+            self.apply_command(change);
+        }
+        self.hud.push_chat(line, 1, Instant::now());
+        if save {
+            self.save_world(true);
+        }
+        true
+    }
+
+    fn apply_command(&mut self, change: Change) {
+        let (Some(survival), Some(save)) = (self.survival.as_mut(), self.world_save.as_mut())
+        else {
+            return;
+        };
+        match change {
+            Change::GameMode(game_mode) => {
+                save.meta_mut().game_mode = game_mode;
+                let mode = match game_mode {
+                    GameMode::Survival => survival::Mode::Survival,
+                    GameMode::Creative => survival::Mode::Creative,
+                };
+                survival.set_mode(mode);
+                self.set_local_gamemode(mode);
+            }
+            Change::SetTime(ticks) => survival.set_time(ticks),
+            Change::AddTime(ticks) => survival.add_time(ticks),
+            Change::Teleport { position, rotation } => {
+                let [x, y, z] = position;
+                self.sim.spawn(x, y, z, rotation[0], rotation[1]);
+                self.sim.sync_camera(&mut self.camera);
+            }
+            Change::Give(stack) => survival.give(&mut self.world, stack, &self.sim.player),
+            Change::Weather(weather) => {
+                let raining = weather != commands::Weather::Clear;
+                self.weather
+                    .apply_game_state(if raining { 1 } else { 2 }, 0.0);
+                let thunder = weather == commands::Weather::Thunder;
+                self.weather
+                    .apply_game_state(8, if thunder { 1.0 } else { 0.0 });
+            }
+            Change::Difficulty(difficulty) => {
+                save.meta_mut().difficulty = difficulty;
+                self.difficulty = Some(difficulty.id());
+            }
+            Change::Kill => {
+                survival.kill(&mut self.world, &self.sim.player);
+                if !survival.is_survival() {
+                    self.respawn_local();
+                }
+            }
+            Change::Effect {
+                id,
+                ticks,
+                amplifier,
+            } => self.world.effects.apply(mako_world::Effect {
+                id,
+                amplifier,
+                duration: ticks,
+            }),
+            Change::RemoveEffect(id) => self.world.effects.remove(id),
+            Change::ClearEffects => self.world.effects.clear(),
+            Change::Heal(amount) => survival.heal(amount),
+            Change::Harm(amount) => {
+                survival.hurt_player(&self.world, Damage::Magic, amount);
+            }
+            Change::Experience(points) => survival.add_experience(points),
+            Change::Levels(levels) => survival.add_levels(levels),
+            Change::Rules(rules) => {
+                save.meta_mut().rules = rules;
+                self.apply_rules(rules);
+            }
+        }
+    }
+
+    fn apply_rules(&mut self, rules: GameRules) {
+        if let Some(survival) = self.survival.as_mut() {
+            survival.set_keep_inventory(rules.keep_inventory);
+            survival.set_daylight_cycle(rules.daylight_cycle);
+        }
+        self.mobs.set_spawning(rules.mob_spawning);
     }
 
     fn request_tab_complete(&mut self, text: &str) {
@@ -7497,6 +7627,46 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn local_commands_follow_the_cheats_setting_and_change_the_world() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            cheats: true,
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Cheats", 5, settings, 0).unwrap();
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.enter_world_in(&saves, &folder);
+        assert!(app.world_save.is_some());
+        app.send_typed_chat("/gamemode 1");
+        app.send_typed_chat("/time set 6000");
+        app.send_typed_chat("/difficulty peaceful");
+        app.send_typed_chat("/gamerule keepInventory true");
+        app.send_typed_chat("/xp 5L");
+        assert_eq!(app.gamemode, 1);
+        assert_eq!(app.difficulty, Some(0));
+        let survival = app.survival.as_ref().unwrap();
+        assert_eq!(survival.time_of_day(), 6000);
+        assert_eq!(survival.experience().1, 5);
+        let meta = app.world_save.as_ref().unwrap().meta().clone();
+        assert_eq!(meta.game_mode, GameMode::Creative);
+        assert_eq!(
+            meta.difficulty,
+            mako_integrated_server::Difficulty::Peaceful
+        );
+        assert!(meta.rules.keep_inventory);
+        app.hud.screen = Screen::Chat(String::new());
+        app.tab_complete_chat("/gamer".to_string());
+        assert_eq!(app.hud.screen, Screen::Chat("/gamerule".to_string()));
+        app.world_save.as_mut().unwrap().meta_mut().cheats = false;
+        app.send_typed_chat("/time set 100");
+        assert_eq!(app.survival.as_ref().unwrap().time_of_day(), 6000);
+        let last = app.hud.chat_message_texts().pop().unwrap();
+        assert!(last.contains("commands.generic.permission"), "{last}");
     }
 
     #[test]

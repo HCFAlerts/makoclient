@@ -165,6 +165,26 @@ impl From<GameMode> for WorldSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRules {
+    #[serde(default)]
+    pub keep_inventory: bool,
+    #[serde(default = "yes")]
+    pub daylight_cycle: bool,
+    #[serde(default = "yes")]
+    pub mob_spawning: bool,
+}
+
+impl Default for GameRules {
+    fn default() -> Self {
+        Self {
+            keep_inventory: false,
+            daylight_cycle: true,
+            mob_spawning: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlayerState {
     pub x: f64,
@@ -353,6 +373,8 @@ pub struct WorldMeta {
     pub structures: bool,
     #[serde(default)]
     pub bonus_chest: bool,
+    #[serde(default)]
+    pub rules: GameRules,
 }
 
 impl WorldMeta {
@@ -378,6 +400,7 @@ impl WorldMeta {
             world_type: settings.world_type,
             structures: settings.structures,
             bonus_chest: settings.bonus_chest,
+            rules: GameRules::default(),
         })
     }
 
@@ -1341,6 +1364,32 @@ mod tests {
         assert_eq!(meta.world_type, WorldType::Default);
         assert!(meta.structures);
         assert!(!meta.bonus_chest);
+        assert_eq!(meta.rules, GameRules::default());
+    }
+
+    #[test]
+    fn game_rules_round_trip_and_missing_ones_get_vanilla_defaults() {
+        let (_guard, saves) = saves();
+        let (folder, mut meta) = saves
+            .create("Rules", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        meta.rules = GameRules {
+            keep_inventory: true,
+            daylight_cycle: false,
+            mob_spawning: false,
+        };
+        write_meta(&dir, &meta).expect("write");
+        assert_eq!(read_meta(&dir).expect("read").rules, meta.rules);
+        let text = r#"{"format":1,"name":"Rules","seed":1,"created":0,"last_played":0,"game_mode":"survival","rules":{"keep_inventory":true}}"#;
+        fs::write(dir.join("world.json"), text).expect("write");
+        assert_eq!(
+            read_meta(&dir).expect("read").rules,
+            GameRules {
+                keep_inventory: true,
+                ..GameRules::default()
+            }
+        );
     }
 
     #[test]

@@ -81,6 +81,7 @@ pub struct Survival {
     orb_sounds: u32,
     orb_flights: Vec<Pickup>,
     dirty: Vec<SectionPos>,
+    keep_inventory: bool,
 }
 
 impl Survival {
@@ -100,11 +101,54 @@ impl Survival {
             orb_sounds: 0,
             orb_flights: Vec::new(),
             dirty: Vec::new(),
+            keep_inventory: false,
         }
     }
 
     pub fn is_survival(&self) -> bool {
         self.mode == Mode::Survival
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    pub fn set_time(&mut self, ticks: u64) {
+        self.clock.set(ticks);
+    }
+
+    pub fn add_time(&mut self, ticks: u64) {
+        self.clock.add(ticks);
+    }
+
+    pub fn set_daylight_cycle(&mut self, on: bool) {
+        self.clock.set_frozen(!on);
+    }
+
+    pub fn set_keep_inventory(&mut self, keep: bool) {
+        self.keep_inventory = keep;
+    }
+
+    pub fn add_experience(&mut self, points: i32) {
+        self.xp.add(points);
+    }
+
+    pub fn add_levels(&mut self, levels: i32) {
+        self.xp.add_levels(levels);
+    }
+
+    pub fn heal(&mut self, amount: f32) {
+        if self.is_survival() {
+            self.vitals.heal(amount);
+        }
+    }
+
+    pub fn kill(&mut self, world: &mut World, player: &Player) {
+        if self.vitals.is_dead() {
+            return;
+        }
+        self.vitals.kill();
+        self.die(world, player);
     }
 
     pub fn vitals(&self) -> &Vitals {
@@ -153,11 +197,12 @@ impl Survival {
 
     pub fn snapshot(&self, world: &World, near: [f64; 3]) -> PlayerData {
         let dead = self.is_survival() && self.vitals.is_dead();
+        let lost = dead && !self.keep_inventory;
         PlayerData {
             dead,
             vitals: (!dead).then(|| self.vitals.saved()),
             selected: i64::from(world.inventory.selected()),
-            inventory: if dead {
+            inventory: if lost {
                 Vec::new()
             } else {
                 persist::saved_inventory(&world.inventory)
@@ -165,7 +210,7 @@ impl Survival {
             spawn: Some(self.spawn),
             drops: self.drops.saved(&world.entities, near),
             mobs: None,
-            experience: (!dead).then(|| self.xp.saved()),
+            experience: (!lost).then(|| self.xp.saved()),
         }
     }
 
@@ -324,6 +369,9 @@ impl Survival {
     }
 
     fn die(&mut self, world: &mut World, player: &Player) {
+        if self.keep_inventory {
+            return;
+        }
         let at = [player.x, player.y + DEATH_HEIGHT, player.z];
         let owed = self.xp.death_drop();
         self.xp = Experience::default();
