@@ -704,7 +704,7 @@ impl Clicker {
         };
         let state = world.block(cell[0], cell[1], cell[2]);
         let above = [cell[0], cell[1] + 1, cell[2]];
-        if env.adventure
+        if (env.adventure && !self.may_place_on(world, cell))
             || !is_water(state.id())
             || state.meta() != 0
             || world.block(above[0], above[1], above[2]).id() != 0
@@ -1192,7 +1192,9 @@ impl Clicker {
         let Some((cell, _)) = use_trace(world, env, reach, TraceMode::Liquids) else {
             return;
         };
-        if env.adventure || !is_water(world.block(cell[0], cell[1], cell[2]).id()) {
+        if (env.adventure && !self.may_place_on(world, cell))
+            || !is_water(world.block(cell[0], cell[1], cell[2]).id())
+        {
             return;
         }
         self.fill_bucket(world, ITEM_POTION);
