@@ -3368,6 +3368,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-physics-v774"
+version = "0.1.0"
+dependencies = [
+ "mako-protocol",
+ "mako-world-v774",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
 name = "mako-protocol"
 version = "0.1.0"
 dependencies = [

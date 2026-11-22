@@ -16,7 +16,7 @@ mod unicode_font;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub use animation::{Animator, TileAnimation, TileUpdate};
@@ -30,7 +30,7 @@ pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
     frame_key,
 };
-pub use lang::{LanguageInfo, languages, read_language};
+pub use lang::{LanguageInfo, languages, read_language, read_language_json};
 pub use mobs::{
     GLINT_SIZE, MOB_AREA_HEIGHT, MOB_AREA_WIDTH, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
     MobTexture, MobTextureSpec,
@@ -55,6 +55,7 @@ const PARTICLE_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png
 const FOOTPRINT_TEXTURE: &str = "assets/minecraft/textures/particle/footprint.png";
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_VERSION_META_BYTES: u64 = 4 * 1024 * 1024;
 const BLOCK_TEXTURE_DIRS: [&str; 2] = [
     "assets/minecraft/textures/blocks/",
     "assets/minecraft/textures/block/",
@@ -86,6 +87,8 @@ pub enum Error {
     PngEncode(#[from] png::EncodingError),
     #[error("unsupported image: {0}")]
     UnsupportedImage(String),
+    #[error("invalid metadata: {0}")]
+    InvalidMetadata(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -122,15 +125,23 @@ pub struct VersionJar {
 }
 
 impl MinecraftDir {
+    pub fn default_root() -> Option<PathBuf> {
+        Self::default_root_with(|key| std::env::var_os(key))
+    }
+
+    fn default_root_with(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+        match env("MAKO_MINECRAFT_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => default_dir(&env),
+        }
+    }
+
     pub fn locate() -> Result<Self> {
         Self::locate_with(|key| std::env::var_os(key))
     }
 
     fn locate_with(env: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
-        let root = match env("MAKO_MINECRAFT_DIR").filter(|v| !v.is_empty()) {
-            Some(dir) => PathBuf::from(dir),
-            None => default_dir(&env).ok_or(Error::MinecraftDirNotFound)?,
-        };
+        let root = Self::default_root_with(env).ok_or(Error::MinecraftDirNotFound)?;
         if root.is_dir() {
             Ok(Self { root })
         } else {
@@ -146,18 +157,85 @@ impl MinecraftDir {
         &self.root
     }
 
-    pub fn version(&self, id: &str) -> Result<VersionJar> {
-        let valid = !id.is_empty()
-            && id != ".."
-            && id != "."
-            && !id.contains(['/', '\\'])
-            && !id.contains('\0');
-        let path = self
+    pub fn version_jar_path(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(Error::VersionNotInstalled(id.to_string()));
+        }
+        Ok(self
             .root
             .join("versions")
             .join(id)
-            .join(format!("{id}.jar"));
-        if !valid || !path.is_file() {
+            .join(format!("{id}.jar")))
+    }
+
+    pub fn version_json_path(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(Error::VersionNotInstalled(id.to_string()));
+        }
+        Ok(self
+            .root
+            .join("versions")
+            .join(id)
+            .join(format!("{id}.json")))
+    }
+
+    pub fn has_version(&self, id: &str) -> bool {
+        self.version_jar_path(id).is_ok_and(|path| path.is_file())
+    }
+
+    pub fn asset_index_for_version(&self, id: &str) -> Result<String> {
+        let path = self.version_json_path(id)?;
+        if !path.is_file() {
+            return Err(Error::VersionNotInstalled(id.to_string()));
+        }
+        let file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_VERSION_META_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_VERSION_META_BYTES {
+            return Err(Error::AssetTooLarge(format!("{id}.json")));
+        }
+
+        #[derive(serde::Deserialize)]
+        struct VersionIndexRef {
+            #[serde(rename = "assetIndex")]
+            asset_index: Option<AssetIndexId>,
+            assets: Option<String>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct AssetIndexId {
+            id: String,
+        }
+
+        let raw: VersionIndexRef = serde_json::from_slice(&bytes)
+            .map_err(|e| Error::InvalidMetadata(format!("{id}.json: {e}")))?;
+        raw.asset_index
+            .map(|a| a.id)
+            .or(raw.assets)
+            .filter(|idx| valid_id(idx))
+            .ok_or_else(|| Error::InvalidMetadata(format!("{id}.json missing valid asset index")))
+    }
+
+    pub fn blocks_report_path(&self, id: &str) -> Option<PathBuf> {
+        if !valid_id(id) {
+            return None;
+        }
+        let versioned = self
+            .root
+            .join("versions")
+            .join(id)
+            .join("reports/blocks.json");
+        if versioned.is_file() {
+            return Some(versioned);
+        }
+        let shared = self.root.join("reports/blocks.json");
+        shared.is_file().then_some(shared)
+    }
+
+    pub fn version(&self, id: &str) -> Result<VersionJar> {
+        let path = self.version_jar_path(id)?;
+        if !path.is_file() {
             return Err(Error::VersionNotInstalled(id.to_string()));
         }
         let file = std::fs::File::open(path)?;
@@ -167,6 +245,10 @@ impl MinecraftDir {
             packs: Vec::new(),
         })
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id != ".." && id != "." && !id.contains(['/', '\\', '\0'])
 }
 
 fn default_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -973,6 +1055,46 @@ mod tests {
             dir.version("../1.8.9"),
             Err(Error::VersionNotInstalled(_))
         ));
+    }
+
+    #[test]
+    fn metadata_helpers_locate_jar_asset_index_and_reports() {
+        let tmp = TempDir::new();
+        let dir = MinecraftDir::at(&tmp.0);
+        assert!(!dir.has_version("1.21.11"));
+        assert!(!dir.has_version("../1.21.11"));
+
+        write_jar(&tmp.0, "1.21.11", &[("pack.mcmeta", b"{}".to_vec())]);
+        assert!(dir.has_version("1.21.11"));
+        assert!(matches!(
+            dir.asset_index_for_version("1.21.11"),
+            Err(Error::VersionNotInstalled(_))
+        ));
+
+        let json_path = dir.version_json_path("1.21.11").unwrap();
+        std::fs::write(&json_path, br#"{"assetIndex":{"id":"29"},"assets":"29"}"#).unwrap();
+        assert_eq!(dir.asset_index_for_version("1.21.11").unwrap(), "29");
+
+        std::fs::write(&json_path, br#"{"assets":"legacy"}"#).unwrap();
+        assert_eq!(dir.asset_index_for_version("1.21.11").unwrap(), "legacy");
+
+        std::fs::write(&json_path, br#"{"assetIndex":{"id":"../bad"}}"#).unwrap();
+        assert!(matches!(
+            dir.asset_index_for_version("1.21.11"),
+            Err(Error::InvalidMetadata(_))
+        ));
+
+        assert_eq!(dir.blocks_report_path("1.21.11"), None);
+        assert_eq!(dir.blocks_report_path("../1.21.11"), None);
+        let shared = tmp.0.join("reports/blocks.json");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, b"{}").unwrap();
+        assert_eq!(dir.blocks_report_path("1.21.11"), Some(shared));
+
+        let versioned = tmp.0.join("versions/1.21.11/reports/blocks.json");
+        std::fs::create_dir_all(versioned.parent().unwrap()).unwrap();
+        std::fs::write(&versioned, b"{}").unwrap();
+        assert_eq!(dir.blocks_report_path("1.21.11"), Some(versioned));
     }
 
     #[test]

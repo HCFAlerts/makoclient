@@ -78,6 +78,8 @@ struct Snapshot {
     account: account::View,
     quick_setup: QuickSetupView,
     game_files: GameFilesView,
+    download: download::Progress,
+    installed_versions: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -91,6 +93,15 @@ struct QuickSetupView {
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
         self.track_crashes()?;
+        let installed_versions = mako_assets::MinecraftDir::default_root()
+            .map(|root| {
+                versions::VERSIONS
+                    .iter()
+                    .filter(|version| download::is_version_installed(&root, version.id))
+                    .map(|version| version.id.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Snapshot {
             preferences: self.preferences.clone(),
             catalogue: &CATALOGUE,
@@ -110,6 +121,8 @@ impl Launcher {
                 ready: self.game_files_ready,
                 progress: self.downloader.progress(),
             },
+            download: self.downloader.progress(),
+            installed_versions,
         })
     }
 
@@ -681,6 +694,19 @@ fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> C
     })
 }
 
+#[tauri::command]
+fn download_version(state: State<'_, Mutex<Launcher>>, version_id: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        if versions::find(&version_id).is_none() {
+            anyhow::bail!("Unknown Minecraft version.");
+        }
+        let root = mako_assets::MinecraftDir::default_root()
+            .context("Could not find the Minecraft folder.")?;
+        launcher.downloader.start(root, version_id)?;
+        launcher.snapshot()
+    })
+}
+
 fn update_settings(app: &tauri::App) -> Option<update::Settings> {
     if account::DEV_BUILD {
         return None;
@@ -837,7 +863,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

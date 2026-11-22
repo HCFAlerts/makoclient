@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "check_for_updates",
     "install_update",
     "ensure_game_files",
+    "download_version",
     "cancel_download",
     "import_detect",
     "import_preview",
