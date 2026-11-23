@@ -2844,7 +2844,7 @@ impl App {
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
                         survival.after_clicks(world, clicker, &mut changed);
-                        survival.finish_drink(world, clicker);
+                        survival.finish_drink(world, player, clicker);
                         if survival.finish_meal(world, clicker) {
                             sounds.named(
                                 "random.burp",

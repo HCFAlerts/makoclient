@@ -108,6 +108,7 @@ pub struct Survival {
     orb_flights: Vec<Pickup>,
     dirty: Vec<SectionPos>,
     keep_inventory: bool,
+    mourned: bool,
     potions: Vec<ThrownPotion>,
     next_potion: i32,
     scratch: Vec<Aabb>,
@@ -131,6 +132,7 @@ impl Survival {
             orb_flights: Vec::new(),
             dirty: Vec::new(),
             keep_inventory: false,
+            mourned: false,
             potions: Vec::new(),
             next_potion: 0,
             scratch: Vec::new(),
@@ -180,7 +182,7 @@ impl Survival {
             return;
         }
         self.vitals.kill();
-        self.die(world, player);
+        self.mourn(world, player);
     }
 
     pub fn vitals(&self) -> &Vitals {
@@ -311,6 +313,7 @@ impl Survival {
         self.fly_potions(world, player);
         if self.is_survival() {
             if self.vitals.is_dead() {
+                self.mourn(world, player);
                 return 0;
             }
             let armor = worn_armor(world);
@@ -320,7 +323,7 @@ impl Survival {
             self.vitals.tick(surroundings(world, player), armor);
             player.food_level = self.vitals.food();
             if self.vitals.is_dead() {
-                self.die(world, player);
+                self.mourn(world, player);
                 return 0;
             }
         }
@@ -404,7 +407,12 @@ impl Survival {
         }
     }
 
-    pub fn finish_drink(&mut self, world: &mut World, clicker: &mut Clicker) -> bool {
+    pub fn finish_drink(
+        &mut self,
+        world: &mut World,
+        player: &Player,
+        clicker: &mut Clicker,
+    ) -> bool {
         if clicker.use_ticks().is_none_or(|ticks| ticks.remaining > 0) {
             return false;
         }
@@ -421,6 +429,9 @@ impl Survival {
             _ => return false,
         }
         clicker.complete_use(world, !self.is_survival());
+        if self.is_survival() && self.vitals.is_dead() {
+            self.mourn(world, player);
+        }
         true
     }
 
@@ -545,6 +556,7 @@ impl Survival {
 
     pub fn respawn(&mut self, world: &mut World) -> [f64; 3] {
         self.vitals.respawn();
+        self.mourned = false;
         self.track = Track::default();
         world.effects.clear();
         for potion in self.potions.drain(..) {
@@ -572,6 +584,12 @@ impl Survival {
         );
         if damage > 0 {
             self.vitals.hurt(Damage::Fall, damage as f32, armor);
+        }
+    }
+
+    fn mourn(&mut self, world: &mut World, player: &Player) {
+        if !std::mem::replace(&mut self.mourned, true) {
+            self.die(world, player);
         }
     }
 
@@ -1487,9 +1505,10 @@ mod tests {
         };
         let mut out = Vec::new();
         let mut finished = false;
+        let player = standing(70.0);
         for _ in 0..ticks {
             clicker.tick(world, &Pick::None, input, &env, &mut out);
-            finished |= survival.finish_drink(world, clicker);
+            finished |= survival.finish_drink(world, &player, clicker);
             finished |= survival.finish_meal(world, clicker);
         }
         finished
@@ -1590,6 +1609,51 @@ mod tests {
         let mut clicker = Clicker::default();
         assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
         assert_eq!(survival.vitals().health(), 12.0);
+    }
+
+    #[test]
+    fn a_lethal_harming_drink_drops_the_inventory_once() {
+        let mut world = world();
+        world
+            .inventory
+            .set_slot(12, Some(ItemStack::new(276, 1, 0)));
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut player = standing(70.0);
+        survival.hurt_player(&world, Damage::Void, 16.0);
+        live(&mut survival, &mut world, &mut player, 11);
+        hold_with(&mut world, ITEM_POTION, 8204);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert!(survival.vitals().is_dead());
+        assert!((0..PLAYER_WINDOW_SLOTS).all(|slot| world.inventory.slot(slot).is_none()));
+        assert_eq!(dropped_items(&world), vec![(276, 1), (374, 1)]);
+        live(&mut survival, &mut world, &mut player, 5);
+        assert_eq!(dropped_items(&world), vec![(276, 1), (374, 1)]);
+    }
+
+    #[test]
+    fn a_lethal_harming_splash_drops_the_inventory_once() {
+        let mut world = world();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(x, 69, z, BlockState::new(1, 0));
+            }
+        }
+        world
+            .inventory
+            .set_slot(12, Some(ItemStack::new(276, 1, 0)));
+        let mut player = standing(70.0);
+        player.pitch = 90.0;
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.hurt_player(&world, Damage::Void, 18.0);
+        live(&mut survival, &mut world, &mut player, 11);
+        survival.throw_potion(&mut world, &player, &ItemStack::new(ITEM_POTION, 1, 16396));
+        live(&mut survival, &mut world, &mut player, 20);
+        assert!(survival.vitals().is_dead());
+        assert!(world.inventory.slot(12).is_none());
+        assert_eq!(dropped_items(&world), vec![(276, 1)]);
+        live(&mut survival, &mut world, &mut player, 5);
+        assert_eq!(dropped_items(&world), vec![(276, 1)]);
     }
 
     #[test]
