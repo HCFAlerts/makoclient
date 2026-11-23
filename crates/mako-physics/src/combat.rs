@@ -9,7 +9,7 @@ use mako_world::{
 };
 
 use crate::activate::{Activator, activate};
-use crate::placing::{Placement, View, flint_durability, place};
+use crate::placing::{Placement, View, flint_durability, place, place_on_support};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
@@ -575,11 +575,14 @@ impl Clicker {
                             return;
                         }
                     }
+                    let support = stack
+                        .as_ref()
+                        .map_or(block, |s| place_on_support(world, s, block, face));
                     let view = View {
                         eye: env.eye,
                         yaw: env.yaw,
                         cursor: offsets,
-                        adventure: env.adventure && !self.may_place_on(world, block),
+                        adventure: env.adventure && !self.may_place_on(world, support),
                     };
                     let placement = stack.as_ref().map(|s| {
                         place(world, s, block, face, &view, &env.player_box, env.blockers)
@@ -2542,6 +2545,28 @@ mod sound_tests {
 
         hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
         let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(out.contains(&ClickAction::Swing));
+    }
+
+    #[test]
+    fn adventure_can_place_on_checks_the_block_under_replaced_tall_grass() {
+        let mut env = env(false);
+        env.adventure = true;
+        let grass = Pick::Block {
+            pos: [1.5, 61.2, 1.5],
+            block: [1, 61, 1],
+            face: 1,
+        };
+        let mut world = world_with(DIRT);
+        world.set_block(1, 61, 1, BlockState::new(31, 1));
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:tallgrass"]);
+        let out = right_click(&mut world, &grass, &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::new(31, 1));
+        assert!(!out.contains(&ClickAction::Swing));
+
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
+        let out = right_click(&mut world, &grass, &env);
         assert_eq!(world.block(1, 61, 1).id(), 1);
         assert!(out.contains(&ClickAction::Swing));
     }

@@ -1108,6 +1108,27 @@ impl Context<'_> {
     }
 }
 
+pub(crate) fn place_on_support(
+    world: &World,
+    stack: &ItemStack,
+    block: [i32; 3],
+    face: u8,
+) -> [i32; 3] {
+    let face = face.min(5);
+    let item = stack.item;
+    if !is_block_item(item) || matches!(item, 44 | 126 | 182 | SNOW_LAYER) {
+        return block;
+    }
+    let clicked = block_at(world, block);
+    if clicked.id() == SNOW_LAYER && clicked.meta() == 0 {
+        down(block)
+    } else if is_replaceable(clicked) {
+        step(block, face ^ 1)
+    } else {
+        block
+    }
+}
+
 pub(crate) fn place(
     world: &World,
     stack: &ItemStack,
