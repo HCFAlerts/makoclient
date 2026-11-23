@@ -255,7 +255,7 @@ pub enum EntityDataValue {
     Direction(i32),
     OptionalUuid(Option<u128>),
     BlockState(i32),
-    OptionalBlockState(i32),
+    OptionalBlockState(Option<i32>),
     Particle(Box<Particle>),
     Particles(Vec<Particle>),
     VillagerData {
@@ -349,7 +349,7 @@ impl EntityDataValue {
             12 => Ok(Self::Direction(read_var_int(r)?)),
             13 => Ok(Self::OptionalUuid(read_opt(r, |s| read_uuid(s))?)),
             14 => Ok(Self::BlockState(read_var_int(r)?)),
-            15 => Ok(Self::OptionalBlockState(read_var_int(r)?)),
+            15 => Ok(Self::OptionalBlockState(read_opt_plus_one(r)?)),
             16 => Ok(Self::Particle(Box::new(Particle::read(r)?))),
             17 => Ok(Self::Particles(read_vec(r, MAX_PARTICLES, Particle::read)?)),
             18 => Ok(Self::VillagerData {
@@ -406,7 +406,6 @@ impl EntityDataValue {
             Self::Int(v)
             | Self::Direction(v)
             | Self::BlockState(v)
-            | Self::OptionalBlockState(v)
             | Self::Pose(v)
             | Self::CatVariant(v)
             | Self::CowVariant(v)
@@ -470,7 +469,9 @@ impl EntityDataValue {
                 write_var_int(out, *level);
                 Ok(())
             }
-            Self::OptionalUnsignedInt(v) => write_opt_plus_one(out, *v),
+            Self::OptionalUnsignedInt(v) | Self::OptionalBlockState(v) => {
+                write_opt_plus_one(out, *v)
+            }
             Self::OptionalGlobalPos(pos) => write_opt(out, pos.as_deref(), GlobalPos::write),
             Self::PaintingVariant(holder) => holder.write_with(out, PaintingVariantData::write),
             Self::Quaternion(q) => {
@@ -662,7 +663,7 @@ mod tests {
             EntityDataValue::Direction(3),
             EntityDataValue::OptionalUuid(Some(0x1234_5678_9abc_def0_0000_1111_2222_3333)),
             EntityDataValue::BlockState(456),
-            EntityDataValue::OptionalBlockState(0),
+            EntityDataValue::OptionalBlockState(Some(0)),
             EntityDataValue::Particle(Box::new(particles[3].clone())),
             EntityDataValue::Particles(particles),
             EntityDataValue::VillagerData {
@@ -745,8 +746,22 @@ mod tests {
                     index: 4,
                     value: EntityDataValue::OptionalGlobalPos(None),
                 },
+                EntityDataEntry {
+                    index: 5,
+                    value: EntityDataValue::OptionalBlockState(None),
+                },
             ],
         });
+        let mut absent = Vec::new();
+        EntityDataValue::OptionalBlockState(None)
+            .write(&mut absent)
+            .unwrap();
+        assert_eq!(absent, [15, 0]);
+        let mut present = Vec::new();
+        EntityDataValue::OptionalBlockState(Some(7))
+            .write(&mut present)
+            .unwrap();
+        assert_eq!(present, [15, 8]);
         round_trip(cb::SetEntityData {
             entity_id: 99,
             entries: Vec::new(),
