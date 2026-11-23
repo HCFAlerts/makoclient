@@ -99,9 +99,14 @@ pub struct Practice {
     look: Option<Look>,
     ranked: Option<(Look, Instant)>,
     shared: Arc<Shared>,
+    paused: bool,
 }
 
 impl Practice {
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
     pub fn spawn(&self) -> [f64; 3] {
         self.spawn
     }
@@ -284,6 +289,7 @@ pub fn open(
         look: None,
         ranked: None,
         shared,
+        paused: false,
     };
     (session, world, start)
 }
@@ -439,6 +445,9 @@ impl Practice {
     }
 
     pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32)> {
+        if self.paused {
+            return Vec::new();
+        }
         let cx = chunk_of(x);
         let cz = chunk_of(z);
         let mut removed = Vec::new();
@@ -472,6 +481,9 @@ impl Practice {
     }
 
     pub fn deliver(&mut self, mut insert: impl FnMut(Delivery)) {
+        if self.paused {
+            return;
+        }
         let started = Instant::now();
         while started.elapsed() < INTAKE_BUDGET {
             let Some(delivery) = self.next_arrival() else {
@@ -728,6 +740,25 @@ mod tests {
         assert!(order(center, Some(&look), 0, -30) > order(center, Some(&look), 0, 20));
         assert!(order(center, Some(&look), 0, 5) > order(center, Some(&look), 0, -30));
         assert!(order(center, None, 0, 20) > order(center, None, 0, -30));
+    }
+
+    #[test]
+    fn a_paused_world_streams_no_chunks_until_it_resumes() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(5);
+        session.set_paused(true);
+        let before = world.columns().count();
+        for _ in 0..20 {
+            assert!(session.grow(spawn[0] + 500.0, spawn[2]).is_empty());
+            session.deliver(|_| panic!("nothing arrives while paused"));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.outstanding, 0);
+        assert!(session.arrived.is_empty());
+        assert_eq!(world.columns().count(), before);
+        session.set_paused(false);
+        deliver_all(&mut session, &mut world, spawn);
+        assert!(world.columns().count() > before);
     }
 
     #[test]

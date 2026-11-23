@@ -14,6 +14,8 @@ mod liquid;
 type Pos = [i32; 3];
 
 const RANDOM_RADIUS: i32 = 4;
+const MIN_RADIUS: i32 = 2;
+const MAX_RADIUS: i32 = 64;
 const RANDOM_PICKS: usize = 3;
 const MAX_SCHEDULED_PER_TICK: usize = 1000;
 const RANDOM_BLOCKS: &[u16] = &[2, 6, 18, 161, 59, 60, 81, 83, 141, 142];
@@ -43,6 +45,7 @@ pub struct BlockTicks {
     changes: Vec<Pos>,
     picks: Vec<Pos>,
     out: Output,
+    radius: i32,
 }
 
 impl BlockTicks {
@@ -62,7 +65,12 @@ impl BlockTicks {
             changes: Vec::new(),
             picks: Vec::new(),
             out: Output::default(),
+            radius: RANDOM_RADIUS,
         }
+    }
+
+    pub fn set_radius(&mut self, chunks: u8) {
+        self.radius = i32::from(chunks).clamp(MIN_RADIUS, MAX_RADIUS);
     }
 
     pub fn output(&mut self) -> &mut Output {
@@ -77,9 +85,15 @@ impl BlockTicks {
             x: floor_double(around[0]) >> 4,
             z: floor_double(around[1]) >> 4,
         };
-        sample_random_blocks(world, centre, &mut self.rng, &mut self.picks, |id| {
-            RANDOM_BLOCKS.contains(&id)
-        });
+        let radius = self.radius;
+        sample_random_blocks(
+            world,
+            centre,
+            radius,
+            &mut self.rng,
+            &mut self.picks,
+            |id| RANDOM_BLOCKS.contains(&id),
+        );
         let mut picks = std::mem::take(&mut self.picks);
         for pos in picks.drain(..) {
             self.random_tick(world, pos, sky_dim);
@@ -203,13 +217,14 @@ fn state_at(world: &World, at: Pos) -> Option<BlockState> {
 fn sample_random_blocks(
     world: &World,
     centre: ColumnPos,
+    radius: i32,
     rng: &mut Rng,
     picks: &mut Vec<Pos>,
     wanted: impl Fn(u16) -> bool,
 ) {
     picks.clear();
-    for dz in -RANDOM_RADIUS..=RANDOM_RADIUS {
-        for dx in -RANDOM_RADIUS..=RANDOM_RADIUS {
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
             let column = ColumnPos {
                 x: centre.x + dx,
                 z: centre.z + dz,
@@ -312,6 +327,33 @@ mod tests {
     }
 
     #[test]
+    fn random_ticks_reach_as_far_as_the_view_distance() {
+        let world = flat_world(60, 10);
+        let mut ticks = BlockTicks::with_rng(Rng::new(5), 2);
+        assert_eq!(ticks.radius, RANDOM_RADIUS);
+        ticks.set_radius(8);
+        assert_eq!(ticks.radius, 8);
+        let mut picks = Vec::new();
+        sample_random_blocks(
+            &world,
+            ColumnPos { x: 0, z: 0 },
+            ticks.radius,
+            &mut ticks.rng,
+            &mut picks,
+            |_| true,
+        );
+        let reach = picks
+            .iter()
+            .map(|pos| (pos[0] >> 4).abs().max((pos[2] >> 4).abs()))
+            .max();
+        assert_eq!(reach, Some(8));
+        ticks.set_radius(0);
+        assert_eq!(ticks.radius, MIN_RADIUS);
+        ticks.set_radius(200);
+        assert_eq!(ticks.radius, MAX_RADIUS);
+    }
+
+    #[test]
     fn random_picks_cover_three_cells_per_filled_section_near_the_centre_only() {
         let world = flat_world(60, 6);
         let mut rng = Rng::new(3);
@@ -319,6 +361,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |_| true,
@@ -333,6 +376,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |id| id == 1,
@@ -341,6 +385,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |id| id == 2,

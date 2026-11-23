@@ -1,3 +1,4 @@
+mod bonus;
 mod clock;
 mod drops;
 mod experience;
@@ -21,6 +22,7 @@ use mako_world::item_data::max_damage;
 use mako_world::tiles::WALL_SIGN;
 use mako_world::{BlockState, ColumnPos, ItemStack, Medium, SectionPos, World};
 
+pub use bonus::place as place_bonus_chest;
 use clock::TickClock;
 use drops::{Loot, block_drops};
 use experience::Experience;

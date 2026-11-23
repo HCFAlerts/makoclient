@@ -1,4 +1,5 @@
 use crate::chunk::ChunkColumn;
+use crate::flat::FlatTerrain;
 use crate::legacy_terrain::LegacyTerrain;
 use crate::worldgen::{CrownColumn, Forest, TerrainV2};
 
@@ -17,6 +18,7 @@ pub struct Surface {
 enum Engine {
     First(LegacyTerrain),
     Second(TerrainV2),
+    Flat(FlatTerrain),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,10 +41,16 @@ impl Terrain {
         Self { engine }
     }
 
+    pub fn flat(code: &str) -> Self {
+        Self {
+            engine: Engine::Flat(FlatTerrain::from_code(code)),
+        }
+    }
+
     pub fn generator(&self) -> u32 {
         match self.engine {
             Engine::First(_) => 1,
-            Engine::Second(_) => 2,
+            Engine::Second(_) | Engine::Flat(_) => GENERATOR_VERSION,
         }
     }
 
@@ -50,6 +58,7 @@ impl Terrain {
         match &self.engine {
             Engine::First(terrain) => terrain.spawn_pos(),
             Engine::Second(terrain) => terrain.spawn_pos(),
+            Engine::Flat(terrain) => terrain.spawn_pos(),
         }
     }
 
@@ -57,6 +66,7 @@ impl Terrain {
         match &self.engine {
             Engine::First(terrain) => terrain.chunk(cx, cz),
             Engine::Second(terrain) => terrain.chunk(cx, cz),
+            Engine::Flat(terrain) => terrain.chunk(cx, cz),
         }
     }
 
@@ -64,6 +74,7 @@ impl Terrain {
         match &self.engine {
             Engine::First(terrain) => terrain.surface(x, z),
             Engine::Second(terrain) => terrain.surface(x, z),
+            Engine::Flat(terrain) => terrain.surface(),
         }
     }
 
@@ -71,19 +82,20 @@ impl Terrain {
         match &self.engine {
             Engine::First(_) => None,
             Engine::Second(terrain) => Some(terrain.biomes(cx, cz)),
+            Engine::Flat(terrain) => Some(Box::new([terrain.biome(); 256])),
         }
     }
 
     pub fn crowns(&self, cx: i32, cz: i32) -> Vec<CrownColumn> {
         match &self.engine {
-            Engine::First(_) => Vec::new(),
+            Engine::First(_) | Engine::Flat(_) => Vec::new(),
             Engine::Second(terrain) => terrain.crowns(cx, cz),
         }
     }
 
     pub fn forest(&self, biome: u8) -> Option<Forest> {
         match self.engine {
-            Engine::First(_) => None,
+            Engine::First(_) | Engine::Flat(_) => None,
             Engine::Second(_) => crate::worldgen::forest(biome),
         }
     }
@@ -91,7 +103,7 @@ impl Terrain {
     pub fn snow_at(&self, biome: u8, y: i32) -> bool {
         match self.engine {
             Engine::First(_) => false,
-            Engine::Second(_) => crate::worldgen::cold_at(biome, y),
+            Engine::Second(_) | Engine::Flat(_) => crate::worldgen::cold_at(biome, y),
         }
     }
 
@@ -99,6 +111,7 @@ impl Terrain {
         match &self.engine {
             Engine::First(_) => None,
             Engine::Second(terrain) => Some(terrain.biome_at(x, z)),
+            Engine::Flat(terrain) => Some(terrain.biome()),
         }
     }
 }

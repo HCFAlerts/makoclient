@@ -231,6 +231,11 @@ impl DropField {
                     });
                 }
                 Some(rest) if rest.count < before => {
+                    flights.push(Pickup::Item {
+                        at,
+                        worn: Worn::from_stack(&item.stack),
+                        count: before - rest.count,
+                    });
                     item.stack = rest;
                     entities.apply_meta(*id, HELD_META, MetaValue::Slot(Some(item.stack.clone())));
                 }
@@ -426,6 +431,11 @@ mod tests {
         assert_eq!(inventory.slot(HOTBAR_START).unwrap().count, 64);
         let (_, left) = entities.iter().next().unwrap();
         assert_eq!(left.count, 3);
+        let flown = field.take_pickups();
+        assert!(
+            matches!(flown.as_slice(), [Pickup::Item { count: 2, .. }]),
+            "the taken part flies to the player: {flown:?}"
+        );
     }
 
     #[test]
