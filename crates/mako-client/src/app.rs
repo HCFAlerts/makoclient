@@ -1964,6 +1964,7 @@ impl App {
         self.pack_download = None;
         self.pack_requests.clear();
         self.pack_menu = None;
+        self.waypoint_menu = None;
         self.pack_inventory.clear();
         self.options_menu = OptionsMenu::new();
         if self.server_pack.take().is_some()
@@ -4301,6 +4302,9 @@ impl App {
     }
 
     fn waypoint_scope(&self) -> Option<(String, &'static str)> {
+        if !self.in_game {
+            return None;
+        }
         let folder = self.world_save.as_ref().and(self.world_folder.as_deref());
         let server = mako_mods::waypoint_server_key(self.server.as_deref(), folder)?;
         Some((
@@ -8521,6 +8525,28 @@ mod tests {
             .entities
             .spawn(3, Entity::new(bobber, place(-6.0), 0, 0));
         assert!(built(&mut app) > ahead);
+    }
+
+    fn waypoint_app() -> App {
+        let mut app = zoom_app();
+        app.mods.toggle(mako_mods::WAYPOINTS);
+        app.server = Some("play.example.net:25565".into());
+        app
+    }
+
+    #[test]
+    fn leaving_the_game_closes_the_waypoint_menu() {
+        let mut app = waypoint_app();
+        app.open_waypoint_menu();
+        assert!(app.waypoint_menu.is_some());
+        app.leave_game(Page::Disconnected {
+            kind: DisconnectKind::Lost,
+            reason: "Server closed".into(),
+        });
+        assert!(app.waypoint_menu.is_none());
+        assert_eq!(app.waypoint_scope(), None);
+        app.open_waypoint_menu();
+        assert!(app.waypoint_menu.is_none());
     }
 
     #[test]
