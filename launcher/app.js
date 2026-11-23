@@ -1645,7 +1645,8 @@ const previewImport = {
     if (previewOptions.get("import") === "none") return [];
     return [
       { source: "lunar", label: "Lunar Client", profile: "default", minecraft_version: "1.8.9", supported: true, icon: previewLogo },
-      { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: null, supported: false },
+      { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: "1.8.9", supported: true },
+      { source: "labymod", label: "LabyMod", profile: null, minecraft_version: null, supported: true },
       { source: "vanilla", label: "Minecraft", profile: null, minecraft_version: "1.8.9", supported: true },
     ];
   },
@@ -1673,6 +1674,15 @@ const previewImport = {
         item("key:key.jump", "controls", "key.jump", key(57), key(57)),
         item("option:mouseSensitivity", "controls", "Mouse sensitivity", text("0.5", "100%"), text("0.42", "84%")),
         item("mod:zoom:key", "controls", "Zoom: Key", key(46), key(29)),
+      ]],
+      ["sound", [
+        item("sound:music", "sound", "Music", text("1", "100%"), text("0.25", "25%")),
+      ]],
+      ["packs", [
+        item("option:resourcePacks", "packs", "Resource pack order", text("[]", "Default only"), text('["Faithful.zip"]', "Faithful.zip")),
+      ]],
+      ["servers", [
+        item("server:mc.hypixel.net", "servers", "Hypixel", null, text("mc.hypixel.net", "mc.hypixel.net")),
       ]],
       ["mods", [
         item("mod:keystrokes", "mods", "Keystrokes", { kind: "switch", on: false }, { kind: "switch", on: true }),

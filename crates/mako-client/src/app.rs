@@ -1064,6 +1064,7 @@ impl App {
         if !options.smoke && options.benchmark.is_none() {
             importer.scan();
         }
+        importer.set_volumes(Arc::clone(sounds.volumes()));
         mod_menu.set_importer(importer);
         Self {
             options: options.clone(),
@@ -3650,6 +3651,14 @@ impl App {
         self.pack_icons_dirty = true;
     }
 
+    fn apply_selected_packs(&mut self) {
+        let local = selected_packs(&pack_inventory(), &self.game_options.resource_packs);
+        match self.reload_packs(pack_stack(&local, self.server_pack.as_ref())) {
+            Ok(()) => self.local_packs = local,
+            Err(error) => log::warn!("cannot apply resource packs: {error:#}"),
+        }
+    }
+
     fn finish_pack_menu(&mut self) {
         let Some(menu) = &self.pack_menu else { return };
         let names = menu.selected();
@@ -4611,7 +4620,11 @@ impl App {
         if let Some(options) = self.mod_menu.take_options() {
             let record = options.record_packets;
             let toggled = record != self.game_options.record_packets;
+            let packs_changed = options.resource_packs != self.game_options.resource_packs;
             self.game_options = options;
+            if packs_changed {
+                self.apply_selected_packs();
+            }
             if toggled
                 && let Some(note) = self.net.as_mut().and_then(|net| net.set_recording(record))
             {
@@ -6852,7 +6865,9 @@ impl App {
             self.poll_connect();
             self.reap_saves();
         }
-        self.mod_menu.poll_import(&mut self.mods);
+        if self.mod_menu.poll_import(&mut self.mods) {
+            self.menu.reload_servers();
+        }
         self.apply_mod_menu_options();
         self.poll_launcher();
         self.offer_import();

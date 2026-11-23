@@ -6,6 +6,7 @@ use crate::mods::{Column, RawMod, map_mods};
 use crate::options::{self, KeyMode};
 use crate::reader::{Scan, read_text, valid_name};
 use crate::report::{Client, ImportReport, Install, Reason, Unmapped, note};
+use crate::servers;
 
 const DEFAULT_PROFILE: &str = "default";
 const LEGACY_VERSION: &str = "1.8.9";
@@ -43,8 +44,10 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     if let Some(text) = text {
         let mapped = options::map_options(&options::parse_pairs(&text), mode);
         report.option_lines = mapped.lines;
+        report.sounds = mapped.sounds;
         scan.unmapped.extend(mapped.unmapped);
     }
+    report.servers = servers::read_first(&mut scan, &[(game, "servers.dat")]);
     report.unmapped.extend(scan.unmapped);
 }
 

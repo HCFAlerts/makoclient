@@ -21,6 +21,7 @@ pub fn detect(env: &Env) -> Vec<Install> {
     found.extend(feather(env));
     found.extend(dawn(env));
     found.extend(badlion(env));
+    found.extend(labymod(env));
     found.extend(vanilla(env));
     found
 }
@@ -29,6 +30,7 @@ fn install(client: Client, game_dir: PathBuf) -> Install {
     Install {
         client,
         game_dir,
+        shared_dir: None,
         profile: None,
         minecraft_version: None,
         support: Support::Supported,
@@ -37,7 +39,12 @@ fn install(client: Client, game_dir: PathBuf) -> Install {
 
 fn lunar(env: &Env) -> Option<Install> {
     let root = env.home.as_ref()?.join(".lunarclient");
-    root.is_dir().then(|| install(Client::Lunar, root))
+    if !root.is_dir() {
+        return None;
+    }
+    let mut found = install(Client::Lunar, root);
+    found.shared_dir = env.vanilla_minecraft();
+    Some(found)
 }
 
 fn feather_mc_path(root: &Path) -> Option<PathBuf> {
@@ -113,17 +120,25 @@ fn dawn(env: &Env) -> Option<Install> {
 }
 
 fn badlion(env: &Env) -> Option<Install> {
-    let candidates = [
+    let game_dir = env.vanilla_minecraft()?;
+    let markers = [
         env.config_base().map(|base| base.join(".badlion")),
-        env.standard_minecraft().map(|dir| dir.join("bac")),
+        env.config_base().map(|base| base.join("Badlion Client")),
+        Some(game_dir.join("bac")),
     ];
-    let root = candidates
+    markers
         .into_iter()
         .flatten()
-        .find(|path| path.is_dir())?;
-    let mut found = install(Client::Badlion, root);
-    found.support = Support::NotSupportedYet;
-    Some(found)
+        .any(|path| path.is_dir())
+        .then(|| install(Client::Badlion, game_dir))
+}
+
+fn labymod(env: &Env) -> Option<Install> {
+    let game_dir = env.vanilla_minecraft()?;
+    let found = ["LabyMod", "labymod-neo"]
+        .iter()
+        .any(|name| game_dir.join(name).is_dir());
+    found.then(|| install(Client::Labymod, game_dir))
 }
 
 fn vanilla(env: &Env) -> Option<Install> {

@@ -3,6 +3,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use mako_mods::{ModConfig, Placement};
 
 use crate::apply::apply_live_at;
+use crate::saved::SavedFiles;
 use crate::testutil::TempDir;
 use crate::{
     Client, ImportReport, ItemValue, ModChange, Player, list_backups, preview_live, undo, undo_live,
@@ -21,6 +22,8 @@ fn sample() -> ImportReport {
         profile: Some("pvp".into()),
         minecraft_version: None,
         option_lines: vec!["fov:95".into(), "gamma:1".into()],
+        sounds: Vec::new(),
+        servers: Vec::new(),
         mod_changes: vec![ModChange {
             id: mako_mods::FPS,
             enabled: Some(true),
@@ -42,7 +45,7 @@ fn live_apply_changes_memory_and_backs_up_the_memory_state() {
     let tmp = TempDir::new();
     tmp.write("options.txt", "fov:60\n");
     let config = ModConfig::default();
-    let plan = preview_live(&sample(), MEMORY, &config);
+    let plan = preview_live(&sample(), MEMORY, &config, &SavedFiles::default());
     let fov = plan.item("option:fov").unwrap();
     assert_eq!(
         fov.current,
@@ -52,7 +55,16 @@ fn live_apply_changes_memory_and_backs_up_the_memory_state() {
         })
     );
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let live = apply_live_at(&plan, &tmp.0, &player(), MEMORY, &config, at).unwrap();
+    let live = apply_live_at(
+        &plan,
+        &tmp.0,
+        &player(),
+        MEMORY,
+        &config,
+        &SavedFiles::default(),
+        at,
+    )
+    .unwrap();
     let options = live.options.unwrap();
     assert!(options.contains("fov:95") && options.contains("renderDistance:12"));
     let new_config = live.config.unwrap();
@@ -85,14 +97,32 @@ fn live_apply_changes_memory_and_backs_up_the_memory_state() {
 fn live_apply_with_nothing_new_makes_no_backup() {
     let tmp = TempDir::new();
     let config = ModConfig::default();
-    let plan = preview_live(&sample(), MEMORY, &config);
+    let plan = preview_live(&sample(), MEMORY, &config, &SavedFiles::default());
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let first = apply_live_at(&plan, &tmp.0, &player(), MEMORY, &config, at).unwrap();
+    let first = apply_live_at(
+        &plan,
+        &tmp.0,
+        &player(),
+        MEMORY,
+        &config,
+        &SavedFiles::default(),
+        at,
+    )
+    .unwrap();
     let options = first.options.unwrap();
     let config = first.config.unwrap();
-    let again = preview_live(&sample(), &options, &config);
+    let again = preview_live(&sample(), &options, &config, &SavedFiles::default());
     assert_eq!(again.pending().count(), 0);
-    let second = apply_live_at(&again, &tmp.0, &player(), &options, &config, at).unwrap();
+    let second = apply_live_at(
+        &again,
+        &tmp.0,
+        &player(),
+        &options,
+        &config,
+        &SavedFiles::default(),
+        at,
+    )
+    .unwrap();
     assert_eq!(second.applied.backup, None);
     assert_eq!(second.options, None);
     assert_eq!(second.config, None);
@@ -128,9 +158,18 @@ fn a_live_backup_can_be_undone_from_the_launcher() {
     let tmp = TempDir::new();
     tmp.write("options.txt", "fov:60\n");
     let config = ModConfig::default();
-    let plan = preview_live(&sample(), MEMORY, &config);
+    let plan = preview_live(&sample(), MEMORY, &config, &SavedFiles::default());
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let live = apply_live_at(&plan, &tmp.0, &player(), MEMORY, &config, at).unwrap();
+    let live = apply_live_at(
+        &plan,
+        &tmp.0,
+        &player(),
+        MEMORY,
+        &config,
+        &SavedFiles::default(),
+        at,
+    )
+    .unwrap();
     std::fs::write(tmp.0.join("options.txt"), live.options.unwrap()).unwrap();
     let backup = live.applied.backup.unwrap();
     undo(&tmp.0, &backup.id, false).unwrap();
@@ -143,7 +182,7 @@ fn a_live_backup_can_be_undone_from_the_launcher() {
 #[test]
 fn live_apply_needs_an_absolute_folder() {
     let config = ModConfig::default();
-    let plan = preview_live(&sample(), MEMORY, &config);
+    let plan = preview_live(&sample(), MEMORY, &config, &SavedFiles::default());
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     assert!(
         apply_live_at(
@@ -152,6 +191,7 @@ fn live_apply_needs_an_absolute_folder() {
             &player(),
             MEMORY,
             &config,
+            &SavedFiles::default(),
             at
         )
         .is_err()

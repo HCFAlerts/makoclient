@@ -3,6 +3,7 @@ export const CLIENT_ICONS = {
   feather: "quill",
   dawn: "sunrise",
   badlion: "shield",
+  labymod: "blocks",
   vanilla: "cube",
 };
 
@@ -55,7 +56,15 @@ export function offerSources(sources, plans) {
   });
 }
 
-const GROUP_NAMES = { video: "Video", controls: "Controls", mods: "Mods", hud: "HUD" };
+const GROUP_NAMES = {
+  video: "Video",
+  controls: "Controls",
+  sound: "Sound",
+  packs: "Resource packs",
+  servers: "Servers",
+  mods: "Mods",
+  hud: "HUD",
+};
 
 export function groupSummary(plan, ids) {
   return plan.groups

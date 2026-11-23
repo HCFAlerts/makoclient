@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -8,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::merge::{merge_options, option_value, same_value};
 use crate::plan::{Action, ImportPlan, build};
 use crate::reader::MAX_FILE_BYTES;
-use crate::report::ImportReport;
+use crate::report::{ImportReport, ServerImport};
+use crate::saved::{SERVERS_FILE, SETTINGS_FILE, SavedFiles, merge_servers, merge_sound};
 use crate::stamp::stamp;
 
 pub const MAX_BACKUPS: usize = 5;
@@ -21,6 +23,7 @@ const MAX_ID_CHARS: usize = 48;
 const MAX_BACKUP_FILES: usize = 8;
 const MAX_FILE_NAME_CHARS: usize = 64;
 const STAMP_CHARS: usize = 16;
+const MAX_SAVED_BYTES: u64 = 4 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
@@ -120,6 +123,7 @@ struct Current {
     mods_path: PathBuf,
     mods: Option<Vec<u8>>,
     config: ModConfig,
+    saved: SavedFiles,
 }
 
 impl Current {
@@ -201,6 +205,7 @@ fn load_current(config_dir: &Path, player: &Player) -> Result<Current, ApplyErro
         Some(bytes) => ModConfig::from_json(&String::from_utf8_lossy(bytes))?,
         None => ModConfig::default(),
     };
+    let saved = read_saved(config_dir)?;
     Ok(Current {
         options_path,
         options,
@@ -208,7 +213,16 @@ fn load_current(config_dir: &Path, player: &Player) -> Result<Current, ApplyErro
         mods_path,
         mods,
         config,
+        saved,
     })
+}
+
+pub fn read_saved(config_dir: &Path) -> Result<SavedFiles, ApplyError> {
+    let config_dir = checked_dir(config_dir)?;
+    Ok(SavedFiles::from_bytes(
+        read_limited(&config_dir.join(SETTINGS_FILE), MAX_SAVED_BYTES)?,
+        read_limited(&config_dir.join(SERVERS_FILE), MAX_SAVED_BYTES)?,
+    ))
 }
 
 pub fn preview(
@@ -217,7 +231,12 @@ pub fn preview(
     player: &Player,
 ) -> Result<ImportPlan, ApplyError> {
     let current = load_current(checked_dir(config_dir)?, player)?;
-    Ok(build(report, &current.options_text(), &current.config))
+    Ok(build(
+        report,
+        &current.options_text(),
+        &current.config,
+        &current.saved,
+    ))
 }
 
 pub fn apply(
@@ -229,31 +248,92 @@ pub fn apply(
     apply_at(plan, config_dir, player, client_running, SystemTime::now())
 }
 
-type Pending = (Vec<String>, Vec<(String, String)>, ModConfig);
+struct Pending {
+    applied: Vec<String>,
+    updates: Vec<(String, String)>,
+    config: ModConfig,
+    sounds: Vec<(String, f32)>,
+    servers: Vec<ServerImport>,
+}
 
-fn pending_changes(plan: &ImportPlan, options: &str, current: &ModConfig) -> Pending {
-    let mut applied = Vec::new();
-    let mut updates: Vec<(String, String)> = Vec::new();
-    let mut config = current.clone();
+fn pending_changes(
+    plan: &ImportPlan,
+    options: &str,
+    current: &ModConfig,
+    saved: &SavedFiles,
+) -> Pending {
+    let mut pending = Pending {
+        applied: Vec::new(),
+        updates: Vec::new(),
+        config: current.clone(),
+        sounds: Vec::new(),
+        servers: Vec::new(),
+    };
     for item in plan.pending() {
-        match &item.action {
+        let changed = match &item.action {
             Action::Option { key, value } => {
                 let differs = option_value(options, key).is_none_or(|old| !same_value(old, value));
-                if differs && !updates.iter().any(|(name, _)| name == key) {
-                    updates.push((key.clone(), value.clone()));
-                    applied.push(item.id.clone());
+                let fresh = differs && !pending.updates.iter().any(|(name, _)| name == key);
+                if fresh {
+                    pending.updates.push((key.clone(), value.clone()));
                 }
+                fresh
+            }
+            Action::Sound { category, volume } => {
+                let fresh = saved.volume(category) != *volume
+                    && !pending.sounds.iter().any(|(name, _)| name == category);
+                if fresh {
+                    pending.sounds.push((category.clone(), *volume));
+                }
+                fresh
+            }
+            Action::Server(server) => {
+                let fresh = !saved.knows_server(&server.address)
+                    && !pending
+                        .servers
+                        .iter()
+                        .any(|known| known.address.eq_ignore_ascii_case(&server.address));
+                if fresh {
+                    pending.servers.push(server.clone());
+                }
+                fresh
             }
             action => {
-                let before = config.clone();
-                action.apply(&mut config);
-                if config != before {
-                    applied.push(item.id.clone());
-                }
+                let before = pending.config.clone();
+                action.apply(&mut pending.config);
+                pending.config != before
             }
+        };
+        if changed {
+            pending.applied.push(item.id.clone());
         }
     }
-    (applied, updates, config)
+    pending
+}
+
+fn saved_changes(
+    config_dir: &Path,
+    saved: &SavedFiles,
+    pending: &Pending,
+    settings_before: Option<Vec<u8>>,
+    changes: &mut Vec<Change>,
+) {
+    if !pending.sounds.is_empty() {
+        changes.push(Change {
+            relative: SETTINGS_FILE.to_string(),
+            path: config_dir.join(SETTINGS_FILE),
+            after: merge_sound(saved.settings.as_deref(), &pending.sounds),
+            before: settings_before,
+        });
+    }
+    if !pending.servers.is_empty() {
+        changes.push(Change {
+            relative: SERVERS_FILE.to_string(),
+            path: config_dir.join(SERVERS_FILE),
+            before: saved.server_list.clone(),
+            after: merge_servers(saved.server_list.as_deref(), &pending.servers),
+        });
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -261,10 +341,17 @@ pub struct LiveApplied {
     pub applied: Applied,
     pub options: Option<String>,
     pub config: Option<ModConfig>,
+    pub sound: Vec<(String, f32)>,
+    pub servers_changed: bool,
 }
 
-pub fn preview_live(report: &ImportReport, options: &str, config: &ModConfig) -> ImportPlan {
-    build(report, options, config)
+pub fn preview_live(
+    report: &ImportReport,
+    options: &str,
+    config: &ModConfig,
+    saved: &SavedFiles,
+) -> ImportPlan {
+    build(report, options, config, saved)
 }
 
 pub fn apply_live(
@@ -273,8 +360,17 @@ pub fn apply_live(
     player: &Player,
     options: &str,
     config: &ModConfig,
+    saved: &SavedFiles,
 ) -> Result<LiveApplied, ApplyError> {
-    apply_live_at(plan, config_dir, player, options, config, SystemTime::now())
+    apply_live_at(
+        plan,
+        config_dir,
+        player,
+        options,
+        config,
+        saved,
+        SystemTime::now(),
+    )
 }
 
 pub(crate) fn apply_live_at(
@@ -283,17 +379,18 @@ pub(crate) fn apply_live_at(
     player: &Player,
     options: &str,
     config: &ModConfig,
+    saved: &SavedFiles,
     now: SystemTime,
 ) -> Result<LiveApplied, ApplyError> {
     let config_dir = checked_dir(config_dir)?;
-    let (applied, updates, new_config) = pending_changes(plan, options, config);
+    let pending = pending_changes(plan, options, config, saved);
     let options_path = config_dir.join(OPTIONS_FILE);
     let file_name = player.file_name();
     let mods_path = config_dir.join(MODS_DIR).join(&file_name);
     let mut changes = Vec::new();
     let mut new_options = None;
-    if !updates.is_empty() {
-        let after = merge_options(options, &updates);
+    if !pending.updates.is_empty() {
+        let after = merge_options(options, &pending.updates);
         changes.push(Change {
             relative: OPTIONS_FILE.to_string(),
             before: options_path.is_file().then(|| options.as_bytes().to_vec()),
@@ -303,15 +400,22 @@ pub(crate) fn apply_live_at(
         new_options = Some(after);
     }
     let mut changed_config = None;
-    if new_config != *config {
+    if pending.config != *config {
         changes.push(Change {
             relative: format!("{MODS_DIR}/{file_name}"),
             before: mods_path.is_file().then(|| config.to_json().into_bytes()),
             path: mods_path,
-            after: new_config.to_json().into_bytes(),
+            after: pending.config.to_json().into_bytes(),
         });
-        changed_config = Some(new_config);
+        changed_config = Some(pending.config.clone());
     }
+    let live_sound: Vec<(String, f32)> = saved
+        .sound
+        .iter()
+        .map(|(name, volume)| (name.clone(), *volume))
+        .collect();
+    let settings_before = Some(merge_sound(saved.settings.as_deref(), &live_sound));
+    saved_changes(config_dir, saved, &pending, settings_before, &mut changes);
     if changes.is_empty() {
         return Ok(LiveApplied {
             applied: Applied {
@@ -320,17 +424,27 @@ pub(crate) fn apply_live_at(
             },
             options: None,
             config: None,
+            sound: Vec::new(),
+            servers_changed: false,
         });
     }
-    let backup = create_backup(config_dir, plan, &changes, &applied, now)?;
+    let backup = create_backup(config_dir, plan, &changes, &pending.applied, now)?;
+    let servers_changed = !pending.servers.is_empty();
+    for change in &changes {
+        if change.relative == SERVERS_FILE {
+            write_atomic(&change.path, &change.after)?;
+        }
+    }
     rotate(config_dir)?;
     Ok(LiveApplied {
         applied: Applied {
             backup: Some(backup),
-            applied,
+            applied: pending.applied,
         },
         options: new_options,
         config: changed_config,
+        sound: pending.sounds,
+        servers_changed,
     })
 }
 
@@ -339,6 +453,8 @@ pub struct Restored {
     pub backup: Backup,
     pub options: String,
     pub config: ModConfig,
+    pub sound: Option<BTreeMap<String, f32>>,
+    pub servers_changed: bool,
 }
 
 pub fn undo_live(
@@ -348,7 +464,10 @@ pub fn undo_live(
 ) -> Result<Restored, ApplyError> {
     let backup = undo_at(config_dir, backup_id, false, Some(player))?;
     let current = load_current(checked_dir(config_dir)?, player)?;
+    let touched = |name: &str| backup.files.iter().any(|file| file == name);
     Ok(Restored {
+        sound: touched(SETTINGS_FILE).then(|| current.saved.sound.clone()),
+        servers_changed: touched(SERVERS_FILE),
         backup,
         options: current.options_text(),
         config: current.config,
@@ -368,24 +487,31 @@ pub(crate) fn apply_at(
     let config_dir = checked_dir(config_dir)?;
     let current = load_current(config_dir, player)?;
     let options = current.options_text();
-    let (applied, updates, config) = pending_changes(plan, &options, &current.config);
+    let pending = pending_changes(plan, &options, &current.config, &current.saved);
     let mut changes = Vec::new();
-    if !updates.is_empty() {
+    if !pending.updates.is_empty() {
         changes.push(Change {
             relative: OPTIONS_FILE.to_string(),
             path: current.options_path.clone(),
             before: current.options.clone(),
-            after: merge_options(&options, &updates).into_bytes(),
+            after: merge_options(&options, &pending.updates).into_bytes(),
         });
     }
-    if config != current.config {
+    if pending.config != current.config {
         changes.push(Change {
             relative: current.mods_relative.clone(),
             path: current.mods_path.clone(),
             before: current.mods.clone(),
-            after: config.to_json().into_bytes(),
+            after: pending.config.to_json().into_bytes(),
         });
     }
+    saved_changes(
+        config_dir,
+        &current.saved,
+        &pending,
+        current.saved.settings.clone(),
+        &mut changes,
+    );
     changes.retain(|change| change.before.as_deref() != Some(change.after.as_slice()));
     if changes.is_empty() {
         return Ok(Applied {
@@ -393,14 +519,14 @@ pub(crate) fn apply_at(
             applied: Vec::new(),
         });
     }
-    let backup = create_backup(config_dir, plan, &changes, &applied, now)?;
+    let backup = create_backup(config_dir, plan, &changes, &pending.applied, now)?;
     for change in &changes {
         write_atomic(&change.path, &change.after)?;
     }
     rotate(config_dir)?;
     Ok(Applied {
         backup: Some(backup),
-        applied,
+        applied: pending.applied,
     })
 }
 
@@ -440,8 +566,8 @@ fn valid_file_name(name: &str) -> bool {
 }
 
 fn target_path(config_dir: &Path, relative: &str) -> Option<PathBuf> {
-    if relative == OPTIONS_FILE {
-        return Some(config_dir.join(OPTIONS_FILE));
+    if [OPTIONS_FILE, SETTINGS_FILE, SERVERS_FILE].contains(&relative) {
+        return Some(config_dir.join(relative));
     }
     let name = mod_file_name(relative)?;
     valid_file_name(name).then(|| config_dir.join(MODS_DIR).join(name))
@@ -593,7 +719,7 @@ fn undo_at(
     for (index, file) in manifest.files.iter().enumerate() {
         let target = target_path(config_dir, &file.path).ok_or(ApplyError::BadBackup)?;
         let bytes = if file.existed {
-            let saved = read_limited(&dir.join(saved_name(index)), MAX_FILE_BYTES)?
+            let saved = read_limited(&dir.join(saved_name(index)), MAX_SAVED_BYTES)?
                 .ok_or(ApplyError::BadBackup)?;
             Some(saved)
         } else {
