@@ -151,7 +151,7 @@ try {
         Write-Host "A program file is larger than 25 MiB; this release has no delta update."
       } else {
         $fileArgs = @((Join-Path $root "tools\release-files.mjs"), "--version", $version,
-          "--target", $winPlatform, "--out", $releaseDir)
+          "--target", $winPlatform, "--out", $releaseDir, "--nsis-main", "mako-launcher.exe")
         foreach ($entry in $installed.GetEnumerator()) { $fileArgs += @("--file", "$($entry.Key)=$($entry.Value)") }
         Invoke-Checked node $fileArgs
         $fileList = Join-Path $releaseDir "files-$winPlatform.json"

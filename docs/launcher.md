@@ -525,7 +525,7 @@ The delta path does not run the NSIS installer, so the version shown in Windows 
 For every Windows release, in `<base>/<version>/`:
 
 - The signed NSIS installer and its `.sig` (unchanged; this is the fallback and the first install).
-- One `file-<sha256>` copy of every installed program file (`mako-launcher.exe` and `mako-client.exe` as built by `cargo tauri build`; the exact bytes NSIS installs). Each must fit the 25 MiB per-file limit of the update host; the script skips delta updates for a release otherwise.
+- One `file-<sha256>` copy of every installed program file, with the exact bytes NSIS installs. `mako-client.exe` is the build output. `mako-launcher.exe` is not: the Tauri bundler stamps `__TAURI_BUNDLE_TYPE_VAR_NSS` over the `__TAURI_BUNDLE_TYPE_VAR_UNK` marker only in the copy it packs into the installer and then restores the build output. `tools/release-files.mjs --nsis-main mako-launcher.exe` applies the same stamp before hashing, so a launcher installed by a delta update still detects the NSIS bundle and can self-update again. It refuses a file without the marker. Each must fit the 25 MiB per-file limit of the update host; the script skips delta updates for a release otherwise.
 - `files-<target>.json` listing every installed file with its size, SHA-256 and `file-<sha256>` URL, and `files-<target>.json.sig`, made with `cargo tauri signer sign` and the same private key as the installer.
 - `latest.json` with a `files` object (`url`, `signature`) inside each NSIS platform entry.
 
