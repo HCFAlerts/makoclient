@@ -40,6 +40,8 @@ mod framestats;
 mod game_options;
 mod gear;
 mod hand;
+#[cfg(feature = "dev")]
+mod hand_parity;
 mod headless;
 mod heads;
 mod health_tag;

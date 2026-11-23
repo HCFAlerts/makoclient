@@ -15,6 +15,7 @@ public abstract class MinecraftClientMixin {
 		Bench.beforeFrame((MinecraftClient) (Object) this);
 		eu.makoclient.oracle.Shot.beforeFrame((MinecraftClient) (Object) this);
 		eu.makoclient.oracle.ParticleProbe.beforeFrame((MinecraftClient) (Object) this);
+		eu.makoclient.oracle.HandProbe.beforeFrame((MinecraftClient) (Object) this);
 	}
 
 	@Inject(method = "tick", at = @At("HEAD"))

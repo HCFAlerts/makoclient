@@ -3300,6 +3300,7 @@ dependencies = [
 name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "mako-assets",
  "mako-inventory",
  "mako-mods",
