@@ -173,6 +173,17 @@ pub struct MapCard<'a> {
     pub icons: &'a [MapCardIcon],
 }
 
+#[derive(Clone, Copy)]
+pub enum FrameContent<'a> {
+    Empty,
+    Item(&'a HeldItem<'a>),
+    Map(Option<&'a MapCard<'a>>),
+}
+
+pub fn shown_in_frames(icon_kind: u8) -> bool {
+    !matches!(icon_kind, 0 | 2 | 3 | 6 | 7)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapCardIcon {
     pub kind: u8,
@@ -450,7 +461,11 @@ impl EntityMesh {
             tint,
             [1.0, 0.0],
         );
-        for (index, icon) in map.icons.iter().enumerate() {
+        let shown = map
+            .icons
+            .iter()
+            .filter(|icon| paper || shown_in_frames(icon.kind));
+        for (index, icon) in shown.enumerate() {
             let z = 0.8 + index as f32 * 0.05;
             let cell = |n: u8| f32::from(n) / 4.0;
             let uv = [
