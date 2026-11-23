@@ -3906,6 +3906,14 @@ impl App {
         if !crate::safe_mode::active() {
             self.mods = Mods::load(mods_path(Some(&session.uuid), &session.name));
         }
+        if self
+            .options
+            .session
+            .as_ref()
+            .is_none_or(|previous| !previous.uuid.eq_ignore_ascii_case(&session.uuid))
+        {
+            self.mod_menu.reset_hud_history();
+        }
         if let Some(importer) = self.mod_menu.importer_mut() {
             importer.set_player(mako_import::Player {
                 uuid: Some(session.uuid.clone()),
