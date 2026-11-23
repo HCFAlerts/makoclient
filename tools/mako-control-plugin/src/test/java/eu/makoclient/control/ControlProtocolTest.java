@@ -56,6 +56,16 @@ public class ControlProtocolTest {
                 .getBytes(StandardCharsets.UTF_8);
         ControlProtocol.HelloMessage hello = ControlProtocol.parseClientMessage(payload);
         assertEquals(1, hello.version);
+        StringBuilder nested = new StringBuilder("{\"v\":1,\"type\":\"hello\",\"client\":\"mako\",\"extra\":");
+        for (int i = 1; i < ControlProtocol.MAX_JSON_DEPTH; i++) {
+            nested.append(i % 2 == 0 ? "{\"a\":" : "[");
+        }
+        for (int i = ControlProtocol.MAX_JSON_DEPTH - 1; i >= 1; i--) {
+            nested.append(i % 2 == 0 ? "}" : "]");
+        }
+        nested.append(",\"mods\":[\"fps\"]}");
+        ControlProtocol.HelloMessage deep = ControlProtocol.parseClientMessage(nested.toString().getBytes(StandardCharsets.UTF_8));
+        assertEquals(Arrays.asList("fps"), deep.mods);
         assertEquals("mako", hello.client);
         assertEquals(Arrays.asList("freelook", "fps", "cosmetics"), hello.mods);
     }
@@ -161,5 +171,29 @@ public class ControlProtocolTest {
         expectedDisabled.addAll(specific.keySet());
         assertEquals(expectedDisabled, disabledIds);
         assertEquals(new ArrayList<>(allowed), allowedIds);
+    }
+
+    @Test
+    public void rejectsDeeplyNestedMessagesWithoutStackOverflow() throws InterruptedException {
+        byte[] arrays = new byte[ControlProtocol.MAX_MESSAGE_BYTES];
+        Arrays.fill(arrays, (byte) '[');
+        StringBuilder objects = new StringBuilder();
+        while (objects.length() + 6 < ControlProtocol.MAX_MESSAGE_BYTES) {
+            objects.append("{\"a\":");
+        }
+        byte[][] payloads = new byte[][] { arrays, objects.toString().getBytes(StandardCharsets.UTF_8) };
+        for (byte[] payload : payloads) {
+            Throwable[] thrown = new Throwable[1];
+            Thread parser = new Thread(null, () -> {
+                try {
+                    ControlProtocol.parseClientMessage(payload);
+                } catch (Throwable t) {
+                    thrown[0] = t;
+                }
+            }, "control-parser", 128 * 1024);
+            parser.start();
+            parser.join();
+            assertTrue(String.valueOf(thrown[0]), thrown[0] instanceof IllegalArgumentException);
+        }
     }
 }

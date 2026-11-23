@@ -19,6 +19,7 @@ public final class ControlProtocol {
     public static final int MAX_RULES = 256;
     public static final int MAX_ID_CHARS = 64;
     public static final int MAX_REASON_CHARS = 200;
+    public static final int MAX_JSON_DEPTH = 32;
     public static final String ALL = "*";
     public static final String DEFAULT_REASON = "Disabled by this server.";
     public static final int MAX_PACKET_BYTES = Math.min(MAX_MESSAGE_BYTES, Messenger.MAX_MESSAGE_SIZE);
@@ -406,6 +407,7 @@ public final class ControlProtocol {
     private static final class JsonParser {
         private final String input;
         private int pos;
+        private int depth;
 
         JsonParser(String input) {
             this.input = input;
@@ -451,12 +453,20 @@ public final class ControlProtocol {
             }
         }
 
+        private void enter() {
+            if (++depth > MAX_JSON_DEPTH) {
+                throw new IllegalArgumentException("JSON nested deeper than " + MAX_JSON_DEPTH + " levels");
+            }
+        }
+
         private Map<String, Object> parseObject() {
+            enter();
             pos++;
             Map<String, Object> map = new LinkedHashMap<>();
             skipWhitespace();
             if (peek('}')) {
                 pos++;
+                depth--;
                 return map;
             }
             while (true) {
@@ -472,6 +482,7 @@ public final class ControlProtocol {
                 skipWhitespace();
                 if (peek('}')) {
                     pos++;
+                    depth--;
                     return map;
                 }
                 expect(',');
@@ -479,11 +490,13 @@ public final class ControlProtocol {
         }
 
         private List<Object> parseArray() {
+            enter();
             pos++;
             List<Object> list = new ArrayList<>();
             skipWhitespace();
             if (peek(']')) {
                 pos++;
+                depth--;
                 return list;
             }
             while (true) {
@@ -491,6 +504,7 @@ public final class ControlProtocol {
                 skipWhitespace();
                 if (peek(']')) {
                     pos++;
+                    depth--;
                     return list;
                 }
                 expect(',');
