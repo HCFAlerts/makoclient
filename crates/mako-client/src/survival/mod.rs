@@ -489,14 +489,18 @@ impl Survival {
         }
     }
 
-    pub fn respawn(&mut self, world: &mut World) -> [f64; 3] {
+    pub fn bed(&self) -> Option<[i32; 3]> {
+        self.bed
+    }
+
+    pub fn respawn(&mut self, world: &mut World, bed_surroundings: Option<&World>) -> [f64; 3] {
         self.vitals.respawn();
         self.track = Track::default();
         self.sleep = None;
         self.wake = None;
         world.effects.clear();
         if let Some(head) = self.bed {
-            if let Some(at) = bed::standing_spot(world, head) {
+            if let Some(at) = bed::standing_spot(bed_surroundings.unwrap_or(world), head) {
                 return at;
             }
             self.bed = None;
@@ -1362,7 +1366,7 @@ mod tests {
         let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 40.0);
-        let at = survival.respawn(&mut world);
+        let at = survival.respawn(&mut world, None);
         assert_eq!(at, SPAWN);
         assert_eq!(survival.vitals().health(), 20.0);
         assert_eq!(survival.vitals().food(), 20);
@@ -1731,13 +1735,30 @@ mod tests {
     }
 
     #[test]
+    fn a_bed_outside_the_loaded_columns_survives_a_respawn() {
+        let (stored, mut survival, head) = bedroom(14_000);
+        let player = beside_bed();
+        survival
+            .try_sleep(&stored, &player, [4, 65, 4], false)
+            .unwrap();
+        let mut active = World::new();
+        let at = survival.respawn(&mut active, Some(&stored));
+        assert!((at[0] - 4.5).abs() <= 1.0 && (at[2] - 5.0).abs() <= 1.5);
+        assert_eq!(survival.bed(), Some(head));
+        assert!(!survival.take_bed_missing());
+        assert_eq!(survival.respawn(&mut active, Some(&World::new())), SPAWN);
+        assert_eq!(survival.bed(), None);
+        assert!(survival.take_bed_missing());
+    }
+
+    #[test]
     fn the_player_respawns_at_the_bed_until_it_is_gone() {
         let (mut world, mut survival, head) = bedroom(14_000);
         let player = beside_bed();
         survival
             .try_sleep(&world, &player, [4, 65, 4], false)
             .unwrap();
-        let at = survival.respawn(&mut world);
+        let at = survival.respawn(&mut world, None);
         assert!((at[0] - 4.5).abs() <= 1.0 && (at[2] - 5.0).abs() <= 1.5);
         assert!(!survival.take_bed_missing());
         let data = survival.snapshot(&world, SPAWN);
@@ -1746,10 +1767,10 @@ mod tests {
         restored.restore(&mut world, &data);
         assert_eq!(restored.bed, Some(head));
         world.set_block(head[0], head[1], head[2], BlockState::AIR);
-        assert_eq!(survival.respawn(&mut world), SPAWN);
+        assert_eq!(survival.respawn(&mut world, None), SPAWN);
         assert!(survival.take_bed_missing());
         assert_eq!(survival.bed, None);
-        assert_eq!(survival.respawn(&mut world), SPAWN);
+        assert_eq!(survival.respawn(&mut world, None), SPAWN);
         assert!(!survival.take_bed_missing());
     }
 

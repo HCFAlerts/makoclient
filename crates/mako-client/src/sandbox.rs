@@ -78,6 +78,7 @@ impl Shared {
 }
 
 pub struct Practice {
+    terrain: Terrain,
     spawn: [f64; 3],
     saved: ChunkStore,
     center: (i32, i32),
@@ -123,6 +124,17 @@ impl Practice {
         u32::try_from(self.full_radius)
             .unwrap_or(0)
             .max(LOD_NEAR_CHUNKS)
+    }
+
+    pub fn columns_around(&self, cx: i32, cz: i32) -> World {
+        let mut world = World::new();
+        for z in (cz - 1)..=(cz + 1) {
+            for x in (cx - 1)..=(cx + 1) {
+                let column = column_at(&self.terrain, self.saved.get(x, z), x, z);
+                world.insert_column(ColumnPos { x, z }, column);
+            }
+        }
+        world
     }
 
     pub fn saved_mut(&mut self) -> &mut ChunkStore {
@@ -263,6 +275,7 @@ pub fn open(
     shared.ram().set_cap(ram_cap);
     spawn_workers(terrain, &shared);
     let session = Practice {
+        terrain,
         spawn,
         saved,
         center: near,
@@ -712,6 +725,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(moved.len() >= 2);
+    }
+
+    #[test]
+    fn the_columns_around_a_cell_come_from_the_saved_edits() {
+        let mut column = Column::empty();
+        column.sections[4] = Some(Section::empty());
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 40, z: -40 }, column);
+        world.set_block(640, 70, -640, BlockState::new(26, 8));
+        let edited = world.column(ColumnPos { x: 40, z: -40 }).unwrap();
+        let mut saved = ChunkStore::default();
+        saved.insert(40, -40, crate::saves::saved_chunk(edited));
+        let (session, _world, _spawn) = open(Terrain::new(0), saved, None);
+        let around = session.columns_around(40, -40);
+        assert_eq!(around.block(640, 70, -640), BlockState::new(26, 8));
+        assert!(around.column(ColumnPos { x: 41, z: -41 }).is_some());
     }
 
     fn arrivals(session: &mut Practice) -> Vec<Delivery> {

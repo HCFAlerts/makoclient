@@ -2335,7 +2335,17 @@ impl App {
         let Some(survival) = self.survival.as_mut() else {
             return;
         };
-        let spawn = survival.respawn(&mut self.world);
+        let bed_surroundings = survival
+            .bed()
+            .map(|head| (head[0].div_euclid(16), head[2].div_euclid(16)))
+            .filter(|&(cx, cz)| {
+                (cz - 1..=cz + 1).any(|z| {
+                    (cx - 1..=cx + 1).any(|x| self.world.column(ColumnPos { x, z }).is_none())
+                })
+            })
+            .zip(self.sandbox.as_ref())
+            .map(|((cx, cz), session)| session.columns_around(cx, cz));
+        let spawn = survival.respawn(&mut self.world, bed_surroundings.as_ref());
         let bed_missing = survival.take_bed_missing();
         self.sleeping = None;
         self.sim.respawn();
