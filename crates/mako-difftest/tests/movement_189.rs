@@ -15,6 +15,7 @@ use mako_protocol::play::clientbound::{
     AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
     PlayerAbilities as AbilitiesIn, RemoveEntityEffect,
 };
+use mako_protocol::play::players::{EntityMetadata, metadata_flags};
 use mako_protocol::play::serverbound::{
     PlayerAbilities as AbilitiesOut, PlayerBlockPlacement, STEER_JUMP, STEER_UNMOUNT, SteerVehicle,
 };
@@ -431,6 +432,14 @@ fn apply_wire(
                 fly_speed: packet.fly_speed,
                 walk_speed: packet.walk_speed,
             };
+        }
+        0x1c => {
+            let packet = EntityMetadata::decode_body(&mut body)?;
+            if packet.entity_id == own_id
+                && let Some(flags) = metadata_flags(&packet.metadata)?
+            {
+                player.apply_server_flags(flags);
+            }
         }
         0x20 => {
             let packet = EntityProperties::decode_body(&mut body)?;

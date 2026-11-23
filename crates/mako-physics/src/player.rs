@@ -12,6 +12,7 @@ use crate::shapes::{self, Kind};
 const WALK_SPEED: f32 = 0.1;
 const SPEED_IN_AIR: f32 = 0.02;
 const SPRINT_MODIFIER: f64 = 0.30000001192092896;
+const FLAG_SPRINTING: u8 = 0x08;
 const WATER_JUMP: f64 = 0.03999999910593033;
 const LIQUID_HOP: f64 = 0.30000001192092896;
 const LIQUID_HOP_LIFT: f64 = 0.6000000238418579;
@@ -585,6 +586,10 @@ impl<R: Ruleset> Player<R> {
                 operation: OP_MULTIPLY,
             });
         }
+    }
+
+    pub fn apply_server_flags(&mut self, flags: u8) {
+        self.sprinting = flags & FLAG_SPRINTING != 0;
     }
 
     fn jump(&mut self) {

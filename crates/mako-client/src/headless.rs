@@ -298,6 +298,9 @@ pub fn run(config: &Config) -> Result<()> {
             if let Some(food) = changes.food {
                 sim.player.food_level = food;
             }
+            if let Some(flags) = changes.own_flags {
+                sim.player.apply_server_flags(flags);
+            }
             for update in &changes.player {
                 if let PlayerUpdate::SetMotion(motion) = update {
                     log_knockback(tick_number, "velocity", &sim.player, None);

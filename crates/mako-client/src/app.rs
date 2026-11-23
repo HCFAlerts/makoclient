@@ -2169,6 +2169,7 @@ impl App {
         }
         if let Some(flags) = changes.own_flags {
             self.particles.own_potion.invisible = flags & OWN_FLAG_INVISIBLE != 0;
+            self.sim.player.apply_server_flags(flags);
         }
         if changes.finished_use {
             self.clicker
