@@ -58,6 +58,7 @@ import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.passive.HorseBaseEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.entity.passive.PigEntity;
+import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
 import net.minecraft.entity.player.PlayerAbilities;
@@ -1342,6 +1343,9 @@ public final class Oracle {
 			e.put("motion_z", bits(entity.velocityZ));
 			e.put("yaw", Integer.toHexString(Float.floatToRawIntBits(entity.yaw)));
 			e.put("pitch", Integer.toHexString(Float.floatToRawIntBits(entity.pitch)));
+			if (entity instanceof FishingBobberEntity) {
+				e.put("random", Long.toHexString(TapRandom.of(entity).state()));
+			}
 			out.add(e);
 		}
 		return out;

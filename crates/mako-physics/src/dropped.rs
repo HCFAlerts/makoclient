@@ -70,6 +70,59 @@ fn collect(world: &World, bb: &Aabb, out: &mut Vec<Aabb>) {
     }
 }
 
+pub(crate) struct Moved {
+    pub bounds: Aabb,
+    pub on_ground: bool,
+    pub horizontal: bool,
+}
+
+pub(crate) fn collide(
+    world: &World,
+    bounds: Aabb,
+    motion: &mut Point,
+    scratch: &mut Vec<Aabb>,
+) -> Moved {
+    let [wanted_x, wanted_y, wanted_z] = *motion;
+    let mut bb = bounds;
+    let (mut vx, mut vy, mut vz) = (wanted_x, wanted_y, wanted_z);
+    collect(world, &bb.add_coord(vx, vy, vz), scratch);
+    for b in scratch.iter() {
+        vy = b.calculate_y_offset(&bb, vy);
+    }
+    bb = bb.offset(0.0, vy, 0.0);
+    for b in scratch.iter() {
+        vx = b.calculate_x_offset(&bb, vx);
+    }
+    bb = bb.offset(vx, 0.0, 0.0);
+    for b in scratch.iter() {
+        vz = b.calculate_z_offset(&bb, vz);
+    }
+    bb = bb.offset(0.0, 0.0, vz);
+    if wanted_x != vx {
+        motion[0] = 0.0;
+    }
+    if wanted_z != vz {
+        motion[2] = 0.0;
+    }
+    if wanted_y != vy {
+        let below = world.block(
+            floor_double((bb.min_x + bb.max_x) / 2.0),
+            floor_double(bb.min_y - SLIME_PROBE),
+            floor_double((bb.min_z + bb.max_z) / 2.0),
+        );
+        if below.id() == SLIME && motion[1] < 0.0 {
+            motion[1] = -motion[1] * SLIME_BOUNCE;
+        } else {
+            motion[1] = 0.0;
+        }
+    }
+    Moved {
+        bounds: bb,
+        on_ground: wanted_y != vy && wanted_y < 0.0,
+        horizontal: wanted_x != vx || wanted_z != vz,
+    }
+}
+
 fn cube_at(world: &World, x: i32, y: i32, z: i32) -> bool {
     is_opaque_cube(world.block(x, y, z).id())
 }
@@ -198,45 +251,14 @@ impl DroppedItem {
     }
 
     fn move_by(&mut self, world: &World, no_clip: bool, scratch: &mut Vec<Aabb>) {
-        let [wanted_x, wanted_y, wanted_z] = self.motion;
-        let mut bb = self.bounds;
-        if no_clip {
-            bb = bb.offset(wanted_x, wanted_y, wanted_z);
+        let bb = if no_clip {
+            let [x, y, z] = self.motion;
+            self.bounds.offset(x, y, z)
         } else {
-            let (mut vx, mut vy, mut vz) = (wanted_x, wanted_y, wanted_z);
-            collect(world, &bb.add_coord(vx, vy, vz), scratch);
-            for b in scratch.iter() {
-                vy = b.calculate_y_offset(&bb, vy);
-            }
-            bb = bb.offset(0.0, vy, 0.0);
-            for b in scratch.iter() {
-                vx = b.calculate_x_offset(&bb, vx);
-            }
-            bb = bb.offset(vx, 0.0, 0.0);
-            for b in scratch.iter() {
-                vz = b.calculate_z_offset(&bb, vz);
-            }
-            bb = bb.offset(0.0, 0.0, vz);
-            self.on_ground = wanted_y != vy && wanted_y < 0.0;
-            if wanted_x != vx {
-                self.motion[0] = 0.0;
-            }
-            if wanted_z != vz {
-                self.motion[2] = 0.0;
-            }
-            if wanted_y != vy {
-                let below = world.block(
-                    floor_double((bb.min_x + bb.max_x) / 2.0),
-                    floor_double(bb.min_y - SLIME_PROBE),
-                    floor_double((bb.min_z + bb.max_z) / 2.0),
-                );
-                if below.id() == SLIME && self.motion[1] < 0.0 {
-                    self.motion[1] = -self.motion[1] * SLIME_BOUNCE;
-                } else {
-                    self.motion[1] = 0.0;
-                }
-            }
-        }
+            let moved = collide(world, self.bounds, &mut self.motion, scratch);
+            self.on_ground = moved.on_ground;
+            moved.bounds
+        };
         self.bounds = bb;
         self.pos = [
             (bb.min_x + bb.max_x) / 2.0,

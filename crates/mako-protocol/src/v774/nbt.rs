@@ -221,6 +221,16 @@ pub fn write_network_nbt(out: &mut Vec<u8>, tag: &Nbt) -> Result<()> {
     write_payload(out, tag)
 }
 
+pub fn write_optional_network_nbt(out: &mut Vec<u8>, tag: Option<&Nbt>) -> Result<()> {
+    match tag {
+        Some(tag) => write_network_nbt(out, tag),
+        None => {
+            out.push(TAG_END);
+            Ok(())
+        }
+    }
+}
+
 fn write_nbt_string(out: &mut Vec<u8>, s: &str) -> Result<()> {
     let len = u16::try_from(s.len()).map_err(|_| Error::StringTooLong {
         len: s.len(),

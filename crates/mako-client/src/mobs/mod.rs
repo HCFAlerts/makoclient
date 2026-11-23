@@ -1063,7 +1063,7 @@ impl Mobs {
         let mut arrows = std::mem::take(&mut self.arrows);
         arrows.retain_mut(|arrow| {
             arrow.age += 1;
-            arrow.shot.tick(world, &mut self.scratch);
+            arrow.shot.tick(world, &[], &mut self.scratch);
             let at = arrow.shot.position();
             let live = !arrow.shot.is_stuck();
             let hit = live

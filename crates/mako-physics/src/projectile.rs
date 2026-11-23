@@ -1,8 +1,11 @@
 use mako_world::{BlockState, World};
 
 use crate::aabb::Aabb;
-use crate::combat::{Point, trace_any_block_hit, trace_block_hit};
-use crate::math::floor_double;
+use crate::combat::{
+    Point, intercept, trace_any_block_hit, trace_any_block_point, trace_block_hit,
+};
+use crate::dropped::collide;
+use crate::math::{JavaRandom, atan2, floor_double};
 use crate::shapes::is_water;
 
 const VELOCITY_SCALE: f64 = 8000.0;
@@ -17,6 +20,15 @@ const ARROW_SHAKE_TICKS: i32 = 7;
 const BOBBER_GRAVITY: f32 = 0.04;
 const BOBBER_DRAG: f32 = 0.92;
 const BOBBER_GLIDE_TICKS: u32 = 3;
+const BOBBER_GROUND_DRAG: f32 = 0.5;
+const BOBBER_WATER_DRAG: f64 = 0.9;
+const BOBBER_WATER_SINK: f64 = 0.8;
+const BOBBER_SLICES: u32 = 5;
+const GROUND_SCATTER: f32 = 0.2;
+const ARROW_BOUNCE: f32 = -0.1;
+const OWNER_GRACE_TICKS: u32 = 5;
+const HIT_MARGIN: f32 = 0.3;
+const HIT_SEARCH: f64 = 1.0;
 const ROTATION_FOLLOW: f32 = 0.2;
 const TELEPORT_IGNORE_XZ: f64 = 0.03125;
 const TELEPORT_IGNORE_Y: f64 = 0.015625;
@@ -46,6 +58,20 @@ impl ProjectileKind {
             Self::Thrown { .. } | Self::Bobber => 0.25,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityHit {
+    Bounce,
+    Remove,
+    Pass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitBox {
+    pub id: i32,
+    pub bb: Aabb,
+    pub hit: EntityHit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,14 +107,45 @@ pub struct Projectile {
     shake: i32,
     glide: Option<Glide>,
     impact: Option<Point>,
+    owner: Option<i32>,
+    ticks_in_air: u32,
+    in_ground: bool,
+    client_motion: Point,
+    random: JavaRandom,
+    removed: bool,
 }
 
 fn motion_angles(m: Point) -> (f32, f32) {
-    let horizontal = (m[0] * m[0] + m[2] * m[2]).sqrt();
+    let horizontal = f64::from((m[0] * m[0] + m[2] * m[2]).sqrt() as f32);
+    let pi = f64::from(std::f32::consts::PI);
     (
-        (m[0].atan2(m[2]) * 180.0 / std::f64::consts::PI) as f32,
-        (m[1].atan2(horizontal) * 180.0 / std::f64::consts::PI) as f32,
+        (atan2(m[0], m[2]) * 180.0 / pi) as f32,
+        (atan2(m[1], horizontal) * 180.0 / pi) as f32,
     )
+}
+
+fn liquid_top(state: BlockState, y: i32) -> f64 {
+    let level = state.meta();
+    let top = f64::from(y + 1);
+    if level < 8 {
+        top - f64::from(level) / 8.0
+    } else {
+        top
+    }
+}
+
+fn in_water_slice(world: &World, bb: &Aabb) -> bool {
+    let (x0, x1) = (floor_double(bb.min_x), floor_double(bb.max_x + 1.0));
+    let (y0, y1) = (floor_double(bb.min_y), floor_double(bb.max_y + 1.0));
+    let (z0, z1) = (floor_double(bb.min_z), floor_double(bb.max_z + 1.0));
+    (x0..x1).any(|x| {
+        (y0..y1).any(|y| {
+            (z0..z1).any(|z| {
+                let state = world.block(x, y, z);
+                is_water(state.id()) && liquid_top(state, y) >= bb.min_y
+            })
+        })
+    })
 }
 
 fn unwrap_towards(prev: f32, current: f32) -> f32 {
@@ -102,7 +159,7 @@ fn unwrap_towards(prev: f32, current: f32) -> f32 {
     prev
 }
 
-fn wrap_degrees(angle: f32) -> f32 {
+fn wrap_degrees(angle: f64) -> f64 {
     let mut angle = angle % 360.0;
     if angle >= 180.0 {
         angle -= 360.0;
@@ -152,8 +209,16 @@ impl Projectile {
             shake: 0,
             glide: None,
             impact: None,
+            owner: None,
+            ticks_in_air: 0,
+            in_ground: false,
+            client_motion: [0.0; 3],
+            random: JavaRandom::new(0),
+            removed: false,
         };
-        if let Some(velocity) = velocity {
+        if let Some(velocity) = velocity
+            && kind != ProjectileKind::Bobber
+        {
             projectile.set_velocity(velocity);
         }
         Some(projectile)
@@ -198,8 +263,25 @@ impl Projectile {
         self.stuck.is_some()
     }
 
+    pub fn is_removed(&self) -> bool {
+        self.removed
+    }
+
+    pub fn set_owner(&mut self, owner: Option<i32>) {
+        self.owner = owner;
+    }
+
+    pub fn seed_random(&mut self, seed: i64) {
+        self.random = JavaRandom::new(seed);
+    }
+
+    pub fn set_random_state(&mut self, state: i64) {
+        self.random = JavaRandom::from_state(state);
+    }
+
     pub fn set_velocity(&mut self, velocity: [i16; 3]) {
         self.motion = velocity.map(|v| f64::from(v) / VELOCITY_SCALE);
+        self.client_motion = self.motion;
         if self.kind != ProjectileKind::Bobber && self.prev_yaw == 0.0 && self.prev_pitch == 0.0 {
             (self.yaw, self.pitch) = motion_angles(self.motion);
             (self.prev_yaw, self.prev_pitch) = (self.yaw, self.pitch);
@@ -215,6 +297,7 @@ impl Projectile {
                 pitch,
                 steps: BOBBER_GLIDE_TICKS,
             });
+            self.motion = self.client_motion;
         } else {
             self.place(pos);
             self.yaw = yaw;
@@ -226,20 +309,19 @@ impl Projectile {
         let near = (self.pos[0] - pos[0]).abs() < TELEPORT_IGNORE_XZ
             && (self.pos[1] - pos[1]).abs() < TELEPORT_IGNORE_Y
             && (self.pos[2] - pos[2]).abs() < TELEPORT_IGNORE_XZ;
-        if near && self.kind != ProjectileKind::Bobber {
-            self.yaw = yaw;
-            self.pitch = pitch;
-        } else {
-            self.set_position(pos, Some((yaw, pitch)));
-        }
+        let target = if near { self.pos } else { pos };
+        self.set_position(target, Some((yaw, pitch)));
     }
 
-    pub fn tick(&mut self, world: &World, scratch: &mut Vec<Aabb>) {
+    pub fn tick(&mut self, world: &World, entities: &[HitBox], scratch: &mut Vec<Aabb>) {
+        if self.removed {
+            return;
+        }
         self.prev = self.pos;
         self.prev_yaw = self.yaw;
         self.prev_pitch = self.pitch;
         match self.kind {
-            ProjectileKind::Arrow => self.tick_arrow(world, scratch),
+            ProjectileKind::Arrow => self.tick_arrow(world, entities, scratch),
             ProjectileKind::Thrown { gravity } => {
                 let end = [0, 1, 2].map(|i| self.pos[i] + self.motion[i]);
                 if trace_any_block_hit(world, self.pos, end, scratch) {
@@ -255,7 +337,7 @@ impl Projectile {
                 self.motion = self.motion.map(|m| m * drag);
                 self.motion[1] -= f64::from(gravity);
             }
-            ProjectileKind::Bobber => self.tick_bobber(),
+            ProjectileKind::Bobber => self.tick_bobber(world, entities, scratch),
         }
     }
 
@@ -266,17 +348,6 @@ impl Projectile {
         self.bounds = bounds_at(self.pos, self.half_width, self.height);
     }
 
-    fn move_bounds(&mut self) {
-        let [x, y, z] = self.motion;
-        self.bounds = bounds_at(self.pos, self.half_width, self.height).offset(x, y, z);
-        let b = &self.bounds;
-        self.pos = [
-            (b.min_x + b.max_x) / 2.0,
-            b.min_y,
-            (b.min_z + b.max_z) / 2.0,
-        ];
-    }
-
     fn follow_motion(&mut self) {
         let (yaw, pitch) = motion_angles(self.motion);
         self.prev_yaw = unwrap_towards(self.prev_yaw, yaw);
@@ -285,36 +356,80 @@ impl Projectile {
         self.pitch = self.prev_pitch + (pitch - self.prev_pitch) * ROTATION_FOLLOW;
     }
 
-    fn tick_arrow(&mut self, world: &World, scratch: &mut Vec<Aabb>) {
+    fn scatter_motion(&mut self) {
+        for m in &mut self.motion {
+            *m *= f64::from(self.random.next_float() * GROUND_SCATTER);
+        }
+        self.ticks_in_air = 0;
+    }
+
+    fn entity_hit(&self, entities: &[HitBox], from: Point, to: Point) -> Option<EntityHit> {
+        let [mx, my, mz] = self.motion;
+        let region = self
+            .bounds
+            .add_coord(mx, my, mz)
+            .expand(HIT_SEARCH, HIT_SEARCH, HIT_SEARCH);
+        let mut best = None;
+        let mut nearest = 0.0;
+        for entity in entities {
+            if !entity.bb.intersects(&region)
+                || (self.owner == Some(entity.id) && self.ticks_in_air < OWNER_GRACE_TICKS)
+            {
+                continue;
+            }
+            let margin = f64::from(HIT_MARGIN);
+            let reach = entity.bb.expand(margin, margin, margin);
+            let Some(at) = intercept(&reach, from, to) else {
+                continue;
+            };
+            let d = [0, 1, 2].map(|i| at[i] - from[i]);
+            let distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if distance < nearest || nearest == 0.0 {
+                best = Some(entity.hit);
+                nearest = distance;
+            }
+        }
+        best
+    }
+
+    fn tick_arrow(&mut self, world: &World, entities: &[HitBox], scratch: &mut Vec<Aabb>) {
+        if self.prev_yaw == 0.0 && self.prev_pitch == 0.0 {
+            (self.yaw, self.pitch) = motion_angles(self.motion);
+            (self.prev_yaw, self.prev_pitch) = (self.yaw, self.pitch);
+        }
         if self.shake > 0 {
             self.shake -= 1;
         }
         if let Some(([x, y, z], state)) = self.stuck {
-            if world.block(x, y, z) == state {
+            if world.block(x, y, z) != state {
+                self.stuck = None;
+                self.scatter_motion();
+            }
+            return;
+        }
+        self.ticks_in_air += 1;
+        let mut end = [0, 1, 2].map(|i| self.pos[i] + self.motion[i]);
+        let block = trace_block_hit(world, self.pos, end, scratch);
+        if let Some((point, _)) = block {
+            end = point;
+        }
+        match self.entity_hit(entities, self.pos, end) {
+            Some(EntityHit::Remove) => {
+                self.removed = true;
                 return;
             }
-            self.stuck = None;
-            self.motion = [0.0; 3];
-        }
-        let end = [
-            self.pos[0] + self.motion[0],
-            self.pos[1] + self.motion[1],
-            self.pos[2] + self.motion[2],
-        ];
-        if let Some((point, block)) = trace_block_hit(world, self.pos, end, scratch) {
-            let m = [0, 1, 2].map(|i| f64::from((point[i] - self.pos[i]) as f32));
-            self.motion = m;
-            let length = f64::from((m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt() as f32);
-            self.advance();
-            if length > 0.0 {
-                for (p, m) in self.pos.iter_mut().zip(m) {
-                    *p -= m / length * f64::from(ARROW_BACK_OFF);
-                }
+            Some(EntityHit::Bounce) => {
+                self.motion = self.motion.map(|m| m * f64::from(ARROW_BOUNCE));
+                self.yaw += 180.0;
+                self.prev_yaw += 180.0;
+                self.ticks_in_air = 0;
+                self.advance();
             }
-            self.stuck = Some((block, world.block(block[0], block[1], block[2])));
-            self.shake = ARROW_SHAKE_TICKS;
-        } else {
-            self.advance();
+            Some(EntityHit::Pass) => self.advance(),
+            None => match block {
+                Some((point, block)) => self.stick(world, point, block),
+                None => self.advance(),
+            },
         }
         self.follow_motion();
         let drag = if self.in_water(world) {
@@ -326,23 +441,90 @@ impl Projectile {
         self.motion[1] -= f64::from(ARROW_GRAVITY);
     }
 
-    fn tick_bobber(&mut self) {
+    fn stick(&mut self, world: &World, point: Point, block: [i32; 3]) {
+        let m = [0, 1, 2].map(|i| f64::from((point[i] - self.pos[i]) as f32));
+        self.motion = m;
+        let length = f64::from((m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt() as f32);
+        self.advance();
+        if length > 0.0 {
+            for (p, m) in self.pos.iter_mut().zip(m) {
+                *p -= m / length * f64::from(ARROW_BACK_OFF);
+            }
+        }
+        self.stuck = Some((block, world.block(block[0], block[1], block[2])));
+        self.shake = ARROW_SHAKE_TICKS;
+    }
+
+    fn water_fraction(&self, world: &World) -> f64 {
+        let bb = self.bounds;
+        let height = bb.max_y - bb.min_y;
+        let slices = f64::from(BOBBER_SLICES);
+        let mut water = 0.0;
+        for k in 0..BOBBER_SLICES {
+            let slice = Aabb {
+                min_y: bb.min_y + height * f64::from(k) / slices,
+                max_y: bb.min_y + height * f64::from(k + 1) / slices,
+                ..bb
+            };
+            if in_water_slice(world, &slice) {
+                water += 1.0 / slices;
+            }
+        }
+        water
+    }
+
+    fn tick_bobber(&mut self, world: &World, entities: &[HitBox], scratch: &mut Vec<Aabb>) {
         if let Some(glide) = self.glide {
             let steps = f64::from(glide.steps);
             let pos = [0, 1, 2].map(|i| self.pos[i] + (glide.pos[i] - self.pos[i]) / steps);
             self.place(pos);
-            self.yaw += wrap_degrees(glide.yaw - self.yaw) / glide.steps as f32;
-            self.pitch += (glide.pitch - self.pitch) / glide.steps as f32;
+            let turn = wrap_degrees(f64::from(glide.yaw) - f64::from(self.yaw));
+            self.yaw = (f64::from(self.yaw) + turn / steps) as f32;
+            let tilt = f64::from(glide.pitch) - f64::from(self.pitch);
+            self.pitch = (f64::from(self.pitch) + tilt / steps) as f32;
             self.glide = (glide.steps > 1).then_some(Glide {
                 steps: glide.steps - 1,
                 ..glide
             });
             return;
         }
-        self.move_bounds();
+        if self.in_ground {
+            self.in_ground = false;
+            self.scatter_motion();
+        } else {
+            self.ticks_in_air += 1;
+        }
+        let mut end = [0, 1, 2].map(|i| self.pos[i] + self.motion[i]);
+        let block = trace_any_block_point(world, self.pos, end, scratch);
+        if let Some(point) = block {
+            end = point;
+        }
+        if self.entity_hit(entities, self.pos, end).is_none() && block.is_some() {
+            self.in_ground = true;
+            return;
+        }
+        let moved = collide(world, self.bounds, &mut self.motion, scratch);
+        let b = moved.bounds;
+        self.bounds = b;
+        self.pos = [
+            (b.min_x + b.max_x) / 2.0,
+            b.min_y,
+            (b.min_z + b.max_z) / 2.0,
+        ];
         self.follow_motion();
-        self.motion[1] -= f64::from(BOBBER_GRAVITY);
-        self.motion = self.motion.map(|m| m * f64::from(BOBBER_DRAG));
+        let mut drag = if moved.on_ground || moved.horizontal {
+            BOBBER_GROUND_DRAG
+        } else {
+            BOBBER_DRAG
+        };
+        let water = self.water_fraction(world);
+        self.motion[1] += f64::from(BOBBER_GRAVITY) * (water * 2.0 - 1.0);
+        if water > 0.0 {
+            drag = (f64::from(drag) * BOBBER_WATER_DRAG) as f32;
+            self.motion[1] *= BOBBER_WATER_SINK;
+        }
+        self.motion = self.motion.map(|m| m * f64::from(drag));
+        self.place(self.pos);
     }
 
     pub fn sample(&self, t: f32) -> ProjectileSample {

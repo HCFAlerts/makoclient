@@ -34,13 +34,21 @@ pub struct VoxelChunk {
 
 impl VoxelChunk {
     pub fn build(biomes: [u8; 256], block: impl Fn(usize, i32, usize) -> u16) -> Self {
+        Self::build_to(biomes, WORLD_TOP, block)
+    }
+
+    pub fn build_to(
+        biomes: [u8; 256],
+        highest: i32,
+        block: impl Fn(usize, i32, usize) -> u16,
+    ) -> Self {
         let infos = infos();
         let mut tops = [-1i32; 256];
         let mut grounds = [0i32; 256];
         for lz in 0..16 {
             for lx in 0..16 {
                 let column = lz * 16 + lx;
-                let mut y = WORLD_TOP;
+                let mut y = highest.min(WORLD_TOP);
                 while y >= 0 {
                     let state = block(lx, y, lz);
                     if state != AIR {
@@ -957,6 +965,22 @@ mod tests {
     const SAND: u16 = 12 << 4;
 
     type Shape = fn(i32, i32, i32) -> u16;
+
+    #[test]
+    fn build_to_reads_nothing_above_the_highest_row() {
+        let reads = std::cell::Cell::new(0usize);
+        let block = |_: usize, y: i32, _: usize| {
+            reads.set(reads.get() + 1);
+            if y <= 10 { STONE } else { AIR }
+        };
+        let bounded = VoxelChunk::build_to([1; 256], 15, block);
+        let bounded_reads = reads.replace(0);
+        let full = VoxelChunk::build([1; 256], block);
+        let full_reads = reads.get();
+        assert!(bounded_reads * 8 < full_reads);
+        assert_eq!(bounded.get(3, 10, 4), full.get(3, 10, 4));
+        assert_eq!(bounded.top(3, 4), full.top(3, 4));
+    }
 
     struct World(Shape);
 

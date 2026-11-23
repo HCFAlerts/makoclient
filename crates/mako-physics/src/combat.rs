@@ -1961,9 +1961,18 @@ pub(crate) fn trace_any_block_hit(
     to: Point,
     scratch: &mut Vec<Aabb>,
 ) -> bool {
+    trace_any_block_point(world, from, to, scratch).is_some()
+}
+
+pub(crate) fn trace_any_block_point(
+    world: &World,
+    from: Point,
+    to: Point,
+    scratch: &mut Vec<Aabb>,
+) -> Option<Point> {
     trace_blocks(world, from, to, TraceMode::Blocks, scratch)
         .hit
-        .is_some()
+        .map(|(pos, _, _)| pos)
 }
 
 pub(crate) fn trace_block_hit(
