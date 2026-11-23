@@ -21,6 +21,20 @@ pub struct LauncherLink {
 }
 
 impl LauncherLink {
+    #[cfg(test)]
+    pub(crate) fn with_reply(reply: Reply) -> Self {
+        let id = reply.id();
+        let (sender, replies) = channel();
+        sender.send(reply).unwrap();
+        Self {
+            out: Box::new(std::io::sink()),
+            replies,
+            next_id: id,
+            pending: Some(id),
+            closed: false,
+        }
+    }
+
     pub fn stdio() -> Self {
         Self::spawn(|| std::io::stdin().lock(), Box::new(std::io::stdout()))
     }

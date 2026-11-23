@@ -3874,7 +3874,14 @@ impl App {
         };
         use crate::launcher_link::LinkEvent;
         match event {
-            LinkEvent::Accounts(accounts) => self.menu.show_accounts(accounts),
+            LinkEvent::Accounts(mut accounts) => {
+                let playing = self.options.session.as_ref().map(|session| &session.uuid);
+                for account in &mut accounts {
+                    account.active =
+                        playing.is_some_and(|uuid| uuid.eq_ignore_ascii_case(&account.uuid));
+                }
+                self.menu.show_accounts(accounts);
+            }
             LinkEvent::Session(session) if self.in_game => {
                 log::warn!("ignored a new session for {} while in game", session.name);
             }
@@ -7770,6 +7777,45 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn account_picker_marks_the_running_session_independently_of_the_launcher() {
+        use mako_auth::channel::{AccountInfo, Reply};
+
+        let mut app = zoom_app();
+        app.in_game = false;
+        let playing = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: playing.to_ascii_uppercase(),
+            name: app.options.name.clone(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        });
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            Reply::Accounts {
+                id: 1,
+                accounts: vec![
+                    AccountInfo {
+                        uuid: playing.into(),
+                        name: app.options.name.clone(),
+                        active: false,
+                    },
+                    AccountInfo {
+                        uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        name: "Other".into(),
+                        active: true,
+                    },
+                ],
+            },
+        ));
+        app.poll_launcher();
+
+        let Page::Accounts { accounts, .. } = &app.menu.page else {
+            panic!("expected the account picker");
+        };
+        assert!(accounts[0].active);
+        assert!(!accounts[1].active);
     }
 
     #[test]
