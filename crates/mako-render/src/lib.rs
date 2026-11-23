@@ -49,6 +49,7 @@ pub mod weather;
 pub mod world_renderer;
 
 pub use atlas::checker_atlas;
+pub use blur::BlurLook;
 pub use book_model::BookPose;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput, world_far};

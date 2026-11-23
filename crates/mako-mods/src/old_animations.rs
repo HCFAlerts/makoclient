@@ -3,6 +3,8 @@ use crate::{ModConfig, OLD_ANIMATIONS};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OldAnimations {
     pub block_hit: bool,
+    pub block_pose: bool,
+    pub bow_pose: bool,
     pub first_person_items: bool,
     pub third_person_item: bool,
     pub armour_tint: bool,
@@ -17,6 +19,8 @@ impl OldAnimations {
         let flag = |key| config.flag(OLD_ANIMATIONS, key);
         Self {
             block_hit: flag("block_hit"),
+            block_pose: flag("block_pose"),
+            bow_pose: flag("bow_pose"),
             first_person_items: flag("first_person_items"),
             third_person_item: flag("third_person_item"),
             armour_tint: flag("armour_tint"),
@@ -39,6 +43,8 @@ mod tests {
         let mut config = ModConfig::default();
         for key in [
             "block_hit",
+            "block_pose",
+            "bow_pose",
             "first_person_items",
             "third_person_item",
             "eating",
@@ -51,7 +57,8 @@ mod tests {
             OldAnimations::default()
         );
         let on = OldAnimations::resolve(&config, true);
-        assert!(on.block_hit && on.first_person_items && on.third_person_item && on.eating);
+        assert!(on.block_hit && on.block_pose && on.bow_pose && on.first_person_items);
+        assert!(on.third_person_item && on.eating);
         assert!(on.armour_tint && !OldAnimations::default().armour_tint);
     }
 
@@ -61,6 +68,8 @@ mod tests {
         config.set_value(OLD_ANIMATIONS, "eating", SettingValue::Bool(false));
         for key in [
             "block_hit",
+            "block_pose",
+            "bow_pose",
             "first_person_items",
             "third_person_item",
             "armour_tint",
@@ -78,6 +87,9 @@ mod tests {
         config.set_value(OLD_ANIMATIONS, "block_hit", SettingValue::Bool(true));
         assert!(OldAnimations::resolve(&config, true).block_hit);
         assert!(!OldAnimations::resolve(&config, true).eating);
+        config.set_value(OLD_ANIMATIONS, "bow_pose", SettingValue::Bool(true));
+        let bow = OldAnimations::resolve(&config, true);
+        assert!(bow.bow_pose && !bow.block_pose && !bow.first_person_items);
     }
 
     #[test]
@@ -91,6 +103,9 @@ mod tests {
 
     #[test]
     fn the_mod_is_off_by_default() {
-        assert!(!ModConfig::default().enabled(OLD_ANIMATIONS));
+        let config = ModConfig::default();
+        for id in [OLD_ANIMATIONS, crate::WAYPOINTS, crate::PACK_DISPLAY] {
+            assert!(!config.enabled(id));
+        }
     }
 }

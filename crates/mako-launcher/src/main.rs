@@ -6,6 +6,7 @@ mod acl_tests;
 mod beta;
 mod client_log;
 mod crash;
+mod delta;
 mod download;
 mod import;
 mod keychain;
@@ -183,6 +184,7 @@ fn get_state(state: State<'_, Mutex<Launcher>>, presented_update: Option<String>
         if let Some(version) = presented_update {
             launcher.updates.acknowledge_ready(&version);
         }
+        launcher.updates.confirm_start();
         launcher.snapshot()
     })
 }
@@ -648,7 +650,7 @@ async fn import_hint_mark(state: mako_import::HintState) -> std::result::Result<
     run_import(move || import::mark_hint(state)).await
 }
 
-fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
+fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool) -> bool {
     let updates = launcher.updates.clone();
     if !updates.begin_check() {
         return false;
@@ -656,7 +658,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
     let channel = launcher.preferences.update_channel;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel).await;
+        update::run_check(&app, &updates, channel, manual).await;
     });
     true
 }
@@ -664,7 +666,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
 #[tauri::command]
 fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
-        start_update_check(&app, launcher);
+        start_update_check(&app, launcher, true);
         launcher.snapshot()
     })
 }
@@ -677,8 +679,14 @@ fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()>
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(update::INSTALL_HANDOFF_DELAY).await;
-        match tauri::async_runtime::spawn_blocking(move || staged.install(&marker)).await {
-            Ok(Ok(())) => app.restart(),
+        let installed = tauri::async_runtime::spawn_blocking(move || {
+            let launcher = std::env::current_exe().map_err(|error| error.to_string())?;
+            staged.install(&marker, &launcher)
+        })
+        .await;
+        match installed {
+            Ok(Ok(update::Installed::Restart)) => app.restart(),
+            Ok(Ok(update::Installed::HandedOff)) => app.exit(0),
             Ok(Err(message)) => updates.fail(message),
             Err(_) => updates.fail("Could not start the update installer.".into()),
         }
@@ -768,7 +776,7 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
                     auto,
                     last_check.map(|at| now.duration_since(at)),
                     launcher.updates.failed(),
-                ) && start_update_check(&app, &launcher)
+                ) && start_update_check(&app, &launcher, false)
                 {
                     last_check = Some(now);
                 }
@@ -779,6 +787,13 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(helper) = delta::Helper::from_args(&args) {
+        if let Err(error) = helper.run() {
+            eprintln!("The delta update helper failed: {error}");
+        }
+        return Ok(());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -819,14 +834,36 @@ fn main() -> Result<()> {
                 &config_path.with_file_name(update::INSTALL_MARKER),
                 &current_version,
             );
-            let updates = Arc::new(Updates::new(
-                settings,
-                update::can_self_update(
-                    tauri::utils::platform::bundle_type(),
-                    std::env::var_os("APPIMAGE").is_some(),
-                ),
-                current_version,
-            ));
+            let bundle = tauri::utils::platform::bundle_type();
+            let can_self_update =
+                update::can_self_update(bundle.clone(), std::env::var_os("APPIMAGE").is_some());
+            let delta_dir =
+                update::delta_install_dir(bundle, can_self_update, &std::env::current_exe()?);
+            if let Some(dir) = &delta_dir {
+                match delta::resume(dir, &current_version) {
+                    Ok(delta::Resumed::Busy) => std::process::exit(0),
+                    Ok(delta::Resumed::RollBack) => {
+                        let launcher = std::env::current_exe()?;
+                        match delta::hand_off(dir, &launcher, delta::HelperMode::RollBack) {
+                            Ok(()) => std::process::exit(0),
+                            Err(error) => {
+                                eprintln!("Could not start the delta rollback helper: {error}");
+                                match delta::roll_back(dir) {
+                                    Ok(files) => eprintln!("Undid an unfinished delta update ({} files).", files.len()),
+                                    Err(error) => eprintln!("Could not undo the delta update: {error}"),
+                                }
+                                app.handle().restart();
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Could not check the last delta update: {error}"),
+                }
+            }
+            let updates = Arc::new(
+                Updates::new(settings, can_self_update, current_version)
+                    .with_delta_dir(delta_dir),
+            );
             let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(

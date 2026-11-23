@@ -37,7 +37,9 @@ pub use combat::{
     Target, UseTicks, adventure_outline, distance, entity_box, eye_medium, intercept, look_vector,
     outline_box, pick,
 };
-pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear, unbroken_wear};
+pub use dig::{
+    ToolHint, can_harvest_with, hardness, is_diggable, tool_hint, tool_wear, unbroken_wear,
+};
 pub use dragon::{DragonPart, dragon_parts};
 pub use drop_look::{
     copy_offsets, hover_start, item_bob, item_spin_degrees, orb_color, stack_copies,

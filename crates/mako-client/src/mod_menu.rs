@@ -5624,6 +5624,8 @@ mod tests {
                 sneak_toggled: false,
                 potions: &[],
                 block: None,
+                packs: &[],
+                server_pack: None,
                 sample: false,
             }
         }

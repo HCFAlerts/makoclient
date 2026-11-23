@@ -2822,6 +2822,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         sneak_toggled: false,
         potions: &SCENE_POTIONS,
         block: None,
+        packs: &[],
+        server_pack: None,
         sample: false,
     };
     if let Some((mods, Some(menu))) = &mut mod_scene {

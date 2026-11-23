@@ -864,7 +864,7 @@ fn normalize_sha1(raw: &str, what: &str) -> DownloadResult<String> {
     Ok(raw.to_ascii_lowercase())
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

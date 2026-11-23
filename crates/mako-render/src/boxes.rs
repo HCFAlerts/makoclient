@@ -50,6 +50,14 @@ impl Boxes {
         self.outline(min, max, color);
     }
 
+    pub fn line(&mut self, a: Vec3, b: Vec3, color: Color) {
+        if !(a.is_finite() && b.is_finite()) {
+            return;
+        }
+        let e = Vec3::splat(EDGE);
+        self.cuboid(a.min(b) - e, a.max(b) + e, color, false);
+    }
+
     fn outline(&mut self, min: Vec3, max: Vec3, color: Color) {
         let e = Vec3::splat(EDGE);
         for (a, b) in edges(min, max) {

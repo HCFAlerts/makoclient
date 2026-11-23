@@ -1,3 +1,47 @@
+use crate::queue_gate::GatedQueue;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlurLook {
+    pub radius: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+}
+
+impl Default for BlurLook {
+    fn default() -> Self {
+        Self {
+            radius: 1.0,
+            saturation: 0.45,
+            brightness: 0.72,
+        }
+    }
+}
+
+impl BlurLook {
+    pub const MAX_RADIUS: f32 = 4.0;
+    pub const MAX_SATURATION: f32 = 2.0;
+
+    pub fn clamped(self) -> Self {
+        let clamp = |value: f32, fallback: f32, max: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, max)
+            } else {
+                fallback
+            }
+        };
+        let base = Self::default();
+        Self {
+            radius: clamp(self.radius, base.radius, Self::MAX_RADIUS),
+            saturation: clamp(self.saturation, base.saturation, Self::MAX_SATURATION),
+            brightness: clamp(self.brightness, base.brightness, 1.0),
+        }
+    }
+
+    fn uniform(self) -> [f32; 4] {
+        [self.radius, self.saturation, self.brightness, 0.0]
+    }
+}
+
 pub(crate) struct BackgroundBlur {
     pub scene: wgpu::TextureView,
     size: (u32, u32),
@@ -9,6 +53,8 @@ pub(crate) struct BackgroundBlur {
     horizontal: wgpu::RenderPipeline,
     vertical: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
+    look_buffer: wgpu::Buffer,
+    look: BlurLook,
 }
 
 impl BackgroundBlur {
@@ -43,6 +89,15 @@ impl BackgroundBlur {
             "menu blur intermediate",
             (size.0.div_ceil(2), size.1.div_ceil(2)),
         );
+        let look = BlurLook::default();
+        let look_buffer = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("menu blur look"),
+                contents: bytemuck::cast_slice(&look.uniform()),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            },
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -67,6 +122,16 @@ impl BackgroundBlur {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let input = |view: &wgpu::TextureView| {
@@ -81,6 +146,10 @@ impl BackgroundBlur {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: look_buffer.as_entire_binding(),
                     },
                 ],
             })
@@ -125,11 +194,21 @@ impl BackgroundBlur {
             horizontal: pipeline("horizontal"),
             vertical: pipeline(if plain { "vertical_plain" } else { "vertical" }),
             copy: pipeline("copy"),
+            look_buffer,
+            look,
         }
     }
 
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    pub fn set_look(&mut self, queue: &GatedQueue, look: BlurLook) {
+        let look = look.clamped();
+        if look != self.look {
+            self.look = look;
+            queue.write_buffer(&self.look_buffer, 0, bytemuck::cast_slice(&look.uniform()));
+        }
     }
 
     pub fn blurred(&self) -> &wgpu::TextureView {
@@ -164,5 +243,60 @@ impl BackgroundBlur {
             pass.set_bind_group(0, input, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_look_is_the_existing_menu_blur() {
+        let look = BlurLook::default();
+        assert_eq!(look.uniform(), [1.0, 0.45, 0.72, 0.0]);
+        assert_eq!(look.clamped(), look);
+    }
+
+    #[test]
+    fn shader_parses_and_validates_with_the_look_uniform() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let source = include_str!("blur.wgsl");
+        let module = wgpu::naga::front::wgsl::parse_str(source)?;
+        Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module)?;
+        let names: Vec<_> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "fullscreen",
+                "horizontal",
+                "vertical",
+                "vertical_plain",
+                "copy"
+            ]
+        );
+        assert!(source.contains("mix(vec3<f32>(gray), color, look.saturation) * look.brightness"));
+        Ok(())
+    }
+
+    #[test]
+    fn looks_are_clamped_and_reject_bad_numbers() {
+        let wild = BlurLook {
+            radius: 99.0,
+            saturation: f32::NAN,
+            brightness: -1.0,
+        };
+        assert_eq!(
+            wild.clamped(),
+            BlurLook {
+                radius: BlurLook::MAX_RADIUS,
+                saturation: 0.45,
+                brightness: 0.0,
+            }
+        );
     }
 }
