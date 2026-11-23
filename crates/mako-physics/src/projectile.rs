@@ -393,6 +393,10 @@ impl Projectile {
     }
 
     fn tick_arrow(&mut self, world: &World, entities: &[HitBox], scratch: &mut Vec<Aabb>) {
+        if self.prev_yaw == 0.0 && self.prev_pitch == 0.0 {
+            (self.yaw, self.pitch) = motion_angles(self.motion);
+            (self.prev_yaw, self.prev_pitch) = (self.yaw, self.pitch);
+        }
         if self.shake > 0 {
             self.shake -= 1;
         }
