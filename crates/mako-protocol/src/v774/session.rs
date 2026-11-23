@@ -263,11 +263,6 @@ struct ChatState {
 
 impl ChatState {
     fn track(&mut self, chat: &hud_cb::PlayerChat) {
-        for packed in &chat.previous_messages {
-            if let Some(sig) = self.signatures.resolve(packed) {
-                self.last_seen.add_pending(sig, true);
-            }
-        }
         if let Some(signature) = chat.signature.as_deref() {
             self.last_seen
                 .add_pending(*signature, chat.filter_mask == FilterMask::PassThrough);
@@ -1107,6 +1102,36 @@ mod tests {
                 target_name: None,
             },
         }
+    }
+
+    #[test]
+    fn chat_track_ignores_sender_previous_messages_for_last_seen() {
+        let mut state = ChatState {
+            signer: None,
+            last_seen: LastSeenTracker::new(),
+            signatures: SignatureCache::new(),
+        };
+        let old_a = [0xa1; SIGNATURE_LEN];
+        let old_b = [0xb2; SIGNATURE_LEN];
+        state.track(&player_chat(0, old_a));
+        state.track(&player_chat(1, old_b));
+        assert_eq!(state.last_seen.pending_offset(), 2);
+
+        let current = [0xc3; SIGNATURE_LEN];
+        let mut chat = player_chat(2, current);
+        chat.previous_messages = vec![PackedSignature::Id(1), PackedSignature::Id(0)];
+        state.track(&chat);
+
+        assert_eq!(state.last_seen.pending_offset(), 3);
+        let (update, signatures) = state.last_seen.preview_update();
+        assert_eq!(update.offset, 3);
+        assert_eq!(update.acknowledged, [0, 0, 0b0000_1110]);
+        assert_eq!(signatures, vec![old_a, old_b, current]);
+        assert_eq!(update.checksum, compute_last_seen_checksum(&signatures));
+        assert_eq!(
+            state.signatures.resolve(&PackedSignature::Id(0)),
+            Some(current)
+        );
     }
 
     fn encrypted_server(should_authenticate: bool) -> (u16, std::thread::JoinHandle<String>) {
