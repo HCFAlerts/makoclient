@@ -221,7 +221,7 @@ impl Survival {
         let Some(sleep) = self.sleep.as_mut() else {
             return;
         };
-        if !bed::is_bed(world, sleep.bed) {
+        if self.vitals.is_dead() || !bed::is_bed(world, sleep.bed) {
             self.wake_up(world, false);
             return;
         }
@@ -426,8 +426,12 @@ impl Survival {
             let armor = worn_armor(world);
             self.land(world, player, armor);
             self.exert(player);
+            let health = self.vitals.health();
             self.vitals
                 .tick(surroundings(world, player), armor, self.difficulty);
+            if self.vitals.health() < health {
+                self.wake_up(world, false);
+            }
             player.food_level = self.vitals.food();
             if self.vitals.is_dead() {
                 self.die(world, player);
@@ -1672,6 +1676,58 @@ mod tests {
         survival.tick(&mut world, &mut player, |_| None);
         assert!(survival.take_wake().is_some());
         assert_eq!(survival.time_of_day(), 14_001);
+    }
+
+    fn starving_in_bed(health: f64) -> (World, Survival, Player) {
+        let (world, mut survival, _) = bedroom(14_000);
+        let player = beside_bed();
+        survival.set_difficulty(difficulty::HARD);
+        survival.vitals = Vitals::restored(&mako_integrated_server::SavedVitals {
+            health,
+            food: 0,
+            saturation: 0.0,
+            exhaustion: 0.0,
+            food_timer: 79,
+            air: 300,
+            burning: 0,
+        });
+        survival
+            .try_sleep(&world, &player, [4, 65, 4], false)
+            .unwrap();
+        (world, survival, player)
+    }
+
+    #[test]
+    fn starvation_wakes_a_sleeper_without_skipping_the_night() {
+        let (mut world, mut survival, mut player) = starving_in_bed(10.0);
+        survival.tick(&mut world, &mut player, |_| None);
+        assert_eq!(survival.vitals.health(), 9.0);
+        let wake = survival.take_wake().expect("woken by starvation");
+        assert!(!wake.skipped_night);
+        assert!(survival.sleeping_in().is_none());
+    }
+
+    #[test]
+    fn a_player_who_starves_in_bed_never_sleeps_through_the_night() {
+        let (mut world, mut survival, mut player) = starving_in_bed(1.0);
+        for _ in 0..bed::SLEEP_TICKS * 2 {
+            survival.tick(&mut world, &mut player, |_| None);
+        }
+        assert!(survival.vitals.is_dead());
+        assert!(survival.take_wake().is_some_and(|wake| !wake.skipped_night));
+        assert_eq!(
+            survival.time_of_day(),
+            14_000 + u64::from(bed::SLEEP_TICKS) * 2
+        );
+    }
+
+    #[test]
+    fn a_dead_sleeper_does_not_advance_the_sleep_timer() {
+        let (mut world, mut survival, mut player) = starving_in_bed(10.0);
+        assert!(survival.vitals.hurt(Damage::Void, 100.0, 0));
+        assert!(survival.vitals.is_dead());
+        survival.tick(&mut world, &mut player, |_| None);
+        assert!(survival.take_wake().is_some_and(|wake| !wake.skipped_night));
     }
 
     #[test]
