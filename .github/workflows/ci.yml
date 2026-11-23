@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - 'docs/**'
+      - 'web/**'
+      - '**/*.md'
+      - 'brand/**'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,6 +21,7 @@ env:
 
 jobs:
   linux:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: [self-hosted, mako]
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +51,6 @@ jobs:
         working-directory: services/bench-worker
       - run: node --test
         working-directory: services/account-worker
-      - run: cargo build --workspace
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:
@@ -55,6 +61,7 @@ jobs:
       - run: cargo machete
 
   windows-cross:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: [self-hosted, mako]
     env:
       CARGO_TARGET_DIR: target/windows-cross
@@ -72,6 +79,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
 
   windows:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
