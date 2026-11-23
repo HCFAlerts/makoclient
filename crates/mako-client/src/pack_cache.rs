@@ -84,8 +84,11 @@ impl PackCache {
             part.write_all(bytes)
                 .and_then(|()| part.as_file().sync_all())
                 .context("cannot write the resource pack cache file")?;
-            part.persist(&path)
-                .context("cannot move the resource pack into the cache")?;
+            if let Err(err) = part.persist(&path)
+                && self.load(hash).is_none()
+            {
+                return Err(err).context("cannot move the resource pack into the cache");
+            }
         }
         self.evict(hash);
         Ok(())
