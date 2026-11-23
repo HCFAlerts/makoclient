@@ -1,5 +1,9 @@
+pub mod entities;
+pub mod inventory;
 pub mod registry;
+pub mod ui_state;
 
+use mako_protocol::v774::ConfiguredSession;
 use mako_protocol::v774::chunk::{
     ChunkData, ChunkSection, LIGHT_ARRAY_BYTES, MAX_SECTIONS, Palette, SECTION_BIOMES,
     SECTION_BLOCKS,
@@ -10,7 +14,18 @@ use mako_protocol::v774::play::clientbound::{
 };
 use rustc_hash::FxHashMap;
 
-pub use registry::{BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, RegistryError};
+pub use entities::{AttributeInstance, Entity, EntityStore, MobEffect, PlayerInfo, PlayerList};
+pub use inventory::{
+    InventoryState, OpenContainer, PLAYER_MENU_SLOTS, player_inventory_slot_to_menu_index,
+};
+pub use registry::{
+    BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, EntityTypeEntry,
+    EntityTypeRegistry, ItemEntry, ItemRegistry, RegistryError, RegistryLookups,
+};
+pub use ui_state::{
+    BossBar, DISPLAY_SLOT_BELOW_NAME, DISPLAY_SLOT_LIST, DISPLAY_SLOT_SIDEBAR, Objective,
+    ScoreEntry, Scoreboard, Team, TickingState, TitleState, UiState, WorldBorder,
+};
 
 pub type BlockState = u32;
 pub type BiomeId = u32;
@@ -287,6 +302,11 @@ fn apply_light_layer(
 pub struct World {
     pub dimension: Dimension,
     columns: FxHashMap<(i32, i32), Column>,
+    pub entities: EntityStore,
+    pub players: PlayerList,
+    pub ui: UiState,
+    pub inventory: InventoryState,
+    pub registries: RegistryLookups,
 }
 
 impl World {
@@ -294,12 +314,47 @@ impl World {
         Self {
             dimension,
             columns: FxHashMap::default(),
+            entities: EntityStore::new(),
+            players: PlayerList::new(),
+            ui: UiState::default(),
+            inventory: InventoryState::default(),
+            registries: RegistryLookups::empty(),
         }
+    }
+
+    pub fn apply_registries(&mut self, session: &ConfiguredSession) -> Result<(), RegistryError> {
+        self.registries = RegistryLookups::from_session(session)?;
+        Ok(())
+    }
+
+    pub fn entity_name(&self, id: i32) -> Option<&str> {
+        self.entities.entity_name(&self.registries, id)
+    }
+
+    pub fn entity_kind_name(&self, kind: i32) -> Option<&str> {
+        self.registries.entity_type_name(kind)
+    }
+
+    pub fn entity_in_tag(&self, id: i32, tag: &str) -> bool {
+        let Some(entity) = self.entities.get(id) else {
+            return false;
+        };
+        self.registries.entity_type_in_tag(tag, entity.kind)
+    }
+
+    pub fn item_name(&self, item_id: i32) -> Option<&str> {
+        self.registries.item_name(item_id)
+    }
+
+    pub fn held_item_name(&self) -> Option<&str> {
+        self.inventory.held_item_name(&self.registries)
     }
 
     pub fn reset(&mut self, dimension: Dimension) {
         self.dimension = dimension;
         self.columns.clear();
+        self.entities.clear();
+        self.inventory.open_container = None;
     }
 
     pub fn load_chunk(&mut self, chunk: &ChunkData) -> Result<(), WorldError> {

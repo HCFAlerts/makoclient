@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
 use mako_integrated_server::Saves;
-use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
@@ -42,6 +41,11 @@ const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
 const OFFER_IMPORT_W: f32 = 90.0;
 const OFFER_LATER_W: f32 = 50.0;
 const OFFER_MARGIN: f32 = 6.0;
+const SAFE_LINE_H: f32 = 10.0;
+const SAFE_PAD: f32 = 8.0;
+const SAFE_PANEL_W: f32 = 260.0;
+const SAFE_BUTTON_W: f32 = 80.0;
+const YELLOW: u32 = 0xffff55;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -198,6 +202,7 @@ pub enum Page {
 pub enum MenuEvent {
     Connect(Target),
     PlayWorld(String),
+    Copy(String),
     Demo,
     Quit,
     CancelConnect,
@@ -239,6 +244,7 @@ pub struct Menu {
     icons_dirty: bool,
     default_icon: Option<u16>,
     import_offer: Option<String>,
+    safe_mode_notice: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -269,7 +275,7 @@ impl Icons {
         } else {
             favicon::decode(key)
         }?;
-        if self.next >= ICON_SLOTS {
+        if self.next >= crate::importer::ICON_SLOT_BASE {
             return None;
         }
         let slot = self.next;
@@ -294,7 +300,7 @@ impl Icons {
     }
 
     fn full(&self) -> bool {
-        self.next >= ICON_SLOTS
+        self.next >= crate::importer::ICON_SLOT_BASE
     }
 
     fn clear(&mut self) {
@@ -351,6 +357,7 @@ enum Action {
     Reconnect,
     ImportNow,
     ImportLater,
+    DismissSafeMode,
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -418,11 +425,24 @@ impl Menu {
             icons_dirty: true,
             default_icon: None,
             import_offer: None,
+            safe_mode_notice: false,
         }
     }
 
     pub fn set_import_offer(&mut self, offer: Option<String>) {
         self.import_offer = offer;
+    }
+
+    pub fn set_safe_mode_notice(&mut self, shown: bool) {
+        self.safe_mode_notice = shown;
+    }
+
+    fn safe_mode_panel(h: f32) -> (f32, f32, f32) {
+        let lines = crate::safe_mode::NOTICE.len() as f32;
+        let text_h = lines * SAFE_LINE_H;
+        let height = text_h + BUTTON_H + SAFE_PAD * 3.0;
+        let top = ((h - height) / 2.0).max(0.0);
+        (top, height, top + SAFE_PAD + text_h + SAFE_PAD)
     }
 
     fn offer_buttons_x(w: f32) -> (f32, f32) {
@@ -522,6 +542,7 @@ impl Menu {
                 None
             }
             Outcome::Play(folder) => Some(MenuEvent::PlayWorld(folder)),
+            Outcome::Copy(text) => Some(MenuEvent::Copy(text)),
         }
     }
 
@@ -786,6 +807,17 @@ impl Menu {
                 id,
             };
         match &self.page {
+            Page::Title if self.safe_mode_notice => {
+                let (_, _, button_y) = Self::safe_mode_panel(h);
+                vec![item(
+                    cx - SAFE_BUTTON_W / 2.0,
+                    button_y,
+                    SAFE_BUTTON_W,
+                    "OK",
+                    true,
+                    Action::DismissSafeMode,
+                )]
+            }
             Page::Title => {
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
                 let mut items = vec![
@@ -1074,6 +1106,7 @@ impl Menu {
                 self.import_offer = None;
                 return Some(MenuEvent::Import);
             }
+            (Action::DismissSafeMode, _) => self.safe_mode_notice = false,
             (Action::ImportLater, _) => {
                 self.import_offer = None;
                 return Some(MenuEvent::ImportLater);
@@ -1316,6 +1349,15 @@ impl Menu {
             let outcome = worlds.key(code, text, self.last_size);
             return self.worlds_outcome(outcome);
         }
+        if self.safe_mode_notice && self.page == Page::Title {
+            if matches!(
+                code,
+                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+            ) {
+                self.safe_mode_notice = false;
+            }
+            return None;
+        }
         match code {
             KeyCode::Escape => {
                 let back = match self.page {
@@ -1434,28 +1476,56 @@ impl Menu {
                 crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
                 crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 if let Some(offer) = &self.import_offer {
-                    ui.rect(0.0, 0.0, w, OFFER_BANNER_H, mako_render::rgba(0, 0.65), 0.0);
                     let (import_x, _) = Self::offer_buttons_x(w);
                     let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
-                    let text = if font.rendered_width(ui, offer) <= max {
-                        offer.as_str()
-                    } else {
-                        offer.split_inclusive('?').next().unwrap_or(offer)
-                    };
-                    if let Some(line) = wrap(ui, font, text, max).first() {
-                        font.draw(
-                            ui,
-                            OFFER_MARGIN,
-                            (OFFER_BANNER_H - 8.0) / 2.0,
-                            line,
-                            rgb(WHITE),
-                        );
+                    let lines = offer_lines(ui, font, offer, max);
+                    let banner_h = offer_banner_height(lines.len());
+                    ui.rect(0.0, 0.0, w, banner_h, mako_render::rgba(0, 0.65), 0.0);
+                    if !lines.is_empty() {
+                        let start_y = if lines.len() == 1 {
+                            (banner_h - 8.0) / 2.0
+                        } else {
+                            let text_h = lines.len() as f32 * LINE;
+                            ((banner_h - text_h) / 2.0).floor().max(2.0)
+                        };
+                        for (i, line) in lines.iter().enumerate() {
+                            font.draw(
+                                ui,
+                                OFFER_MARGIN,
+                                start_y + i as f32 * LINE,
+                                line,
+                                rgb(WHITE),
+                            );
+                        }
                     }
                 }
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);
                 font.draw(ui, w - width - 4.0, h - 13.0, note, rgb(WHITE));
+                if self.safe_mode_notice {
+                    ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.6), 0.0);
+                    let (top, height, _) = Self::safe_mode_panel(h);
+                    let panel_w = SAFE_PANEL_W.min(w - 8.0);
+                    ui.rect(
+                        (w - panel_w) / 2.0,
+                        top,
+                        panel_w,
+                        height,
+                        mako_render::rgba(0, 0.85),
+                        0.0,
+                    );
+                    for (index, line) in crate::safe_mode::NOTICE.iter().enumerate() {
+                        let color = if index == 0 { YELLOW } else { WHITE };
+                        font.draw_centered(
+                            ui,
+                            w / 2.0,
+                            top + SAFE_PAD + index as f32 * SAFE_LINE_H,
+                            line,
+                            rgb(color),
+                        );
+                    }
+                }
             }
             Page::Servers { selected } => {
                 let list = self.list(size);
@@ -1816,6 +1886,33 @@ fn wrap(ui: &mut Ui, font: &BitmapFont, text: &str, max: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+fn offer_lines(ui: &mut Ui, font: &BitmapFont, offer: &str, max: f32) -> Vec<String> {
+    if max <= 0.0 {
+        return Vec::new();
+    }
+    if font.rendered_width(ui, offer) <= max {
+        return vec![offer.to_string()];
+    }
+    if let Some((head, tail)) = offer.split_once('?') {
+        let first = format!("{head}?").trim().to_string();
+        let second = tail.trim();
+        if !second.is_empty()
+            && font.rendered_width(ui, &first) <= max
+            && font.rendered_width(ui, second) <= max
+        {
+            return vec![first, second.to_string()];
+        }
+    }
+    wrap(ui, font, offer, max)
+}
+
+fn offer_banner_height(lines: usize) -> f32 {
+    if lines <= 1 {
+        return OFFER_BANNER_H;
+    }
+    (lines as f32 * LINE + 8.0).max(OFFER_BANNER_H)
 }
 
 #[cfg(test)]
@@ -2186,6 +2283,67 @@ mod tests {
             Some(MenuEvent::ImportLater)
         );
         assert!(!has_label(&m, size, "Not now"));
+    }
+
+    #[test]
+    fn the_safe_mode_notice_blocks_the_title_until_ok_and_always_fits() {
+        let lang = Arc::new(Translations::default());
+        let mut m = menu();
+        m.set_safe_mode_notice(true);
+        for size in [(320.0, 180.0), (427.0, 240.0), (854.0, 480.0)] {
+            let items = m.items(size);
+            assert_eq!(items.len(), 1);
+            let (top, height, _) = Menu::safe_mode_panel(size.1);
+            assert!(top >= 0.0);
+            assert!(items[0].rect.y + BUTTON_H <= top + height);
+            assert!(items[0].rect.y + BUTTON_H <= size.1);
+        }
+        let size = (427.0, 240.0);
+        assert!(!has_label(&m, size, "Singleplayer"));
+        assert_eq!(m.key(KeyCode::ShiftRight, None, true, &lang), None);
+        assert!(!has_label(&m, size, "Singleplayer"));
+        assert_eq!(click_label(&mut m, size, "OK"), None);
+        assert!(has_label(&m, size, "Singleplayer"));
+        m.set_safe_mode_notice(true);
+        assert_eq!(m.key(KeyCode::Enter, None, false, &lang), None);
+        assert!(has_label(&m, size, "Singleplayer"));
+    }
+
+    #[test]
+    fn the_import_offer_wraps_the_full_message_at_large_gui_scales() {
+        let offer = crate::importer::OFFER.replace("{label}", "Lunar Client");
+        let font = BitmapFont::from_atlas(&[]);
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 3.0);
+
+        for width in [320.0, 427.0, 480.0, 640.0, 800.0] {
+            let (import_x, _) = Menu::offer_buttons_x(width);
+            let max = (import_x - OFFER_MARGIN * 2.0).max(0.0);
+            let lines = offer_lines(&mut ui, &font, &offer, max);
+            assert!(!lines.is_empty());
+            assert_eq!(lines.join(" "), offer);
+            for line in &lines {
+                assert!(
+                    font.rendered_width(&mut ui, line) <= max,
+                    "line {line:?} exceeded {max} at width {width}"
+                );
+            }
+            let banner_h = offer_banner_height(lines.len());
+            let text_h = lines.len() as f32 * LINE;
+            assert!(banner_h >= OFFER_BANNER_H);
+            assert!(banner_h >= text_h + 8.0);
+        }
+
+        let second = offer.split_once('?').unwrap().1.trim();
+        let sentence_max = font.rendered_width(&mut ui, second) + 2.0;
+        assert_eq!(
+            offer_lines(&mut ui, &font, &offer, sentence_max),
+            vec!["Coming from Lunar Client?".to_string(), second.to_string()]
+        );
+        assert_eq!(offer_banner_height(1), OFFER_BANNER_H);
+        assert_eq!(offer_banner_height(2), 2.0 * LINE + 8.0);
+        assert!(offer_banner_height(3) > offer_banner_height(2));
+        assert!(offer_lines(&mut ui, &font, &offer, 0.0).is_empty());
     }
 
     #[test]

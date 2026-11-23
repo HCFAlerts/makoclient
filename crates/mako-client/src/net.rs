@@ -1763,6 +1763,78 @@ mod tests {
     }
 
     #[test]
+    fn own_effects_reach_the_world_and_others_do_not() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (applied_tx, applied_rx) = std::sync::mpsc::channel::<()>();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut s = Server {
+                reader: BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: FrameCodec::new(),
+            };
+            s.read();
+            s.read();
+            s.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+            s.send(&cb::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            for (entity_id, effect_id) in [(9, 2), (7, 1), (7, 8)] {
+                s.send(&cb::EntityEffect {
+                    entity_id,
+                    effect_id,
+                    amplifier: 1,
+                    duration: 200,
+                    hide_particles: false,
+                });
+            }
+            let _ = applied_rx.recv();
+            s.send(&cb::RemoveEntityEffect {
+                entity_id: 7,
+                effect_id: 1,
+            });
+            let _ = finish_rx.recv();
+        });
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+        let mut net = NetSession::connect(&target).unwrap();
+        let mut world = World::new();
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while world.effects.get(8).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            seen.extend(net.poll(&mut world).unwrap().effects);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(seen, [(1, 1, 200), (8, 1, 200)]);
+        assert_eq!(world.effects.get(1).map(|e| e.amplifier), Some(1));
+        assert!(world.effects.get(2).is_none());
+        assert_eq!(mako_physics::Effects::of(&world.effects).jump_boost, 2);
+        applied_tx.send(()).unwrap();
+        while world.effects.get(1).is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            net.poll(&mut world).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(world.effects.get(8).is_some());
+        finish_tx.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn block_actions_queue_chest_note_and_piston_sounds() {
         let mut world = World::new();
         let mut changes = Changes::default();

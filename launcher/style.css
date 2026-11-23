@@ -1966,6 +1966,7 @@ dialog::backdrop {
   }
 }
 .import-hint .btn,
+.safe-mode .btn,
 .import-source .btn {
   min-height: 2rem;
   padding: 0 0.875rem;

@@ -6,10 +6,11 @@ use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
     Aabb, Abilities, Attribute, Boat, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue,
     DigStatus, EntityAction, Input, Modifier, MovePacket, Pick, Player, SentState, Target, TickEnd,
-    TickOutput, TickStart, Walker, break_cue, entity_box, fall_damage, hit_cue, landing_multiplier,
-    mounted_offset, pick,
+    TickOutput, TickStart, Walker, adventure_outline, break_cue, entity_box, fall_damage, hit_cue,
+    landing_multiplier, mounted_offset, pick,
 };
 use mako_protocol::Packet;
+use mako_protocol::nbt::{Nbt, write_root};
 use mako_protocol::play::clientbound::{
     AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
     PlayerAbilities as AbilitiesIn, RemoveEntityEffect,
@@ -106,9 +107,17 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         None => Vec::new(),
     };
     let name = spec.get("name").and_then(Value::as_str).unwrap_or("");
-    let tagged = !name.is_empty() || !enchantments.is_empty();
+    let can_destroy = block_names(spec, "can_destroy")?;
+    let can_place_on = block_names(spec, "can_place_on")?;
+    let listed = !can_destroy.is_empty() || !can_place_on.is_empty();
+    let tagged = !name.is_empty() || !enchantments.is_empty() || listed;
     let tag_hash = if tagged {
-        let seed = name_hash(name);
+        let seed = can_destroy.iter().fold(name_hash(name), |h, block| {
+            h ^ name_hash(block).rotate_left(1)
+        });
+        let seed = can_place_on
+            .iter()
+            .fold(seed, |h, block| h ^ name_hash(block).rotate_left(2));
         enchantments.iter().fold(seed, |h, e| {
             (h ^ u64::from(e.id as u16) << 16 ^ u64::from(e.level as u16))
                 .wrapping_mul(0x100_0000_01b3)
@@ -128,7 +137,11 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
         tag_hash,
-        raw_tag: (!name.is_empty()).then(|| display_name_tag(name)),
+        raw_tag: if listed {
+            Some(block_list_tag(name, &can_destroy, &can_place_on))
+        } else {
+            (!name.is_empty()).then(|| display_name_tag(name))
+        },
         dye: None,
     })
 }
@@ -141,6 +154,37 @@ fn display_name_tag(name: &str) -> Box<[u8]> {
     tag.extend_from_slice(&(name.len() as u16).to_be_bytes());
     tag.extend_from_slice(name.as_bytes());
     tag.extend_from_slice(&[0, 0]);
+    tag.into()
+}
+
+fn block_names(spec: &Value, key: &str) -> Result<Vec<String>> {
+    let Some(list) = spec.get(key) else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or("block list")?
+        .iter()
+        .map(|v| Ok(v.as_str().ok_or("block list entry")?.to_owned()))
+        .collect()
+}
+
+fn block_list_tag(name: &str, can_destroy: &[String], can_place_on: &[String]) -> Box<[u8]> {
+    let list = |blocks: &[String]| Nbt::List(blocks.iter().cloned().map(Nbt::String).collect());
+    let mut fields = Vec::new();
+    if !can_destroy.is_empty() {
+        fields.push(("CanDestroy".to_owned(), list(can_destroy)));
+    }
+    if !can_place_on.is_empty() {
+        fields.push(("CanPlaceOn".to_owned(), list(can_place_on)));
+    }
+    if !name.is_empty() {
+        fields.push((
+            "display".to_owned(),
+            Nbt::Compound(vec![("Name".to_owned(), Nbt::String(name.to_owned()))]),
+        ));
+    }
+    let mut tag = Vec::new();
+    write_root(&mut tag, Some(&Nbt::Compound(fields)));
     tag.into()
 }
 
@@ -1346,6 +1390,26 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
         if let Some(slot) = clicker.sync_slot(world.inventory.selected()) {
             ours.push(format!("held_item {slot}"));
+        }
+        if let Some(outline) = expected.get("outline").and_then(Value::as_bool) {
+            let picked = pick(
+                &world,
+                player.eye_position(),
+                player.head_yaw,
+                player.pitch,
+                false,
+                Vec::new(),
+                &mut scratch,
+            );
+            let shown = match picked {
+                Pick::Block { block, .. } => world.inventory.held().is_some_and(|stack| {
+                    adventure_outline(stack, world.block(block[0], block[1], block[2]).id())
+                }),
+                _ => false,
+            };
+            if shown != outline {
+                diff.push(format!("tick {tick}: outline {shown}, java {outline}"));
+            }
         }
         if let Some(target) = expected.get("target") {
             let picked = pick(

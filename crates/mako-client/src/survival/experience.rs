@@ -37,6 +37,13 @@ impl Experience {
         }
     }
 
+    pub fn add_levels(&mut self, levels: i32) {
+        self.level = self.level.saturating_add(levels);
+        if self.level < 0 {
+            *self = Self::default();
+        }
+    }
+
     pub fn death_drop(&self) -> i32 {
         (self.level * 7).min(100)
     }

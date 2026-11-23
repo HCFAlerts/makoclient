@@ -9,13 +9,13 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    ChunkStore, GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player,
-    read_tiles,
+    ChunkStore, GameMode, GameRules, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed,
+    read_player, read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, dragon_parts,
-    entity_box, eye_medium, outline_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget,
+    adventure_outline, dragon_parts, entity_box, eye_medium, outline_box, pick,
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
@@ -59,6 +59,7 @@ use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
+use crate::commands::{self, Change};
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::debug_screen::{self, DebugInfo, DebugSample};
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -76,7 +77,7 @@ use crate::importer::Importer;
 use crate::input::Input;
 use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
-use crate::limiter::{FrameLimiter, effective_limit};
+use crate::limiter::{FrameLimiter, Pacing, WindowActivity, effective_limit, next_wake, pacing};
 use crate::links;
 use crate::local_windows::LocalWindows;
 use crate::lod_source::WorldSurface;
@@ -105,7 +106,7 @@ use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::smooth_scroll::wheel_lines;
 use crate::sound::Sounds;
-use crate::survival::{self, Survival};
+use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
 use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
@@ -323,6 +324,7 @@ pub struct App {
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Skins,
+    cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
     saturation: f32,
@@ -355,6 +357,7 @@ pub struct App {
     chunk_borders: bool,
     f3_held: bool,
     last_frame: Instant,
+    last_logic: Instant,
     fps_since: Instant,
     frames: u32,
     session_stats: crate::telemetry::SessionStats,
@@ -374,6 +377,9 @@ pub struct App {
     pack_requests: VecDeque<ResourcePackSend>,
     game_options: GameOptions,
     limiter: FrameLimiter,
+    logic_limiter: FrameLimiter,
+    window_activity: WindowActivity,
+    background: bool,
     frame_stats: Option<crate::framestats::FrameStats>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -959,10 +965,21 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
+            crate::cosmetics_sync::CosmeticsSync::start(
+                mako_auth::Endpoints::default(),
+                options.session.clone(),
+            )
+        } else {
+            crate::cosmetics_sync::CosmeticsSync::disabled()
+        };
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let mut game_options = GameOptions::load(options_path().as_deref());
+        if crate::safe_mode::active() {
+            game_options.reset_graphics();
+        }
         if let Some(benchmark) = &options.benchmark {
             benchmark.apply(&mut game_options);
         }
@@ -974,7 +991,11 @@ impl App {
         );
         camera.fov_y = game_options.fov_radians();
         let uuid = options.session.as_ref().map(|s| s.uuid.as_str());
-        let mods = Mods::load(mods_path(uuid, &options.name));
+        let mods = if crate::safe_mode::active() {
+            Mods::paused()
+        } else {
+            Mods::load(mods_path(uuid, &options.name))
+        };
         let mut mod_menu = ModMenu::new();
         let mut importer = Importer::new(
             config_dir(),
@@ -1045,6 +1066,7 @@ impl App {
             menu: {
                 let mut menu = Menu::new(&options.name);
                 menu.set_direct_address(game_options.last_server.replace('_', ":"));
+                menu.set_safe_mode_notice(crate::safe_mode::active());
                 menu
             },
             in_game: false,
@@ -1065,6 +1087,7 @@ impl App {
             needles: Needles::default(),
             spawn_point: None,
             skins: Skins::new(cache_dir()),
+            cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
             saturation: 5.0,
@@ -1097,6 +1120,7 @@ impl App {
             fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
+            last_logic: now,
             fps_since: now,
             frames: 0,
             session_stats: crate::telemetry::SessionStats::default(),
@@ -1116,6 +1140,9 @@ impl App {
             pack_requests: VecDeque::new(),
             game_options,
             limiter: FrameLimiter::default(),
+            logic_limiter: FrameLimiter::default(),
+            window_activity: WindowActivity::default(),
+            background: false,
             frame_stats: options
                 .benchmark
                 .as_ref()
@@ -1432,7 +1459,10 @@ impl App {
     }
 
     fn save_options(&mut self) {
-        if let Err(error) = self.game_options.save(options_path().as_deref()) {
+        if let Err(error) = self
+            .game_options
+            .save(crate::safe_mode::options_save_path(options_path()).as_deref())
+        {
             log::warn!("cannot save options: {error}");
         }
         self.send_client_settings();
@@ -1683,6 +1713,7 @@ impl App {
         };
         let (session, world, spawn) = sandbox::open(terrain, store, start);
         self.reset_world();
+        self.difficulty = Some(meta.difficulty.id());
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
             if !benchmark.mobs {
@@ -1715,6 +1746,11 @@ impl App {
             .is_some()
             .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
         let mut survival = Survival::new(mode, world_spawn, start);
+        survival.set_keep_inventory(meta.rules.keep_inventory);
+        survival.set_daylight_cycle(meta.rules.daylight_cycle);
+        if !meta.rules.mob_spawning {
+            self.mobs.set_spawning(false);
+        }
         survival.restore(&mut self.world, &player_data);
         survival.restore_tiles(&saved_tiles);
         let columns: Vec<_> = self
@@ -1974,6 +2010,9 @@ impl App {
             }
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
+            MenuEvent::Copy(text) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &text);
+            }
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
@@ -2001,7 +2040,11 @@ impl App {
     }
 
     fn offer_import(&mut self) {
-        if self.import_offered || self.in_game || self.menu.page != Page::Title {
+        if self.import_offered
+            || self.in_game
+            || self.menu.page != Page::Title
+            || crate::safe_mode::active()
+        {
             return;
         }
         let options = self.game_options.to_text();
@@ -3061,19 +3104,22 @@ impl App {
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
-        if !self.in_game || !self.physics_active() || self.gamemode >= 2 || self.hud.hidden {
+        if !self.in_game || !self.physics_active() || self.gamemode >= 3 || self.hud.hidden {
             return None;
         }
         let player = &self.sim.player;
         let (x, y, z) = player.interpolated_position(self.sim.alpha());
         let eye = [x, y + f64::from(player.eye_height()), z];
-        block_outline(
+        let adventure = self.gamemode == 2;
+        let held = self.world.inventory.held();
+        block_outline_where(
             &self.world,
             eye,
             (player.yaw, player.pitch),
             self.gamemode == 1,
             self.vehicle,
             &mut self.outline_boxes,
+            |id| !adventure || held.is_some_and(|stack| adventure_outline(stack, id)),
         )
     }
 
@@ -3315,7 +3361,10 @@ impl App {
             }
             self.local_packs = local;
             self.game_options.resource_packs = names;
-            if let Err(error) = self.game_options.save(options_path().as_deref()) {
+            if let Err(error) = self
+                .game_options
+                .save(crate::safe_mode::options_save_path(options_path()).as_deref())
+            {
                 log::warn!("cannot save resource pack selection: {error}");
             }
         }
@@ -4240,6 +4289,9 @@ impl App {
     fn local_chat(&mut self, text: &str) {
         let now = Instant::now();
         let white = mako_render::rgb(0xffffff);
+        if text.starts_with('/') && self.local_command(text) {
+            return;
+        }
         if text.starts_with('/') {
             let message = self
                 .lang
@@ -4257,10 +4309,131 @@ impl App {
     }
 
     fn tab_complete_chat(&mut self, mut text: String) {
-        if self.tab_completion.tab(&mut text) {
+        let request = self.tab_completion.tab(&mut text);
+        let local = request && self.net.is_none();
+        if request && !local {
             self.request_tab_complete(&text);
         }
+        let matches = if local {
+            self.with_command_context(|context| commands::complete(&text, context))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         self.hud.screen = Screen::Chat(text);
+        if local {
+            self.apply_tab_matches(matches, Instant::now());
+        }
+    }
+
+    fn with_command_context<R>(&self, run: impl FnOnce(&commands::Context) -> R) -> Option<R> {
+        let meta = self.world_save.as_ref()?.meta();
+        let survival = self.survival.as_ref()?;
+        let effects: Vec<u8> = self.world.effects.iter().map(|effect| effect.id).collect();
+        let player = &self.sim.player;
+        Some(run(&commands::Context {
+            player: &self.player_name,
+            position: [player.x, player.y, player.z],
+            rotation: [player.yaw, player.pitch],
+            seed: meta.seed,
+            cheats: meta.cheats,
+            ticks: survival.total_ticks(),
+            rules: meta.rules,
+            effects: &effects,
+        }))
+    }
+
+    fn local_command(&mut self, text: &str) -> bool {
+        let Some(run) = self.with_command_context(|context| commands::run(text, context)) else {
+            return false;
+        };
+        let line = commands::render(&run.reply, &self.lang);
+        let mut save = false;
+        for change in run.changes {
+            save |= matches!(
+                change,
+                Change::GameMode(_) | Change::Difficulty(_) | Change::Rules(_)
+            );
+            self.apply_command(change);
+        }
+        self.hud.push_chat(line, 1, Instant::now());
+        if save {
+            self.save_world(true);
+        }
+        true
+    }
+
+    fn apply_command(&mut self, change: Change) {
+        let (Some(survival), Some(save)) = (self.survival.as_mut(), self.world_save.as_mut())
+        else {
+            return;
+        };
+        match change {
+            Change::GameMode(game_mode) => {
+                save.meta_mut().game_mode = game_mode;
+                let mode = match game_mode {
+                    GameMode::Survival => survival::Mode::Survival,
+                    GameMode::Creative => survival::Mode::Creative,
+                };
+                survival.set_mode(mode);
+                self.set_local_gamemode(mode);
+            }
+            Change::SetTime(ticks) => survival.set_time(ticks),
+            Change::AddTime(ticks) => survival.add_time(ticks),
+            Change::Teleport { position, rotation } => {
+                let [x, y, z] = position;
+                self.sim.spawn(x, y, z, rotation[0], rotation[1]);
+                self.sim.sync_camera(&mut self.camera);
+            }
+            Change::Give(stack) => survival.give(&mut self.world, stack, &self.sim.player),
+            Change::Weather(weather) => {
+                let raining = weather != commands::Weather::Clear;
+                self.weather
+                    .apply_game_state(if raining { 1 } else { 2 }, 0.0);
+                let thunder = weather == commands::Weather::Thunder;
+                self.weather
+                    .apply_game_state(8, if thunder { 1.0 } else { 0.0 });
+            }
+            Change::Difficulty(difficulty) => {
+                save.meta_mut().difficulty = difficulty;
+                self.difficulty = Some(difficulty.id());
+            }
+            Change::Kill => {
+                survival.kill(&mut self.world, &self.sim.player);
+                if !survival.is_survival() {
+                    self.respawn_local();
+                }
+            }
+            Change::Effect {
+                id,
+                ticks,
+                amplifier,
+            } => self.world.effects.apply(mako_world::Effect {
+                id,
+                amplifier,
+                duration: ticks,
+            }),
+            Change::RemoveEffect(id) => self.world.effects.remove(id),
+            Change::ClearEffects => self.world.effects.clear(),
+            Change::Heal(amount) => survival.heal(amount),
+            Change::Harm(amount) => {
+                survival.hurt_player(&self.world, Damage::Magic, amount);
+            }
+            Change::Experience(points) => survival.add_experience(points),
+            Change::Levels(levels) => survival.add_levels(levels),
+            Change::Rules(rules) => {
+                save.meta_mut().rules = rules;
+                self.apply_rules(rules);
+            }
+        }
+    }
+
+    fn apply_rules(&mut self, rules: GameRules) {
+        if let Some(survival) = self.survival.as_mut() {
+            survival.set_keep_inventory(rules.keep_inventory);
+            survival.set_daylight_cycle(rules.daylight_cycle);
+        }
+        self.mobs.set_spawning(rules.mob_spawning);
     }
 
     fn request_tab_complete(&mut self, text: &str) {
@@ -4402,7 +4575,7 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
-            if let Some(range) = entity.mob_render_range()
+            if let Some(range) = entity.render_range()
                 && sample.position.distance_squared(camera.position) >= range * range
             {
                 continue;
@@ -4638,6 +4811,11 @@ impl App {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            if let Some(range) = entity.render_range()
+                && pos.distance_squared(camera.position) >= range * range
+            {
+                continue;
+            }
             let reach = match entity.kind {
                 EntityKind::Object {
                     kind: OBJECT_BOBBER,
@@ -5025,6 +5203,11 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if entity.render_range().is_some_and(|range| {
+                sample.position.distance_squared(camera.position) >= range * range
+            }) {
+                continue;
+            }
             if !frustum.intersects_aabb(
                 sample.position - PLAYER_CULL_BELOW,
                 sample.position + PLAYER_CULL_ABOVE,
@@ -5038,7 +5221,16 @@ impl App {
                 let textures = info
                     .and_then(|i| i.textures.as_ref())
                     .filter(|_| !hide_skin);
-                let look = self.skins.look(uuid, textures);
+                let mut look = self.skins.look(uuid, textures);
+                if !hide_skin
+                    && self.mods.cosmetics_allowed()
+                    && let Some((key, png)) = self
+                        .cosmetics_sync
+                        .cape(uuid)
+                        .and_then(crate::cosmetics::CapeChoice::texture)
+                {
+                    look.cape = self.skins.embedded_cape(key, png);
+                }
                 let cape = look
                     .cape
                     .filter(|_| info.is_some() && entity.skin_parts & SKIN_PART_CAPE != 0)
@@ -5247,7 +5439,7 @@ impl App {
                     Vec3::new(x as f32, y as f32, z as f32)
                 });
             if entity
-                .mob_render_range()
+                .render_range()
                 .is_some_and(|range| position.distance_squared(viewer) >= range * range)
             {
                 continue;
@@ -5268,7 +5460,8 @@ impl App {
     fn own_look(&self) -> Look {
         let mut look = self.own_skin_look();
         if !self.mods.nick_hides_skin()
-            && let Some((key, png)) = crate::cosmetics::current().texture()
+            && self.mods.cosmetics_allowed()
+            && let Some((key, png)) = crate::cosmetics::effective().texture()
         {
             look.cape = self.skins.embedded_cape(key, png);
         }
@@ -5979,32 +6172,9 @@ impl App {
         }
     }
 
-    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        profiling::finish_frame!();
-        profiling::scope!("frame");
-        let now = Instant::now();
-        self.map_slots.begin_frame();
-        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
-        self.session_stats.frame(elapsed, self.in_game);
-        let dt = elapsed.min(0.1);
-        self.last_frame = now;
-        if self.options.connect.is_none()
-            && !self.in_game
-            && self.gfx.is_some()
-            && let Some(entry) = self.frame_stats.as_mut().and_then(|s| s.entry())
-        {
-            match entry {
-                crate::framestats::Entry::Demo => self.enter_demo(),
-                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
-                crate::framestats::Entry::World(folder) => self.enter_world(&folder),
-            }
-        }
-        if let Some(s) = &mut self.frame_stats {
-            s.begin(now);
-        }
-        self.drive_stats_scene(now);
-        let mut t_phase = now;
-
+    fn step_logic(&mut self, now: Instant) -> (bool, bool) {
+        let elapsed = now.duration_since(self.last_logic).as_secs_f32();
+        self.last_logic = now;
         if self.in_game {
             if let Err(error) = self.update_network() {
                 let reason = format!("{error:#}");
@@ -6064,14 +6234,83 @@ impl App {
                 self.save_world(false);
             }
         }
-        if self.in_game && self.physics_active() && !world_paused {
-            if let Err(error) = self.run_physics(elapsed) {
-                self.leave_game(Page::Disconnected {
-                    kind: DisconnectKind::Lost,
-                    reason: format!("{error:#}"),
-                });
+        let ran_physics = self.in_game && self.physics_active() && !world_paused;
+        if ran_physics && let Err(error) = self.run_physics(elapsed) {
+            self.leave_game(Page::Disconnected {
+                kind: DisconnectKind::Lost,
+                reason: format!("{error:#}"),
+            });
+        }
+        (world_paused, ran_physics)
+    }
+
+    fn background_pacing_allowed(&self) -> bool {
+        #[cfg(feature = "frame-log")]
+        let logging = self.frame_log.is_some();
+        #[cfg(not(feature = "frame-log"))]
+        let logging = false;
+        !logging && self.frame_stats.is_none() && self.options.benchmark.is_none()
+    }
+
+    fn background_frame(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        now: Instant,
+        frames: Option<u32>,
+        logic: u32,
+    ) {
+        self.background = true;
+        let frame_wait = match frames {
+            Some(fps) => self.limiter.wait_until(now, Some(fps)),
+            None => {
+                self.limiter.reset();
+                Some(now + Duration::from_secs(1))
             }
-        } else if self.in_game && (!self.sim.is_active() || self.free_fly) {
+        };
+        let logic_wait = self.logic_limiter.wait_until(now, Some(logic));
+        if frame_wait.is_none() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            match (DRAW_IN_ABOUT_TO_WAIT, &self.gfx) {
+                (true, _) => self.redraw(event_loop),
+                (false, Some(gfx)) => gfx.window.request_redraw(),
+                (false, None) => {}
+            }
+        } else if logic_wait.is_none() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            self.step_logic(Instant::now());
+        } else if let Some(wake) = next_wake(frame_wait, logic_wait) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        profiling::finish_frame!();
+        profiling::scope!("frame");
+        let now = Instant::now();
+        self.map_slots.begin_frame();
+        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        self.session_stats.frame(elapsed, self.in_game);
+        let dt = elapsed.min(0.1);
+        self.last_frame = now;
+        if self.options.connect.is_none()
+            && !self.in_game
+            && self.gfx.is_some()
+            && let Some(entry) = self.frame_stats.as_mut().and_then(|s| s.entry())
+        {
+            match entry {
+                crate::framestats::Entry::Demo => self.enter_demo(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
+                crate::framestats::Entry::World(folder) => self.enter_world(&folder),
+            }
+        }
+        if let Some(s) = &mut self.frame_stats {
+            s.begin(now);
+        }
+        self.drive_stats_scene(now);
+        let mut t_phase = now;
+
+        let (world_paused, ran_physics) = self.step_logic(now);
+        if !ran_physics && self.in_game && (!self.sim.is_active() || self.free_fly) {
             let speed = if self.input.fast() {
                 FLY_SPEED * FAST_MULTIPLIER
             } else {
@@ -6445,7 +6684,20 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
+        let allowed = self.mods.cosmetics_allowed();
+        self.cosmetics_sync.tick(
+            Instant::now(),
+            crate::cosmetics::current(),
+            own_uuid,
+            self.world
+                .players
+                .iter()
+                .filter(|_| allowed)
+                .map(|player| player.uuid),
+        );
         self.menu.pump_icons(&gfx.renderer);
+        self.mod_menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]
@@ -6648,6 +6900,7 @@ impl ApplicationHandler for App {
             Ok(gfx) => {
                 self.gfx = Some(gfx);
                 self.last_frame = Instant::now();
+                self.last_logic = self.last_frame;
                 self.fps_since = self.last_frame;
                 if self.options.singleplayer {
                     self.enter_default_world();
@@ -6664,6 +6917,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.window_activity.event(&event);
         if self.quick_setup() {
             match crate::benchmark::gate(&event) {
                 crate::benchmark::Gate::Cancel => {
@@ -7033,6 +7287,29 @@ impl ApplicationHandler for App {
         };
         let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
         let now = Instant::now();
+        if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
+            self.window_activity
+                .set_minimized(gfx.window.is_minimized());
+        }
+        let limit = match self.background_pacing_allowed() {
+            true => pacing(
+                limit,
+                self.game_options.inactivity_fps,
+                self.window_activity.state(),
+            ),
+            false => Pacing::Foreground(limit),
+        };
+        let limit = match limit {
+            Pacing::Foreground(limit) => limit,
+            Pacing::Background { frames, logic } => {
+                self.background_frame(event_loop, now, frames, logic);
+                return;
+            }
+        };
+        if std::mem::take(&mut self.background) {
+            self.limiter.reset();
+            self.logic_limiter.reset();
+        }
         match self.limiter.wait_until(now, limit) {
             Some(wake) => match wake.checked_sub(LIMITER_SPIN).filter(|&at| at > now) {
                 Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
@@ -7184,10 +7461,22 @@ fn crack_model(world: &World, block: [i32; 3]) -> Option<mako_render::block_mode
 pub fn block_outline(
     world: &World,
     eye: [f64; 3],
+    rotation: (f32, f32),
+    creative: bool,
+    vehicle: Option<i32>,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Vec3, Vec3)> {
+    block_outline_where(world, eye, rotation, creative, vehicle, scratch, |_| true)
+}
+
+fn block_outline_where(
+    world: &World,
+    eye: [f64; 3],
     (yaw, pitch): (f32, f32),
     creative: bool,
     vehicle: Option<i32>,
     scratch: &mut Vec<Aabb>,
+    shown: impl Fn(u16) -> bool,
 ) -> Option<(Vec3, Vec3)> {
     if eye_medium(world, eye) == Medium::Water {
         return None;
@@ -7204,6 +7493,9 @@ pub fn block_outline(
     let Pick::Block { block, .. } = picked else {
         return None;
     };
+    if !shown(world.block(block[0], block[1], block[2]).id()) {
+        return None;
+    }
     let b = outline_box(world, block, scratch)?;
     Some((
         Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
@@ -7346,6 +7638,31 @@ mod tests {
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
 
+    #[test]
+    fn adventure_outlines_need_the_block_in_a_held_list() {
+        use mako_protocol::nbt::{Nbt, write_root};
+        let tagged = |field: &str| {
+            let mut raw = Vec::new();
+            let list = Nbt::List(vec![Nbt::String("stone".to_owned())]);
+            write_root(
+                &mut raw,
+                Some(&Nbt::Compound(vec![(field.to_owned(), list)])),
+            );
+            let mut stack = mako_world::ItemStack::new(280, 1, 0);
+            stack.raw_tag = Some(raw.into_boxed_slice());
+            stack.tag_hash = 1;
+            stack
+        };
+        assert!(adventure_outline(&tagged("CanDestroy"), 1));
+        assert!(adventure_outline(&tagged("CanPlaceOn"), 1));
+        assert!(!adventure_outline(&tagged("CanDestroy"), 3));
+        assert!(!adventure_outline(&tagged("Lore"), 1));
+        assert!(!adventure_outline(
+            &mako_world::ItemStack::new(280, 1, 0),
+            1
+        ));
+    }
+
     fn back_button() -> mako_mods::KeyBind {
         mako_mods::KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
     }
@@ -7389,6 +7706,46 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn local_commands_follow_the_cheats_setting_and_change_the_world() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            cheats: true,
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Cheats", 5, settings, 0).unwrap();
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.enter_world_in(&saves, &folder);
+        assert!(app.world_save.is_some());
+        app.send_typed_chat("/gamemode 1");
+        app.send_typed_chat("/time set 6000");
+        app.send_typed_chat("/difficulty peaceful");
+        app.send_typed_chat("/gamerule keepInventory true");
+        app.send_typed_chat("/xp 5L");
+        assert_eq!(app.gamemode, 1);
+        assert_eq!(app.difficulty, Some(0));
+        let survival = app.survival.as_ref().unwrap();
+        assert_eq!(survival.time_of_day(), 6000);
+        assert_eq!(survival.experience().1, 5);
+        let meta = app.world_save.as_ref().unwrap().meta().clone();
+        assert_eq!(meta.game_mode, GameMode::Creative);
+        assert_eq!(
+            meta.difficulty,
+            mako_integrated_server::Difficulty::Peaceful
+        );
+        assert!(meta.rules.keep_inventory);
+        app.hud.screen = Screen::Chat(String::new());
+        app.tab_complete_chat("/gamer".to_string());
+        assert_eq!(app.hud.screen, Screen::Chat("/gamerule".to_string()));
+        app.world_save.as_mut().unwrap().meta_mut().cheats = false;
+        app.send_typed_chat("/time set 100");
+        assert_eq!(app.survival.as_ref().unwrap().time_of_day(), 6000);
+        let last = app.hud.chat_message_texts().pop().unwrap();
+        assert!(last.contains("commands.generic.permission"), "{last}");
     }
 
     #[test]

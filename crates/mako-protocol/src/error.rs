@@ -58,6 +58,8 @@ pub enum Error {
     InvalidAction { what: &'static str, value: i32 },
     #[error("nbt nesting is too deep")]
     NbtTooDeep,
+    #[error("slot nesting is too deep")]
+    SlotTooDeep,
     #[error("invalid nbt: {0}")]
     InvalidNbt(&'static str),
     #[error("login rejected: {0}")]
@@ -66,6 +68,10 @@ pub enum Error {
     EncryptionRequired,
     #[error("server sent an invalid public key")]
     InvalidPublicKey,
+    #[error("invalid chat signing private key")]
+    InvalidPrivateKey,
+    #[error("could not sign the chat message")]
+    ChatSigning,
     #[error("could not encrypt the login reply")]
     Encryption,
     #[error("the system random number generator failed")]

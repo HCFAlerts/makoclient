@@ -1,4 +1,5 @@
-use mako_protocol::nbt::read_root;
+use mako_protocol::nbt::{Nbt, read_root};
+use mako_world::blocks::block_id;
 use mako_world::entities::{META_ALWAYS_NAME, META_CUSTOM_NAME};
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::item_data::max_damage;
@@ -8,14 +9,16 @@ use mako_world::{
 };
 
 use crate::activate::{Activator, activate};
-use crate::placing::{Placement, View, flint_durability, place};
+use crate::placing::{Placement, View, flint_durability, place, place_on_support};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
 };
 
 use crate::aabb::Aabb;
-use crate::dig::{crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear};
+use crate::dig::{
+    crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear, unbroken_wear,
+};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{blocks_movement, collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -294,10 +297,13 @@ pub struct Clicker {
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
     particles: Vec<ClickParticle>,
-    destroyed: Vec<([i32; 3], BlockState)>,
+    destroyed: Vec<([i32; 3], BlockState, Option<ItemStack>)>,
     next_map_id: i16,
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
+    can_destroy: Option<(u64, Box<[u16]>)>,
+    can_place_on: Option<(u64, Box<[u16]>)>,
+    rng: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -333,6 +339,9 @@ impl Default for Clicker {
             next_map_id: 0,
             love: Vec::new(),
             turn: None,
+            can_destroy: None,
+            can_place_on: None,
+            rng: clock_seed(),
         }
     }
 }
@@ -353,7 +362,9 @@ impl Clicker {
         self.particles.drain(..)
     }
 
-    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+    pub fn drain_destroyed(
+        &mut self,
+    ) -> std::vec::Drain<'_, ([i32; 3], BlockState, Option<ItemStack>)> {
         self.destroyed.drain(..)
     }
 
@@ -566,11 +577,14 @@ impl Clicker {
                             return;
                         }
                     }
+                    let support = stack
+                        .as_ref()
+                        .map_or(block, |s| place_on_support(world, s, block, face));
                     let view = View {
                         eye: env.eye,
                         yaw: env.yaw,
                         cursor: offsets,
-                        adventure: env.adventure,
+                        adventure: env.adventure && !self.may_place_on(world, support),
                     };
                     let placement = stack.as_ref().map(|s| {
                         place(world, s, block, face, &view, &env.player_box, env.blockers)
@@ -695,7 +709,7 @@ impl Clicker {
         };
         let state = world.block(cell[0], cell[1], cell[2]);
         let above = [cell[0], cell[1] + 1, cell[2]];
-        if env.adventure
+        if (env.adventure && !self.may_place_on(world, cell))
             || !is_water(state.id())
             || state.meta() != 0
             || world.block(above[0], above[1], above[2]).id() != 0
@@ -1123,7 +1137,7 @@ impl Clicker {
         let Some((cell, face)) = use_trace(world, env, reach, mode) else {
             return;
         };
-        if env.adventure {
+        if env.adventure && !self.may_place_on(world, cell) {
             return;
         }
         if holds == 0 {
@@ -1183,7 +1197,9 @@ impl Clicker {
         let Some((cell, _)) = use_trace(world, env, reach, TraceMode::Liquids) else {
             return;
         };
-        if env.adventure || !is_water(world.block(cell[0], cell[1], cell[2]).id()) {
+        if (env.adventure && !self.may_place_on(world, cell))
+            || !is_water(world.block(cell[0], cell[1], cell[2]).id())
+        {
             return;
         }
         self.fill_bucket(world, ITEM_POTION);
@@ -1236,8 +1252,11 @@ impl Clicker {
 
     fn wear_held_by(&mut self, world: &mut World, durability: i16, amount: i16) {
         let mut cracked = None;
+        let rng = &mut self.rng;
         let broke = world.inventory.held_mut().is_some_and(|stack| {
-            if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
+            let level = stack.enchantment_level(ENCHANTMENT_UNBREAKING);
+            let amount = unbroken_wear(amount, level, |bound| next_below(rng, bound));
+            if amount == 0 {
                 return false;
             }
             stack.damage = stack.damage.saturating_add(amount);
@@ -1334,6 +1353,15 @@ impl Clicker {
         }
     }
 
+    fn may_destroy(&mut self, world: &World, id: u16) -> bool {
+        listed(&mut self.can_destroy, world, "CanDestroy", id)
+    }
+
+    fn may_place_on(&mut self, world: &World, block: [i32; 3]) -> bool {
+        let id = world.block(block[0], block[1], block[2]).id();
+        listed(&mut self.can_place_on, world, "CanPlaceOn", id)
+    }
+
     fn hitting_position(&self, world: &World, block: [i32; 3]) -> bool {
         self.current == block && same_held_item(self.hit_item.as_ref(), world.inventory.held())
     }
@@ -1362,12 +1390,13 @@ impl Clicker {
             id: world.block(block[0], block[1], block[2]).id(),
         });
         let old = world.block(block[0], block[1], block[2]);
+        let tool = world.inventory.held().cloned();
         if !creative {
             self.wear_for_block(world, old.id());
         }
         self.particles
             .push(ClickParticle::Broke { block, state: old });
-        self.destroyed.push((block, old));
+        self.destroyed.push((block, old, tool));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -1382,7 +1411,7 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
-        if env.adventure {
+        if env.adventure && !self.may_destroy(world, id) {
             return false;
         }
         if env.creative {
@@ -1436,9 +1465,6 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
-        if env.adventure {
-            return false;
-        }
         if self.delay > 0 {
             self.delay -= 1;
             return true;
@@ -1457,6 +1483,9 @@ impl Clicker {
         }
         if !self.hitting_position(world, block) {
             return self.click_block(world, block, face, id, env, out);
+        }
+        if env.adventure && !self.may_destroy(world, id) {
+            return false;
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
             return false;
@@ -1599,6 +1628,56 @@ fn horse_food(item: u16) -> (f32, i32, i32) {
         ITEM_GOLDEN_APPLE => (10.0, 240, 10),
         _ => (0.0, 0, 0),
     }
+}
+
+fn listed(cache: &mut Option<(u64, Box<[u16]>)>, world: &World, field: &str, id: u16) -> bool {
+    let Some(stack) = world.inventory.held() else {
+        return false;
+    };
+    if stack.tag_hash == 0 {
+        return false;
+    }
+    let ids = match cache {
+        Some((hash, ids)) if *hash == stack.tag_hash => ids,
+        _ => &cache.insert((stack.tag_hash, block_list(stack, field))).1,
+    };
+    ids.contains(&id)
+}
+
+pub fn adventure_outline(stack: &ItemStack, id: u16) -> bool {
+    stack.tag_hash != 0
+        && (block_list(stack, "CanDestroy").contains(&id)
+            || block_list(stack, "CanPlaceOn").contains(&id))
+}
+
+fn block_list(stack: &ItemStack, field: &str) -> Box<[u16]> {
+    let mut raw = stack.raw_tag.as_deref().unwrap_or_default();
+    let Some(tag) = read_root(&mut raw).ok().flatten() else {
+        return Box::default();
+    };
+    tag.get(field)
+        .and_then(Nbt::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Nbt::as_str)
+        .filter_map(block_id)
+        .collect()
+}
+
+fn clock_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
+        | 1
+}
+
+fn next_below(state: &mut u64, bound: u32) -> u32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    ((x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32) % bound.max(1)
 }
 
 fn display_name(stack: &ItemStack) -> Option<String> {
@@ -2045,6 +2124,102 @@ mod sound_tests {
         heard
     }
 
+    fn hold_can_destroy(world: &mut World, blocks: &[&str]) {
+        hold_listed(world, ItemStack::new(280, 1, 0), "CanDestroy", blocks);
+    }
+
+    fn hold_listed(world: &mut World, mut stack: ItemStack, field: &str, blocks: &[&str]) {
+        let list = blocks
+            .iter()
+            .map(|b| Nbt::String((*b).to_owned()))
+            .collect();
+        let mut raw = Vec::new();
+        mako_protocol::nbt::write_root(
+            &mut raw,
+            Some(&Nbt::Compound(vec![(field.to_owned(), Nbt::List(list))])),
+        );
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        stack.tag_hash = 7;
+        world.inventory.set_slot(HOTBAR_START, Some(stack));
+    }
+
+    fn adventure_dig(world: &mut World, ticks: usize) -> usize {
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let env = ClickEnv {
+            adventure: true,
+            ..env(false)
+        };
+        let mut digs = 0;
+        for n in 0..ticks {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(world, &aim(), input, &env, &mut out);
+            digs += out
+                .drain(..)
+                .filter(|action| matches!(action, ClickAction::Dig { .. }))
+                .count();
+        }
+        digs
+    }
+
+    #[test]
+    fn adventure_mode_digs_only_blocks_the_held_item_can_destroy() {
+        let mut world = world_with(DIRT);
+        assert_eq!(adventure_dig(&mut world, 24), 0);
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+
+        hold_can_destroy(&mut world, &["minecraft:stone"]);
+        assert_eq!(adventure_dig(&mut world, 24), 0);
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+
+        hold_can_destroy(&mut world, &["minecraft:sand", "dirt"]);
+        assert_eq!(adventure_dig(&mut world, 24), 2);
+        assert_eq!(world.block(1, 60, 1).id(), 0);
+    }
+
+    #[test]
+    fn switching_to_adventure_mid_dig_stops_the_dig() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        for n in 0..5 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+        }
+        out.clear();
+        let adventure = ClickEnv {
+            adventure: true,
+            ..env(false)
+        };
+        let input = ClickInput {
+            held: true,
+            ..ClickInput::default()
+        };
+        for _ in 0..30 {
+            clicker.tick(&mut world, &aim(), input, &adventure, &mut out);
+        }
+        assert!(
+            !out.iter().any(|action| matches!(
+                action,
+                ClickAction::Changed { .. }
+                    | ClickAction::Dig {
+                        status: DigStatus::Finish,
+                        ..
+                    }
+            )),
+            "{out:?}"
+        );
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+    }
+
     #[test]
     fn digging_plays_a_hit_every_four_ticks_then_the_break() {
         let mut world = world_with(DIRT);
@@ -2143,7 +2318,7 @@ mod sound_tests {
         let mut clicker = Clicker::default();
         hold_ticks(&mut clicker, &mut world, true, 1);
         let destroyed: Vec<_> = clicker.drain_destroyed().collect();
-        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0), None)]);
         assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
         assert_eq!(clicker.drain_destroyed().count(), 0);
     }
@@ -2359,6 +2534,44 @@ mod sound_tests {
         assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
         assert!(!out.contains(&ClickAction::Swing));
         assert!(matches!(out[1], ClickAction::UseItem { .. }));
+    }
+
+    #[test]
+    fn adventure_mode_places_on_blocks_the_held_item_can_place_on() {
+        let mut env = env(false);
+        env.adventure = true;
+        let mut world = world_with(DIRT);
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["stone", "sand"]);
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::AIR);
+        assert!(!out.contains(&ClickAction::Swing));
+
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(out.contains(&ClickAction::Swing));
+    }
+
+    #[test]
+    fn adventure_can_place_on_checks_the_block_under_replaced_tall_grass() {
+        let mut env = env(false);
+        env.adventure = true;
+        let grass = Pick::Block {
+            pos: [1.5, 61.2, 1.5],
+            block: [1, 61, 1],
+            face: 1,
+        };
+        let mut world = world_with(DIRT);
+        world.set_block(1, 61, 1, BlockState::new(31, 1));
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:tallgrass"]);
+        let out = right_click(&mut world, &grass, &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::new(31, 1));
+        assert!(!out.contains(&ClickAction::Swing));
+
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
+        let out = right_click(&mut world, &grass, &env);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(out.contains(&ClickAction::Swing));
     }
 
     #[test]

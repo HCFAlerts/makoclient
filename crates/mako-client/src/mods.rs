@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT, ServerPolicy,
-    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
+    BUILTIN, COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT,
+    ServerPolicy, SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -93,6 +93,10 @@ impl Mods {
         mods
     }
 
+    pub fn paused() -> Self {
+        Self::new(ModConfig::default(), None)
+    }
+
     pub fn load(path: Option<PathBuf>) -> Self {
         let config = match path.as_deref().map(ModConfig::load) {
             Some(Ok(config)) => config,
@@ -116,6 +120,10 @@ impl Mods {
     pub fn nick(&self) -> Option<&str> {
         self.active(mako_mods::NICK_HIDER)
             .then(|| self.config.nick_text())
+    }
+
+    pub fn cosmetics_allowed(&self) -> bool {
+        self.policy.allows(COSMETICS)
     }
 
     pub fn nick_hides_skin(&self) -> bool {
@@ -187,7 +195,7 @@ impl Mods {
     }
 
     pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
-        let ids = BUILTIN.iter().map(|m| m.id).chain([RECONNECT]);
+        let ids = BUILTIN.iter().map(|m| m.id).chain([RECONNECT, COSMETICS]);
         let received = self.policy.receive(channel, data, ids);
         if let Some(error) = &received.error {
             log::warn!("ignoring {} message: {error}", control::CHANNEL);

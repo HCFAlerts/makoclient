@@ -91,6 +91,8 @@ Sent once, right after the client's `REGISTER`:
 | `fly_boost` | Creative fly boost | No. It makes creative and spectator flight faster while sprinting. Works on servers unless the server disables it. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
 
+`cosmetics` is not a mod menu entry either. Disabling it hides Mako cosmetics (capes) on that connection: other players' and the local player's. The client also stops asking the Mako backend which cosmetics the players on that server wear. The player's pick stays saved.
+
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 
 ## Example: Bukkit or Spigot plugin

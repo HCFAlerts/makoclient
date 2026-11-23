@@ -4,6 +4,7 @@ use std::path::Path;
 use mako_render::FarDetail;
 
 use crate::keybinds::{Action, Bind, KeyBinds};
+use crate::limiter::InactivityFps;
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const MAX_EXTRA_LINES: usize = 512;
@@ -316,6 +317,7 @@ pub struct GameOptions {
     pub max_fps: u32,
     pub chunk_cache_mib: u32,
     pub vsync: bool,
+    pub inactivity_fps: InactivityFps,
     pub gui_scale: u8,
     pub fullscreen: bool,
     pub fullscreen_mode: FullscreenMode,
@@ -362,6 +364,7 @@ impl Default for GameOptions {
             max_fps: 120,
             chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
+            inactivity_fps: InactivityFps::default(),
             gui_scale: 0,
             fullscreen: false,
             fullscreen_mode: FullscreenMode::Borderless,
@@ -454,6 +457,26 @@ fn parse_lang(text: &str) -> Option<String> {
 }
 
 impl GameOptions {
+    pub fn reset_graphics(&mut self) {
+        let defaults = Self::default();
+        self.render_distance = defaults.render_distance;
+        self.far_distance = defaults.far_distance;
+        self.exact_distance = defaults.exact_distance;
+        self.far_detail = defaults.far_detail;
+        self.max_fps = defaults.max_fps;
+        self.chunk_cache_mib = defaults.chunk_cache_mib;
+        self.vsync = defaults.vsync;
+        self.inactivity_fps = defaults.inactivity_fps;
+        self.fullscreen = defaults.fullscreen;
+        self.fullscreen_mode = defaults.fullscreen_mode;
+        self.fancy_graphics = defaults.fancy_graphics;
+        self.smooth_lighting = defaults.smooth_lighting;
+        self.clouds = defaults.clouds;
+        self.particles = defaults.particles;
+        self.mipmap_levels = defaults.mipmap_levels;
+        self.entity_shadows = defaults.entity_shadows;
+    }
+
     pub fn get(&self, slider: Slider) -> f32 {
         match slider {
             Slider::Fov => self.fov,
@@ -540,6 +563,14 @@ impl GameOptions {
 
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
+    }
+
+    pub fn inactivity_fps_label(&self) -> String {
+        format!("Inactivity FPS: {}", self.inactivity_fps.label())
+    }
+
+    pub fn cycle_inactivity_fps(&mut self) {
+        self.inactivity_fps = self.inactivity_fps.next();
     }
 
     pub fn fullscreen_label(&self) -> String {
@@ -871,6 +902,11 @@ impl GameOptions {
                     self.view_bobbing = v;
                 }
             }
+            "makoInactivityFps" => {
+                if let Some(v) = InactivityFps::parse(value.trim()) {
+                    self.inactivity_fps = v;
+                }
+            }
             "fullscreenMode" => {
                 if let Some(v) = FullscreenMode::from_str(value.trim()) {
                     self.fullscreen_mode = v;
@@ -1018,6 +1054,10 @@ impl GameOptions {
         line("maxFps", self.max_fps.to_string());
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
+        line(
+            "makoInactivityFps",
+            self.inactivity_fps.as_str().to_string(),
+        );
         line("guiScale", self.gui_scale.to_string());
         line("fullscreen", self.fullscreen.to_string());
         line("fullscreenMode", self.fullscreen_mode.as_str().to_string());
@@ -1113,6 +1153,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn safe_mode_restores_default_graphics_and_keeps_the_rest() {
+        let defaults = GameOptions::default();
+        let mut options = GameOptions {
+            render_distance: 24,
+            max_fps: UNLIMITED_FPS,
+            vsync: !defaults.vsync,
+            inactivity_fps: InactivityFps::Off,
+            fullscreen: !defaults.fullscreen,
+            fancy_graphics: !defaults.fancy_graphics,
+            clouds: Clouds::Off,
+            mipmap_levels: 4,
+            entity_shadows: !defaults.entity_shadows,
+            fov: 95.0,
+            sensitivity: 0.75,
+            invert_mouse: true,
+            ..GameOptions::default()
+        };
+        options
+            .keys
+            .set(Action::Jump, Bind::Key(KeyCode::KeyX))
+            .unwrap();
+        options.reset_graphics();
+        let expected = GameOptions {
+            fov: 95.0,
+            sensitivity: 0.75,
+            invert_mouse: true,
+            keys: options.keys.clone(),
+            ..GameOptions::default()
+        };
+        assert_eq!(options, expected);
+        assert_eq!(options.keys.get(Action::Jump), Bind::Key(KeyCode::KeyX));
+    }
+
+    #[test]
     fn options_round_trip_through_the_file() {
         let dir = std::env::temp_dir().join(format!("mako-options-{}", std::process::id()));
         let path = dir.join("options.txt");
@@ -1121,6 +1195,7 @@ mod tests {
             render_distance: 6,
             max_fps: UNLIMITED_FPS,
             vsync: false,
+            inactivity_fps: InactivityFps::Minimized,
             gui_scale: 2,
             fullscreen: true,
             fancy_graphics: false,
@@ -1138,6 +1213,7 @@ mod tests {
         options.save(Some(&path)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("fov:95\n"));
+        assert!(text.contains("makoInactivityFps:minimized\n"));
         assert!(text.contains("fancyGraphics:false\n"));
         assert!(text.contains("renderClouds:false\n"));
         assert!(text.contains("key_key.jump:45\n"));
@@ -1186,13 +1262,14 @@ mod tests {
     fn corrupt_values_fall_back_to_defaults_or_clamp() {
         let text = "fov:NaN\nrenderDistance:-4\nmaxFps:9999\nenableVsync:maybe\nguiScale:7\n\
                     gamma:inf\nmouseSensitivity:3\ninvertYMouse:\nkey_key.jump:54\n\
-                    key_key.drop:abc\nkey_key.chat:-500\n\u{0}\u{1}garbage\n:::\nfullscreen:true";
+                    key_key.drop:abc\nkey_key.chat:-500\n\u{0}\u{1}garbage\n:::\nfullscreen:true\nmakoInactivityFps:afk";
         let options = GameOptions::parse(text);
         let defaults = GameOptions::default();
         assert_eq!(options.fov, defaults.fov);
         assert_eq!(options.render_distance, 2);
         assert_eq!(options.max_fps, UNLIMITED_FPS);
         assert_eq!(options.vsync, defaults.vsync);
+        assert_eq!(options.inactivity_fps, defaults.inactivity_fps);
         assert_eq!(options.gui_scale, 0);
         assert_eq!(options.gamma, 0.0);
         assert_eq!(options.sensitivity, 1.0);

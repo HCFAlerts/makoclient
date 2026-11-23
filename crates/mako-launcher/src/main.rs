@@ -78,6 +78,8 @@ struct Snapshot {
     account: account::View,
     quick_setup: QuickSetupView,
     game_files: GameFilesView,
+    download: download::Progress,
+    installed_versions: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -90,7 +92,16 @@ struct QuickSetupView {
 
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
-        self.track_graphics_failures()?;
+        self.track_crashes()?;
+        let installed_versions = mako_assets::MinecraftDir::default_root()
+            .map(|root| {
+                versions::VERSIONS
+                    .iter()
+                    .filter(|version| download::is_version_installed(&root, version.id))
+                    .map(|version| version.id.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Snapshot {
             preferences: self.preferences.clone(),
             catalogue: &CATALOGUE,
@@ -110,6 +121,8 @@ impl Launcher {
                 ready: self.game_files_ready,
                 progress: self.downloader.progress(),
             },
+            download: self.downloader.progress(),
+            installed_versions,
         })
     }
 
@@ -127,20 +140,26 @@ impl Launcher {
         crash::client_dir().map(|dir| dir.join("options.txt"))
     }
 
-    fn track_graphics_failures(&mut self) -> Result<()> {
+    fn track_crashes(&mut self) -> Result<()> {
         let Some(ended) = self.process.take_ended()? else {
             return Ok(());
         };
         let before = self.preferences.clone();
-        if self.preferences.record_session(ended.failed) {
-            self.warning = Some(
-                "The game did not start with the graphics API Quick setup chose, so Mako is back on automatic.".into(),
+        let recovery = self.preferences.record_session(ended.failed);
+        if recovery.safe_mode {
+            let mut warning = String::from(
+                "The game crashed twice in a row, so Mako is in safe mode. All mods are off and graphics are on default settings. Nothing was deleted.",
             );
+            if recovery.api_dropped {
+                warning.push_str(" The graphics API is back on automatic.");
+            }
+            warning.push_str(" Press Turn them back on when you are ready.");
+            self.warning = Some(warning);
         }
         if self.preferences != before
             && let Err(error) = preferences::save(&self.config_path, &self.preferences)
         {
-            eprintln!("Cannot save the graphics failure count: {error:#}");
+            eprintln!("Cannot save the crash count: {error:#}");
         }
         Ok(())
     }
@@ -177,6 +196,9 @@ fn save_preferences(
     with_launcher(state, |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
+        }
+        if launcher.preferences.safe_mode && !preferences.safe_mode {
+            preferences.leave_safe_mode();
         }
         preferences::save(&launcher.config_path, &preferences)?;
         if launcher.preferences.update_channel != preferences.update_channel {
@@ -672,6 +694,19 @@ fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> C
     })
 }
 
+#[tauri::command]
+fn download_version(state: State<'_, Mutex<Launcher>>, version_id: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        if versions::find(&version_id).is_none() {
+            anyhow::bail!("Unknown Minecraft version.");
+        }
+        let root = mako_assets::MinecraftDir::default_root()
+            .context("Could not find the Minecraft folder.")?;
+        launcher.downloader.start(root, version_id)?;
+        launcher.snapshot()
+    })
+}
+
 fn update_settings(app: &tauri::App) -> Option<update::Settings> {
     if account::DEV_BUILD {
         return None;
@@ -828,7 +863,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

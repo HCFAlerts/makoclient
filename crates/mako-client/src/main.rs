@@ -17,8 +17,10 @@ mod chat_item;
 mod chat_view;
 mod chunk_ram;
 mod clipboard;
+mod commands;
 mod containers;
 mod cosmetics;
+mod cosmetics_sync;
 mod crash;
 mod crash_log;
 mod crosshair;
@@ -65,12 +67,14 @@ mod needles;
 mod net;
 mod options;
 mod options_menu;
+mod pack_cache;
 mod pack_menu;
 mod packs;
 mod particles;
 mod pickup;
 mod plugin_channels;
 mod projectiles;
+mod safe_mode;
 mod sandbox;
 mod saves;
 mod scoreboard_ui;
@@ -150,6 +154,9 @@ fn main() -> Result<()> {
         analytics: has("--analytics"),
         crash_reports: !has("--no-crash-reports"),
     });
+    if has("--safe-mode") {
+        safe_mode::enter();
+    }
     let session = if has("--session-from-stdin") {
         Some(
             GameSession::read_from(std::io::stdin().lock())

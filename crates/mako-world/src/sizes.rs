@@ -1,4 +1,5 @@
 use crate::OBJECT_ARMOR_STAND;
+use crate::hanging::{OBJECT_LEASH_KNOT, PAINTING_PIXELS};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EntitySize {
@@ -142,15 +143,66 @@ fn scaled(size: EntitySize, width: f32, height: f32) -> EntitySize {
 }
 
 pub const ENTITY_RENDER_RANGE: f32 = 64.0;
+const PLAYER_RENDER_WEIGHT: f32 = 10.0;
+const ITEM_FRAME_RENDER_RANGE: f32 = 1024.0;
+const OBJECT_BOBBER: u8 = 90;
+
+// Box and render distance weight of objects whose range the real client was measured for.
+fn object_render_box(kind: u8) -> Option<(f32, f32, f32)> {
+    let (width, height, weight) = match kind {
+        1 => (1.5, 0.6, 1.0),
+        2 => (0.25, 0.25, 1.0),
+        10 => (0.98, 0.7, 1.0),
+        50 | 70 => (0.98, 0.98, 1.0),
+        51 => (2.0, 2.0, 1.0),
+        60 => (0.5, 0.5, 10.0),
+        61 | 62 | 65 | 72 | 73 | 75 | 76 => (0.25, 0.25, 4.0),
+        63 => (1.0, 1.0, 4.0),
+        64 | 66 => (0.3125, 0.3125, 4.0),
+        OBJECT_LEASH_KNOT => (0.5, 0.5, 1.0),
+        OBJECT_BOBBER => (0.25, 0.25, 4.0),
+        OBJECT_ARMOR_STAND => (0.5, 1.975, 4.0),
+        _ => return None,
+    };
+    Some((width, height, weight))
+}
 
 impl crate::Entity {
-    pub fn mob_render_range(&self) -> Option<f32> {
-        let crate::EntityKind::Mob { kind } = self.kind else {
-            return None;
+    pub fn render_range(&self) -> Option<f32> {
+        let (width, height, weight) = match self.kind {
+            crate::EntityKind::Object {
+                kind: crate::OBJECT_ITEM_FRAME,
+                ..
+            } => return Some(ITEM_FRAME_RENDER_RANGE),
+            crate::EntityKind::Painting { motive, .. } => {
+                let (width, height) = *PAINTING_PIXELS.get(usize::from(motive))?;
+                let edges = (width + height) as f32 / 16.0 + 1.0 / 16.0;
+                return Some(edges / 3.0 * ENTITY_RENDER_RANGE);
+            }
+            crate::EntityKind::XpOrb { .. } => (0.5, 0.5, 1.0),
+            crate::EntityKind::Mob { kind } => {
+                let size = self.mob_box(kind)?;
+                (size.width, size.height, 1.0)
+            }
+            crate::EntityKind::Player { .. } => (0.6, 1.8, PLAYER_RENDER_WEIGHT),
+            crate::EntityKind::Object { kind, .. } => {
+                let (width, height, weight) = object_render_box(kind)?;
+                if kind != OBJECT_ARMOR_STAND {
+                    (width, height, weight)
+                } else {
+                    let flags = self.meta_int(ARMOR_STAND_FLAGS_META);
+                    if flags & ARMOR_STAND_MARKER != 0 {
+                        return None;
+                    } else if flags & ARMOR_STAND_SMALL != 0 {
+                        (0.25, 0.9875, weight)
+                    } else {
+                        (width, height, weight)
+                    }
+                }
+            }
         };
-        let size = self.mob_box(kind)?;
-        let average_edge = (size.width + size.height + size.width) / 3.0;
-        Some(average_edge * ENTITY_RENDER_RANGE)
+        let average_edge = (width + height + width) / 3.0;
+        Some(average_edge * ENTITY_RENDER_RANGE * weight)
     }
 
     fn mob_box(&self, kind: u8) -> Option<EntitySize> {
@@ -226,27 +278,150 @@ mod tests {
         let zombie = entity(EntityKind::Mob { kind: 54 });
         let size = super::mob_size(54).unwrap();
         let expected = (size.width * 2.0 + size.height) / 3.0 * 64.0;
-        assert_eq!(zombie.mob_render_range(), Some(expected));
+        assert_eq!(zombie.render_range(), Some(expected));
         assert!(expected > 60.0 && expected < 75.0, "{expected}");
         let mut baby = entity(EntityKind::Mob { kind: 54 });
         baby.meta[12] = 1;
         assert!(baby.is_baby());
-        assert_eq!(baby.mob_render_range(), Some(expected * 0.5));
+        assert_eq!(baby.render_range(), Some(expected * 0.5));
         let mut slime = entity(EntityKind::Mob { kind: 55 });
-        let one = slime.mob_render_range().unwrap();
+        let one = slime.render_range().unwrap();
         slime.meta[16] = 4;
-        assert!((slime.mob_render_range().unwrap() - one * 4.0).abs() < 1e-3);
-        let ghast = entity(EntityKind::Mob { kind: 56 })
-            .mob_render_range()
-            .unwrap();
+        assert!((slime.render_range().unwrap() - one * 4.0).abs() < 1e-3);
+        let ghast = entity(EntityKind::Mob { kind: 56 }).render_range().unwrap();
         assert!(ghast > 200.0, "{ghast}");
-        assert_eq!(
-            entity(EntityKind::Object { kind: 2, data: 0 }).mob_render_range(),
-            None
-        );
-        assert_eq!(
-            entity(EntityKind::Player { uuid: 1 }).mob_render_range(),
-            None
+    }
+
+    #[test]
+    fn ranges_match_the_real_client() {
+        let mobs = [
+            ("Creeper", 50),
+            ("Skeleton", 51),
+            ("Spider", 52),
+            ("Giant", 53),
+            ("Zombie", 54),
+            ("Ghast", 56),
+            ("PigZombie", 57),
+            ("Enderman", 58),
+            ("CaveSpider", 59),
+            ("Silverfish", 60),
+            ("Blaze", 61),
+            ("WitherBoss", 64),
+            ("Bat", 65),
+            ("Witch", 66),
+            ("Endermite", 67),
+            ("Guardian", 68),
+            ("Pig", 90),
+            ("Sheep", 91),
+            ("Cow", 92),
+            ("Chicken", 93),
+            ("Squid", 94),
+            ("Wolf", 95),
+            ("MushroomCow", 96),
+            ("SnowMan", 97),
+            ("Ozelot", 98),
+            ("VillagerGolem", 99),
+            ("EntityHorse", 100),
+            ("Rabbit", 101),
+            ("Villager", 120),
+        ];
+        let objects = [
+            ("Boat", 1),
+            ("Item", 2),
+            ("MinecartRideable", 10),
+            ("PrimedTnt", 50),
+            ("EnderCrystal", 51),
+            ("Arrow", 60),
+            ("Snowball", 61),
+            ("ThrownEgg", 62),
+            ("Fireball", 63),
+            ("SmallFireball", 64),
+            ("ThrownEnderpearl", 65),
+            ("WitherSkull", 66),
+            ("EyeOfEnderSignal", 72),
+            ("ThrownPotion", 73),
+            ("ThrownExpBottle", 75),
+            ("FireworksRocketEntity", 76),
+            ("LeashKnot", 77),
+            ("ArmorStand", 78),
+        ];
+        let mut cases: Vec<(String, Entity)> = Vec::new();
+        cases.extend(mobs.map(|(name, kind)| (name.to_owned(), mob(kind))));
+        cases.extend(objects.map(|(name, kind)| {
+            (
+                name.to_owned(),
+                entity(EntityKind::Object { kind, data: 0 }),
+            )
+        }));
+        cases.push(("Player".to_owned(), entity(EntityKind::Player { uuid: 1 })));
+        cases.push(("Zombie.baby".to_owned(), with_meta(mob(54), 12, 1)));
+        cases.push(("Pig.baby".to_owned(), with_meta(mob(90), 12, -1)));
+        cases.push(("Skeleton.wither".to_owned(), with_meta(mob(51), 13, 1)));
+        cases.push(("Guardian.elder".to_owned(), with_meta(mob(68), 16, 4)));
+        for size in [1, 2, 4] {
+            cases.push((format!("Slime.{size}"), with_meta(mob(55), 16, size)));
+            cases.push((format!("LavaSlime.{size}"), with_meta(mob(62), 16, size)));
+        }
+        let object = |kind| entity(EntityKind::Object { kind, data: 0 });
+        cases.push((
+            "XPOrb.network".to_owned(),
+            entity(EntityKind::XpOrb { count: 5 }),
+        ));
+        cases.push(("FallingSand.network".to_owned(), object(70)));
+        cases.push(("FishingBobber.world".to_owned(), object(90)));
+        for (direction, facing) in ["south", "west", "north", "east"].into_iter().enumerate() {
+            cases.push((format!("ItemFrame.{facing}"), object(71)));
+            for name in [
+                "Kebab", "Pool", "Wanderer", "Fighters", "Pointer", "Skeleton",
+            ] {
+                let motive = crate::painting_motive(name).unwrap();
+                let painting = EntityKind::Painting {
+                    motive,
+                    direction: direction as u8,
+                };
+                cases.push((format!("Painting.{name}.{facing}"), entity(painting)));
+            }
+        }
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/render-range-189.json")).unwrap();
+        let rows = fixture.as_array().unwrap();
+        for (name, entity) in cases {
+            let row = rows
+                .iter()
+                .find(|row| row["name"] == name.as_str())
+                .unwrap();
+            let want = row["range"].as_f64().unwrap() as f32;
+            let got = entity.render_range().unwrap();
+            assert!((got - want).abs() < 1e-3, "{name}: {got} != {want}");
+        }
+    }
+
+    #[test]
+    fn players_and_objects_use_the_ranges_of_the_real_client() {
+        let range = |kind| entity(kind).render_range();
+        let near = |kind, want: f32| {
+            let got = range(kind).unwrap();
+            assert!((got - want).abs() < 1e-3, "{kind:?}: {got} != {want}");
+        };
+        near(EntityKind::Player { uuid: 1 }, 640.0);
+        near(EntityKind::Object { kind: 2, data: 0 }, 16.0);
+        near(EntityKind::Object { kind: 60, data: 0 }, 320.0);
+        near(EntityKind::Object { kind: 61, data: 0 }, 64.0);
+        near(EntityKind::Object { kind: 63, data: 0 }, 256.0);
+        near(EntityKind::Object { kind: 66, data: 0 }, 80.0);
+        near(EntityKind::Object { kind: 10, data: 0 }, 56.746_67);
+        near(EntityKind::Object { kind: 1, data: 0 }, 76.8);
+        near(EntityKind::Object { kind: 78, data: 0 }, 253.866_67);
+        near(EntityKind::Object { kind: 70, data: 0 }, 62.72);
+        near(EntityKind::Object { kind: 71, data: 0 }, 1024.0);
+        near(EntityKind::Object { kind: 90, data: 0 }, 64.0);
+        near(EntityKind::XpOrb { count: 1 }, 32.0);
+        near(
+            EntityKind::Painting {
+                motive: 0,
+                direction: 2,
+            },
+            44.0,
         );
     }
 

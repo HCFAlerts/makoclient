@@ -126,6 +126,15 @@
 
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
+      <div class="notice error safe-mode" id="safe-mode" role="status" hidden>
+        <span>
+          Safe mode is on. All mods are off and graphics are on default
+          settings. Nothing was deleted.
+        </span>
+        <button class="btn accent" id="safe-mode-leave" type="button">
+          Turn them back on
+        </button>
+      </div>
       <section id="page-play" class="page" aria-label="Play">
         <div class="notice import-hint" id="import-hint" role="status" hidden>
           <span id="import-hint-text"></span>

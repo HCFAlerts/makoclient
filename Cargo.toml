@@ -18,6 +18,7 @@ mako-integrated-server = { path = "crates/mako-integrated-server" }
 mako-inventory = { path = "crates/mako-inventory" }
 mako-mods = { path = "crates/mako-mods" }
 mako-physics = { path = "crates/mako-physics" }
+mako-physics-v774 = { path = "crates/mako-physics-v774" }
 mako-protocol = { path = "crates/mako-protocol" }
 mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }

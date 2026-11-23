@@ -13,7 +13,7 @@ use crate::update::Channel;
 use crate::versions;
 
 const MAX_CONFIG_BYTES: u64 = 65536;
-pub const GRAPHICS_FAILURE_LIMIT: u8 = 2;
+pub const CRASH_LIMIT: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +41,12 @@ impl GraphicsApi {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recovery {
+    pub safe_mode: bool,
+    pub api_dropped: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
@@ -53,7 +59,9 @@ pub struct Preferences {
     pub analytics: Option<bool>,
     pub crash_reports: bool,
     pub graphics_api: Option<GraphicsApi>,
-    pub graphics_failures: u8,
+    #[serde(alias = "graphics_failures")]
+    pub failed_sessions: u8,
+    pub safe_mode: bool,
     pub quick_setup_offered: bool,
     pub quick_setup_mode: Mode,
     pub import_hint: HintState,
@@ -71,7 +79,8 @@ impl Default for Preferences {
             analytics: None,
             crash_reports: true,
             graphics_api: None,
-            graphics_failures: 0,
+            failed_sessions: 0,
+            safe_mode: false,
             quick_setup_offered: false,
             quick_setup_mode: Mode::default(),
             import_hint: HintState::Open,
@@ -106,22 +115,26 @@ impl Preferences {
         Ok(())
     }
 
-    pub fn record_session(&mut self, failed: bool) -> bool {
-        if self.graphics_api.is_none() {
-            self.graphics_failures = 0;
-            return false;
-        }
+    pub fn record_session(&mut self, failed: bool) -> Recovery {
         if !failed {
-            self.graphics_failures = 0;
-            return false;
+            self.failed_sessions = 0;
+            return Recovery::default();
         }
-        self.graphics_failures = self.graphics_failures.saturating_add(1);
-        if self.graphics_failures < GRAPHICS_FAILURE_LIMIT {
-            return false;
+        self.failed_sessions = self.failed_sessions.saturating_add(1);
+        if self.failed_sessions < CRASH_LIMIT || self.safe_mode {
+            return Recovery::default();
         }
-        self.graphics_api = None;
-        self.graphics_failures = 0;
-        true
+        self.failed_sessions = 0;
+        self.safe_mode = true;
+        Recovery {
+            safe_mode: true,
+            api_dropped: self.graphics_api.take().is_some(),
+        }
+    }
+
+    pub fn leave_safe_mode(&mut self) {
+        self.safe_mode = false;
+        self.failed_sessions = 0;
     }
 
     pub fn keep_dev_only(&mut self, dev_build: bool) {
@@ -147,9 +160,6 @@ impl Preferences {
             .is_some_and(|api| !GraphicsApi::offered().contains(&api))
         {
             self.graphics_api = None;
-        }
-        if self.graphics_api.is_none() {
-            self.graphics_failures = 0;
         }
     }
 }
@@ -323,21 +333,73 @@ mod tests {
     }
 
     #[test]
-    fn a_graphics_api_that_keeps_crashing_goes_back_to_automatic() {
+    fn two_crashes_in_a_row_enter_safe_mode_and_drop_the_graphics_api() {
         let api = GraphicsApi::offered()[0];
         let mut preferences = Preferences {
             graphics_api: Some(api),
             ..Preferences::default()
         };
-        assert!(!preferences.record_session(true));
-        assert!(!preferences.record_session(false));
-        assert_eq!(preferences.graphics_failures, 0);
-        assert!(!preferences.record_session(true));
-        assert!(preferences.record_session(true));
+        assert_eq!(preferences.record_session(true), Recovery::default());
+        assert_eq!(preferences.record_session(false), Recovery::default());
+        assert_eq!(preferences.failed_sessions, 0);
+        assert_eq!(preferences.record_session(true), Recovery::default());
+        assert_eq!(
+            preferences.record_session(true),
+            Recovery {
+                safe_mode: true,
+                api_dropped: true
+            }
+        );
+        assert!(preferences.safe_mode);
         assert_eq!(preferences.graphics_api, None);
-        assert_eq!(preferences.graphics_failures, 0);
-        assert!(!preferences.record_session(true));
-        assert_eq!(preferences.graphics_failures, 0);
+        assert_eq!(preferences.failed_sessions, 0);
+    }
+
+    #[test]
+    fn safe_mode_counts_crashes_without_a_graphics_api_and_keeps_mods() {
+        let mods = vec![ModKey {
+            source: mods::Source::Builtin,
+            id: "keystrokes".into(),
+        }];
+        let mut preferences = Preferences {
+            enabled_mods: mods.clone(),
+            ..Preferences::default()
+        };
+        assert_eq!(preferences.record_session(true), Recovery::default());
+        assert_eq!(
+            preferences.record_session(true),
+            Recovery {
+                safe_mode: true,
+                api_dropped: false
+            }
+        );
+        assert_eq!(preferences.enabled_mods, mods);
+    }
+
+    #[test]
+    fn a_clean_exit_resets_the_count_and_safe_mode_stays_until_left() {
+        let mut preferences = Preferences::default();
+        preferences.record_session(true);
+        preferences.record_session(false);
+        assert_eq!(preferences.failed_sessions, 0);
+        assert!(!preferences.safe_mode);
+        preferences.record_session(true);
+        preferences.record_session(true);
+        assert!(preferences.safe_mode);
+        assert_eq!(preferences.record_session(true), Recovery::default());
+        assert_eq!(preferences.record_session(false), Recovery::default());
+        assert!(preferences.safe_mode);
+        preferences.leave_safe_mode();
+        assert!(!preferences.safe_mode);
+        assert_eq!(preferences.failed_sessions, 0);
+    }
+
+    #[test]
+    fn old_preference_files_keep_their_crash_count() -> Result<()> {
+        let old: Preferences = serde_json::from_str(r#"{"graphics_failures":1}"#)?;
+        assert_eq!(old.failed_sessions, 1);
+        assert!(!old.safe_mode);
+        Ok(())
     }
 
     #[test]

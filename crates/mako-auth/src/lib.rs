@@ -1,5 +1,6 @@
 mod backend;
 mod browser;
+mod certificates;
 mod error;
 mod microsoft;
 mod minecraft;
@@ -18,13 +19,14 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
-pub use backend::{BackendConfig, Me};
+pub use backend::{BackendConfig, Equipped, MAX_LOOKUP, Me, PlayerCosmetics};
 pub use browser::BrowserSignIn;
+pub use certificates::PlayerCertificates;
 pub use error::{AuthError, XboxProblem};
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
 pub use minecraft::{Account, Profile};
 pub use redact::redact;
-pub use secret::Secret;
+pub use secret::{Secret, SecretBytes};
 pub use session::{GameSession, HandoffError, MAX_HANDOFF_BYTES};
 pub use skin::texture_hash;
 
