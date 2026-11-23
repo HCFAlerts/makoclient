@@ -20,6 +20,11 @@ use crate::survival;
 const BOT_UUID: u128 = 0x6d61_6b6f_0000_0000_0000_0000_0000_0000;
 const OWN_ID: u32 = 0;
 const CLIENT_REACH: f32 = 3.0;
+const ITEM_BOW: u16 = 261;
+const ITEM_ARROW: u16 = 262;
+const ITEM_GOLDEN_APPLE: u16 = 322;
+const ITEM_ENDER_PEARL: u16 = 368;
+const UNSUPPORTED: [u16; 4] = [ITEM_BOW, ITEM_ARROW, ITEM_GOLDEN_APPLE, ITEM_ENDER_PEARL];
 const FIXED_SCALE: f64 = 32.0;
 const MAX_MESSAGES: usize = 4096;
 const READY_WAIT: Duration = Duration::from_secs(5);
@@ -129,7 +134,8 @@ impl PracticeArena {
 
     pub fn fill_hotbar(&self, world: &mut World) {
         for (slot, item) in kit_hotbar(self.config.kit).into_iter().enumerate() {
-            let stack = (item != 0).then(|| ItemStack::new(item, max_stack(item).max(1), 0));
+            let usable = item != 0 && !UNSUPPORTED.contains(&item);
+            let stack = usable.then(|| ItemStack::new(item, max_stack(item).max(1), 0));
             world.inventory.set_slot(HOTBAR_START + slot, stack);
         }
     }
@@ -280,10 +286,20 @@ mod tests {
         assert!(
             world
                 .inventory
-                .slot(HOTBAR_START + 4)
+                .slot(HOTBAR_START + 6)
                 .is_some_and(|s| s.count == 64)
         );
         assert!(world.inventory.slot(HOTBAR_START + 8).is_none());
+    }
+
+    #[test]
+    fn the_kit_leaves_out_items_the_arena_cannot_use() {
+        let (arena, mut world, _, _) = opened();
+        arena.fill_hotbar(&mut world);
+        for item in UNSUPPORTED {
+            assert_eq!(world.inventory.count_item(item), 0, "item {item}");
+        }
+        assert_eq!(world.inventory.count_item(276), 1);
     }
 
     #[test]
