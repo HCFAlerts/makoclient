@@ -110,8 +110,8 @@ class MathOracle {
 
     private static void atans() throws IOException {
         for (int i = 0; i < 257; i++) {
-            ASIN[i] = Math.asin(i / 256.0);
-            COS[i] = Math.cos(ASIN[i]);
+            ASIN[i] = StrictMath.asin(i / 256.0);
+            COS[i] = StrictMath.cos(ASIN[i]);
         }
         double[] special = {0.0, -0.0, 1.0, -1.0, 0.5, -2.0, 1.0e-9, -3.0e-12, 7.25};
         for (double y : special) {

@@ -1,6 +1,8 @@
 use std::f64::consts::PI;
 use std::sync::LazyLock;
 
+use crate::atan_tables::{ASIN, ASIN_COS};
+
 static SIN_TABLE: LazyLock<Box<[f32; 65536]>> = LazyLock::new(|| {
     let mut table = Box::new([0.0f32; 65536]);
     for (i, slot) in table.iter_mut().enumerate() {
@@ -17,20 +19,8 @@ pub fn cos(value: f32) -> f32 {
     SIN_TABLE[((value * 10430.378f32 + 16384.0f32) as i32 & 65535) as usize]
 }
 
-const ATAN_STEPS: usize = 256;
 const FRAC_BIAS: f64 = 17_592_186_044_416.0;
 const INV_SQRT_MAGIC: i64 = 6_910_469_410_427_058_090;
-
-static ATAN_TABLES: LazyLock<Box<([f64; ATAN_STEPS + 1], [f64; ATAN_STEPS + 1])>> =
-    LazyLock::new(|| {
-        let mut tables = Box::new(([0.0; ATAN_STEPS + 1], [0.0; ATAN_STEPS + 1]));
-        for i in 0..=ATAN_STEPS {
-            let asin = (i as f64 / ATAN_STEPS as f64).asin();
-            tables.0[i] = asin;
-            tables.1[i] = asin.cos();
-        }
-        tables
-    });
 
 fn fast_inv_sqrt(value: f64) -> f64 {
     let half = 0.5 * value;
@@ -54,7 +44,7 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     let y = y * scale;
     let biased = FRAC_BIAS + y;
     let index = biased.to_bits() as i32 as usize;
-    let (Some(&asin), Some(&cos)) = (ATAN_TABLES.0.get(index), ATAN_TABLES.1.get(index)) else {
+    let (Some(&asin), Some(&cos)) = (ASIN.get(index), ASIN_COS.get(index)) else {
         return f64::NAN;
     };
     let step = biased - FRAC_BIAS;

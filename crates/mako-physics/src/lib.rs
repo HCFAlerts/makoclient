@@ -1,5 +1,6 @@
 mod aabb;
 mod activate;
+mod atan_tables;
 mod attribute;
 mod boat;
 mod cinematic;
