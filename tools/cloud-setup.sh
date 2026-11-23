@@ -56,10 +56,25 @@ if ! command -v java >/dev/null 2>&1 || [ "$(java_major)" -lt 17 ]; then
   MISSING+=(openjdk-21-jdk-headless)
 fi
 
+APT_OPTS=()
+UBUNTU_HTTP='http://\(archive\|security\|ports\)\.ubuntu\.com'
+if grep -rqs "$UBUNTU_HTTP" /etc/apt/sources.list /etc/apt/sources.list.d; then
+  mkdir -p "$TMP/apt"
+  [ -f /etc/apt/sources.list ] && sed "s#$UBUNTU_HTTP#https://\1.ubuntu.com#g" /etc/apt/sources.list >"$TMP/apt/00-sources.list"
+  for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$f" ] && sed "s#$UBUNTU_HTTP#https://\1.ubuntu.com#g" "$f" >"$TMP/apt/$(basename "$f")"
+  done
+  APT_OPTS+=(-o "Dir::Etc::SourceParts=$TMP/apt" -o "Dir::Etc::SourceList=/dev/null")
+fi
+APT_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
+if [ -n "$APT_PROXY" ]; then
+  APT_OPTS+=(-o "Acquire::https::Proxy=$APT_PROXY")
+fi
+
 if [ "${#MISSING[@]}" -gt 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
-  run "${SUDO[@]}" apt-get update
-  run "${SUDO[@]}" apt-get install -y --no-install-recommends "${MISSING[@]}"
+  run "${SUDO[@]}" apt-get "${APT_OPTS[@]}" update
+  run "${SUDO[@]}" apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "${MISSING[@]}"
 fi
 
 if ! command -v rustup >/dev/null 2>&1; then
@@ -67,7 +82,7 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 persist_env 'export PATH="$HOME/.cargo/bin:$PATH"'
-run rustup show
+run rustup update stable --no-self-update
 run rustup component add rustfmt clippy
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node_major)" -lt 22 ]; then
@@ -98,7 +113,7 @@ for tool in cargo-nextest cargo-deny cargo-machete; do
   command -v "$tool" >/dev/null 2>&1 || CARGO_TOOLS+=("$tool")
 done
 if [ "${#CARGO_TOOLS[@]}" -gt 0 ]; then
-  run cargo binstall -y --disable-strategies compile "${CARGO_TOOLS[@]}"
+  run cargo binstall -y --locked "${CARGO_TOOLS[@]}"
 fi
 
 run cargo fetch --locked

@@ -71,11 +71,11 @@ Sources: [Rust 2026 fast builds roadmap](https://rust-lang.github.io/rust-projec
 
 It installs, only when missing:
 
-- apt: build-essential, pkg-config, clang, curl, ca-certificates, xz-utils, and the Tauri and audio dev libraries (GTK 3, WebKitGTK 4.1, OpenSSL, libxdo, Ayatana AppIndicator, librsvg, xkbcommon, Wayland, ALSA).
+- apt: build-essential, pkg-config, clang, curl, ca-certificates, xz-utils, and the Tauri and audio dev libraries (GTK 3, WebKitGTK 4.1, OpenSSL, libxdo, Ayatana AppIndicator, librsvg, xkbcommon, Wayland, ALSA). The Ubuntu mirrors are read over HTTPS through `HTTPS_PROXY`, because the cloud proxy does not serve plain HTTP. The system apt sources are not changed.
 - JDK 21 (headless) if `java` is missing or below 17.
-- Rust via rustup. The toolchain comes from `rust-toolchain.toml`, plus rustfmt and clippy.
+- Rust via rustup. `rustup update stable` keeps the toolchain on the latest stable, like CI (the container image can ship an older one), plus rustfmt and clippy.
 - Node 22 into `~/.local/node22` if `node` is missing or below 22.
-- cargo-binstall, then cargo-nextest, cargo-deny and cargo-machete (prebuilt binaries only).
+- cargo-binstall, then cargo-nextest, cargo-deny and cargo-machete. Prebuilt binaries when the GitHub API is reachable; otherwise binstall compiles them with `cargo install --locked` (about 3 minutes).
 - Crates via `cargo fetch --locked`.
 
 It also sets `CARGO_PROFILE_DEV_DEBUG=0` for the session. It never accepts the Minecraft EULA and never sets `MAKO_ACCEPT_EULA`.
@@ -88,6 +88,7 @@ Run tests in a cloud session:
 The cloud network access must allow:
 
 - crates.io, static.rust-lang.org, github.com, objects.githubusercontent.com, the Ubuntu apt mirrors, nodejs.org.
+- Optional: api.github.com. Without it cargo-binstall cannot find prebuilt binaries and compiles the tools instead.
 - For tests that need Mojang files, PaperMC or Modrinth (oracle, anticheat server): piston-data.mojang.com, piston-meta.mojang.com, resources.download.minecraft.net, api.papermc.io, fill-data.papermc.io, cdn.modrinth.com.
 
 Set this in claude.ai, environment settings: "Full" access or a custom allowlist.
