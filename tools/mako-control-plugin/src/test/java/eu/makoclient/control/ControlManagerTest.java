@@ -229,4 +229,42 @@ public class ControlManagerTest {
         h.manager.handleCommand(op, config, new String[] { "disable", "BAD-ID" });
         assertFalse(h.manager.policy().getDisabled().containsKey("BAD-ID"));
     }
+
+    @Test
+    public void reloadWithSmallerPolicyResetsConnectedPlayers() {
+        Set<String> makoChannels = new LinkedHashSet<>();
+        makoChannels.add(ControlProtocol.CHANNEL);
+        Player mako = fakePlayer("MakoTester", UUID.randomUUID(), makoChannels);
+
+        Harness before = new Harness();
+        before.online.add(mako);
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("disabled", Arrays.asList("freelook", "zoom"));
+        before.manager.loadConfig(config);
+        before.manager.onPlayerJoin(mako);
+        assertEquals(1, before.sent.size());
+        before.manager.clearPlayers();
+
+        Harness empty = new Harness();
+        empty.online.add(mako);
+        empty.manager.loadConfig(new YamlConfiguration());
+        empty.manager.syncExistingPlayers();
+        assertEquals(1, empty.sent.size());
+        assertEquals("{\"v\":1,\"type\":\"reset\"}", empty.sent.get(0).json);
+
+        Harness smaller = new Harness();
+        smaller.online.add(mako);
+        YamlConfiguration smallerConfig = new YamlConfiguration();
+        smallerConfig.set("disabled", Collections.singletonList("zoom"));
+        smaller.manager.loadConfig(smallerConfig);
+        smaller.manager.syncExistingPlayers();
+        assertEquals(2, smaller.sent.size());
+        assertEquals("{\"v\":1,\"type\":\"reset\"}", smaller.sent.get(0).json);
+        assertEquals(
+                "{\"v\":1,\"type\":\"disable\",\"mods\":[{\"id\":\"zoom\",\"reason\":\"Disabled by this server.\"}]}",
+                smaller.sent.get(1).json);
+
+        smaller.manager.onPlayerJoin(mako);
+        assertEquals(2, smaller.sent.size());
+    }
 }

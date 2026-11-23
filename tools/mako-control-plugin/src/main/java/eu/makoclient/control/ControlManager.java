@@ -130,8 +130,12 @@ final class ControlManager {
 
     void syncExistingPlayers() {
         for (Player player : bridge.onlinePlayers()) {
-            if (player.getListeningPluginChannels().contains(ControlProtocol.CHANNEL)) {
-                sendJoinRules(player);
+            if (player.getListeningPluginChannels().contains(ControlProtocol.CHANNEL)
+                    && syncedPlayers.add(player.getUniqueId())) {
+                bridge.send(player, ControlProtocol.encodeReset());
+                for (byte[] payload : policy.joinMessages(defaultReason)) {
+                    bridge.send(player, payload);
+                }
             }
         }
     }
