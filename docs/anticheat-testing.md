@@ -224,3 +224,7 @@ All 9 basic and 67 route scenarios plus 10 extra `hit-stand` runs (two-attackers
 | fight-edge | 15 (max 0.0143) | 22 | open, #475: starts at 0.0088 = 0.0294 x 0.3, a sneaking tick with a different speed modifier |
 | tp-then-move | 1 (0.00588) | 1 | open, #476: 0.00588 = 0.006 x 0.98, sprint vs walk air speed in one tick |
 | stap-jump-reset | 1 (0.00588) | 0 | open, #476: same signature |
+
+### Second run with the fix (run 45218728672, 2026-11-23)
+
+All 9 basic and 68 route scenarios (with two-attackers) plus 10 extra `hit-stand` runs. Only `tp-then-move` flagged: Simulation 1, offset 0.00588 (#476, third run in a row). `kb-web` KNOWN (Simulation 1, AntiKB 1). `fight-edge` and `stap-jump-reset` were clean, so #475 and the `stap-jump-reset` part of #476 do not repeat every run. `two-attackers`: 40 Bot hits, 0 flags on the Bot and both Targets. In `combo-corner` the Bot landed no hits in both runs (the Target keeps it out of reach); the scenario still covers being comboed into the walls.
