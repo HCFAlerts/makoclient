@@ -8,9 +8,17 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.bukkit.plugin.messaging.Messenger;
 import org.junit.Test;
 
 public class ControlProtocolTest {
@@ -100,5 +108,58 @@ public class ControlProtocolTest {
         assertTrue(reset.changed);
         assertArrayEquals(ControlProtocol.encodeReset(), reset.packets.get(0));
         assertTrue(policy.isEmpty());
+    }
+
+    @Test
+    public void joinMessagesSplitLongReasonsUnderBukkitLimit() {
+        StringBuilder reason = new StringBuilder();
+        for (int i = 0; i < ControlProtocol.MAX_REASON_CHARS; i++) {
+            reason.append(i % 2 == 0 ? '\u20ac' : '"');
+        }
+        Map<String, String> specific = new LinkedHashMap<>();
+        for (int i = 0; i < ControlProtocol.MAX_RULES; i++) {
+            specific.put("mod_" + i, reason.toString());
+        }
+        Set<String> allowed = new LinkedHashSet<>();
+        for (int i = 0; i < ControlProtocol.MAX_RULES; i++) {
+            StringBuilder id = new StringBuilder("allowed_" + i + "_");
+            while (id.length() < ControlProtocol.MAX_ID_CHARS) {
+                id.append('x');
+            }
+            allowed.add(id.toString());
+        }
+        ControlProtocol.Policy policy = new ControlProtocol.Policy();
+        policy.load(true, reason.toString(), specific, allowed);
+
+        List<byte[]> packets = policy.joinMessages(ControlProtocol.DEFAULT_REASON);
+        List<String> disabledIds = new ArrayList<>();
+        List<String> allowedIds = new ArrayList<>();
+        boolean seenAllow = false;
+        Pattern idPattern = Pattern.compile("\\{\"id\":\"([a-z0-9_*]+)\"");
+        Pattern allowPattern = Pattern.compile("\"([a-z0-9_]+)\"");
+        for (byte[] packet : packets) {
+            assertTrue(packet.length <= Messenger.MAX_MESSAGE_SIZE);
+            String json = new String(packet, StandardCharsets.UTF_8);
+            if (json.startsWith("{\"v\":1,\"type\":\"disable\",\"mods\":[")) {
+                assertFalse(seenAllow);
+                Matcher m = idPattern.matcher(json);
+                while (m.find()) {
+                    disabledIds.add(m.group(1));
+                }
+            } else {
+                assertTrue(json.startsWith("{\"v\":1,\"type\":\"allow\",\"mods\":["));
+                seenAllow = true;
+                String body = json.substring(json.indexOf('[') + 1, json.lastIndexOf(']'));
+                Matcher m = allowPattern.matcher(body);
+                while (m.find()) {
+                    allowedIds.add(m.group(1));
+                }
+            }
+        }
+        List<String> expectedDisabled = new ArrayList<>();
+        expectedDisabled.add(ControlProtocol.ALL);
+        expectedDisabled.addAll(specific.keySet());
+        assertEquals(expectedDisabled, disabledIds);
+        assertEquals(new ArrayList<>(allowed), allowedIds);
     }
 }

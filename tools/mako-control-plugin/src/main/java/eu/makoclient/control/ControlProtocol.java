@@ -1,5 +1,6 @@
 package eu.makoclient.control;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -8,6 +9,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import org.bukkit.plugin.messaging.Messenger;
 
 public final class ControlProtocol {
     public static final String CHANNEL = "mako:control";
@@ -18,6 +21,12 @@ public final class ControlProtocol {
     public static final int MAX_REASON_CHARS = 200;
     public static final String ALL = "*";
     public static final String DEFAULT_REASON = "Disabled by this server.";
+    public static final int MAX_PACKET_BYTES = Math.min(MAX_MESSAGE_BYTES, Messenger.MAX_MESSAGE_SIZE);
+    private static final byte[] DISABLE_HEAD =
+            ("{\"v\":" + VERSION + ",\"type\":\"disable\",\"mods\":[").getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ALLOW_HEAD =
+            ("{\"v\":" + VERSION + ",\"type\":\"allow\",\"mods\":[").getBytes(StandardCharsets.UTF_8);
+    private static final byte[] TAIL = "]}".getBytes(StandardCharsets.UTF_8);
 
     private ControlProtocol() {
     }
@@ -84,37 +93,87 @@ public final class ControlProtocol {
     }
 
     public static byte[] encodeDisable(List<DisableRule> rules, String defaultReason) {
-        StringBuilder json = new StringBuilder(128);
-        json.append("{\"v\":").append(VERSION).append(",\"type\":\"disable\",\"mods\":[");
         int limit = Math.min(rules.size(), MAX_RULES);
+        List<byte[]> fragments = new ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {
-            if (i > 0) {
-                json.append(',');
-            }
-            DisableRule rule = rules.get(i);
-            String reason = resolveReason(rule.reason, defaultReason);
-            json.append("{\"id\":");
-            appendJsonString(json, rule.id);
-            json.append(",\"reason\":");
-            appendJsonString(json, reason);
-            json.append('}');
+            fragments.add(disableFragment(rules.get(i), defaultReason));
         }
-        json.append("]}");
-        return json.toString().getBytes(StandardCharsets.UTF_8);
+        return join(DISABLE_HEAD, fragments);
     }
 
     public static byte[] encodeAllow(List<String> ids) {
-        StringBuilder json = new StringBuilder(64);
-        json.append("{\"v\":").append(VERSION).append(",\"type\":\"allow\",\"mods\":[");
         int limit = Math.min(ids.size(), MAX_RULES);
+        List<byte[]> fragments = new ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {
-            if (i > 0) {
-                json.append(',');
-            }
-            appendJsonString(json, ids.get(i));
+            fragments.add(allowFragment(ids.get(i)));
         }
-        json.append("]}");
+        return join(ALLOW_HEAD, fragments);
+    }
+
+    static List<byte[]> encodeDisableBatches(List<DisableRule> rules, String defaultReason) {
+        List<byte[]> fragments = new ArrayList<>(rules.size());
+        for (DisableRule rule : rules) {
+            fragments.add(disableFragment(rule, defaultReason));
+        }
+        return batches(DISABLE_HEAD, fragments);
+    }
+
+    static List<byte[]> encodeAllowBatches(List<String> ids) {
+        List<byte[]> fragments = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            fragments.add(allowFragment(id));
+        }
+        return batches(ALLOW_HEAD, fragments);
+    }
+
+    private static byte[] disableFragment(DisableRule rule, String defaultReason) {
+        StringBuilder json = new StringBuilder(64);
+        json.append("{\"id\":");
+        appendJsonString(json, rule.id);
+        json.append(",\"reason\":");
+        appendJsonString(json, resolveReason(rule.reason, defaultReason));
+        json.append('}');
         return json.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static byte[] allowFragment(String id) {
+        StringBuilder json = new StringBuilder(id.length() + 2);
+        appendJsonString(json, id);
+        return json.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<byte[]> batches(byte[] head, List<byte[]> fragments) {
+        List<byte[]> out = new ArrayList<>();
+        int start = 0;
+        while (start < fragments.size()) {
+            int size = head.length + TAIL.length + fragments.get(start).length;
+            int end = start + 1;
+            while (end < fragments.size() && end - start < MAX_RULES) {
+                int next = size + 1 + fragments.get(end).length;
+                if (next > MAX_PACKET_BYTES) {
+                    break;
+                }
+                size = next;
+                end++;
+            }
+            out.add(join(head, fragments.subList(start, end)));
+            start = end;
+        }
+        return out;
+    }
+
+    private static byte[] join(byte[] head, List<byte[]> fragments) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(256);
+        out.write(head, 0, head.length);
+        for (int i = 0; i < fragments.size(); i++) {
+            if (i > 0) {
+                out.write(',');
+            }
+            byte[] fragment = fragments.get(i);
+            out.write(fragment, 0, fragment.length);
+        }
+        out.write(TAIL, 0, TAIL.length);
+        return out.toByteArray();
     }
 
     public static byte[] encodeReset() {
@@ -326,16 +385,9 @@ public final class ControlProtocol {
             for (Map.Entry<String, String> entry : disabled.entrySet()) {
                 rules.add(new DisableRule(entry.getKey(), entry.getValue()));
             }
-            for (int start = 0; start < rules.size(); start += MAX_RULES) {
-                int end = Math.min(start + MAX_RULES, rules.size());
-                out.add(encodeDisable(rules.subList(start, end), defaultReason));
-            }
+            out.addAll(encodeDisableBatches(rules, defaultReason));
             if (disableAll && !allowed.isEmpty()) {
-                List<String> ids = new ArrayList<>(allowed);
-                for (int start = 0; start < ids.size(); start += MAX_RULES) {
-                    int end = Math.min(start + MAX_RULES, ids.size());
-                    out.add(encodeAllow(ids.subList(start, end)));
-                }
+                out.addAll(encodeAllowBatches(new ArrayList<>(allowed)));
             }
             return out;
         }
