@@ -100,6 +100,10 @@ impl BlockTicks {
         self.picks = picks;
     }
 
+    pub fn adopt_column(&mut self, world: &World, column: ColumnPos) {
+        self.adopt_fires(world, column);
+    }
+
     pub fn schedule(&mut self, pos: Pos, delay: u64) {
         let at = self.now + delay.max(1);
         if self.due.get(&pos).is_some_and(|&queued| queued <= at) {

@@ -1778,7 +1778,11 @@ impl App {
         for chunk in loaded {
             self.mobs.populate(&self.world, chunk);
         }
-        self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
+        let mut ticks = BlockTicks::new(&mut self.world, meta.generator);
+        for (pos, _) in self.world.columns() {
+            ticks.adopt_column(&self.world, *pos);
+        }
+        self.block_ticks = Some(ticks);
         self.set_local_gamemode(mode);
         if view.is_some_and(|view| view.lift > 0.0) {
             self.sim.player.abilities.flying = true;
@@ -3179,6 +3183,9 @@ impl App {
             }
             self.mesh_queue.push(&relit);
             relit.clear();
+            if let Some(ticks) = &mut self.block_ticks {
+                ticks.adopt_column(&self.world, mako_world::ColumnPos { x: cx, z: cz });
+            }
             self.mobs.populate(&self.world, (cx, cz));
         });
     }

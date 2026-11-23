@@ -1,6 +1,6 @@
 use mako_physics::{blocks_movement, has_solid_top};
 use mako_world::biome::{Precipitation, precipitation};
-use mako_world::{BlockState, World};
+use mako_world::{BlockState, ColumnPos, World};
 
 use super::{BlockTicks, Pos, state_at};
 
@@ -100,6 +100,32 @@ impl BlockTicks {
         self.raining
             && (rained_on(world, at)
                 || SIDES.iter().any(|&side| rained_on(world, offset(at, side))))
+    }
+
+    pub(super) fn adopt_fires(&mut self, world: &World, column: ColumnPos) {
+        let Some(data) = world.column(column) else {
+            return;
+        };
+        for (sy, slot) in data.sections.iter().enumerate() {
+            let Some(section) = slot.as_ref().filter(|section| !section.is_empty()) else {
+                continue;
+            };
+            for ly in 0..16 {
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        if section.get(lx, ly, lz).id() == FIRE {
+                            let at = [
+                                column.x * 16 + lx as i32,
+                                sy as i32 * 16 + ly as i32,
+                                column.z * 16 + lz as i32,
+                            ];
+                            let delay = self.fire_delay();
+                            self.schedule(at, delay);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn fire_changed(&mut self, world: &mut World, at: Pos) {
@@ -267,6 +293,34 @@ mod tests {
         world.set_block(3, 65, 3, BlockState::new(FIRE, 0));
         run(&mut ticks, &mut world, 2);
         assert!(world.block(3, 65, 3).is_air());
+    }
+
+    #[test]
+    fn fires_in_a_loaded_column_are_adopted_and_burn_out() {
+        let mut world = flat_world(60, 1);
+        world.set_block(0, 61, 0, BlockState::new(FIRE, 0));
+        let mut ticks = ticks(&mut world);
+        run(&mut ticks, &mut world, 600);
+        assert_eq!(world.block(0, 61, 0).id(), FIRE);
+        ticks.adopt_column(&world, ColumnPos { x: 0, z: 0 });
+        run(&mut ticks, &mut world, 600);
+        assert!(world.block(0, 61, 0).is_air());
+    }
+
+    #[test]
+    fn a_fire_in_a_column_that_streamed_out_resumes_when_it_returns() {
+        let mut world = flat_world(60, 1);
+        world.set_block(0, 61, 0, BlockState::new(FIRE, 0));
+        let mut ticks = ticks(&mut world);
+        ticks.adopt_column(&world, ColumnPos { x: 0, z: 0 });
+        let column = world.remove_column(ColumnPos { x: 0, z: 0 }).unwrap();
+        run(&mut ticks, &mut world, 600);
+        world.insert_column(ColumnPos { x: 0, z: 0 }, column);
+        run(&mut ticks, &mut world, 600);
+        assert_eq!(world.block(0, 61, 0).id(), FIRE);
+        ticks.adopt_column(&world, ColumnPos { x: 0, z: 0 });
+        run(&mut ticks, &mut world, 600);
+        assert!(world.block(0, 61, 0).is_air());
     }
 
     #[test]
