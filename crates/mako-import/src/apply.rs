@@ -34,6 +34,8 @@ pub enum ApplyError {
     BackupMissing,
     #[error("the backup is damaged")]
     BadBackup,
+    #[error("the backup belongs to another player")]
+    OtherPlayer,
     #[error("{0} is too large")]
     TooLarge(String),
     #[error("the Mako mod settings cannot be read: {0}")]
@@ -63,6 +65,14 @@ pub struct Backup {
     pub created: String,
     pub files: Vec<String>,
     pub items: Vec<String>,
+}
+
+impl Backup {
+    pub fn matches_player_file(&self, file_name: &str) -> bool {
+        self.files
+            .iter()
+            .all(|file| file == OPTIONS_FILE || mod_file_name(file) == Some(file_name))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -336,7 +346,7 @@ pub fn undo_live(
     backup_id: &str,
     player: &Player,
 ) -> Result<Restored, ApplyError> {
-    let backup = undo(config_dir, backup_id, false)?;
+    let backup = undo_at(config_dir, backup_id, false, Some(player))?;
     let current = load_current(checked_dir(config_dir)?, player)?;
     Ok(Restored {
         backup,
@@ -433,8 +443,12 @@ fn target_path(config_dir: &Path, relative: &str) -> Option<PathBuf> {
     if relative == OPTIONS_FILE {
         return Some(config_dir.join(OPTIONS_FILE));
     }
-    let name = relative.strip_prefix(MODS_DIR)?.strip_prefix('/')?;
+    let name = mod_file_name(relative)?;
     valid_file_name(name).then(|| config_dir.join(MODS_DIR).join(name))
+}
+
+fn mod_file_name(relative: &str) -> Option<&str> {
+    relative.strip_prefix(MODS_DIR)?.strip_prefix('/')
 }
 
 fn saved_name(index: usize) -> String {
@@ -550,6 +564,15 @@ pub fn undo(
     backup_id: &str,
     client_running: bool,
 ) -> Result<Backup, ApplyError> {
+    undo_at(config_dir, backup_id, client_running, None)
+}
+
+fn undo_at(
+    config_dir: &Path,
+    backup_id: &str,
+    client_running: bool,
+    player: Option<&Player>,
+) -> Result<Backup, ApplyError> {
     if !valid_backup_id(backup_id) {
         return Err(ApplyError::BadBackupId);
     }
@@ -562,6 +585,10 @@ pub fn undo(
         return Err(ApplyError::BackupMissing);
     }
     let manifest = read_manifest(&dir)?;
+    let backup = manifest.view(backup_id);
+    if player.is_some_and(|player| !backup.matches_player_file(&player.file_name())) {
+        return Err(ApplyError::OtherPlayer);
+    }
     let mut restore = Vec::with_capacity(manifest.files.len());
     for (index, file) in manifest.files.iter().enumerate() {
         let target = target_path(config_dir, &file.path).ok_or(ApplyError::BadBackup)?;
@@ -585,5 +612,5 @@ pub fn undo(
         }
     }
     std::fs::remove_dir_all(&dir)?;
-    Ok(manifest.view(backup_id))
+    Ok(backup)
 }

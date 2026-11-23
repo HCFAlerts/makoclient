@@ -1628,9 +1628,10 @@ fn import_lines(importer: &Importer) -> Vec<ImportLine> {
             lines.push(ImportLine::Empty);
         }
         lines.extend((0..importer.sources.len()).map(ImportLine::Source));
-        if !importer.backups.is_empty() {
+        let mut backups = importer.player_backups().peekable();
+        if backups.peek().is_some() {
             lines.push(ImportLine::Backups);
-            lines.extend((0..importer.backups.len()).map(ImportLine::Backup));
+            lines.extend(backups.map(ImportLine::Backup));
         }
         return lines;
     };

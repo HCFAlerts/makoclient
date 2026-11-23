@@ -3869,6 +3869,13 @@ impl App {
         let Some(link) = &mut self.launcher else {
             return;
         };
+        if self
+            .mod_menu
+            .importer_mut()
+            .is_some_and(|importer| importer.applying_changes())
+        {
+            return;
+        }
         let Some(event) = link.poll() else {
             return;
         };
@@ -3898,6 +3905,12 @@ impl App {
         self.mods.save();
         if !crate::safe_mode::active() {
             self.mods = Mods::load(mods_path(Some(&session.uuid), &session.name));
+        }
+        if let Some(importer) = self.mod_menu.importer_mut() {
+            importer.set_player(mako_import::Player {
+                uuid: Some(session.uuid.clone()),
+                name: session.name.clone(),
+            });
         }
         if self.options.benchmark.is_none() && !self.options.smoke {
             self.cosmetics_sync = crate::cosmetics_sync::CosmeticsSync::start(
@@ -6288,8 +6301,8 @@ impl App {
             self.reap_saves();
         }
         self.mod_menu.poll_import(&mut self.mods);
-        self.poll_launcher();
         self.apply_mod_menu_options();
+        self.poll_launcher();
         self.offer_import();
 
         self.hud.stats.advance(Instant::now());
@@ -7851,6 +7864,48 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn account_switch_waits_for_pending_import_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = zoom_app();
+        app.in_game = false;
+        let player = mako_import::Player {
+            uuid: None,
+            name: app.options.name.clone(),
+        };
+        let mut plan = Importer::scene("import-plan").plan.unwrap();
+        plan.select_only(&["mod:fps"]);
+        let live =
+            mako_import::apply_live(&plan, dir.path(), &player, "", &app.mods.config).unwrap();
+        let backup = live.applied.backup.unwrap();
+        let mut importer = Importer::new(Some(dir.path().to_path_buf()), player);
+        importer.undo(&backup.id);
+        app.mod_menu.set_importer(importer);
+        let session = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Other".into(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        };
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: session.clone(),
+            },
+        ));
+        app.poll_launcher();
+        assert!(app.options.session.is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.mod_menu.importer_mut().unwrap().busy() {
+            assert!(Instant::now() < deadline, "the import undo did not finish");
+            app.mod_menu.poll_import(&mut app.mods);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(mako_import::list_backups(dir.path()).unwrap().is_empty());
+        app.poll_launcher();
+        assert_eq!(app.options.session, Some(session));
     }
 
     #[test]
