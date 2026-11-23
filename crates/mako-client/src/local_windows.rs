@@ -174,6 +174,11 @@ impl LocalWindows {
         }
         self.pick = None;
         self.anvil = Anvil::default();
+        if let Target::Anvil(_) = target
+            && let Some(window) = ui.local_window_mut()
+        {
+            window.take_whole = Some(OUTPUT);
+        }
         if let Target::Chest(halves) = &target {
             for half in halves {
                 world.tiles.open_lid(*half, 1);
@@ -746,6 +751,33 @@ mod tests {
             Some("Edge")
         );
         assert_eq!(rig.windows.take_sounds().len(), 1);
+    }
+
+    #[test]
+    fn right_clicking_the_anvil_output_takes_and_pays_for_all_of_it() {
+        let mut rig = rig();
+        let at = [3, 64, 3];
+        rig.place(at, ANVIL);
+        assert!(rig.open(at));
+        rig.put(0, stack(4, 16));
+        send(&mut rig, rename("Pile"));
+        rig.survival.add_levels(3);
+        rig.windows
+            .sync_out(&mut rig.ui, &mut rig.world, &mut rig.survival);
+        let mut cursor = None;
+        rig.ui.local_window_mut().expect("window").slot_click(
+            &mut rig.world.inventory,
+            &mut cursor,
+            OUTPUT as i32,
+            1,
+            0,
+            false,
+        );
+        assert_eq!(cursor.map(|s| s.count), Some(16));
+        rig.windows
+            .sync_out(&mut rig.ui, &mut rig.world, &mut rig.survival);
+        assert_eq!(window(&rig), vec![None, None, None]);
+        assert_eq!(rig.survival.experience().1, 2);
     }
 
     #[test]
