@@ -194,19 +194,36 @@ pub struct Staged {
     payload: Payload,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Installed {
+    Restart,
+    HandedOff,
+}
+
+fn hand_off(prepared: &Prepared, launcher: &Path) -> Result<(), DeltaError> {
+    prepared.begin()?;
+    delta::hand_off(prepared.install_dir(), launcher, delta::HelperMode::Finish).map_err(|error| {
+        prepared.abandon();
+        DeltaError::from(error)
+    })
+}
+
 impl Staged {
-    pub fn install(self, marker: &Path) -> Result<(), String> {
+    pub fn install(self, marker: &Path, launcher: &Path) -> Result<Installed, String> {
         if let Err(error) = record_install(marker, &self.version) {
             eprintln!("Could not record the update target: {error}");
         }
         let result = match self.payload {
-            Payload::Full { update, bytes } => {
-                update.install(&bytes).map_err(|error| friendly(&error))
-            }
-            Payload::Files(prepared) => prepared.apply().map_err(|error| {
-                eprintln!("Delta update failed and was undone: {error}");
-                "The update could not be installed.".to_string()
-            }),
+            Payload::Full { update, bytes } => update
+                .install(&bytes)
+                .map(|()| Installed::Restart)
+                .map_err(|error| friendly(&error)),
+            Payload::Files(prepared) => hand_off(&prepared, launcher)
+                .map(|()| Installed::HandedOff)
+                .map_err(|error| {
+                    eprintln!("Delta update could not start: {error}");
+                    "The update could not be installed.".to_string()
+                }),
         };
         if result.is_err() {
             let _ = fs::remove_file(marker);

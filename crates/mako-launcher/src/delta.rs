@@ -1,9 +1,12 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
@@ -21,12 +24,20 @@ pub const LIST_FORMAT: u32 = 1;
 const JOURNAL: &str = "journal.json";
 const BACKUP: &str = "backup";
 const TRASH: &str = "trash";
+const BACKUP_COPY: &str = "backup-copy";
+const HELPER_PREFIX: &str = "helper-";
+const HELPER_LOCK: &str = "helper.lock";
+pub const HELPER_FLAG: &str = "--mako-delta-helper";
+const HELPER_LOCK_AGE: Duration = Duration::from_secs(120);
+const REPLACE_WAIT: Duration = Duration::from_secs(60);
+const REPLACE_RETRY: Duration = Duration::from_millis(200);
+const ERROR_SHARING_VIOLATION: i32 = 32;
 const FAILED: &str = "failed-version";
 const MAX_FAILED_BYTES: u64 = 128;
 const PART_SUFFIX: &str = ".part";
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
-const MAX_JOURNAL_BYTES: u64 = 4096;
+const MAX_JOURNAL_BYTES: u64 = 256 * 1024;
 const MAX_FILES: usize = 256;
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PATH_LEN: usize = 240;
@@ -341,11 +352,9 @@ fn sha256_file(path: &Path) -> io::Result<String> {
     }
 }
 
-fn matches(path: &Path, file: &ListedFile) -> io::Result<bool> {
+fn matches(path: &Path, size: u64, sha256: &str) -> io::Result<bool> {
     match fs::metadata(path) {
-        Ok(meta) if meta.is_file() && meta.len() == file.size => {
-            Ok(sha256_file(path)? == file.sha256)
-        }
+        Ok(meta) if meta.is_file() && meta.len() == size => Ok(sha256_file(path)? == sha256),
         Ok(_) => Ok(false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -362,7 +371,7 @@ pub fn changed_files(install_dir: &Path, list: &FileList) -> DeltaResult<Vec<Lis
                 file.path
             )));
         }
-        if !matches(&local, file)? {
+        if !matches(&local, file.size, &file.sha256)? {
             changed.push(file.clone());
         }
     }
@@ -437,7 +446,7 @@ fn download(
     progress(done, total);
     for file in files {
         let dest = local_path(&stage, &file.path);
-        if !matches(&dest, file)? {
+        if !matches(&dest, file.size, &file.sha256)? {
             download_one(file, &dest, fetch)?;
         }
         done = done.saturating_add(file.size);
@@ -487,11 +496,20 @@ enum SwapState {
     Starting,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Planned {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct Journal {
     from: String,
     to: String,
     state: SwapState,
+    #[serde(default)]
+    files: Vec<Planned>,
 }
 
 fn write_journal(install_dir: &Path, journal: &Journal) -> io::Result<()> {
@@ -523,24 +541,69 @@ fn read_journal(install_dir: &Path) -> io::Result<JournalRead> {
     Ok(serde_json::from_slice(&text).map_or(JournalRead::Unreadable, JournalRead::Valid))
 }
 
-fn move_into(from: &Path, to: &Path) -> io::Result<()> {
+fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn copy_into(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::rename(from, to)
+    fs::copy(from, to)?;
+    fs::OpenOptions::new().write(true).open(to)?.sync_all()
+}
+
+fn retryable(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let deadline = Instant::now() + REPLACE_WAIT;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if retryable(&error) && Instant::now() < deadline => {
+                thread::sleep(REPLACE_RETRY);
+            }
+            other => return other,
+        }
+    }
+}
+
+fn staged_matches(stage: &Path, files: &[Planned]) -> DeltaResult<()> {
+    for file in files {
+        if !matches(&local_path(stage, &file.path), file.size, &file.sha256)? {
+            return Err(DeltaError::HashMismatch(file.path.clone()));
+        }
+    }
+    Ok(())
 }
 
 impl Prepared {
-    pub fn apply(&self) -> DeltaResult<()> {
-        let stage = staged_dir(&self.install_dir, &self.version);
-        for file in &self.files {
-            if !matches(&local_path(&stage, &file.path), file)? {
-                return Err(DeltaError::HashMismatch(file.path.clone()));
-            }
-        }
+    pub fn install_dir(&self) -> &Path {
+        &self.install_dir
+    }
+
+    pub fn begin(&self) -> DeltaResult<()> {
+        let files: Vec<Planned> = self
+            .files
+            .iter()
+            .map(|file| Planned {
+                path: file.path.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+            })
+            .collect();
+        staged_matches(&staged_dir(&self.install_dir, &self.version), &files)?;
         let root = staging_root(&self.install_dir);
-        let backup = root.join(BACKUP);
-        remove_any(&backup)?;
+        remove_any(&root.join(BACKUP))?;
+        remove_any(&root.join(BACKUP_COPY))?;
         remove_any(&root.join(TRASH))?;
         write_journal(
             &self.install_dir,
@@ -548,37 +611,73 @@ impl Prepared {
                 from: self.from.clone(),
                 to: self.version.clone(),
                 state: SwapState::Swapping,
+                files,
             },
         )?;
-        let swapped = self.swap(&stage, &backup).and_then(|()| {
-            write_journal(
-                &self.install_dir,
-                &Journal {
-                    from: self.from.clone(),
-                    to: self.version.clone(),
-                    state: SwapState::Done,
-                },
-            )
-            .map_err(DeltaError::from)
-        });
-        if let Err(error) = swapped {
-            if restore(&self.install_dir).is_ok() {
-                let _ = fs::remove_file(root.join(JOURNAL));
-            }
-            return Err(error);
-        }
-        let _ = remove_stages(&self.install_dir);
         Ok(())
     }
 
-    fn swap(&self, stage: &Path, backup: &Path) -> DeltaResult<()> {
-        for file in &self.files {
-            let target = local_path(&self.install_dir, &file.path);
-            move_into(&target, &local_path(backup, &file.path))?;
-            move_into(&local_path(stage, &file.path), &target)?;
-        }
-        Ok(())
+    pub fn abandon(&self) {
+        let root = staging_root(&self.install_dir);
+        let _ = fs::remove_file(root.join(JOURNAL));
+        let _ = remove_any(&root.join(BACKUP));
     }
+
+    #[cfg(test)]
+    pub fn apply(&self) -> DeltaResult<()> {
+        self.begin()?;
+        finish(&self.install_dir)
+    }
+}
+
+pub fn finish(install_dir: &Path) -> DeltaResult<()> {
+    finish_with(install_dir, &mut || Ok(()))
+}
+
+fn finish_with(install_dir: &Path, step: &mut dyn FnMut() -> io::Result<()>) -> DeltaResult<()> {
+    let JournalRead::Valid(journal) = read_journal(install_dir)? else {
+        return Err(DeltaError::NotApplicable("no swap is pending".into()));
+    };
+    if journal.state != SwapState::Swapping {
+        return Err(DeltaError::NotApplicable("no swap is pending".into()));
+    }
+    let result = swap(install_dir, journal, step);
+    if result.is_err() && restore(install_dir).is_ok() {
+        let _ = fs::remove_file(staging_root(install_dir).join(JOURNAL));
+        let _ = remove_any(&staging_root(install_dir).join(BACKUP));
+    }
+    result
+}
+
+fn swap(
+    install_dir: &Path,
+    journal: Journal,
+    step: &mut dyn FnMut() -> io::Result<()>,
+) -> DeltaResult<()> {
+    let stage = staged_dir(install_dir, &journal.to);
+    staged_matches(&stage, &journal.files)?;
+    let root = staging_root(install_dir);
+    let backup = root.join(BACKUP);
+    let copies = root.join(BACKUP_COPY);
+    for file in &journal.files {
+        let target = local_path(install_dir, &file.path);
+        let copy = local_path(&copies, &file.path);
+        copy_into(&target, &copy)?;
+        step()?;
+        replace(&copy, &local_path(&backup, &file.path))?;
+        step()?;
+        replace(&local_path(&stage, &file.path), &target)?;
+        step()?;
+    }
+    write_journal(
+        install_dir,
+        &Journal {
+            state: SwapState::Done,
+            ..journal
+        },
+    )?;
+    let _ = remove_stages(install_dir);
+    Ok(())
 }
 
 fn backed_up_files(dir: &Path, prefix: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -600,18 +699,13 @@ fn backed_up_files(dir: &Path, prefix: &Path, out: &mut Vec<PathBuf>) -> io::Res
 }
 
 fn restore(install_dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let root = staging_root(install_dir);
-    let backup = root.join(BACKUP);
-    let trash = root.join(TRASH);
+    let backup = staging_root(install_dir).join(BACKUP);
     let mut files = Vec::new();
     backed_up_files(&backup, Path::new(""), &mut files)?;
     let mut restored = Vec::with_capacity(files.len());
     for relative in files {
         let target = install_dir.join(&relative);
-        if fs::symlink_metadata(&target).is_ok() {
-            move_into(&target, &trash.join(&relative))?;
-        }
-        move_into(&backup.join(&relative), &target)?;
+        replace(&backup.join(&relative), &target)?;
         restored.push(target);
     }
     Ok(restored)
@@ -621,7 +715,8 @@ fn restore(install_dir: &Path) -> io::Result<Vec<PathBuf>> {
 pub enum Resumed {
     Nothing,
     Starting,
-    RolledBack(Vec<PathBuf>),
+    Busy,
+    RollBack,
 }
 
 pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed> {
@@ -629,10 +724,15 @@ pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed>
     if failed_version(install_dir).as_deref() == Some(current_version) {
         remove_any(&root.join(FAILED))?;
     }
+    if helper_active(install_dir) {
+        return Ok(Resumed::Busy);
+    }
     let failed = match read_journal(install_dir)? {
         JournalRead::Missing => {
             let _ = remove_any(&root.join(BACKUP));
+            let _ = remove_any(&root.join(BACKUP_COPY));
             let _ = remove_any(&root.join(TRASH));
+            remove_helpers(install_dir);
             return Ok(Resumed::Nothing);
         }
         JournalRead::Unreadable => None,
@@ -653,6 +753,7 @@ pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed>
         {
             fs::remove_file(root.join(JOURNAL))?;
             let _ = remove_any(&root.join(BACKUP));
+            let _ = remove_any(&root.join(BACKUP_COPY));
             let _ = remove_any(&root.join(TRASH));
             return Ok(Resumed::Nothing);
         }
@@ -661,10 +762,117 @@ pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed>
     if let Some(version) = failed {
         record_failed(install_dir, &version)?;
     }
+    Ok(Resumed::RollBack)
+}
+
+pub fn roll_back(install_dir: &Path) -> DeltaResult<Vec<PathBuf>> {
     let restored = restore(install_dir)?;
-    fs::remove_file(root.join(JOURNAL))?;
+    let root = staging_root(install_dir);
+    remove_file_if_present(&root.join(JOURNAL))?;
     let _ = remove_any(&root.join(BACKUP));
-    Ok(Resumed::RolledBack(restored))
+    let _ = remove_any(&root.join(BACKUP_COPY));
+    Ok(restored)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelperMode {
+    Finish,
+    RollBack,
+}
+
+impl HelperMode {
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Finish => "finish",
+            Self::RollBack => "roll-back",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Helper {
+    mode: HelperMode,
+    install_dir: PathBuf,
+    launcher: PathBuf,
+}
+
+impl Helper {
+    pub fn from_args(args: &[OsString]) -> Option<Self> {
+        let [_, flag, mode, install_dir, launcher] = args else {
+            return None;
+        };
+        if flag != HELPER_FLAG {
+            return None;
+        }
+        let mode = match mode.to_str()? {
+            "finish" => HelperMode::Finish,
+            "roll-back" => HelperMode::RollBack,
+            _ => return None,
+        };
+        Some(Self {
+            mode,
+            install_dir: PathBuf::from(install_dir),
+            launcher: PathBuf::from(launcher),
+        })
+    }
+
+    pub fn run(&self) -> DeltaResult<()> {
+        let lock = staging_root(&self.install_dir).join(HELPER_LOCK);
+        fs::write(&lock, std::process::id().to_string())?;
+        let result = match self.mode {
+            HelperMode::Finish => finish(&self.install_dir),
+            HelperMode::RollBack => roll_back(&self.install_dir).map(|_| ()),
+        };
+        let _ = fs::remove_file(&lock);
+        Command::new(&self.launcher).spawn()?;
+        result
+    }
+}
+
+pub fn hand_off(install_dir: &Path, launcher: &Path, mode: HelperMode) -> io::Result<()> {
+    let root = staging_root(install_dir);
+    let backed_up = launcher
+        .strip_prefix(install_dir)
+        .ok()
+        .map(|relative| root.join(BACKUP).join(relative))
+        .filter(|path| path.is_file());
+    let source = backed_up.as_deref().unwrap_or(launcher);
+    let name = launcher
+        .file_name()
+        .ok_or_else(|| io::Error::other("the launcher path has no file name"))?
+        .to_string_lossy();
+    let helper = root.join(format!("{HELPER_PREFIX}{}-{name}", std::process::id()));
+    copy_into(source, &helper)?;
+    Command::new(&helper)
+        .arg(HELPER_FLAG)
+        .arg(mode.arg())
+        .arg(install_dir)
+        .arg(launcher)
+        .spawn()?;
+    Ok(())
+}
+
+fn helper_active(install_dir: &Path) -> bool {
+    fs::metadata(staging_root(install_dir).join(HELPER_LOCK))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age < HELPER_LOCK_AGE)
+}
+
+fn remove_helpers(install_dir: &Path) {
+    let Ok(entries) = fs::read_dir(staging_root(install_dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(HELPER_PREFIX)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn failed_version(install_dir: &Path) -> Option<String> {
@@ -704,6 +912,7 @@ pub fn confirm(install_dir: &Path, current_version: &str) -> DeltaResult<bool> {
     let _ = remove_any(&root.join(BACKUP));
     let _ = remove_any(&root.join(TRASH));
     let _ = remove_any(&root.join(FAILED));
+    remove_helpers(install_dir);
     Ok(true)
 }
 

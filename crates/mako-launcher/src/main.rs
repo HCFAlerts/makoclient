@@ -679,8 +679,14 @@ fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()>
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(update::INSTALL_HANDOFF_DELAY).await;
-        match tauri::async_runtime::spawn_blocking(move || staged.install(&marker)).await {
-            Ok(Ok(())) => app.restart(),
+        let installed = tauri::async_runtime::spawn_blocking(move || {
+            let launcher = std::env::current_exe().map_err(|error| error.to_string())?;
+            staged.install(&marker, &launcher)
+        })
+        .await;
+        match installed {
+            Ok(Ok(update::Installed::Restart)) => app.restart(),
+            Ok(Ok(update::Installed::HandedOff)) => app.exit(0),
             Ok(Err(message)) => updates.fail(message),
             Err(_) => updates.fail("Could not start the update installer.".into()),
         }
@@ -781,6 +787,13 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(helper) = delta::Helper::from_args(&args) {
+        if let Err(error) = helper.run() {
+            eprintln!("The delta update helper failed: {error}");
+        }
+        return Ok(());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -828,9 +841,20 @@ fn main() -> Result<()> {
                 update::delta_install_dir(bundle, can_self_update, &std::env::current_exe()?);
             if let Some(dir) = &delta_dir {
                 match delta::resume(dir, &current_version) {
-                    Ok(delta::Resumed::RolledBack(files)) => {
-                        eprintln!("Undid an unfinished delta update ({} files).", files.len());
-                        app.handle().restart();
+                    Ok(delta::Resumed::Busy) => std::process::exit(0),
+                    Ok(delta::Resumed::RollBack) => {
+                        let launcher = std::env::current_exe()?;
+                        match delta::hand_off(dir, &launcher, delta::HelperMode::RollBack) {
+                            Ok(()) => std::process::exit(0),
+                            Err(error) => {
+                                eprintln!("Could not start the delta rollback helper: {error}");
+                                match delta::roll_back(dir) {
+                                    Ok(files) => eprintln!("Undid an unfinished delta update ({} files).", files.len()),
+                                    Err(error) => eprintln!("Could not undo the delta update: {error}"),
+                                }
+                                app.handle().restart();
+                            }
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => eprintln!("Could not check the last delta update: {error}"),

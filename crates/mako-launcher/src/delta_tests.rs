@@ -512,27 +512,96 @@ fn a_swap_that_fails_halfway_is_undone() {
 #[test]
 fn a_crash_during_the_swap_is_rolled_back_on_next_start() {
     let fixture = Fixture::new();
-    let prepared = fixture.prepare().expect("delta");
-    let stage = staged_dir(fixture.dir.path(), VERSION);
-    let backup = staging_root(fixture.dir.path()).join(BACKUP);
-    write_journal(
-        fixture.dir.path(),
-        &Journal {
-            from: "0.3.0".into(),
-            to: VERSION.into(),
-            state: SwapState::Swapping,
-        },
-    )
-    .expect("journal");
-    let first = &prepared.files[0];
-    let target = local_path(fixture.dir.path(), &first.path);
-    move_into(&target, &local_path(&backup, &first.path)).expect("backup");
-    move_into(&local_path(&stage, &first.path), &target).expect("swap");
-
-    let resumed = resume(fixture.dir.path(), "0.3.0").expect("resume");
-    assert!(matches!(resumed, Resumed::RolledBack(files) if files.len() == 1));
+    fixture.prepare().expect("delta").begin().expect("begin");
+    let mut steps = 0;
+    let _ = swap_until_crash(fixture.dir.path(), 3, &mut steps);
+    assert_eq!(
+        fixture.read("mako-launcher.exe"),
+        b"launcher 0.4.0 with fixes"
+    );
+    assert_eq!(
+        resume(fixture.dir.path(), "0.3.0").expect("resume"),
+        Resumed::RollBack
+    );
+    let restored = roll_back(fixture.dir.path()).expect("roll back");
+    assert_eq!(restored.len(), 1);
     fixture.assert_files(&OLD);
     assert!(!staging_root(fixture.dir.path()).join(JOURNAL).exists());
+}
+
+fn swap_until_crash(install_dir: &Path, crash_at: usize, steps: &mut usize) -> DeltaResult<()> {
+    let JournalRead::Valid(journal) = read_journal(install_dir)? else {
+        return Err(DeltaError::NotApplicable("no journal".into()));
+    };
+    swap(install_dir, journal, &mut || {
+        *steps += 1;
+        if *steps == crash_at {
+            Err(io::Error::other("power loss"))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+#[test]
+fn every_installed_file_stays_runnable_whenever_the_swap_is_cut() {
+    for crash_at in 1..=6 {
+        let fixture = Fixture::new();
+        fixture.prepare().expect("delta").begin().expect("begin");
+        let mut steps = 0;
+        assert!(swap_until_crash(fixture.dir.path(), crash_at, &mut steps).is_err());
+        for ((path, old), (_, new)) in OLD.iter().zip(NEW.iter()) {
+            let local = local_path(fixture.dir.path(), path);
+            let data =
+                fs::read(&local).unwrap_or_else(|_| panic!("{path} missing at step {crash_at}"));
+            assert!(
+                data == *old || data == *new,
+                "{path} is broken at step {crash_at}"
+            );
+        }
+        assert_eq!(
+            resume(fixture.dir.path(), "0.3.0").expect("resume"),
+            Resumed::RollBack,
+            "step {crash_at}"
+        );
+        roll_back(fixture.dir.path()).expect("roll back");
+        fixture.assert_files(&OLD);
+    }
+}
+
+#[test]
+fn a_running_helper_keeps_a_second_start_from_rolling_back() {
+    let fixture = Fixture::new();
+    fixture.prepare().expect("delta").begin().expect("begin");
+    let root = staging_root(fixture.dir.path());
+    fs::write(root.join(HELPER_LOCK), b"1").expect("lock");
+    assert_eq!(
+        resume(fixture.dir.path(), "0.3.0").expect("resume"),
+        Resumed::Busy
+    );
+    fs::remove_file(root.join(HELPER_LOCK)).expect("unlock");
+    assert_eq!(
+        resume(fixture.dir.path(), "0.3.0").expect("resume"),
+        Resumed::RollBack
+    );
+}
+
+#[test]
+fn helper_arguments_are_parsed_strictly() {
+    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    let helper = Helper::from_args(&args(&[
+        "launcher",
+        HELPER_FLAG,
+        "finish",
+        "/i",
+        "/i/l.exe",
+    ]))
+    .expect("helper");
+    assert_eq!(helper.mode, HelperMode::Finish);
+    assert_eq!(helper.launcher, PathBuf::from("/i/l.exe"));
+    assert!(Helper::from_args(&args(&["launcher"])).is_none());
+    assert!(Helper::from_args(&args(&["launcher", HELPER_FLAG, "other", "/i", "/l"])).is_none());
+    assert!(Helper::from_args(&args(&["launcher", "--x", "finish", "/i", "/l"])).is_none());
 }
 
 #[test]
@@ -543,8 +612,11 @@ fn a_new_version_that_never_confirms_its_start_is_rolled_back() {
         resume(fixture.dir.path(), VERSION).expect("first start"),
         Resumed::Starting
     );
-    let resumed = resume(fixture.dir.path(), VERSION).expect("second start");
-    assert!(matches!(resumed, Resumed::RolledBack(files) if files.len() == 2));
+    assert_eq!(
+        resume(fixture.dir.path(), VERSION).expect("second start"),
+        Resumed::RollBack
+    );
+    assert_eq!(roll_back(fixture.dir.path()).expect("roll back").len(), 2);
     fixture.assert_files(&OLD);
     assert!(!confirm(fixture.dir.path(), VERSION).expect("confirm"));
 }
@@ -554,8 +626,11 @@ fn an_unreadable_journal_rolls_back() {
     let fixture = Fixture::new();
     fixture.prepare().expect("delta").apply().expect("apply");
     fs::write(staging_root(fixture.dir.path()).join(JOURNAL), b"{").expect("journal");
-    let resumed = resume(fixture.dir.path(), VERSION).expect("resume");
-    assert!(matches!(resumed, Resumed::RolledBack(_)));
+    assert_eq!(
+        resume(fixture.dir.path(), VERSION).expect("resume"),
+        Resumed::RollBack
+    );
+    roll_back(fixture.dir.path()).expect("roll back");
     fixture.assert_files(&OLD);
 }
 
@@ -664,10 +739,11 @@ fn a_download_for_another_channel_keeps_the_active_stage_and_rollback_files() {
         resume(fixture.dir.path(), VERSION).expect("first start"),
         Resumed::Starting
     );
-    assert!(matches!(
+    assert_eq!(
         resume(fixture.dir.path(), VERSION).expect("second start"),
-        Resumed::RolledBack(_)
-    ));
+        Resumed::RollBack
+    );
+    roll_back(fixture.dir.path()).expect("roll back");
     fixture.assert_files(&OLD);
 }
 
@@ -680,10 +756,11 @@ fn a_rolled_back_version_is_remembered_until_it_runs() {
         resume(fixture.dir.path(), VERSION).expect("first start"),
         Resumed::Starting
     );
-    assert!(matches!(
+    assert_eq!(
         resume(fixture.dir.path(), VERSION).expect("second start"),
-        Resumed::RolledBack(_)
-    ));
+        Resumed::RollBack
+    );
+    roll_back(fixture.dir.path()).expect("roll back");
     assert_eq!(failed_version(fixture.dir.path()).as_deref(), Some(VERSION));
     assert_eq!(
         resume(fixture.dir.path(), "0.3.0").expect("restored start"),
