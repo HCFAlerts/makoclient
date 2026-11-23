@@ -21,6 +21,7 @@ pub enum WaypointAction {
     },
     Edit {
         index: usize,
+        original: Waypoint,
         name: String,
         color: u32,
     },
@@ -29,23 +30,31 @@ pub enum WaypointAction {
     Done,
 }
 
+pub type WaypointScope = (String, &'static str);
+
 pub struct WaypointMenu {
+    scope: WaypointScope,
     field: Field,
     color: u32,
-    editing: Option<usize>,
+    editing: Option<(usize, Waypoint)>,
     cursor: (f32, f32),
     scroll: usize,
 }
 
 impl WaypointMenu {
-    pub fn new(suggested: &str, color: u32) -> Self {
+    pub fn new(scope: WaypointScope, suggested: &str, color: u32) -> Self {
         Self {
+            scope,
             field: Field::new(suggested, MAX_WAYPOINT_NAME),
             color: color & 0xffffff,
             editing: None,
             cursor: (0.0, 0.0),
             scroll: 0,
         }
+    }
+
+    pub fn scope(&self) -> &WaypointScope {
+        &self.scope
     }
 
     pub fn set_cursor(&mut self, cursor: (f32, f32)) {
@@ -73,19 +82,31 @@ impl WaypointMenu {
     }
 
     pub fn reset(&mut self, suggested: &str, color: u32) {
+        let scope = std::mem::take(&mut self.scope.0);
         *self = Self {
             cursor: self.cursor,
             scroll: self.scroll,
-            ..Self::new(suggested, color)
+            ..Self::new((scope, self.scope.1), suggested, color)
         };
+    }
+
+    pub fn edit(&mut self, index: usize, waypoint: &Waypoint) {
+        self.field = Field::new(&waypoint.name, MAX_WAYPOINT_NAME);
+        self.color = waypoint.color;
+        self.editing = Some((index, waypoint.clone()));
     }
 
     pub fn submit(&self) -> WaypointAction {
         let name = mako_mods::clean_waypoint_name(&self.field.text);
         let color = self.color;
-        match self.editing {
+        match &self.editing {
             _ if name.is_empty() => WaypointAction::None,
-            Some(index) => WaypointAction::Edit { index, name, color },
+            Some((index, original)) => WaypointAction::Edit {
+                index: *index,
+                original: original.clone(),
+                name,
+                color,
+            },
             None => WaypointAction::Add { name, color },
         }
     }
@@ -145,9 +166,7 @@ impl WaypointMenu {
             if layout.row_name(row).contains(self.cursor)
                 && let Some(waypoint) = waypoints.get(index)
             {
-                self.field = Field::new(&waypoint.name, MAX_WAYPOINT_NAME);
-                self.color = waypoint.color;
-                self.editing = Some(index);
+                self.edit(index, waypoint);
                 return WaypointAction::None;
             }
         }
@@ -200,7 +219,7 @@ impl WaypointMenu {
         {
             let y = LIST_TOP + row as f32 * ROW_H;
             let left = layout.left;
-            if self.editing == Some(self.scroll + row) {
+            if self.editing.as_ref().map(|(index, _)| *index) == Some(self.scroll + row) {
                 let name = layout.row_name(row);
                 ui.rect(name.x, name.y, name.w, name.h, rgba(0xffffff, 0.15), 0.0);
             }
@@ -361,6 +380,10 @@ mod tests {
 
     const SCREEN: (f32, f32) = (400.0, 300.0);
 
+    fn scope() -> WaypointScope {
+        ("server:a:1".into(), "overworld")
+    }
+
     fn looking_north() -> Mat4 {
         let proj = Mat4::perspective_rh(70f32.to_radians(), 4.0 / 3.0, 0.05, 1000.0);
         proj * Mat4::look_at_rh(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), Vec3::Y)
@@ -409,7 +432,7 @@ mod tests {
 
     #[test]
     fn the_menu_adds_cycles_colours_and_ignores_empty_names() {
-        let mut menu = WaypointMenu::new("Waypoint 1", WAYPOINT_COLORS[2]);
+        let mut menu = WaypointMenu::new(scope(), "Waypoint 1", WAYPOINT_COLORS[2]);
         assert_eq!(menu.color(), WAYPOINT_COLORS[2]);
         let layout = Layout::new(SCREEN);
         menu.set_cursor((layout.swatch.x + 1.0, layout.swatch.y + 1.0));
@@ -433,7 +456,7 @@ mod tests {
 
     #[test]
     fn holding_enter_adds_only_once() {
-        let mut menu = WaypointMenu::new("Base", WAYPOINT_COLORS[0]);
+        let mut menu = WaypointMenu::new(scope(), "Base", WAYPOINT_COLORS[0]);
         let enter = Some(KeyCode::Enter);
         assert!(matches!(
             menu.key(enter, None, false),
@@ -458,7 +481,7 @@ mod tests {
 
     #[test]
     fn row_buttons_address_the_scrolled_waypoint() {
-        let mut menu = WaypointMenu::new("a", 0);
+        let mut menu = WaypointMenu::new(scope(), "a", 0);
         let rows = visible_rows(SCREEN);
         assert!(rows > 0);
         let list = points(rows + 2);
@@ -485,12 +508,12 @@ mod tests {
     fn clicking_a_name_edits_that_waypoint() {
         let mut list = points(3);
         list[2].color = 0x123456;
-        let mut menu = WaypointMenu::new("Waypoint 4", WAYPOINT_COLORS[0]);
+        let mut menu = WaypointMenu::new(scope(), "Waypoint 4", WAYPOINT_COLORS[0]);
         let layout = Layout::new(SCREEN);
         let name = layout.row_name(2);
         menu.set_cursor((name.x + 20.0, name.y + 5.0));
         assert_eq!(menu.press(&list, SCREEN), WaypointAction::None);
-        assert_eq!(menu.editing, Some(2));
+        assert_eq!(menu.editing.as_ref().map(|(index, _)| *index), Some(2));
         assert_eq!(menu.color(), 0x123456);
         menu.type_text("x");
         menu.set_cursor((layout.swatch.x + 1.0, layout.swatch.y + 1.0));
@@ -500,6 +523,7 @@ mod tests {
             menu.submit(),
             WaypointAction::Edit {
                 index: 2,
+                original: list[2].clone(),
                 name: "P2x".into(),
                 color: WAYPOINT_COLORS[0]
             }
@@ -511,5 +535,6 @@ mod tests {
         assert!(matches!(menu.submit(), WaypointAction::Add { .. }));
         menu.reset("Waypoint 4", WAYPOINT_COLORS[0]);
         assert_eq!(menu.editing, None);
+        assert_eq!(menu.scope(), &scope());
     }
 }

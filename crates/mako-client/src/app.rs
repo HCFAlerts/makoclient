@@ -371,6 +371,7 @@ pub struct App {
     pack_menu: Option<PackMenu>,
     waypoint_menu: Option<WaypointMenu>,
     waypoints: mako_mods::WaypointStore,
+    waypoints_file: Option<std::path::PathBuf>,
     world_folder: Option<String>,
     pack_inventory: Vec<ResourcePack>,
     pack_icons_dirty: bool,
@@ -1165,6 +1166,7 @@ impl App {
             pack_menu: None,
             waypoint_menu: None,
             waypoints: load_waypoints(),
+            waypoints_file: waypoints_path(),
             world_folder: None,
             pack_inventory: Vec::new(),
             pack_icons_dirty: false,
@@ -4317,10 +4319,9 @@ impl App {
         let Some((server, world)) = self.waypoint_scope() else {
             return;
         };
-        self.waypoint_menu = Some(WaypointMenu::new(
-            &self.waypoints.next_name(&server, world),
-            self.waypoints.next_color(&server, world),
-        ));
+        let suggested = self.waypoints.next_name(&server, world);
+        let color = self.waypoints.next_color(&server, world);
+        self.waypoint_menu = Some(WaypointMenu::new((server, world), &suggested, color));
         self.set_grab(false);
     }
 
@@ -4337,7 +4338,11 @@ impl App {
     }
 
     fn apply_waypoint_action(&mut self, action: WaypointAction) {
-        let Some((server, world)) = self.waypoint_scope() else {
+        let menu_scope = self.waypoint_menu.as_ref().map(WaypointMenu::scope);
+        let Some((server, world)) = self
+            .waypoint_scope()
+            .filter(|scope| menu_scope == Some(scope))
+        else {
             self.close_waypoint_menu();
             return;
         };
@@ -4365,8 +4370,14 @@ impl App {
                 }
                 added
             }
-            WaypointAction::Edit { index, name, color } => {
-                let edited = self.waypoints.edit(&server, world, index, &name, color);
+            WaypointAction::Edit {
+                index,
+                original,
+                name,
+                color,
+            } => {
+                let same = self.waypoints.list(&server, world).get(index) == Some(&original);
+                let edited = same && self.waypoints.edit(&server, world, index, &name, color);
                 if let Some(menu) = &mut self.waypoint_menu {
                     menu.reset(
                         &self.waypoints.next_name(&server, world),
@@ -4384,8 +4395,8 @@ impl App {
             WaypointAction::Delete(index) => self.waypoints.remove(&server, world, index).is_some(),
         };
         if changed
-            && let Some(path) = waypoints_path()
-            && let Err(error) = self.waypoints.save(&path)
+            && let Some(path) = &self.waypoints_file
+            && let Err(error) = self.waypoints.save(path)
         {
             log::warn!("cannot save the waypoints: {error}");
         }
@@ -4399,6 +4410,10 @@ impl App {
         if !self.mods.active(mako_mods::WAYPOINTS) || scope.is_none() {
             self.close_waypoint_menu();
             return false;
+        }
+        if scope.as_ref() != self.waypoint_menu.as_ref().map(WaypointMenu::scope) {
+            self.close_waypoint_menu();
+            return true;
         }
         let list = scope.as_ref().map_or(&[][..], |(server, world)| {
             self.waypoints.list(server, world)
@@ -6904,9 +6919,8 @@ impl App {
             draw_quick_setup_overlay(ui, &self.font, settings, width as f32 / gui_scale);
         }
         if let Some(menu) = &self.waypoint_menu {
-            let list = waypoint_scope.as_ref().map_or(&[][..], |(server, world)| {
-                self.waypoints.list(server, world)
-            });
+            let (server, world) = menu.scope();
+            let list = self.waypoints.list(server, world);
             let player = &self.sim.player;
             let blink = (self.session_started_at.elapsed().as_millis() / 300).is_multiple_of(2);
             menu.draw(
@@ -8527,16 +8541,41 @@ mod tests {
         assert!(built(&mut app) > ahead);
     }
 
-    fn waypoint_app() -> App {
+    fn waypoint_app(dir: &std::path::Path) -> App {
         let mut app = zoom_app();
         app.mods.toggle(mako_mods::WAYPOINTS);
         app.server = Some("play.example.net:25565".into());
+        app.waypoints = mako_mods::WaypointStore::default();
+        app.waypoints_file = Some(dir.join("waypoints.json"));
         app
     }
 
     #[test]
+    fn a_dimension_change_during_an_edit_leaves_other_waypoints_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
+        let server = "server:play.example.net:25565";
+        let base = mako_mods::Waypoint::new("Base", (1, 70, 1), 0xff5555);
+        let fort = mako_mods::Waypoint::new("Fort", (5, 40, 5), 0x55ff55);
+        app.waypoints.add(server, "overworld", base.clone());
+        app.waypoints.add(server, "nether", fort.clone());
+        app.open_waypoint_menu();
+        let menu = app.waypoint_menu.as_mut().unwrap();
+        menu.edit(0, &base);
+        menu.type_text("ment");
+        let save = menu.submit();
+        app.dimension = Dimension::Nether;
+        app.apply_waypoint_action(save);
+        assert_eq!(app.waypoints.list(server, "nether"), [fort]);
+        assert_eq!(app.waypoints.list(server, "overworld"), [base]);
+        assert!(app.waypoint_menu.is_none());
+        assert!(!dir.path().join("waypoints.json").exists());
+    }
+
+    #[test]
     fn leaving_the_game_closes_the_waypoint_menu() {
-        let mut app = waypoint_app();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
         app.open_waypoint_menu();
         assert!(app.waypoint_menu.is_some());
         app.leave_game(Page::Disconnected {
