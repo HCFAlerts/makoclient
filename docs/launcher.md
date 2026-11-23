@@ -276,7 +276,7 @@ For testing without sign-in (offline play). Cargo feature `dev` on `mako-launche
 - `mako-protocol`: server hash with the public examples (`Notch`, `jeb_`, `simon`), CFB8 against the NIST SP 800-38A vector and across split reads and writes, RSA with a generated 1024-bit key, malformed and oversized Encryption Requests, a full encrypted online login against a fake server, a failed session join, a bad key and a repeated request.
 - `mako-auth`: device code (pending, slow down, declined, expired, cancelled, broken replies), refresh and `invalid_grant`, Xbox and XSTS bodies, every XErr code, `login_with_xbox` 403 and 429, no licence, no profile, invalid profiles, skin URL checks, session join and its errors, the stdin handoff (round trip, size limit, invalid input), offline.
 - `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
-- Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
+- Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window. A real Microsoft account and real online-mode servers were checked on 2026-11-23 (see below).
 
 ### Real-account checks
 
@@ -288,6 +288,8 @@ Mojang approved our Azure app (confirmed by the founder on 2026-11-18), so these
 4. Join an online-mode 1.8.9 server (for example a vanilla server with `online-mode=true`): the login passes, the server shows the right UUID and skin.
 5. Sign out, then Launch: the launcher refuses.
 6. An account without Java Edition: "does not own Minecraft: Java Edition".
+
+Result 2026-11-23 (founder, Windows, Stable build): steps 1, 3 and 4 pass. Sign-in with a real account works, the game starts with the Minecraft name, and online-mode joins work, including Hypixel. Steps 2, 5 and 6 are not recorded yet.
 
 ## Launcher polish: 2026-11-12
 

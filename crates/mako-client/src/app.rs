@@ -76,7 +76,7 @@ use crate::importer::Importer;
 use crate::input::Input;
 use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
-use crate::limiter::{FrameLimiter, effective_limit};
+use crate::limiter::{FrameLimiter, Pacing, WindowActivity, effective_limit, next_wake, pacing};
 use crate::links;
 use crate::local_windows::LocalWindows;
 use crate::lod_source::WorldSurface;
@@ -356,6 +356,7 @@ pub struct App {
     chunk_borders: bool,
     f3_held: bool,
     last_frame: Instant,
+    last_logic: Instant,
     fps_since: Instant,
     frames: u32,
     session_stats: crate::telemetry::SessionStats,
@@ -375,6 +376,9 @@ pub struct App {
     pack_requests: VecDeque<ResourcePackSend>,
     game_options: GameOptions,
     limiter: FrameLimiter,
+    logic_limiter: FrameLimiter,
+    window_activity: WindowActivity,
+    background: bool,
     frame_stats: Option<crate::framestats::FrameStats>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -1115,6 +1119,7 @@ impl App {
             fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
+            last_logic: now,
             fps_since: now,
             frames: 0,
             session_stats: crate::telemetry::SessionStats::default(),
@@ -1134,6 +1139,9 @@ impl App {
             pack_requests: VecDeque::new(),
             game_options,
             limiter: FrameLimiter::default(),
+            logic_limiter: FrameLimiter::default(),
+            window_activity: WindowActivity::default(),
+            background: false,
             frame_stats: options
                 .benchmark
                 .as_ref()
@@ -6030,32 +6038,9 @@ impl App {
         }
     }
 
-    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        profiling::finish_frame!();
-        profiling::scope!("frame");
-        let now = Instant::now();
-        self.map_slots.begin_frame();
-        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
-        self.session_stats.frame(elapsed, self.in_game);
-        let dt = elapsed.min(0.1);
-        self.last_frame = now;
-        if self.options.connect.is_none()
-            && !self.in_game
-            && self.gfx.is_some()
-            && let Some(entry) = self.frame_stats.as_mut().and_then(|s| s.entry())
-        {
-            match entry {
-                crate::framestats::Entry::Demo => self.enter_demo(),
-                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
-                crate::framestats::Entry::World(folder) => self.enter_world(&folder),
-            }
-        }
-        if let Some(s) = &mut self.frame_stats {
-            s.begin(now);
-        }
-        self.drive_stats_scene(now);
-        let mut t_phase = now;
-
+    fn step_logic(&mut self, now: Instant) -> (bool, bool) {
+        let elapsed = now.duration_since(self.last_logic).as_secs_f32();
+        self.last_logic = now;
         if self.in_game {
             if let Err(error) = self.update_network() {
                 let reason = format!("{error:#}");
@@ -6115,14 +6100,83 @@ impl App {
                 self.save_world(false);
             }
         }
-        if self.in_game && self.physics_active() && !world_paused {
-            if let Err(error) = self.run_physics(elapsed) {
-                self.leave_game(Page::Disconnected {
-                    kind: DisconnectKind::Lost,
-                    reason: format!("{error:#}"),
-                });
+        let ran_physics = self.in_game && self.physics_active() && !world_paused;
+        if ran_physics && let Err(error) = self.run_physics(elapsed) {
+            self.leave_game(Page::Disconnected {
+                kind: DisconnectKind::Lost,
+                reason: format!("{error:#}"),
+            });
+        }
+        (world_paused, ran_physics)
+    }
+
+    fn background_pacing_allowed(&self) -> bool {
+        #[cfg(feature = "frame-log")]
+        let logging = self.frame_log.is_some();
+        #[cfg(not(feature = "frame-log"))]
+        let logging = false;
+        !logging && self.frame_stats.is_none() && self.options.benchmark.is_none()
+    }
+
+    fn background_frame(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        now: Instant,
+        frames: Option<u32>,
+        logic: u32,
+    ) {
+        self.background = true;
+        let frame_wait = match frames {
+            Some(fps) => self.limiter.wait_until(now, Some(fps)),
+            None => {
+                self.limiter.reset();
+                Some(now + Duration::from_secs(1))
             }
-        } else if self.in_game && (!self.sim.is_active() || self.free_fly) {
+        };
+        let logic_wait = self.logic_limiter.wait_until(now, Some(logic));
+        if frame_wait.is_none() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            match (DRAW_IN_ABOUT_TO_WAIT, &self.gfx) {
+                (true, _) => self.redraw(event_loop),
+                (false, Some(gfx)) => gfx.window.request_redraw(),
+                (false, None) => {}
+            }
+        } else if logic_wait.is_none() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            self.step_logic(Instant::now());
+        } else if let Some(wake) = next_wake(frame_wait, logic_wait) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        profiling::finish_frame!();
+        profiling::scope!("frame");
+        let now = Instant::now();
+        self.map_slots.begin_frame();
+        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        self.session_stats.frame(elapsed, self.in_game);
+        let dt = elapsed.min(0.1);
+        self.last_frame = now;
+        if self.options.connect.is_none()
+            && !self.in_game
+            && self.gfx.is_some()
+            && let Some(entry) = self.frame_stats.as_mut().and_then(|s| s.entry())
+        {
+            match entry {
+                crate::framestats::Entry::Demo => self.enter_demo(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
+                crate::framestats::Entry::World(folder) => self.enter_world(&folder),
+            }
+        }
+        if let Some(s) = &mut self.frame_stats {
+            s.begin(now);
+        }
+        self.drive_stats_scene(now);
+        let mut t_phase = now;
+
+        let (world_paused, ran_physics) = self.step_logic(now);
+        if !ran_physics && self.in_game && (!self.sim.is_active() || self.free_fly) {
             let speed = if self.input.fast() {
                 FLY_SPEED * FAST_MULTIPLIER
             } else {
@@ -6712,6 +6766,7 @@ impl ApplicationHandler for App {
             Ok(gfx) => {
                 self.gfx = Some(gfx);
                 self.last_frame = Instant::now();
+                self.last_logic = self.last_frame;
                 self.fps_since = self.last_frame;
                 if self.options.singleplayer {
                     self.enter_default_world();
@@ -6728,6 +6783,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.window_activity.event(&event);
         if self.quick_setup() {
             match crate::benchmark::gate(&event) {
                 crate::benchmark::Gate::Cancel => {
@@ -7097,6 +7153,29 @@ impl ApplicationHandler for App {
         };
         let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
         let now = Instant::now();
+        if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
+            self.window_activity
+                .set_minimized(gfx.window.is_minimized());
+        }
+        let limit = match self.background_pacing_allowed() {
+            true => pacing(
+                limit,
+                self.game_options.inactivity_fps,
+                self.window_activity.state(),
+            ),
+            false => Pacing::Foreground(limit),
+        };
+        let limit = match limit {
+            Pacing::Foreground(limit) => limit,
+            Pacing::Background { frames, logic } => {
+                self.background_frame(event_loop, now, frames, logic);
+                return;
+            }
+        };
+        if std::mem::take(&mut self.background) {
+            self.limiter.reset();
+            self.logic_limiter.reset();
+        }
         match self.limiter.wait_until(now, limit) {
             Some(wake) => match wake.checked_sub(LIMITER_SPIN).filter(|&at| at > now) {
                 Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
