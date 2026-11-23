@@ -4111,6 +4111,10 @@ impl App {
         false
     }
 
+    fn gameplay_left_press(&mut self) {
+        self.playing_bind(LookTrigger::Mouse(MouseButton::Left), true, false, false);
+    }
+
     fn sprint_state(&self) -> SprintState {
         let player = &self.sim.player;
         if self.mods.sprint.is_latched() {
@@ -7372,11 +7376,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 Screen::Playing if !self.grabbed => self.set_grab(true),
-                Screen::Playing => {
-                    if let Some(bind) = Bind::mouse(MouseButton::Left) {
-                        self.bind_event(bind, true, false);
-                    }
-                }
+                Screen::Playing => self.gameplay_left_press(),
             },
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -8638,6 +8638,47 @@ mod tests {
             std::fs::read(path.with_extension("json.bad")).unwrap(),
             b"{ not json"
         );
+    }
+
+    #[test]
+    fn left_click_shortcuts_open_the_waypoint_and_pack_menus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
+        app.in_game = true;
+        app.grabbed = true;
+        let left = mako_mods::keys::MOUSE_BASE;
+        assert!(app.mods.config.set_value(
+            mako_mods::WAYPOINTS,
+            "key",
+            SettingValue::Key(mako_mods::KeyBind::single(left))
+        ));
+        app.gameplay_left_press();
+        assert!(app.waypoint_menu.is_some());
+        assert_eq!(app.clicks, 0);
+
+        app.close_waypoint_menu();
+        app.playing_bind(LookTrigger::Mouse(MouseButton::Left), false, false, false);
+        app.grabbed = true;
+        app.mods.toggle(mako_mods::PACK_DISPLAY);
+        let shift = crate::keybinds::input_code(Some(KeyCode::ShiftLeft), None).unwrap();
+        assert!(app.mods.config.set_value(
+            mako_mods::PACK_DISPLAY,
+            "key",
+            SettingValue::Key(mako_mods::KeyBind::combo(shift, left))
+        ));
+        assert!(app.mods.config.set_value(
+            mako_mods::WAYPOINTS,
+            "key",
+            SettingValue::Key(mako_mods::KeyBind::NONE)
+        ));
+        app.gameplay_left_press();
+        assert!(app.pack_menu.is_none());
+        assert_eq!(app.clicks, 1);
+        app.playing_bind(LookTrigger::Mouse(MouseButton::Left), false, false, false);
+        app.playing_bind(LookTrigger::Key(KeyCode::ShiftLeft), true, false, false);
+        app.gameplay_left_press();
+        assert!(app.pack_menu.is_some());
+        assert_eq!(app.clicks, 1);
     }
 
     #[test]
