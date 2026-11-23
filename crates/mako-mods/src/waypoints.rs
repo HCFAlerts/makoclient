@@ -279,8 +279,12 @@ impl WaypointStore {
         Self::from_json(&text)
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::config::write_atomically(path, self.to_json().as_bytes())
+    pub fn save(&self, path: &Path) -> Result<(), WaypointError> {
+        let json = self.to_json();
+        if json.len() as u64 > MAX_WAYPOINT_BYTES {
+            return Err(WaypointError::TooLarge);
+        }
+        Ok(crate::config::write_atomically(path, json.as_bytes())?)
     }
 }
 
@@ -367,6 +371,38 @@ mod tests {
             WaypointStore::load(&path),
             Err(WaypointError::TooLarge)
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn oversized_store() -> WaypointStore {
+        let mut store = WaypointStore::default();
+        for server in 0..200 {
+            for i in 0..MAX_PER_WORLD as i32 {
+                let name = format!("Waypoint {i}");
+                let waypoint = Waypoint::new(&name, (-29_999_999, 255, 29_999_999 - i), 0);
+                store.add(
+                    &format!("server:{server}.example.net:25565"),
+                    "overworld",
+                    waypoint,
+                );
+            }
+        }
+        store
+    }
+
+    #[test]
+    fn a_save_over_the_load_limit_keeps_the_last_good_file() {
+        let dir = std::env::temp_dir().join(format!("mako-waypoints-big-{}", std::process::id()));
+        let path = dir.join("waypoints.json");
+        let mut store = WaypointStore::default();
+        store.add(SERVER, "overworld", point("Base", 10));
+        store.save(&path).unwrap();
+        let good = std::fs::read(&path).unwrap();
+
+        let big = oversized_store();
+        assert!(big.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        assert_eq!(WaypointStore::load(&path).unwrap(), store);
         let _ = std::fs::remove_dir_all(dir);
     }
 

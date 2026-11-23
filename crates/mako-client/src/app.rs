@@ -796,15 +796,28 @@ fn waypoints_path() -> Option<std::path::PathBuf> {
     crate::menu::config_dir().map(|dir| dir.join("waypoints.json"))
 }
 
-fn load_waypoints() -> mako_mods::WaypointStore {
-    match waypoints_path().map(|path| mako_mods::WaypointStore::load(&path)) {
+fn load_waypoints_from(
+    path: Option<std::path::PathBuf>,
+) -> (mako_mods::WaypointStore, Option<std::path::PathBuf>) {
+    let store = match path.as_deref().map(mako_mods::WaypointStore::load) {
         Some(Ok(store)) => store,
         Some(Err(error)) => {
             log::warn!("{error}; starting without waypoints");
-            mako_mods::WaypointStore::default()
+            let kept = path.as_deref().and_then(|path| {
+                let aside = path.with_extension("json.bad");
+                match std::fs::rename(path, &aside) {
+                    Ok(()) => Some(()),
+                    Err(error) => {
+                        log::warn!("cannot keep the old waypoints aside: {error}");
+                        None
+                    }
+                }
+            });
+            return (mako_mods::WaypointStore::default(), kept.and(path));
         }
         None => mako_mods::WaypointStore::default(),
-    }
+    };
+    (store, path)
 }
 
 fn dimension_id(dimension: Dimension) -> i32 {
@@ -1009,6 +1022,7 @@ impl App {
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
+        let (waypoints, waypoints_file) = load_waypoints_from(waypoints_path());
         let mut game_options = GameOptions::load(options_path().as_deref());
         if crate::safe_mode::active() {
             game_options.reset_graphics();
@@ -1165,8 +1179,8 @@ impl App {
             options_menu: OptionsMenu::new(),
             pack_menu: None,
             waypoint_menu: None,
-            waypoints: load_waypoints(),
-            waypoints_file: waypoints_path(),
+            waypoints,
+            waypoints_file,
             world_folder: None,
             pack_inventory: Vec::new(),
             pack_icons_dirty: false,
@@ -4346,6 +4360,7 @@ impl App {
             self.close_waypoint_menu();
             return;
         };
+        let previous = self.waypoints.clone();
         let changed = match action {
             WaypointAction::None => false,
             WaypointAction::Done => {
@@ -4399,6 +4414,14 @@ impl App {
             && let Err(error) = self.waypoints.save(path)
         {
             log::warn!("cannot save the waypoints: {error}");
+            self.waypoints = previous;
+            if let Some(menu) = &mut self.waypoint_menu {
+                menu.reset(
+                    &self.waypoints.next_name(&server, world),
+                    self.waypoints.next_color(&server, world),
+                );
+            }
+            self.recording_chat("The waypoint change could not be saved.");
         }
     }
 
@@ -8570,6 +8593,51 @@ mod tests {
         assert_eq!(app.waypoints.list(server, "overworld"), [base]);
         assert!(app.waypoint_menu.is_none());
         assert!(!dir.path().join("waypoints.json").exists());
+    }
+
+    #[test]
+    fn a_waypoint_that_would_make_the_file_too_large_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
+        let server = "server:play.example.net:25565";
+        let path = dir.path().join("waypoints.json");
+        app.open_waypoint_menu();
+        app.apply_waypoint_action(WaypointAction::Add {
+            name: "Base".into(),
+            color: 0xff5555,
+        });
+        let good = std::fs::read(&path).unwrap();
+        for host in 0..200 {
+            for i in 0..mako_mods::MAX_PER_WORLD as i32 {
+                let at = (-29_999_999, 255, 29_999_999 - i);
+                let waypoint = mako_mods::Waypoint::new(&format!("Waypoint {i}"), at, 0);
+                app.waypoints.add(
+                    &format!("server:{host}.example.net:25565"),
+                    "overworld",
+                    waypoint,
+                );
+            }
+        }
+        app.apply_waypoint_action(WaypointAction::Add {
+            name: "Mine".into(),
+            color: 0xff5555,
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        assert_eq!(app.waypoints.list(server, "overworld").len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_waypoint_file_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("waypoints.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let (store, file) = load_waypoints_from(Some(path.clone()));
+        assert_eq!(store, mako_mods::WaypointStore::default());
+        assert_eq!(file.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bad")).unwrap(),
+            b"{ not json"
+        );
     }
 
     #[test]
