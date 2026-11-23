@@ -6,6 +6,8 @@ use zeroize::Zeroizing;
 use crate::{GameSession, HandoffError, MAX_HANDOFF_BYTES, valid_name, valid_uuid};
 
 pub const MAX_LISTED_ACCOUNTS: usize = 8;
+pub const LINK_ENV: &str = "MAKO_ACCOUNT_LINK";
+pub const READY_LINE: &[u8] = b"mako-account-link/1 ready\n";
 const MAX_MESSAGE_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +111,11 @@ impl Reply {
 fn trim_line(line: &[u8]) -> &[u8] {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+pub fn write_ready(mut out: impl Write) -> io::Result<()> {
+    out.write_all(READY_LINE)?;
+    out.flush()
 }
 
 fn write_line(mut out: impl Write, value: &impl Serialize) -> io::Result<()> {

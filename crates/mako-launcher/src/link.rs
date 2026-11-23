@@ -1,9 +1,12 @@
-use std::io::{BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
 
 use mako_auth::GameSession;
-use mako_auth::channel::{AccountInfo, MAX_LISTED_ACCOUNTS, Reply, Request};
+use mako_auth::channel::{AccountInfo, MAX_LISTED_ACCOUNTS, READY_LINE, Reply, Request};
 
 const MAX_LINE: u64 = 64 * 1024;
+const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub trait Provider: Send + Sync {
     fn accounts(&self) -> Vec<AccountInfo>;
@@ -24,7 +27,43 @@ pub fn answer(provider: &dyn Provider, request: Request) -> Reply {
     }
 }
 
-pub fn serve(
+pub fn serve_client<W: Write + Send + 'static>(
+    mut output: impl BufRead,
+    replies: W,
+    provider: &dyn Provider,
+    mut log: impl Write,
+) {
+    let (ready, wait) = channel::<Sender<W>>();
+    std::thread::spawn(move || {
+        if let Ok(keep_open) = wait.recv_timeout(READY_TIMEOUT) {
+            let _ = keep_open.send(replies);
+        }
+    });
+
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match output.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line == READY_LINE => break,
+            Ok(_) => {
+                if log.write_all(&line).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    let (keep_open, input) = channel();
+    if ready.send(keep_open).is_ok()
+        && let Ok(replies) = input.recv()
+    {
+        serve(output, replies, provider, log);
+    } else {
+        let _ = io::copy(&mut output, &mut log);
+    }
+}
+
+fn serve(
     mut output: impl BufRead,
     mut replies: impl Write,
     provider: &dyn Provider,

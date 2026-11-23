@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use mako_auth::GameSession;
+use mako_auth::channel::LINK_ENV;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -176,7 +177,7 @@ impl ClientProcess {
             Stdio::null()
         });
         if link.is_some() {
-            command.stdout(Stdio::piped());
+            command.stdout(Stdio::piped()).env(LINK_ENV, "1");
         }
         self.crash_report = None;
         self.ended = None;
@@ -206,7 +207,12 @@ impl ClientProcess {
                 (Ok(stdin), Some(link)) => match child.stdout.take() {
                     Some(stdout) => {
                         std::thread::spawn(move || {
-                            link::serve(BufReader::new(stdout), stdin, &*link.provider, link.log)
+                            link::serve_client(
+                                BufReader::new(stdout),
+                                stdin,
+                                &*link.provider,
+                                link.log,
+                            )
                         });
                     }
                     None => drop(stdin),
@@ -279,6 +285,7 @@ impl ClientProcess {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -309,18 +316,21 @@ mod tests {
             }
             Ok("session") => {
                 let expected = std::env::var("MAKO_FIXTURE_NAME").unwrap_or_default();
-                let read = GameSession::read_from(&mut std::io::stdin().lock());
-                let matches = read.is_ok_and(|session| {
-                    session.name == expected && session.access_token.expose() == "SECRET-VALUE"
-                });
+                let mut bytes = Vec::new();
+                let matches = std::io::stdin().lock().read_to_end(&mut bytes).is_ok()
+                    && GameSession::read_from(&mut bytes.as_slice()).is_ok_and(|session| {
+                        session.name == expected && session.access_token.expose() == "SECRET-VALUE"
+                    });
                 std::process::exit(if matches { 0 } else { 24 });
             }
             Ok("link") => {
-                use mako_auth::channel::{Reply, Request};
+                use mako_auth::channel::{Reply, Request, write_ready};
                 let mut input = std::io::stdin().lock();
                 let passed = (|| -> Option<()> {
-                    let first = GameSession::read_from(&mut input).ok()?;
+                    std::env::var_os(LINK_ENV)?;
                     let mut out = std::io::stdout().lock();
+                    write_ready(&mut out).ok()?;
+                    let first = GameSession::read_from(&mut input).ok()?;
                     Request::Accounts { id: 1 }.write_to(&mut out).ok()?;
                     let Reply::Accounts { id: 1, accounts } =
                         Reply::read_from(&mut input).ok()??
@@ -491,6 +501,25 @@ mod tests {
         let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
         assert!(!log.contains("SECRET"), "{log}");
         assert!(!log.contains("\"request\""), "{log}");
+        assert!(!log.contains("mako-account-link"), "{log}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_client_gets_eof_after_the_initial_session() -> Result<()> {
+        let mut client = ClientProcess::default();
+        let mut command = fixture("session")?;
+        command.env("MAKO_FIXTURE_NAME", "Notch");
+        let link = Link {
+            provider: Arc::new(TwoAccounts),
+            log: Box::new(std::io::sink()),
+        };
+        client.start(&mut command, Some(&session()), Some(link))?;
+        let ended = wait_for_session_end(&mut client)?;
+        if ended.running {
+            client.stop()?;
+        }
+        assert_eq!(ended.exit_code, Some(0));
         Ok(())
     }
 
