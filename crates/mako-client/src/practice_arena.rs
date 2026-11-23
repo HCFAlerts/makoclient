@@ -85,10 +85,6 @@ impl PracticeArena {
         Ok(update)
     }
 
-    pub fn send_input(&mut self, player: &Player) -> Result<(), ServerError> {
-        self.send_turn(player, &[])
-    }
-
     pub fn send_turn(&mut self, player: &Player, hits: &[(i32, bool)]) -> Result<(), ServerError> {
         let sprint_hit = hits.iter().any(|&(_, sprinting)| sprinting);
         self.send_player(player, sprint_hit)?;
@@ -307,7 +303,7 @@ mod tests {
         let (mut arena, mut world, _, spawn) = opened();
         let mut player = Player::new(0.5, 65.0, 0.5, 0.0, 0.0);
         player.y = -5.0;
-        arena.send_input(&player).expect("send");
+        arena.send_turn(&player, &[]).expect("send");
         let update = poll_until(&mut arena, &mut world, |_, update| {
             update.teleport.is_some()
         });
@@ -322,12 +318,14 @@ mod tests {
         });
         let (x, y, z) = world.entities.get(1).expect("bot").pos.to_blocks();
         let player = Player::new(x - 2.0, y, z, -90.0, 0.0);
-        arena.send_input(&player).expect("teleport near the bot");
+        arena
+            .send_turn(&player, &[])
+            .expect("teleport near the bot");
         std::thread::sleep(Duration::from_millis(20));
         let (x, _, _) = world.entities.get(1).expect("bot").pos.to_blocks();
         let mut player = Player::new(x - 1.5, y, z, -90.0, 0.0);
         player.on_ground = true;
-        arena.send_input(&player).expect("move");
+        arena.send_turn(&player, &[]).expect("move");
         arena.attack(1).expect("attack");
         let update = poll_until(&mut arena, &mut world, |_, update| {
             update.events.iter().any(|(id, _)| *id == 1)
