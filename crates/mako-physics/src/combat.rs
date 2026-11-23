@@ -250,6 +250,7 @@ pub enum ClickSound {
     DigHit { block: [i32; 3], id: u16 },
     Broke { block: [i32; 3], id: u16 },
     Placed { block: [i32; 3], id: u16 },
+    ToolBroke,
     Eat,
     Drink,
 }
@@ -1269,6 +1270,7 @@ impl Clicker {
             stack.count == 0
         });
         if let Some(item) = cracked {
+            self.sounds.push(ClickSound::ToolBroke);
             self.particles.push(ClickParticle::ItemCrack {
                 item,
                 damage: 0,
@@ -2164,6 +2166,24 @@ mod sound_tests {
                 .count();
         }
         digs
+    }
+
+    #[test]
+    fn a_tool_breaking_on_a_block_plays_the_tool_break_sound() {
+        let mut world = world_with(35);
+        assert!(world.inventory.set_slot(
+            HOTBAR_START,
+            Some(ItemStack::new(359, 1, max_damage(359) as i16))
+        ));
+        let mut clicker = Clicker::default();
+        let heard = hold_ticks(&mut clicker, &mut world, false, 30);
+        let broke = heard
+            .iter()
+            .position(|(_, sound)| matches!(sound, ClickSound::Broke { .. }))
+            .expect("wool never broke");
+        assert_eq!(heard[broke + 1].0, heard[broke].0);
+        assert_eq!(heard[broke + 1].1, ClickSound::ToolBroke);
+        assert!(world.inventory.held().is_none());
     }
 
     #[test]
