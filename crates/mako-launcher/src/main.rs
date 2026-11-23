@@ -650,7 +650,7 @@ async fn import_hint_mark(state: mako_import::HintState) -> std::result::Result<
     run_import(move || import::mark_hint(state)).await
 }
 
-fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
+fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool) -> bool {
     let updates = launcher.updates.clone();
     if !updates.begin_check() {
         return false;
@@ -658,7 +658,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
     let channel = launcher.preferences.update_channel;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel).await;
+        update::run_check(&app, &updates, channel, manual).await;
     });
     true
 }
@@ -666,7 +666,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
 #[tauri::command]
 fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
-        start_update_check(&app, launcher);
+        start_update_check(&app, launcher, true);
         launcher.snapshot()
     })
 }
@@ -770,7 +770,7 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
                     auto,
                     last_check.map(|at| now.duration_since(at)),
                     launcher.updates.failed(),
-                ) && start_update_check(&app, &launcher)
+                ) && start_update_check(&app, &launcher, false)
                 {
                     last_check = Some(now);
                 }

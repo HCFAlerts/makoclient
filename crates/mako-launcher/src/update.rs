@@ -219,6 +219,21 @@ pub fn delta_platform_keys(target: &str) -> Vec<String> {
     vec![format!("{target}-nsis"), target.to_string()]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    Skip,
+    FullOnly,
+    Normal,
+}
+
+pub fn retry_plan(failed: Option<&str>, version: &str, manual: bool) -> Retry {
+    match (failed == Some(version), manual) {
+        (false, _) => Retry::Normal,
+        (true, false) => Retry::Skip,
+        (true, true) => Retry::FullOnly,
+    }
+}
+
 pub fn delta_lookup() -> Option<(Vec<String>, String)> {
     let target = tauri_plugin_updater::target()?;
     Some((delta_platform_keys(&target), target))
@@ -267,6 +282,7 @@ pub struct Updates {
     can_install: bool,
     current_version: String,
     delta_dir: Option<PathBuf>,
+    failed_version: Option<String>,
     start_confirmed: AtomicBool,
     superseded: AtomicBool,
     inner: Mutex<Inner>,
@@ -279,6 +295,7 @@ impl Updates {
             can_install,
             current_version,
             delta_dir: None,
+            failed_version: None,
             start_confirmed: AtomicBool::new(false),
             superseded: AtomicBool::new(false),
             inner: Mutex::new(Inner {
@@ -290,6 +307,7 @@ impl Updates {
     }
 
     pub fn with_delta_dir(mut self, install_dir: Option<PathBuf>) -> Self {
+        self.failed_version = install_dir.as_deref().and_then(delta::failed_version);
         self.delta_dir = install_dir;
         self
     }
@@ -471,8 +489,13 @@ fn friendly(error: &UpdaterError) -> String {
     .to_string()
 }
 
-pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Arc<Updates>, channel: Channel) {
-    if let Err(message) = check_and_download(app, updates, channel).await {
+pub async fn run_check<R: Runtime>(
+    app: &AppHandle<R>,
+    updates: &Arc<Updates>,
+    channel: Channel,
+    manual: bool,
+) {
+    if let Err(message) = check_and_download(app, updates, channel, manual).await {
         updates.fail(message);
     }
 }
@@ -481,6 +504,7 @@ async fn check_and_download<R: Runtime>(
     app: &AppHandle<R>,
     updates: &Arc<Updates>,
     channel: Channel,
+    manual: bool,
 ) -> Result<(), String> {
     let settings = updates
         .settings
@@ -508,9 +532,16 @@ async fn check_and_download<R: Runtime>(
         });
         return Ok(());
     }
+    let plan = retry_plan(updates.failed_version.as_deref(), &update.version, manual);
+    if plan == Retry::Skip {
+        updates.set_phase(Phase::Available {
+            version: update.version.clone(),
+        });
+        return Ok(());
+    }
     let version = update.version.clone();
     updates.progress(&version, 0, None);
-    if let Some(install_dir) = updates.delta_dir.clone() {
+    if let Some(install_dir) = updates.delta_dir.clone().filter(|_| plan == Retry::Normal) {
         let prepared = try_delta(&update, settings, install_dir, updates.clone()).await;
         if let Some(prepared) = delta_fallback(prepared) {
             updates.stage(Staged {
@@ -888,6 +919,14 @@ mod tests {
         assert!(!matches!(old.view().phase, Phase::Ready { .. }));
         assert!(old.begin_install(false).is_err());
         assert_eq!(current.view().phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_rolled_back_version_is_only_retried_on_request_and_without_delta() {
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.0", false), Retry::Skip);
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.0", true), Retry::FullOnly);
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.1", false), Retry::Normal);
+        assert_eq!(retry_plan(None, "0.4.0", false), Retry::Normal);
     }
 
     #[test]

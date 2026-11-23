@@ -670,3 +670,41 @@ fn a_download_for_another_channel_keeps_the_active_stage_and_rollback_files() {
     ));
     fixture.assert_files(&OLD);
 }
+
+#[test]
+fn a_rolled_back_version_is_remembered_until_it_runs() {
+    let fixture = Fixture::new();
+    fixture.prepare().expect("delta").apply().expect("apply");
+    assert_eq!(failed_version(fixture.dir.path()), None);
+    assert_eq!(
+        resume(fixture.dir.path(), VERSION).expect("first start"),
+        Resumed::Starting
+    );
+    assert!(matches!(
+        resume(fixture.dir.path(), VERSION).expect("second start"),
+        Resumed::RolledBack(_)
+    ));
+    assert_eq!(failed_version(fixture.dir.path()).as_deref(), Some(VERSION));
+    assert_eq!(
+        resume(fixture.dir.path(), "0.3.0").expect("restored start"),
+        Resumed::Nothing
+    );
+    assert_eq!(failed_version(fixture.dir.path()).as_deref(), Some(VERSION));
+
+    assert_eq!(
+        resume(fixture.dir.path(), VERSION).expect("full reinstall"),
+        Resumed::Nothing
+    );
+    assert_eq!(failed_version(fixture.dir.path()), None);
+}
+
+#[test]
+fn a_garbled_failed_version_file_is_ignored() {
+    let fixture = Fixture::new();
+    let root = staging_root(fixture.dir.path());
+    fs::create_dir_all(&root).expect("root");
+    fs::write(root.join(FAILED), [0xff, 0xfe, b'\n']).expect("failed file");
+    assert_eq!(failed_version(fixture.dir.path()), None);
+    fs::write(root.join(FAILED), vec![b'9'; 5000]).expect("failed file");
+    assert_eq!(failed_version(fixture.dir.path()), None);
+}

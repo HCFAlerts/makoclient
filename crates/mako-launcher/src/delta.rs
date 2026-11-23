@@ -21,6 +21,8 @@ pub const LIST_FORMAT: u32 = 1;
 const JOURNAL: &str = "journal.json";
 const BACKUP: &str = "backup";
 const TRASH: &str = "trash";
+const FAILED: &str = "failed-version";
+const MAX_FAILED_BYTES: u64 = 128;
 const PART_SUFFIX: &str = ".part";
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
@@ -624,13 +626,16 @@ pub enum Resumed {
 
 pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed> {
     let root = staging_root(install_dir);
-    match read_journal(install_dir)? {
+    if failed_version(install_dir).as_deref() == Some(current_version) {
+        remove_any(&root.join(FAILED))?;
+    }
+    let failed = match read_journal(install_dir)? {
         JournalRead::Missing => {
             let _ = remove_any(&root.join(BACKUP));
             let _ = remove_any(&root.join(TRASH));
             return Ok(Resumed::Nothing);
         }
-        JournalRead::Unreadable => {}
+        JournalRead::Unreadable => None,
         JournalRead::Valid(journal)
             if journal.state == SwapState::Done && journal.to == current_version =>
         {
@@ -651,12 +656,40 @@ pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed>
             let _ = remove_any(&root.join(TRASH));
             return Ok(Resumed::Nothing);
         }
-        JournalRead::Valid(_) => {}
+        JournalRead::Valid(journal) => Some(journal.to),
+    };
+    if let Some(version) = failed {
+        record_failed(install_dir, &version)?;
     }
     let restored = restore(install_dir)?;
     fs::remove_file(root.join(JOURNAL))?;
     let _ = remove_any(&root.join(BACKUP));
     Ok(Resumed::RolledBack(restored))
+}
+
+pub fn failed_version(install_dir: &Path) -> Option<String> {
+    let file = File::open(staging_root(install_dir).join(FAILED)).ok()?;
+    let mut text = String::new();
+    file.take(MAX_FAILED_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    let version = text.trim();
+    let valid = text.len() as u64 <= MAX_FAILED_BYTES
+        && !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+    valid.then(|| version.to_string())
+}
+
+fn record_failed(install_dir: &Path, version: &str) -> io::Result<()> {
+    let root = staging_root(install_dir);
+    fs::create_dir_all(&root)?;
+    let temp = root.join(format!("{FAILED}.tmp"));
+    let mut file = File::create(&temp)?;
+    file.write_all(version.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&temp, root.join(FAILED))
 }
 
 pub fn confirm(install_dir: &Path, current_version: &str) -> DeltaResult<bool> {
@@ -670,6 +703,7 @@ pub fn confirm(install_dir: &Path, current_version: &str) -> DeltaResult<bool> {
     fs::remove_file(root.join(JOURNAL))?;
     let _ = remove_any(&root.join(BACKUP));
     let _ = remove_any(&root.join(TRASH));
+    let _ = remove_any(&root.join(FAILED));
     Ok(true)
 }
 
