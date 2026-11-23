@@ -1,9 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use mako_render::{Screenshot, rgb};
 
@@ -13,6 +14,7 @@ use crate::image_clipboard::ImageClipboard;
 use crate::screenshot_panel::Publisher;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const WHITE: u32 = 0xffffff;
 const GRAY: u32 = 0xaaaaaa;
 const DISABLED: u32 = 0x555555;
@@ -77,10 +79,10 @@ struct Finished {
 pub struct ScreenshotActions {
     clipboard: ImageClipboard,
     open: fn(&Path) -> io::Result<()>,
-    publisher: Publisher,
-    links: HashMap<PathBuf, String>,
-    uploading: HashSet<PathBuf>,
-    upload_enabled: bool,
+    publisher: Option<Publisher>,
+    links: HashMap<PathBuf, (String, Instant)>,
+    uploading: HashMap<PathBuf, Instant>,
+    link_lifetime: Duration,
     sender: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -133,7 +135,7 @@ pub fn line(pattern: &str, path: &Path, upload_enabled: bool) -> Vec<Styled> {
                 DISABLED,
                 Format::default(),
                 None,
-                "Coming soon",
+                crate::screenshot_upload::NOT_AVAILABLE,
             ));
         } else {
             out.push(piece(
@@ -172,7 +174,7 @@ impl ScreenshotActions {
     pub fn new(
         clipboard: ImageClipboard,
         open: fn(&Path) -> io::Result<()>,
-        publisher: Publisher,
+        publisher: Option<Publisher>,
     ) -> Self {
         let (sender, finished) = channel();
         Self {
@@ -180,25 +182,23 @@ impl ScreenshotActions {
             open,
             publisher,
             links: HashMap::new(),
-            uploading: HashSet::new(),
-            upload_enabled: true,
+            uploading: HashMap::new(),
+            link_lifetime: LINK_LIFETIME,
             sender,
             finished,
         }
     }
 
-    pub fn with_upload(mut self, enabled: bool) -> Self {
-        self.upload_enabled = enabled;
-        self
+    pub fn upload_enabled(&self) -> bool {
+        self.publisher.is_some()
     }
 
-    pub fn system() -> Self {
+    pub fn system(publish_endpoint: Option<&str>) -> Self {
         Self::new(
             ImageClipboard::system(),
             crate::links::open_file,
-            Arc::new(crate::screenshot_upload::publish),
+            crate::screenshot_upload::publisher(publish_endpoint),
         )
-        .with_upload(crate::screenshot_upload::is_configured())
     }
 
     pub fn run(&mut self, action: Action, path: &Path) -> Option<Update> {
@@ -241,17 +241,28 @@ impl ScreenshotActions {
                 }
             }
             Action::Upload => {
-                if !self.upload_enabled {
-                    return None;
+                let Some(publisher) = &self.publisher else {
+                    return Some(Update::Notice(format!(
+                        "\u{a7}7{}",
+                        crate::screenshot_upload::NOT_AVAILABLE
+                    )));
+                };
+                let now = Instant::now();
+                match self.links.get(path) {
+                    Some((link, until)) if now < *until => {
+                        return Some(Update::Link(link.clone()));
+                    }
+                    Some(_) => {
+                        self.links.remove(path);
+                    }
+                    None => {}
                 }
-                if let Some(link) = self.links.get(path) {
-                    return Some(Update::Link(link.clone()));
-                }
-                if !self.uploading.insert(path.to_owned()) {
+                if self.uploading.contains_key(path) {
                     return Some(Update::Notice("\u{a7}7Already uploading...".into()));
                 }
+                self.uploading.insert(path.to_owned(), now);
                 let sender = self.sender.clone();
-                let publisher = Arc::clone(&self.publisher);
+                let publisher = Arc::clone(publisher);
                 let owned = path.to_owned();
                 let spawned = std::thread::Builder::new()
                     .name("screenshot-upload".into())
@@ -294,8 +305,10 @@ impl ScreenshotActions {
                     return Some(Update::Notice("\u{a7}aCopied to the clipboard".into()));
                 }
                 Kind::Uploaded(Ok(link)) => {
-                    self.uploading.remove(&done.path);
-                    self.links.insert(done.path, link.clone());
+                    if let Some(started) = self.uploading.remove(&done.path) {
+                        self.links
+                            .insert(done.path, (link.clone(), started + self.link_lifetime));
+                    }
                     return Some(Update::Link(link));
                 }
                 Kind::Uploaded(Err(error)) => {
@@ -312,7 +325,6 @@ impl ScreenshotActions {
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -348,7 +360,7 @@ mod tests {
         publisher: Publisher,
         open: fn(&Path) -> io::Result<()>,
     ) -> ScreenshotActions {
-        ScreenshotActions::new(ImageClipboard::new(sink), open, publisher)
+        ScreenshotActions::new(ImageClipboard::new(sink), open, Some(publisher))
     }
 
     fn idle_sink() -> crate::image_clipboard::Sink {
@@ -414,26 +426,23 @@ mod tests {
         assert!(upload.click.is_none());
         assert_eq!(upload.span.color, rgb(DISABLED));
         match upload.hover.as_deref() {
-            Some(Hover::Text(spans)) => assert_eq!(chat::plain(spans), "Coming soon"),
+            Some(Hover::Text(spans)) => {
+                assert_eq!(chat::plain(spans), crate::screenshot_upload::NOT_AVAILABLE)
+            }
             other => panic!("unexpected hover {other:?}"),
         }
         assert_eq!(pieces.iter().filter(|p| p.click.is_some()).count(), 4);
 
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&calls);
-        let mut actions = actions(
-            idle_sink(),
-            Arc::new(move |_: &Screenshot| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Ok("https://example.com/s/abc".to_owned())
-            }),
-            no_open,
-        )
-        .with_upload(false);
-        assert_eq!(actions.run(Action::Upload, &path), None);
+        let mut actions = ScreenshotActions::new(ImageClipboard::new(idle_sink()), no_open, None);
+        assert!(!actions.upload_enabled());
+        assert_eq!(
+            actions.run(Action::Upload, &path),
+            Some(Update::Notice(
+                "\u{a7}7Publishing is not available yet".into()
+            ))
+        );
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(actions.poll(), None);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -566,6 +575,38 @@ mod tests {
             Some(Update::Link("https://example.com/s/abc".into()))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_expired_link_is_uploaded_again() {
+        let dir = temp_dir("upload-expired");
+        let path = write_shot(&dir);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let mut actions = actions(
+            idle_sink(),
+            Arc::new(move |_: &Screenshot| {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("https://example.com/s/{n}"))
+            }),
+            no_open,
+        );
+        actions.link_lifetime = Duration::ZERO;
+        actions.run(Action::Upload, &path);
+        assert_eq!(
+            wait(&mut actions),
+            Update::Link("https://example.com/s/0".into())
+        );
+        assert!(matches!(
+            actions.run(Action::Upload, &path),
+            Some(Update::Notice(text)) if text.contains("Uploading")
+        ));
+        assert_eq!(
+            wait(&mut actions),
+            Update::Link("https://example.com/s/1".into())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 

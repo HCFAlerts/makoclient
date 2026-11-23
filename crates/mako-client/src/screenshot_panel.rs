@@ -97,6 +97,7 @@ enum Notice {
     Copied,
     Publishing,
     Published,
+    Unavailable,
     Error(String),
 }
 
@@ -120,8 +121,10 @@ pub enum Outcome {
     Published(String),
 }
 
-fn publish_enabled(panel: &Panel) -> bool {
-    matches!(panel.status, Status::Saved { .. }) && !panel.publishing
+const UNAVAILABLE: &str = "Publish: not available yet";
+
+fn publish_enabled(panel: &Panel, available: bool) -> bool {
+    available && matches!(panel.status, Status::Saved { .. }) && !panel.publishing
 }
 
 struct Panel {
@@ -142,7 +145,7 @@ pub struct ScreenshotPanel {
     events: Receiver<Event>,
     clipboard: ImageClipboard,
     open: fn(&Path) -> io::Result<()>,
-    publisher: Publisher,
+    publisher: Option<Publisher>,
     cursor: (f32, f32),
 }
 
@@ -150,7 +153,7 @@ impl ScreenshotPanel {
     pub fn new(
         clipboard: ImageClipboard,
         open: fn(&Path) -> io::Result<()>,
-        publisher: Publisher,
+        publisher: Option<Publisher>,
     ) -> Self {
         let (sender, events) = channel();
         Self {
@@ -166,11 +169,11 @@ impl ScreenshotPanel {
         }
     }
 
-    pub fn system() -> Self {
+    pub fn system(publish_endpoint: Option<&str>) -> Self {
         Self::new(
             ImageClipboard::system(),
             crate::links::open_file,
-            Arc::new(crate::screenshot_upload::publish),
+            crate::screenshot_upload::publisher(publish_endpoint),
         )
     }
 
@@ -337,6 +340,11 @@ impl ScreenshotPanel {
                 panel.deadline = (!panel.publishing).then_some(now + SHOW_TIME);
             }
             Some(Button::Publish) if !panel.publishing => {
+                let Some(publisher) = &self.publisher else {
+                    panel.notice = Some(Notice::Unavailable);
+                    panel.deadline = Some(now + SHOW_TIME);
+                    return true;
+                };
                 if let Some(link) = panel.link.clone() {
                     self.pending += 1;
                     let _ = self.sender.send(Event {
@@ -349,7 +357,7 @@ impl ScreenshotPanel {
                 panel.notice = Some(Notice::Publishing);
                 panel.deadline = None;
                 let sender = self.sender.clone();
-                let publisher = Arc::clone(&self.publisher);
+                let publisher = Arc::clone(publisher);
                 let shot = Arc::clone(&panel.shot);
                 let id = panel.id;
                 let spawned = std::thread::Builder::new()
@@ -412,6 +420,9 @@ impl ScreenshotPanel {
                 "Link copied, valid 24 h".into(),
                 palette.accent,
             ),
+            (Status::Saved { .. }, Some(Notice::Unavailable)) => {
+                ("Screenshot saved", UNAVAILABLE.into(), palette.muted)
+            }
             (Status::Saved { .. }, Some(Notice::Error(error))) => {
                 ("Screenshot saved", error.clone(), rgb(RED))
             }
@@ -428,7 +439,11 @@ impl ScreenshotPanel {
                 active && panel.notice != Some(Notice::Copying),
             ),
             (layout.open, "Open", active),
-            (layout.publish, "Publish", publish_enabled(panel)),
+            (
+                layout.publish,
+                "Publish",
+                publish_enabled(panel, self.publisher.is_some()),
+            ),
         ] {
             let hover = enabled && cursor.is_some_and(|c| rect.contains(c));
             let fill = if hover {
@@ -480,6 +495,13 @@ mod tests {
     }
 
     fn panel_with(copy_result: Result<(), String>, publisher: Publisher) -> ScreenshotPanel {
+        panel_with_optional(copy_result, Some(publisher))
+    }
+
+    fn panel_with_optional(
+        copy_result: Result<(), String>,
+        publisher: Option<Publisher>,
+    ) -> ScreenshotPanel {
         let result = std::sync::Mutex::new(Some(copy_result));
         ScreenshotPanel::new(
             ImageClipboard::new(Box::new(move |_| {
@@ -769,7 +791,7 @@ mod tests {
                     Ok(())
                 }
             },
-            Arc::new(|_| Ok(LINK.to_owned())),
+            Some(Arc::new(|_| Ok(LINK.to_owned()))),
         );
         let start = Instant::now();
         panel.begin(test_shot(), saved("/shots/good.png"), start);
@@ -966,6 +988,33 @@ mod tests {
         assert_eq!(notice(&panel), None);
         assert!(release.send(()).is_ok());
         settle(&mut panel, start);
+    }
+
+    #[test]
+    fn without_a_publisher_publish_explains_and_starts_nothing() {
+        let mut panel = panel_with_optional(Ok(()), None);
+        let start = Instant::now();
+        panel.begin(test_shot(), saved("/shots/c.png"), start);
+        assert_eq!(
+            settle(&mut panel, start),
+            Some(Outcome::Saved(PathBuf::from("/shots/c.png")))
+        );
+        assert!(
+            panel
+                .panel
+                .as_ref()
+                .is_some_and(|p| !publish_enabled(p, false))
+        );
+        let later = start + Duration::from_secs(3);
+        assert!(click_at(&mut panel, Button::Publish, later));
+        assert_eq!(notice(&panel), Some(Notice::Unavailable));
+        assert!(panel.panel.as_ref().is_some_and(|p| !p.publishing));
+        assert_eq!(panel.pending, 0);
+        assert_eq!(UNAVAILABLE, ellipsize(UNAVAILABLE));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(panel.update(later, None), None);
+        assert!(panel.update(later + SHOW_TIME, None).is_none());
+        assert!(panel.is_idle());
     }
 
     #[test]
