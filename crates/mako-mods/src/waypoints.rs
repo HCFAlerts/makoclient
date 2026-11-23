@@ -208,6 +208,24 @@ impl WaypointStore {
         }
     }
 
+    pub fn move_server(&mut self, from: &str, to: &str) -> bool {
+        if from == to || self.worlds.keys().any(|(server, _)| server == to) {
+            return false;
+        }
+        let moved: Vec<_> = self
+            .worlds
+            .keys()
+            .filter(|(server, _)| server == from)
+            .cloned()
+            .collect();
+        for key in &moved {
+            if let Some(list) = self.worlds.remove(key) {
+                self.worlds.insert((to.to_string(), key.1.clone()), list);
+            }
+        }
+        !moved.is_empty()
+    }
+
     pub fn next_name(&self, server: &str, world: &str) -> String {
         let list = self.list(server, world);
         (1..)
@@ -404,6 +422,24 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), good);
         assert_eq!(WaypointStore::load(&path).unwrap(), store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn moving_a_server_keeps_every_world_and_never_merges() {
+        let mut store = WaypointStore::default();
+        store.add("singleplayer:base", "overworld", point("Home", 1));
+        store.add("singleplayer:base", "nether", point("Fort", 2));
+        store.add("singleplayer:other", "overworld", point("Farm", 3));
+        assert!(store.move_server("singleplayer:base", "singleplayer:abc"));
+        assert_eq!(store.list("singleplayer:base", "overworld"), []);
+        assert_eq!(store.list("singleplayer:abc", "overworld")[0].name, "Home");
+        assert_eq!(store.list("singleplayer:abc", "nether")[0].name, "Fort");
+        assert!(!store.move_server("singleplayer:other", "singleplayer:abc"));
+        assert_eq!(
+            store.list("singleplayer:other", "overworld")[0].name,
+            "Farm"
+        );
+        assert!(!store.move_server("singleplayer:missing", "singleplayer:new"));
     }
 
     #[test]

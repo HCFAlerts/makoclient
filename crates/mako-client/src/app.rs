@@ -1719,11 +1719,13 @@ impl App {
     fn enter_world_in(&mut self, saves: &Saves, folder: &str) {
         self.wait_for_saves();
         let started = Instant::now();
-        let opened = saves.open(folder).and_then(|(meta, store)| {
-            let dir = saves.dir(folder)?;
-            Ok((meta, store, dir))
-        });
-        let (meta, store, save_dir) = match opened {
+        let opened = saves
+            .open_assigning_id(folder)
+            .and_then(|(meta, store, assigned)| {
+                let dir = saves.dir(folder)?;
+                Ok((meta, store, dir, assigned))
+            });
+        let (meta, store, save_dir, assigned_id) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 log::warn!("cannot open the world {folder}: {error}");
@@ -1781,6 +1783,9 @@ impl App {
         self.sandbox = Some(session);
         self.world_save = Some(save);
         self.world_folder = Some(folder.to_string());
+        if assigned_id {
+            self.move_folder_waypoints(folder, &meta.id);
+        }
         self.world_pause_saved = false;
         let (yaw, pitch) = match view {
             Some(view) => (view.yaw, view.pitch),
@@ -4317,6 +4322,25 @@ impl App {
         camera.view_proj_with(aspect, eye)
     }
 
+    fn move_folder_waypoints(&mut self, folder: &str, id: &str) {
+        let (Some(from), Some(to)) = (
+            mako_mods::waypoint_server_key(None, Some(folder)),
+            mako_mods::waypoint_server_key(None, Some(id)),
+        ) else {
+            return;
+        };
+        let previous = self.waypoints.clone();
+        if !self.waypoints.move_server(&from, &to) {
+            return;
+        }
+        if let Some(path) = &self.waypoints_file
+            && let Err(error) = self.waypoints.save(path)
+        {
+            log::warn!("cannot save the waypoints: {error}");
+            self.waypoints = previous;
+        }
+    }
+
     fn marker_view(&self, render_camera: &Camera) -> Mat4 {
         self.view_proj(render_camera)
     }
@@ -4325,8 +4349,13 @@ impl App {
         if !self.in_game {
             return None;
         }
-        let folder = self.world_save.as_ref().and(self.world_folder.as_deref());
-        let server = mako_mods::waypoint_server_key(self.server.as_deref(), folder)?;
+        let world = self.world_save.as_ref().and_then(|save| {
+            let id = save.meta().id.as_str();
+            (!id.is_empty())
+                .then_some(id)
+                .or(self.world_folder.as_deref())
+        });
+        let server = mako_mods::waypoint_server_key(self.server.as_deref(), world)?;
         Some((
             server,
             mako_mods::waypoint_world_key(dimension_id(self.dimension)),
@@ -8679,6 +8708,85 @@ mod tests {
         app.gameplay_left_press();
         assert!(app.pack_menu.is_some());
         assert_eq!(app.clicks, 1);
+    }
+
+    fn add_waypoint_here(app: &mut App, name: &str) {
+        app.open_waypoint_menu();
+        app.apply_waypoint_action(WaypointAction::Add {
+            name: name.into(),
+            color: 0xff5555,
+        });
+        app.close_waypoint_menu();
+    }
+
+    fn waypoint_names(app: &App) -> Vec<String> {
+        let (server, world) = app.waypoint_scope().unwrap();
+        let list = app.waypoints.list(&server, world);
+        list.iter().map(|waypoint| waypoint.name.clone()).collect()
+    }
+
+    #[test]
+    fn singleplayer_waypoints_follow_the_world_not_its_folder_name() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
+        let (first, _) = saves.create("Base", 1, GameMode::Survival, 0).unwrap();
+        app.enter_world_in(&saves, &first);
+        app.server = None;
+        add_waypoint_here(&mut app, "Home");
+        assert_eq!(waypoint_names(&app), ["Home"]);
+        app.close_world_save();
+        app.wait_for_saves();
+        saves.delete(&first).unwrap();
+
+        let (again, _) = saves.create("Base", 1, GameMode::Survival, 0).unwrap();
+        assert_eq!(again, first);
+        app.enter_world_in(&saves, &again);
+        app.server = None;
+        assert!(waypoint_names(&app).is_empty());
+        add_waypoint_here(&mut app, "Tower");
+        app.close_world_save();
+        app.wait_for_saves();
+
+        let (lower, _) = saves.create("base", 1, GameMode::Survival, 0).unwrap();
+        app.enter_world_in(&saves, &lower);
+        app.server = None;
+        assert!(waypoint_names(&app).is_empty());
+        app.close_world_save();
+        app.wait_for_saves();
+
+        app.enter_world_in(&saves, &again);
+        app.server = None;
+        assert_eq!(waypoint_names(&app), ["Tower"]);
+    }
+
+    #[test]
+    fn an_old_world_keeps_its_folder_waypoints_after_it_gets_an_id() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = waypoint_app(dir.path());
+        let (folder, _) = saves.create("Old", 1, GameMode::Survival, 0).unwrap();
+        let meta_path = saves.dir(&folder).unwrap().join("world.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        meta.as_object_mut().unwrap().remove("id");
+        std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let legacy = mako_mods::waypoint_server_key(None, Some(&folder)).unwrap();
+        let home = mako_mods::Waypoint::new("Home", (1, 70, 1), 0xff5555);
+        app.waypoints.add(&legacy, "overworld", home);
+
+        app.enter_world_in(&saves, &folder);
+        app.server = None;
+        assert_eq!(waypoint_names(&app), ["Home"]);
+        app.close_world_save();
+        app.wait_for_saves();
+        let reloaded = mako_mods::WaypointStore::load(&dir.path().join("waypoints.json")).unwrap();
+        app.waypoints = reloaded;
+        app.enter_world_in(&saves, &folder);
+        app.server = None;
+        assert_eq!(waypoint_names(&app), ["Home"]);
     }
 
     #[test]

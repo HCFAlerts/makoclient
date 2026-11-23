@@ -353,6 +353,8 @@ pub struct SavedExperience {
 pub struct WorldMeta {
     pub format: u32,
     pub name: String,
+    #[serde(default)]
+    pub id: String,
     pub seed: i64,
     #[serde(default = "first_generator")]
     pub generator: u32,
@@ -388,6 +390,7 @@ impl WorldMeta {
         Ok(Self {
             format: FORMAT_VERSION,
             name: clean_name(name)?,
+            id: new_world_id(),
             seed,
             generator: GENERATOR_VERSION,
             created: now_ms,
@@ -427,6 +430,22 @@ impl WorldMeta {
         }
         Ok(())
     }
+}
+
+const WORLD_ID_CHARS: usize = 32;
+
+fn new_world_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let a = RandomState::new().hash_one(std::time::SystemTime::now());
+    let b = RandomState::new().hash_one(std::process::id());
+    format!("{a:016x}{b:016x}")
+}
+
+fn valid_world_id(id: &str) -> bool {
+    id.len() == WORLD_ID_CHARS
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn first_generator() -> u32 {
@@ -731,10 +750,26 @@ impl Saves {
     }
 
     pub fn open(&self, folder: &str) -> Result<(WorldMeta, ChunkStore), SaveError> {
+        self.open_assigning_id(folder)
+            .map(|(meta, chunks, _)| (meta, chunks))
+    }
+
+    pub fn open_assigning_id(
+        &self,
+        folder: &str,
+    ) -> Result<(WorldMeta, ChunkStore, bool), SaveError> {
         let dir = self.dir(folder)?;
-        let meta = read_meta(&dir)?;
+        let mut meta = read_meta(&dir)?;
         let chunks = read_chunks(&dir)?;
-        Ok((meta, chunks))
+        let mut assigned = false;
+        if meta.id.is_empty() {
+            meta.id = new_world_id();
+            assigned = write_meta(&dir, &meta).is_ok();
+            if !assigned {
+                meta.id.clear();
+            }
+        }
+        Ok((meta, chunks, assigned))
     }
 }
 
@@ -808,8 +843,11 @@ pub fn read_meta(dir: &Path) -> Result<WorldMeta, SaveError> {
             found: header.format,
         });
     }
-    let meta: WorldMeta =
+    let mut meta: WorldMeta =
         serde_json::from_str(&text).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if !valid_world_id(&meta.id) {
+        meta.id.clear();
+    }
     if meta.generator > GENERATOR_VERSION {
         return Err(SaveError::Newer {
             what: "terrain",
@@ -1143,6 +1181,37 @@ mod tests {
         assert!(saves.list()[0].meta.is_err());
         fs::write(dir.join("world.json"), [0xff, 0xfe, 0x00]).expect("write");
         assert!(saves.list()[0].meta.is_err());
+    }
+
+    #[test]
+    fn worlds_get_a_stable_id_and_old_worlds_get_one_on_open() {
+        let (_guard, saves) = saves();
+        let (first, a) = saves.create("Same", 1, GameMode::Survival, 5).expect("a");
+        let (second, b) = saves.create("same", 1, GameMode::Survival, 5).expect("b");
+        assert!(valid_world_id(&a.id) && valid_world_id(&b.id));
+        assert_ne!(a.id, b.id);
+        let (opened, _, assigned) = saves.open_assigning_id(&first).expect("open");
+        assert_eq!(opened.id, a.id);
+        assert!(!assigned);
+
+        let dir = saves.dir(&second).expect("dir");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("world.json")).expect("read")).expect("json");
+        old.as_object_mut().expect("object").remove("id");
+        fs::write(dir.join("world.json"), old.to_string()).expect("write");
+        let (migrated, _, assigned) = saves.open_assigning_id(&second).expect("open");
+        assert!(assigned);
+        assert!(valid_world_id(&migrated.id));
+        assert_ne!(migrated.id, b.id);
+        let (reopened, _, assigned) = saves.open_assigning_id(&second).expect("open");
+        assert_eq!(reopened.id, migrated.id);
+        assert!(!assigned);
+
+        old["id"] = serde_json::Value::from("../not-an-id");
+        fs::write(dir.join("world.json"), old.to_string()).expect("write");
+        let (fixed, _, assigned) = saves.open_assigning_id(&second).expect("open");
+        assert!(assigned);
+        assert!(valid_world_id(&fixed.id));
     }
 
     #[test]
