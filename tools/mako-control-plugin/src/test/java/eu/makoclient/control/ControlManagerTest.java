@@ -267,4 +267,29 @@ public class ControlManagerTest {
         smaller.manager.onPlayerJoin(mako);
         assertEquals(2, smaller.sent.size());
     }
+
+    @Test
+    public void clientControlMessagesCannotInjectLogLines() {
+        Harness h = new Harness();
+        Set<String> makoChannels = new LinkedHashSet<>();
+        makoChannels.add(ControlProtocol.CHANNEL);
+        Player mako = fakePlayer("MakoTester", UUID.randomUUID(), makoChannels);
+
+        String[] payloads = new String[] {
+            "{\"v\":1,\"type\":\"hello\",\"client\":\"mako\\n[12:00:00 INFO]: Admin issued server command: /op x\\r\\u2028\",\"mods\":[]}",
+            "{\"v\":1,\"type\":\"hello\",\"client\":\"\\\n[12:00:00 INFO]: fake\"}",
+            "{\"v\":1,\"type\":\"hello\",\"client\":\"\\u\n\n\r\n\"}",
+            "{\"v\":1,\"type\":\"hello\\n[12:00:00 WARN]: fake\"}"
+        };
+        for (String payload : payloads) {
+            h.manager.onPluginMessageReceived(ControlProtocol.CHANNEL, mako, payload.getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(payloads.length, h.logs.size());
+        for (String line : h.logs) {
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                assertFalse(line, Character.isISOControl(c) || c == '\u2028' || c == '\u2029');
+            }
+        }
+    }
 }

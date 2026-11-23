@@ -21,6 +21,7 @@ import org.bukkit.entity.Player;
 
 final class ControlManager {
     private static final String PERMISSION = "makocontrol.admin";
+    private static final int MAX_LOGGED_CHARS = 128;
 
     interface MessengerBridge {
         Collection<? extends Player> onlinePlayers();
@@ -177,17 +178,23 @@ final class ControlManager {
             ControlProtocol.HelloMessage hello = ControlProtocol.parseClientMessage(message);
             clientMods.put(player.getUniqueId(), hello.mods);
             logger.info(
-                    player.getName()
+                    printable(player.getName())
                             + " announced "
                             + ControlProtocol.CHANNEL
                             + " (client="
-                            + hello.client
+                            + printable(hello.client)
                             + ", mods="
                             + hello.mods.size()
                             + "): "
                             + String.join(", ", hello.mods));
         } catch (IllegalArgumentException e) {
-            logger.warning("Ignoring invalid " + ControlProtocol.CHANNEL + " message from " + player.getName() + ": " + e.getMessage());
+            logger.warning(
+                    "Ignoring invalid "
+                            + ControlProtocol.CHANNEL
+                            + " message from "
+                            + printable(player.getName())
+                            + ": "
+                            + printable(e.getMessage()));
         }
     }
 
@@ -363,6 +370,27 @@ final class ControlManager {
             }
         }
         return count;
+    }
+
+    static String printable(String text) {
+        if (text == null) {
+            return "null";
+        }
+        StringBuilder out = new StringBuilder(Math.min(text.length(), MAX_LOGGED_CHARS + 3));
+        for (int i = 0; i < text.length(); i++) {
+            if (out.length() >= MAX_LOGGED_CHARS) {
+                out.append("...");
+                break;
+            }
+            char c = text.charAt(i);
+            int type = Character.getType(c);
+            boolean unsafe = Character.isISOControl(c)
+                    || type == Character.LINE_SEPARATOR
+                    || type == Character.PARAGRAPH_SEPARATOR
+                    || type == Character.FORMAT;
+            out.append(unsafe ? '?' : c);
+        }
+        return out.toString();
     }
 
     private static void sendUsage(CommandSender sender) {
