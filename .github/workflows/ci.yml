@@ -60,6 +60,24 @@ jobs:
       - run: cargo deny check
       - run: cargo machete
 
+  windows-cross:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: [self-hosted, mako]
+    env:
+      CARGO_TARGET_DIR: target/windows-cross
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      - run: tools/mingw-w64.sh >> "$GITHUB_PATH"
+      - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
+
   windows:
     if: github.event_name == 'push'
     runs-on: windows-latest
