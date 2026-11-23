@@ -53,6 +53,7 @@ const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
 const MAX_PARTICLE_EVENTS: usize = 4096;
 const HARDCORE_FLAG: u8 = 8;
+const FLAG_SPRINTING: u8 = 0x08;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -187,6 +188,7 @@ pub enum PlayerUpdate {
     SetMotion([f64; 3]),
     AddMotion([f64; 3]),
     Abilities(Abilities),
+    SprintFlag(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,6 +811,9 @@ impl NetSession {
             ServerEvent::EntityFlags { id, flags } => {
                 if self.joined && id == self.entity_id {
                     changes.own_flags = Some(flags);
+                    changes
+                        .player
+                        .push(PlayerUpdate::SprintFlag(flags & FLAG_SPRINTING != 0));
                 }
                 world.entities.set_flags(id, flags)
             }
@@ -1557,7 +1562,7 @@ fn push_object_up(world: &mut World, id: i32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mako_protocol::FrameCodec;
     use mako_protocol::Packet;
@@ -1568,20 +1573,57 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
-    struct Server {
+    pub(crate) struct Server {
         stream: TcpStream,
         reader: BufReader<TcpStream>,
         codec: FrameCodec,
     }
 
     impl Server {
-        fn send<P: Packet>(&mut self, packet: &P) {
+        pub(crate) fn connect(entity_id: i32) -> (NetSession, Self) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream.set_nodelay(true).unwrap();
+                let mut server = Self {
+                    reader: BufReader::new(stream.try_clone().unwrap()),
+                    stream,
+                    codec: FrameCodec::new(),
+                };
+                server.read();
+                server.read();
+                server.send(&LoginSuccess {
+                    uuid: "11111111-2222-3333-4444-555555555555".into(),
+                    name: "Tester".into(),
+                });
+                server.send(&cb::JoinGame {
+                    entity_id,
+                    gamemode: 0,
+                    dimension: 0,
+                    difficulty: 0,
+                    max_players: 20,
+                    level_type: "flat".into(),
+                    reduced_debug_info: false,
+                });
+                assert_eq!([server.read_id(), server.read_id()], [0x15, 0x17]);
+                server
+            });
+            let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+            let net = NetSession::connect(&target).unwrap();
+            (net, server.join().unwrap())
+        }
+
+        pub(crate) fn send<P: Packet>(&mut self, packet: &P) {
             self.codec
                 .write_frame(&mut self.stream, &packet.encode().unwrap())
                 .unwrap();
         }
 
-        fn read(&mut self) -> Vec<u8> {
+        pub(crate) fn read(&mut self) -> Vec<u8> {
             self.codec.read_frame(&mut self.reader).unwrap()
         }
 

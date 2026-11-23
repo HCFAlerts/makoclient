@@ -87,6 +87,7 @@ impl Sim {
                 self.player.motion_z += *z;
             }
             PlayerUpdate::Abilities(abilities) => self.player.abilities = *abilities,
+            PlayerUpdate::SprintFlag(sprinting) => self.player.sprinting = *sprinting,
         }
     }
 
