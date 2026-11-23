@@ -340,6 +340,8 @@ pub struct PlayerData {
     pub mobs: Option<SavedMobs>,
     #[serde(default)]
     pub experience: Option<SavedExperience>,
+    #[serde(default)]
+    pub bed: Option<[i32; 3]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1322,6 +1324,7 @@ mod tests {
                 bar: 0.25,
                 total: 300,
             }),
+            bed: Some([3, 65, -7]),
         };
         write_player(&dir, &data).expect("write");
         assert_eq!(read_player(&dir).expect("read"), data);

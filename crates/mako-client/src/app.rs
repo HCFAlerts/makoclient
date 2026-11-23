@@ -240,6 +240,8 @@ const PLAYER_LIGHT_HEIGHT: f32 = 1.62;
 const PLAYER_EYE_HEIGHT: f32 = 1.62;
 const SLEEPING_EYE_HEIGHT: f32 = 0.2;
 const BED_BLOCK: u16 = 26;
+const RAINING_STRENGTH: f32 = 0.2;
+const THUNDERING_STRENGTH: f32 = 0.9;
 const SNEAKING_EYE_HEIGHT: f32 = 1.54;
 const MOB_EYE_SCALE: f32 = 0.85;
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
@@ -336,6 +338,7 @@ pub struct App {
     vehicle: Option<i32>,
     camera_entity: Option<i32>,
     sleeping: Option<[i32; 3]>,
+    leave_bed: bool,
     shift: bool,
     ctrl: bool,
     perspective: Perspective,
@@ -1099,6 +1102,7 @@ impl App {
             vehicle: None,
             camera_entity: None,
             sleeping: None,
+            leave_bed: false,
             shift: false,
             ctrl: false,
             perspective: Perspective::First,
@@ -2328,6 +2332,8 @@ impl App {
             return;
         };
         let spawn = survival.respawn(&mut self.world);
+        let bed_missing = survival.take_bed_missing();
+        self.sleeping = None;
         self.sim.respawn();
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
@@ -2337,6 +2343,65 @@ impl App {
         self.saturation = 5.0;
         self.air = MAX_AIR;
         self.open_screen(Screen::Playing);
+        if bed_missing {
+            self.local_notice(survival::bed::MISSING);
+        }
+    }
+
+    fn local_notice(&mut self, (key, fallback): (&str, &str)) {
+        let text = self.lang.get(key).unwrap_or(fallback).to_string();
+        let line = commands::render(&commands::Reply::Plain(text), &self.lang);
+        self.hud.push_chat(line, 1, Instant::now());
+    }
+
+    fn use_local_bed(&mut self, at: [i32; 3]) {
+        let Some(survival) = self.survival.as_mut() else {
+            return;
+        };
+        let Some(head) = survival::bed::head_of(&self.world, at) else {
+            return;
+        };
+        let centre = head.map(|v| f64::from(v) + 0.5);
+        let monsters = self.mobs.hostile_near(
+            centre,
+            survival::bed::MONSTER_REACH,
+            survival::bed::MONSTER_HEIGHT,
+        );
+        match survival.try_sleep(&self.world, &self.sim.player, at, monsters) {
+            Ok([x, y, z]) => {
+                let (yaw, pitch) = (self.sim.player.yaw, self.sim.player.pitch);
+                self.sleeping = Some(head);
+                self.sim.spawn(x, y, z, yaw, pitch);
+                self.sim.sync_camera(&mut self.camera);
+            }
+            Err(refusal) => {
+                if let Some(message) = refusal.message() {
+                    self.local_notice(message);
+                }
+            }
+        }
+    }
+
+    fn settle_local_sleep(&mut self) {
+        let Some(survival) = self.survival.as_mut() else {
+            return;
+        };
+        if survival.sleeping_in().is_some() && self.leave_bed {
+            survival.leave_bed(&self.world);
+        }
+        self.leave_bed = false;
+        let Some(wake) = survival.take_wake() else {
+            return;
+        };
+        self.sleeping = None;
+        let [x, y, z] = wake.at;
+        let (yaw, pitch) = (self.sim.player.yaw, self.sim.player.pitch);
+        self.sim.spawn(x, y, z, yaw, pitch);
+        self.sim.sync_camera(&mut self.camera);
+        if wake.skipped_night {
+            self.weather.apply_game_state(2, 0.0);
+            self.weather.apply_game_state(8, 0.0);
+        }
     }
 
     fn sync_container_grab(&mut self) {
@@ -2507,6 +2572,8 @@ impl App {
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
         self.sim.player.set_fly_boost(self.mods.fly_boost());
+        self.leave_bed |=
+            self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -2573,6 +2640,7 @@ impl App {
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
+        let thundering = self.weather.view().thunder > THUNDERING_STRENGTH;
         let fancy = self.game_options.fancy_graphics;
         let in_game = self.in_game;
         let ambient = &mut self.ambient;
@@ -2693,12 +2761,16 @@ impl App {
                         }
                         let mut blasted = Vec::new();
                         mobs.set_difficulty(difficulty);
+                        survival.set_difficulty(difficulty);
+                        survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
                             sections_affected_by(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
+                        ticks.set_difficulty(difficulty);
+                        ticks.set_raining(rain > RAINING_STRENGTH);
                         ticks.tick(
                             world,
                             [player.x, player.z],
@@ -2945,6 +3017,7 @@ impl App {
             self.open_held_book();
         }
         let mut placed_sign = None;
+        let mut bed_use = None;
         if let Some(survival) = self.survival.as_mut() {
             if let Some((at, face, bypass)) = self.local_use.take() {
                 let opened = !bypass
@@ -2955,10 +3028,14 @@ impl App {
                         survival,
                         &self.lang,
                     );
-                if !opened {
+                if !opened && !bypass && survival::bed::is_bed(&self.world, at) {
+                    bed_use = Some(at);
+                } else if !opened {
                     placed_sign =
                         survival.place_held_sign(&mut self.world, at, face, self.sim.player.yaw);
-                    if placed_sign.is_none() {
+                    if placed_sign.is_none()
+                        && !survival.place_held_bed(&mut self.world, at, face, self.sim.player.yaw)
+                    {
                         mobs::use_on_block(
                             &mut self.mobs,
                             survival,
@@ -2985,6 +3062,10 @@ impl App {
         if let Some(at) = placed_sign {
             self.open_sign_editor(at);
         }
+        if let Some(at) = bed_use {
+            self.use_local_bed(at);
+        }
+        self.settle_local_sleep();
         for [x, y, z] in self.sim.cleared.drain(..) {
             sections_affected_by(x, y, z, &mut self.broken);
         }
@@ -3327,6 +3408,13 @@ impl App {
         }
         if outcome.save {
             self.save_options();
+        }
+        if let Some(difficulty) = outcome
+            .difficulty
+            .and_then(mako_integrated_server::Difficulty::from_id)
+        {
+            self.apply_command(Change::Difficulty(difficulty));
+            self.save_world(true);
         }
         if outcome.closed && outcome.resume && self.in_game {
             self.open_screen(Screen::Playing);
@@ -3779,7 +3867,12 @@ impl App {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
             MenuAction::SignDone => self.close_sign_editor(),
             MenuAction::Book(action) => self.book_action(action),
-            MenuAction::Options => self.options_menu.open(true, self.difficulty),
+            MenuAction::Options => {
+                self.options_menu.open(true, self.difficulty);
+                if self.survival.is_some() && self.world_save.is_some() {
+                    self.options_menu.allow_difficulty_change();
+                }
+            }
             MenuAction::Achievements | MenuAction::Statistics => {
                 use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
                 let mut requested = false;

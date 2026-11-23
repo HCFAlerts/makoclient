@@ -1,4 +1,6 @@
+pub(crate) mod bed;
 mod clock;
+pub(crate) mod difficulty;
 mod drops;
 mod experience;
 mod field;
@@ -58,6 +60,18 @@ pub enum Mode {
     Creative,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wake {
+    pub at: [f64; 3],
+    pub skipped_night: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sleep {
+    bed: [i32; 3],
+    ticks: u32,
+}
+
 #[derive(Debug, Default)]
 struct Track {
     fall_seen: f32,
@@ -81,6 +95,12 @@ pub struct Survival {
     orb_flights: Vec<Pickup>,
     dirty: Vec<SectionPos>,
     keep_inventory: bool,
+    difficulty: u8,
+    thundering: bool,
+    bed: Option<[i32; 3]>,
+    sleep: Option<Sleep>,
+    wake: Option<Wake>,
+    bed_missing: bool,
 }
 
 impl Survival {
@@ -101,6 +121,12 @@ impl Survival {
             orb_flights: Vec::new(),
             dirty: Vec::new(),
             keep_inventory: false,
+            difficulty: difficulty::NORMAL,
+            thundering: false,
+            bed: None,
+            sleep: None,
+            wake: None,
+            bed_missing: false,
         }
     }
 
@@ -122,6 +148,120 @@ impl Survival {
 
     pub fn set_daylight_cycle(&mut self, on: bool) {
         self.clock.set_frozen(!on);
+    }
+
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.difficulty = difficulty.min(difficulty::HARD);
+    }
+
+    pub fn set_thundering(&mut self, thundering: bool) {
+        self.thundering = thundering;
+    }
+
+    pub fn sleeping_in(&self) -> Option<[i32; 3]> {
+        self.sleep.map(|sleep| sleep.bed)
+    }
+
+    pub fn take_wake(&mut self) -> Option<Wake> {
+        self.wake.take()
+    }
+
+    pub fn take_bed_missing(&mut self) -> bool {
+        std::mem::take(&mut self.bed_missing)
+    }
+
+    pub fn try_sleep(
+        &mut self,
+        world: &World,
+        player: &Player,
+        clicked: [i32; 3],
+        monsters_near: bool,
+    ) -> Result<[f64; 3], bed::Refusal> {
+        let head = bed::head_of(world, clicked).ok_or(bed::Refusal::Busy)?;
+        if self.sleep.is_some() || (self.is_survival() && self.vitals.is_dead()) {
+            return Err(bed::Refusal::Busy);
+        }
+        if !bed::may_sleep(self.clock.time_of_day(), self.thundering) {
+            return Err(bed::Refusal::NotNow);
+        }
+        if !bed::in_reach([player.x, player.y, player.z], head) {
+            return Err(bed::Refusal::TooFar);
+        }
+        if monsters_near {
+            return Err(bed::Refusal::NotSafe);
+        }
+        if self.is_survival() && self.vitals.is_burning() {
+            return Err(bed::Refusal::Busy);
+        }
+        self.sleep = Some(Sleep {
+            bed: head,
+            ticks: 0,
+        });
+        self.bed = Some(head);
+        self.wake = None;
+        Ok(bed::resting_spot(head))
+    }
+
+    pub fn leave_bed(&mut self, world: &World) {
+        self.wake_up(world, false);
+    }
+
+    fn wake_up(&mut self, world: &World, skipped_night: bool) {
+        let Some(sleep) = self.sleep.take() else {
+            return;
+        };
+        let at = bed::standing_spot(world, sleep.bed).unwrap_or_else(|| {
+            let [x, y, z] = sleep.bed;
+            [f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5]
+        });
+        self.wake = Some(Wake { at, skipped_night });
+    }
+
+    fn tick_sleep(&mut self, world: &World) {
+        let Some(sleep) = self.sleep.as_mut() else {
+            return;
+        };
+        if !bed::is_bed(world, sleep.bed) {
+            self.wake_up(world, false);
+            return;
+        }
+        sleep.ticks = (sleep.ticks + 1).min(bed::SLEEP_TICKS);
+        if sleep.ticks >= bed::SLEEP_TICKS {
+            let morning = bed::next_morning(self.clock.total());
+            self.clock.set(morning);
+            self.wake_up(world, true);
+        } else if !bed::may_sleep(self.clock.time_of_day(), self.thundering) {
+            self.wake_up(world, false);
+        }
+    }
+
+    pub fn place_held_bed(
+        &mut self,
+        world: &mut World,
+        block: [i32; 3],
+        face: u8,
+        yaw: f32,
+    ) -> bool {
+        if world
+            .inventory
+            .held()
+            .is_none_or(|held| held.item != bed::BED_ITEM)
+        {
+            return false;
+        }
+        if bed::place(world, block, face, yaw, &mut self.dirty).is_none() {
+            return false;
+        }
+        if self.is_survival() {
+            let emptied = world.inventory.held_mut().is_some_and(|held| {
+                held.count = held.count.saturating_sub(1);
+                held.count == 0
+            });
+            if emptied {
+                world.inventory.clear_held();
+            }
+        }
+        true
     }
 
     pub fn set_keep_inventory(&mut self, keep: bool) {
@@ -210,6 +350,7 @@ impl Survival {
             drops: self.drops.saved(&world.entities, near),
             mobs: None,
             experience: (!lost).then(|| self.xp.saved()),
+            bed: self.bed,
         }
     }
 
@@ -217,6 +358,10 @@ impl Survival {
         if let Some(spawn) = data.spawn.filter(|spawn| persist::finite_in_range(spawn)) {
             self.spawn = spawn;
         }
+        self.bed = data.bed.filter(|bed| {
+            (0..mako_world::WORLD_HEIGHT).contains(&bed[1])
+                && persist::finite_in_range(&[f64::from(bed[0]), f64::from(bed[2])])
+        });
         self.drops.restore(&mut world.entities, &data.drops);
         if data.dead {
             world.inventory.clear();
@@ -271,6 +416,7 @@ impl Survival {
         position_of: impl Fn(i32) -> Option<[f64; 3]>,
     ) -> usize {
         self.clock.tick();
+        self.tick_sleep(world);
         self.inhabited.tick(world, [player.x, player.z]);
         self.tiles.tick(world, &mut self.dirty);
         if self.is_survival() {
@@ -280,7 +426,8 @@ impl Survival {
             let armor = worn_armor(world);
             self.land(world, player, armor);
             self.exert(player);
-            self.vitals.tick(surroundings(world, player), armor);
+            self.vitals
+                .tick(surroundings(world, player), armor, self.difficulty);
             player.food_level = self.vitals.food();
             if self.vitals.is_dead() {
                 self.die(world, player);
@@ -341,7 +488,16 @@ impl Survival {
     pub fn respawn(&mut self, world: &mut World) -> [f64; 3] {
         self.vitals.respawn();
         self.track = Track::default();
+        self.sleep = None;
+        self.wake = None;
         world.effects.clear();
+        if let Some(head) = self.bed {
+            if let Some(at) = bed::standing_spot(world, head) {
+                return at;
+            }
+            self.bed = None;
+            self.bed_missing = true;
+        }
         self.spawn
     }
 
@@ -457,7 +613,12 @@ impl Survival {
         if !self.is_survival() {
             return false;
         }
-        self.vitals.hurt(source, amount, worn_armor(world))
+        let amount = difficulty::scaled_damage(self.difficulty, source, amount);
+        let hurt = self.vitals.hurt(source, amount, worn_armor(world));
+        if hurt {
+            self.wake_up(world, false);
+        }
+        hurt
     }
 
     pub fn drop_stack(&mut self, world: &mut World, stack: ItemStack, at: [f64; 3]) {
@@ -723,6 +884,21 @@ fn dependents(world: &World, at: [i32; 3], state: BlockState) -> Vec<[i32; 3]> {
     let below = world.block(x, y - 1, z);
     if is_upper_half(state) && below.id() == state.id() {
         out.push([x, y - 1, z]);
+    }
+    if state.id() == bed::BED {
+        let head = state.meta() & 8 != 0;
+        let [dx, dz] = match state.meta() & 3 {
+            0 => [0, 1],
+            1 => [-1, 0],
+            2 => [0, -1],
+            _ => [1, 0],
+        };
+        let sign = if head { -1 } else { 1 };
+        let other = [x + dx * sign, y, z + dz * sign];
+        let found = world.block(other[0], other[1], other[2]);
+        if found.id() == bed::BED && (found.meta() & 8 != 0) != head {
+            out.push(other);
+        }
     }
     for (face, [dx, _, dz]) in [
         (2, [0, 0, -1]),
@@ -1391,5 +1567,161 @@ mod tests {
         assert_eq!(vitals.saturation(), 0.0);
         assert!(vitals.air() <= 300);
         assert!(!vitals.is_dead());
+    }
+
+    fn beside_bed() -> Player {
+        let mut player = standing(65.0);
+        player.x = 5.5;
+        player.z = 5.5;
+        player
+    }
+
+    fn bedroom(time: u64) -> (World, Survival, [i32; 3]) {
+        let mut world = world();
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set_block(x, 64, z, BlockState::new(1, 0));
+            }
+        }
+        hold(&mut world, bed::BED_ITEM, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, Some(time));
+        assert!(survival.place_held_bed(&mut world, [4, 64, 4], 1, 0.0));
+        assert!(world.inventory.held().is_none());
+        (world, survival, [4, 65, 5])
+    }
+
+    #[test]
+    fn sleeping_through_the_night_wakes_the_player_beside_the_bed_in_the_morning() {
+        let (mut world, mut survival, head) = bedroom(18_000);
+        let mut player = standing(65.0);
+        player.x = 5.5;
+        player.z = 5.5;
+        let spot = survival
+            .try_sleep(&world, &player, [4, 65, 4], false)
+            .expect("asleep");
+        assert_eq!(spot, [4.5, 65.5625, 5.5]);
+        assert_eq!(survival.sleeping_in(), Some(head));
+        assert_eq!(survival.bed, Some(head));
+        for _ in 0..bed::SLEEP_TICKS - 1 {
+            survival.tick(&mut world, &mut player, |_| None);
+        }
+        assert!(survival.take_wake().is_none());
+        survival.tick(&mut world, &mut player, |_| None);
+        let wake = survival.take_wake().expect("awake");
+        assert!(wake.skipped_night);
+        assert_eq!(survival.time_of_day(), 0);
+        assert!(survival.sleeping_in().is_none());
+        let cell = [
+            wake.at[0].floor() as i32,
+            wake.at[1] as i32,
+            wake.at[2].floor() as i32,
+        ];
+        assert!(!bed::is_bed(&world, cell));
+        assert_eq!(cell[1], 65);
+    }
+
+    #[test]
+    fn beds_refuse_daytime_monsters_and_far_players() {
+        let (world, mut survival, _) = bedroom(6000);
+        let mut player = standing(65.0);
+        player.x = 4.5;
+        player.z = 6.5;
+        assert_eq!(
+            survival.try_sleep(&world, &player, [4, 65, 4], false),
+            Err(bed::Refusal::NotNow)
+        );
+        survival.set_thundering(true);
+        assert!(
+            survival
+                .try_sleep(&world, &player, [4, 65, 4], false)
+                .is_ok()
+        );
+        let (world, mut survival, _) = bedroom(14_000);
+        assert_eq!(
+            survival.try_sleep(&world, &player, [4, 65, 4], true),
+            Err(bed::Refusal::NotSafe)
+        );
+        player.x = 12.5;
+        assert_eq!(
+            survival.try_sleep(&world, &player, [4, 65, 4], false),
+            Err(bed::Refusal::TooFar)
+        );
+        assert_eq!(survival.bed, None);
+    }
+
+    #[test]
+    fn a_hit_or_sneak_wakes_the_player_without_skipping_the_night() {
+        let (mut world, mut survival, _) = bedroom(14_000);
+        let player = beside_bed();
+        survival
+            .try_sleep(&world, &player, [4, 65, 4], false)
+            .unwrap();
+        assert!(survival.hurt_player(&world, Damage::Mob, 2.0));
+        let wake = survival.take_wake().expect("woken by the hit");
+        assert!(!wake.skipped_night);
+        survival
+            .try_sleep(&world, &player, [4, 65, 5], false)
+            .unwrap();
+        survival.leave_bed(&world);
+        assert!(survival.take_wake().is_some());
+        survival
+            .try_sleep(&world, &player, [4, 65, 5], false)
+            .unwrap();
+        world.set_block(4, 65, 5, BlockState::AIR);
+        let mut player = beside_bed();
+        survival.tick(&mut world, &mut player, |_| None);
+        assert!(survival.take_wake().is_some());
+        assert_eq!(survival.time_of_day(), 14_001);
+    }
+
+    #[test]
+    fn the_player_respawns_at_the_bed_until_it_is_gone() {
+        let (mut world, mut survival, head) = bedroom(14_000);
+        let player = beside_bed();
+        survival
+            .try_sleep(&world, &player, [4, 65, 4], false)
+            .unwrap();
+        let at = survival.respawn(&mut world);
+        assert!((at[0] - 4.5).abs() <= 1.0 && (at[2] - 5.0).abs() <= 1.5);
+        assert!(!survival.take_bed_missing());
+        let data = survival.snapshot(&world, SPAWN);
+        assert_eq!(data.bed, Some(head));
+        let mut restored = Survival::new(Mode::Survival, SPAWN, None);
+        restored.restore(&mut world, &data);
+        assert_eq!(restored.bed, Some(head));
+        world.set_block(head[0], head[1], head[2], BlockState::AIR);
+        assert_eq!(survival.respawn(&mut world), SPAWN);
+        assert!(survival.take_bed_missing());
+        assert_eq!(survival.bed, None);
+        assert_eq!(survival.respawn(&mut world), SPAWN);
+        assert!(!survival.take_bed_missing());
+    }
+
+    #[test]
+    fn breaking_either_half_removes_the_bed_and_drops_one_bed() {
+        for half in [[4, 65, 4], [4, 65, 5]] {
+            let (mut world, mut survival, _) = bedroom(6000);
+            let state = world.block(half[0], half[1], half[2]);
+            world.set_block(half[0], half[1], half[2], BlockState::AIR);
+            let changed = broken(&mut survival, &mut world, half, state);
+            assert_eq!(changed.len(), 1);
+            assert!(!bed::is_bed(&world, [4, 65, 4]) && !bed::is_bed(&world, [4, 65, 5]));
+            assert_eq!(dropped_items(&world), vec![(bed::BED_ITEM, 1)]);
+        }
+    }
+
+    #[test]
+    fn mob_hits_scale_with_the_difficulty() {
+        let world = world();
+        let hit = |difficulty: u8, amount: f32| {
+            let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+            survival.set_difficulty(difficulty);
+            survival.hurt_player(&world, Damage::Mob, amount);
+            20.0 - survival.vitals().health()
+        };
+        assert_eq!(hit(difficulty::PEACEFUL, 4.0), 0.0);
+        assert_eq!(hit(difficulty::EASY, 4.0), 3.0);
+        assert_eq!(hit(difficulty::NORMAL, 4.0), 4.0);
+        assert_eq!(hit(difficulty::HARD, 4.0), 6.0);
     }
 }

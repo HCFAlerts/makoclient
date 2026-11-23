@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::survival::rng::Rng;
 
 mod falling;
+mod fire;
 mod growth;
 mod leaves;
 mod liquid;
@@ -40,6 +41,8 @@ pub struct BlockTicks {
     moving: FxHashSet<Pos>,
     rng: Rng,
     generator: u32,
+    raining: bool,
+    difficulty: u8,
     changes: Vec<Pos>,
     picks: Vec<Pos>,
     out: Output,
@@ -59,10 +62,20 @@ impl BlockTicks {
             moving: FxHashSet::default(),
             rng,
             generator,
+            raining: false,
+            difficulty: 2,
             changes: Vec::new(),
             picks: Vec::new(),
             out: Output::default(),
         }
+    }
+
+    pub fn set_raining(&mut self, raining: bool) {
+        self.raining = raining;
+    }
+
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.difficulty = difficulty;
     }
 
     pub fn output(&mut self) -> &mut Output {
@@ -115,6 +128,7 @@ impl BlockTicks {
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_changed(world, at, state),
             id if falling::falls(id) => self.falling_changed(at),
+            fire::FIRE => self.fire_changed(world, at),
             _ => {}
         }
     }
@@ -149,6 +163,7 @@ impl BlockTicks {
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_tick(world, at, state),
             id if falling::falls(id) => self.falling_tick(world, at, state),
+            fire::FIRE => self.fire_tick(world, at, state),
             _ => {}
         }
     }

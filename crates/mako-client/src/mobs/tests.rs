@@ -862,3 +862,17 @@ fn a_blocked_hit_inside_the_hurt_window_plays_nothing() {
     assert!(!rig.mobs.attack(id, 5.0, [3.5, 64.0, 4.5], 0.0, false));
     assert_eq!(rig.mobs.drain_sounds().count(), 0);
 }
+
+#[test]
+fn only_living_hostiles_inside_the_bed_box_count_as_nearby() {
+    let mut mobs = Mobs::seeded(Rng::new(5));
+    let bed = [0.5, 64.0, 0.5];
+    mobs.add(Species::Pig, [2.5, 64.0, 2.5]);
+    assert!(!mobs.hostile_near(bed, 8.0, 5.0));
+    mobs.add(Species::Zombie, [9.0, 64.0, 0.5]);
+    assert!(!mobs.hostile_near(bed, 8.0, 5.0));
+    mobs.add(Species::Zombie, [0.5, 70.0, 0.5]);
+    assert!(!mobs.hostile_near(bed, 8.0, 5.0));
+    mobs.add(Species::Skeleton, [-7.5, 60.0, 8.0]);
+    assert!(mobs.hostile_near(bed, 8.0, 5.0));
+}

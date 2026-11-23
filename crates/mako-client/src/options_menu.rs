@@ -66,6 +66,7 @@ enum Id {
     Bind(Action),
     ResetBind(Action),
     Slider(Slider),
+    Difficulty,
     Fixed,
 }
 
@@ -169,6 +170,7 @@ pub struct Outcome {
     pub language: bool,
     pub reload: bool,
     pub video: bool,
+    pub difficulty: Option<u8>,
 }
 
 pub struct OptionsMenu {
@@ -183,6 +185,7 @@ pub struct OptionsMenu {
     reserved_hint: bool,
     in_game: bool,
     difficulty: Option<u8>,
+    difficulty_editable: bool,
     entries: Vec<Entry>,
     languages: Vec<(String, String)>,
 }
@@ -233,6 +236,7 @@ impl OptionsMenu {
             reserved_hint: false,
             in_game: false,
             difficulty: None,
+            difficulty_editable: false,
             entries: key_entries(),
             languages: default_languages(),
         }
@@ -256,7 +260,12 @@ impl OptionsMenu {
     pub fn open(&mut self, in_game: bool, difficulty: Option<u8>) {
         self.in_game = in_game;
         self.difficulty = difficulty;
+        self.difficulty_editable = false;
         self.show(Page::Main);
+    }
+
+    pub fn allow_difficulty_change(&mut self) {
+        self.difficulty_editable = self.in_game && self.difficulty.is_some();
     }
 
     pub fn show(&mut self, page: Page) {
@@ -353,9 +362,13 @@ impl OptionsMenu {
                         cx + 5.0,
                         top - 12.0,
                         150.0,
-                        Id::Fixed,
+                        if self.difficulty_editable {
+                            Id::Difficulty
+                        } else {
+                            Id::Fixed
+                        },
                         format!("Difficulty: {}", difficulty_name(difficulty)),
-                        false,
+                        self.difficulty_editable,
                     );
                 }
                 for (row, left, right) in MAIN_ROWS {
@@ -821,6 +834,11 @@ impl OptionsMenu {
                 let _ = options.keys.set(action, action.default_bind());
                 outcome.save = true;
             }
+            Id::Difficulty => {
+                let next = self.difficulty.map_or(2, |now| (now + 1) & 3);
+                self.difficulty = Some(next);
+                outcome.difficulty = Some(next);
+            }
             Id::Fixed => outcome.click = false,
         }
         outcome
@@ -1087,6 +1105,27 @@ mod tests {
         );
         menu.open(true, Some(2));
         assert!(!label(&menu, &options, "Difficulty: Normal").enabled);
+    }
+
+    #[test]
+    fn the_singleplayer_difficulty_button_cycles_through_all_four() {
+        let mut menu = OptionsMenu::new();
+        let mut options = GameOptions::default();
+        menu.open(true, Some(2));
+        menu.allow_difficulty_change();
+        assert!(label(&menu, &options, "Difficulty: Normal").enabled);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(click(&mut menu, &mut options, Id::Difficulty).difficulty);
+        }
+        assert_eq!(seen, [Some(3), Some(0), Some(1), Some(2)]);
+        assert!(label(&menu, &options, "Difficulty: Normal").enabled);
+        menu.open(true, Some(2));
+        assert!(!label(&menu, &options, "Difficulty: Normal").enabled);
+        let mut away = OptionsMenu::new();
+        away.open(false, Some(2));
+        away.allow_difficulty_change();
+        assert!(!away.difficulty_editable);
     }
 
     #[test]
