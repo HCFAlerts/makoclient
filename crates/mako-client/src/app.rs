@@ -312,6 +312,7 @@ pub struct App {
     container_shown: bool,
     item_icons: Arc<ItemIcons>,
     menu: Menu,
+    launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
     connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
@@ -1160,6 +1161,10 @@ impl App {
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
+            launcher: options
+                .session
+                .is_some()
+                .then(crate::launcher_link::LauncherLink::stdio),
             game_frames: 0,
             capture_requested: false,
             benchmark_shot_wait: None,
@@ -2171,6 +2176,16 @@ impl App {
                     self.mod_menu.set_options(&self.game_options);
                     self.mod_menu.quick_import(source, &self.mods);
                     self.mod_menu.open_import();
+                }
+            }
+            MenuEvent::Accounts => self.request_accounts(),
+            MenuEvent::SwitchAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.switch(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
                 }
             }
             MenuEvent::ImportLater => {
@@ -4102,7 +4117,96 @@ impl App {
             }
             MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
             MenuAction::QuitToTitle => self.leave_game(Page::Title),
+            MenuAction::ConfirmAccountSwitch => self.open_screen(Screen::ConfirmAccountSwitch),
+            MenuAction::SwitchAccount => {
+                self.leave_game(Page::Title);
+                self.menu.open_accounts();
+                self.request_accounts();
+            }
         }
+    }
+
+    fn request_accounts(&mut self) {
+        let sent = match &mut self.launcher {
+            Some(link) => link.request_accounts(),
+            None => Err(crate::launcher_link::CLOSED.into()),
+        };
+        if let Err(message) = sent {
+            self.menu.account_failed(message);
+        }
+    }
+
+    fn poll_launcher(&mut self) {
+        let open = self
+            .launcher
+            .as_ref()
+            .is_some_and(crate::launcher_link::LauncherLink::is_open);
+        self.hud.account_switch = open;
+        self.menu.set_accounts_available(open);
+        let Some(link) = &mut self.launcher else {
+            return;
+        };
+        if self
+            .mod_menu
+            .importer_mut()
+            .is_some_and(|importer| importer.applying_changes())
+        {
+            return;
+        }
+        let Some(event) = link.poll() else {
+            return;
+        };
+        use crate::launcher_link::LinkEvent;
+        match event {
+            LinkEvent::Accounts(mut accounts) => {
+                let playing = self.options.session.as_ref().map(|session| &session.uuid);
+                for account in &mut accounts {
+                    account.active =
+                        playing.is_some_and(|uuid| uuid.eq_ignore_ascii_case(&account.uuid));
+                }
+                self.menu.show_accounts(accounts);
+            }
+            LinkEvent::Session(session) if self.in_game => {
+                log::warn!("ignored a new session for {} while in game", session.name);
+            }
+            LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Failed(message) => self.menu.account_failed(message),
+            LinkEvent::Closed => {
+                self.hud.account_switch = false;
+                self.menu.set_accounts_available(false);
+            }
+        }
+    }
+
+    fn apply_session(&mut self, session: mako_auth::GameSession) {
+        self.mods.save();
+        if !crate::safe_mode::active() {
+            self.mods = Mods::load(mods_path(Some(&session.uuid), &session.name));
+        }
+        if self
+            .options
+            .session
+            .as_ref()
+            .is_none_or(|previous| !previous.uuid.eq_ignore_ascii_case(&session.uuid))
+        {
+            self.mod_menu.reset_hud_history();
+        }
+        if let Some(importer) = self.mod_menu.importer_mut() {
+            importer.set_player(mako_import::Player {
+                uuid: Some(session.uuid.clone()),
+                name: session.name.clone(),
+            });
+        }
+        if self.options.benchmark.is_none() && !self.options.smoke {
+            self.cosmetics_sync = crate::cosmetics_sync::CosmeticsSync::start(
+                mako_auth::Endpoints::default(),
+                Some(session.clone()),
+            );
+        }
+        self.options.name = session.name.clone();
+        self.player_name = session.name.clone();
+        self.menu.account_switched(&session.name);
+        self.options.session = Some(session);
     }
 
     fn chat_clicked(&mut self, click: &Click) {
@@ -6739,6 +6843,7 @@ impl App {
         }
         self.mod_menu.poll_import(&mut self.mods);
         self.apply_mod_menu_options();
+        self.poll_launcher();
         self.offer_import();
 
         self.hud.stats.advance(Instant::now());
@@ -6751,7 +6856,10 @@ impl App {
         let world_paused = self.sandbox.is_some()
             && matches!(
                 self.hud.screen,
-                Screen::Paused | Screen::Achievements | Screen::Statistics
+                Screen::Paused
+                    | Screen::Achievements
+                    | Screen::Statistics
+                    | Screen::ConfirmAccountSwitch
             );
         if self.world_save.is_some() && self.in_game {
             if world_paused != self.world_pause_saved {
@@ -7598,7 +7706,8 @@ impl ApplicationHandler for App {
                 | Screen::Dead { .. }
                 | Screen::Sign(_)
                 | Screen::Book(_)
-                | Screen::ConfirmDeathQuit => {
+                | Screen::ConfirmDeathQuit
+                | Screen::ConfirmAccountSwitch => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -7727,7 +7836,7 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Achievements | Screen::Statistics => {
+                    Screen::Achievements | Screen::Statistics | Screen::ConfirmAccountSwitch => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Paused);
                         }
@@ -8287,6 +8396,63 @@ mod tests {
     }
 
     #[test]
+    fn account_picker_marks_the_running_session_independently_of_the_launcher() {
+        use mako_auth::channel::{AccountInfo, Reply};
+
+        let mut app = zoom_app();
+        app.in_game = false;
+        let playing = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: playing.to_ascii_uppercase(),
+            name: app.options.name.clone(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        });
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            Reply::Accounts {
+                id: 1,
+                accounts: vec![
+                    AccountInfo {
+                        uuid: playing.into(),
+                        name: app.options.name.clone(),
+                        active: false,
+                    },
+                    AccountInfo {
+                        uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        name: "Other".into(),
+                        active: true,
+                    },
+                ],
+            },
+        ));
+        app.poll_launcher();
+
+        let Page::Accounts { accounts, .. } = &app.menu.page else {
+            panic!("expected the account picker");
+        };
+        assert!(accounts[0].active);
+        assert!(!accounts[1].active);
+    }
+
+    #[test]
+    fn account_switch_confirmation_keeps_singleplayer_paused() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let (folder, _) = saves.create("Paused", 1, GameMode::Survival, 0).unwrap();
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        app.open_screen(Screen::Paused);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        app.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        let mut remote = zoom_app();
+        remote.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(remote.step_logic(Instant::now()), (false, true));
+    }
+
+    #[test]
     fn a_world_with_unreadable_player_or_tile_files_stays_closed_and_untouched() {
         for file in ["player.json", "tiles.json"] {
             let root = tempfile::tempdir().unwrap();
@@ -8301,6 +8467,48 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn account_switch_waits_for_pending_import_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = zoom_app();
+        app.in_game = false;
+        let player = mako_import::Player {
+            uuid: None,
+            name: app.options.name.clone(),
+        };
+        let mut plan = Importer::scene("import-plan").plan.unwrap();
+        plan.select_only(&["mod:fps"]);
+        let live =
+            mako_import::apply_live(&plan, dir.path(), &player, "", &app.mods.config).unwrap();
+        let backup = live.applied.backup.unwrap();
+        let mut importer = Importer::new(Some(dir.path().to_path_buf()), player);
+        importer.undo(&backup.id);
+        app.mod_menu.set_importer(importer);
+        let session = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Other".into(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        };
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: session.clone(),
+            },
+        ));
+        app.poll_launcher();
+        assert!(app.options.session.is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.mod_menu.importer_mut().unwrap().busy() {
+            assert!(Instant::now() < deadline, "the import undo did not finish");
+            app.mod_menu.poll_import(&mut app.mods);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(mako_import::list_backups(dir.path()).unwrap().is_empty());
+        app.poll_launcher();
+        assert_eq!(app.options.session, Some(session));
     }
 
     #[test]

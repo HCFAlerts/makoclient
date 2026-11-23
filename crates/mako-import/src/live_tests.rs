@@ -100,6 +100,30 @@ fn live_apply_with_nothing_new_makes_no_backup() {
 }
 
 #[test]
+fn live_undo_cannot_restore_another_players_mod_settings() {
+    let tmp = TempDir::new();
+    tmp.write("options.txt", "fov:60\n");
+    let config = ModConfig::default();
+    let plan = preview_live(&sample(), MEMORY, &config);
+    let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let live = apply_live_at(&plan, &tmp.0, &player(), MEMORY, &config, at).unwrap();
+    let backup = live.applied.backup.unwrap();
+    let other = Player {
+        uuid: None,
+        name: "Other".into(),
+    };
+    assert!(matches!(
+        undo_live(&tmp.0, &backup.id, &other),
+        Err(crate::ApplyError::OtherPlayer)
+    ));
+    assert_eq!(list_backups(&tmp.0).unwrap(), [backup]);
+    assert_eq!(
+        std::fs::read_to_string(tmp.0.join("options.txt")).unwrap(),
+        "fov:60\n"
+    );
+}
+
+#[test]
 fn a_live_backup_can_be_undone_from_the_launcher() {
     let tmp = TempDir::new();
     tmp.write("options.txt", "fov:60\n");

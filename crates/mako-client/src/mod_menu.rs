@@ -1628,9 +1628,10 @@ fn import_lines(importer: &Importer) -> Vec<ImportLine> {
             lines.push(ImportLine::Empty);
         }
         lines.extend((0..importer.sources.len()).map(ImportLine::Source));
-        if !importer.backups.is_empty() {
+        let mut backups = importer.player_backups().peekable();
+        if backups.peek().is_some() {
             lines.push(ImportLine::Backups);
-            lines.extend((0..importer.backups.len()).map(ImportLine::Backup));
+            lines.extend(backups.map(ImportLine::Backup));
         }
         return lines;
     };
@@ -1839,6 +1840,12 @@ impl ModMenu {
             mods.config = config;
             mods.changed();
         }
+    }
+
+    pub fn reset_hud_history(&mut self) {
+        self.undo.clear();
+        self.wheeled = None;
+        self.wheel_rest = 0.0;
     }
 
     fn remember(&mut self, id: &'static str, before: Option<Placement>) {
@@ -6032,6 +6039,44 @@ mod tests {
         assert_eq!(menu.elements[0].1, start);
         menu.show(Page::Mods);
         assert!(!menu.undo(&mut mods));
+    }
+
+    #[test]
+    fn hud_undo_history_is_cleared_only_when_switching_profiles() {
+        let id = mako_mods::FPS;
+        let original = Placement {
+            x: 0.2,
+            y: 0.3,
+            scale: 1.0,
+        };
+        let updated = Placement { x: 0.5, ..original };
+        let mut first = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        menu.remember(id, Some(original));
+        first.config.set_placement(id, Some(updated));
+        menu.close();
+        menu.open(Page::HudEditor);
+        assert!(menu.undo(&mut first));
+        assert_eq!(first.config.placement(id), Some(original));
+
+        menu.remember(id, Some(original));
+        menu.wheeled = Some(id);
+        menu.wheel_rest = 0.5;
+        menu.close();
+        menu.reset_hud_history();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.json");
+        let mut config = ModConfig::default();
+        config.set_placement(id, Some(updated));
+        config.save(&path).unwrap();
+        let mut second = Mods::load(Some(path.clone()));
+        menu.open(Page::HudEditor);
+        assert!(!menu.undo(&mut second));
+        assert_eq!(ModConfig::load(&path).unwrap(), config);
+        assert_eq!(menu.wheeled, None);
+        assert_eq!(menu.wheel_rest, 0.0);
     }
 
     #[test]

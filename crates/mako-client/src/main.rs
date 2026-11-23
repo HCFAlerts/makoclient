@@ -54,6 +54,7 @@ mod lan;
 mod language;
 #[cfg(feature = "frame-log")]
 mod latency;
+mod launcher_link;
 mod limiter;
 mod links;
 mod local_windows;
@@ -148,6 +149,10 @@ fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    let session_from_stdin = has("--session-from-stdin");
+    if session_from_stdin && std::env::var_os(mako_auth::channel::LINK_ENV).is_some() {
+        let _ = mako_auth::channel::write_ready(std::io::stdout().lock());
+    }
     let value = |flag: &str| {
         args.iter()
             .position(|a| a == flag)
@@ -161,9 +166,9 @@ fn main() -> Result<()> {
     if has("--safe-mode") {
         safe_mode::enter();
     }
-    let session = if has("--session-from-stdin") {
+    let session = if session_from_stdin {
         Some(
-            GameSession::read_from(std::io::stdin().lock())
+            GameSession::read_from(&mut std::io::stdin().lock())
                 .context("cannot read the session from the launcher")?,
         )
     } else {

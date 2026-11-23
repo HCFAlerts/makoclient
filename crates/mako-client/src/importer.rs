@@ -75,6 +75,7 @@ pub struct Live {
 pub struct Importer {
     dir: Option<PathBuf>,
     player: Player,
+    player_file: String,
     pub sources: Vec<Source>,
     pub backups: Vec<Backup>,
     pub hint: HintState,
@@ -381,6 +382,7 @@ impl Importer {
     pub fn new(dir: Option<PathBuf>, player: Player) -> Self {
         Self {
             dir,
+            player_file: player.file_name(),
             player,
             sources: Vec::new(),
             backups: Vec::new(),
@@ -398,6 +400,30 @@ impl Importer {
         }
     }
 
+    pub fn set_player(&mut self, player: Player) {
+        let player_file = player.file_name();
+        self.player = player;
+        if player_file == self.player_file {
+            return;
+        }
+        self.player_file = player_file;
+        self.plan = None;
+        self.selected.clear();
+        self.last_backup = None;
+        self.hud_changed = false;
+        if self.scanned || !self.busy() {
+            self.status = Status::Idle;
+        }
+    }
+
+    pub fn player_backups(&self) -> impl Iterator<Item = usize> {
+        self.backups
+            .iter()
+            .enumerate()
+            .filter(|(_, backup)| backup.matches_player_file(&self.player_file))
+            .map(|(index, _)| index)
+    }
+
     pub fn pump_icons(&mut self, renderer: &Renderer) {
         for (slot, image) in self.pending_icons.drain(..) {
             renderer.set_server_icon(slot, &image);
@@ -406,6 +432,10 @@ impl Importer {
 
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn applying_changes(&self) -> bool {
+        matches!(self.job, Some(Job::Apply(..) | Job::Undo(..)))
     }
 
     pub fn scan(&mut self) {
@@ -794,6 +824,74 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_import::ModChange;
+    use mako_mods::Placement;
+    use std::time::{Duration, Instant};
+
+    fn wait_for_settings(importer: &mut Importer) -> Live {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while importer.busy() && Instant::now() < deadline {
+            if let Some(live) = importer.poll() {
+                return live;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("expected changed settings, got {:?}", importer.status);
+    }
+
+    #[test]
+    fn import_undo_after_switching_only_restores_the_new_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let alex = Player {
+            uuid: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            name: "Alex".into(),
+        };
+        let steve = Player {
+            uuid: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            name: "Steve".into(),
+        };
+        let mods = dir.path().join("mods");
+        let alex_path = mods.join(alex.file_name());
+        let steve_path = mods.join(steve.file_name());
+        let mut alex_config = ModConfig::default();
+        alex_config.set_enabled(mako_mods::KEYSTROKES, true);
+        alex_config.save(&alex_path).unwrap();
+        let steve_config = ModConfig::default();
+        steve_config.save(&steve_path).unwrap();
+
+        let mut importer = Importer::new(Some(dir.path().to_path_buf()), alex);
+        importer.set_player(steve);
+        let report = ImportReport {
+            client: Client::Lunar,
+            profile: None,
+            minecraft_version: None,
+            option_lines: Vec::new(),
+            mod_changes: vec![ModChange {
+                id: mako_mods::FPS,
+                enabled: Some(true),
+                placement: Some(Placement {
+                    x: 0.5,
+                    y: 0.5,
+                    scale: 1.0,
+                }),
+                settings: Vec::new(),
+            }],
+            unmapped: Vec::new(),
+        };
+        let plan = mako_import::preview_live(&report, "", &steve_config);
+        let ids = changed_ids(&plan);
+        importer.start_apply(plan, &ids, "", &steve_config);
+        let imported = wait_for_settings(&mut importer).config.unwrap();
+        assert_ne!(imported, steve_config);
+        imported.save(&steve_path).unwrap();
+
+        let backup_id = importer.last_backup.as_ref().unwrap().id.clone();
+        importer.undo(&backup_id);
+        let restored = wait_for_settings(&mut importer);
+        assert_eq!(ModConfig::load(&alex_path).unwrap(), alex_config);
+        assert_eq!(ModConfig::load(&steve_path).unwrap(), steve_config);
+        assert_eq!(restored.config, Some(steve_config));
+    }
 
     #[test]
     fn values_read_like_the_launcher() {

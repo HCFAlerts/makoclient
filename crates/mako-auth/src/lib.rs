@@ -1,6 +1,7 @@
 mod backend;
 mod browser;
 mod certificates;
+pub mod channel;
 mod error;
 mod microsoft;
 mod minecraft;
