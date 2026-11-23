@@ -175,14 +175,27 @@ impl SignatureCache {
         previous: &[PackedSignature],
         signature: Option<&[u8; SIGNATURE_LEN]>,
     ) {
-        for prev in previous {
-            if let PackedSignature::Full(sig) = prev {
-                self.push(**sig);
+        let mut batch: Vec<[u8; SIGNATURE_LEN]> = Vec::with_capacity(previous.len() + 1);
+        if let Some(sig) = signature {
+            batch.push(*sig);
+        }
+        for prev in previous.iter().rev() {
+            if let Some(sig) = self.resolve(prev)
+                && !batch.contains(&sig)
+            {
+                batch.push(sig);
             }
         }
-        if let Some(sig) = signature {
-            self.push(*sig);
+        if batch.is_empty() {
+            return;
         }
+        let displaced = std::mem::replace(&mut self.entries, batch);
+        for sig in displaced {
+            if !self.entries.contains(&sig) {
+                self.entries.push(sig);
+            }
+        }
+        self.entries.truncate(SIGNATURE_CACHE_CAPACITY);
     }
 
     pub fn resolve(&self, packed: &PackedSignature) -> Option<[u8; SIGNATURE_LEN]> {
@@ -676,6 +689,81 @@ mod tests {
 
         cache.clear();
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn push_message_repositions_cached_ids_newest_first() {
+        let mut cache = SignatureCache::new();
+        let (a, b, x, d) = (
+            sig_with(1, 0),
+            sig_with(2, 0),
+            sig_with(3, 0),
+            sig_with(4, 0),
+        );
+        cache.push(b);
+        cache.push(a);
+        cache.push(x);
+        cache.push_message(&[PackedSignature::Id(1), PackedSignature::Id(2)], Some(&d));
+        let order: Vec<_> = (0..4)
+            .map(|i| cache.resolve(&PackedSignature::Id(i)))
+            .collect();
+        assert_eq!(order, vec![Some(d), Some(b), Some(a), Some(x)]);
+        assert_eq!(cache.len(), 4);
+    }
+
+    #[test]
+    fn push_message_interleaved_senders_keep_displaced_order() {
+        let mut cache = SignatureCache::new();
+        let sigs: Vec<_> = (1..=6).map(|i| sig_with(i, 0)).collect();
+        cache.push_message(&[], Some(&sigs[0]));
+        cache.push_message(&[], Some(&sigs[1]));
+        cache.push_message(
+            &[
+                PackedSignature::Id(1),
+                PackedSignature::Full(Box::new(sigs[4])),
+            ],
+            Some(&sigs[2]),
+        );
+        let order: Vec<_> = (0..5)
+            .map(|i| cache.resolve(&PackedSignature::Id(i)))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                Some(sigs[2]),
+                Some(sigs[4]),
+                Some(sigs[0]),
+                Some(sigs[1]),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn push_message_evicts_oldest_when_full() {
+        let mut cache = SignatureCache::new();
+        let sigs: Vec<_> = (0..SIGNATURE_CACHE_CAPACITY)
+            .map(|i| sig_with((i & 0xff) as u8, (i >> 8) as u8))
+            .collect();
+        for sig in &sigs {
+            cache.push(*sig);
+        }
+        let fresh = sig_with(0xee, 0xee);
+        cache.push_message(&[PackedSignature::Id(5)], Some(&fresh));
+        assert_eq!(cache.len(), SIGNATURE_CACHE_CAPACITY);
+        assert_eq!(cache.resolve(&PackedSignature::Id(0)), Some(fresh));
+        assert_eq!(
+            cache.resolve(&PackedSignature::Id(1)),
+            Some(sigs[SIGNATURE_CACHE_CAPACITY - 1 - 5])
+        );
+        assert_eq!(
+            cache.resolve(&PackedSignature::Id(2)),
+            Some(sigs[SIGNATURE_CACHE_CAPACITY - 1])
+        );
+        assert_eq!(
+            cache.resolve(&PackedSignature::Id((SIGNATURE_CACHE_CAPACITY - 1) as i32)),
+            Some(sigs[1])
+        );
     }
 
     #[test]
