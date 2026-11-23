@@ -819,7 +819,7 @@ mod tests {
 
     fn lang() -> Translations {
         Translations::parse(
-            "item.swordIron.name=Iron Sword\nenchantment.damage.all=Sharpness\nenchantment.level.2=II\nattribute.modifier.plus.0=+%s %s\nattribute.modifier.plus.1=+%s%% %s\nattribute.modifier.take.0=-%s %s\nattribute.name.generic.attackDamage=Attack Damage\nattribute.name.generic.movementSpeed=Speed\nitem.unbreakable=Unbreakable\nitem.canBreak=Can break:\nitem.canPlace=Can be placed on:\ntile.stone.name=Stone\ntile.dirt.name=Dirt\n",
+            "item.swordIron.name=Iron Sword\nenchantment.damage.all=Sharpness\nenchantment.level.2=II\nattribute.modifier.plus.0=+%s %s\nattribute.modifier.plus.1=+%s%% %s\nattribute.modifier.take.0=-%s %s\nattribute.name.generic.attackDamage=Attack Damage\nattribute.name.generic.movementSpeed=Speed\nitem.unbreakable=Unbreakable\nitem.canBreak=Can break:\nitem.canPlace=Can be placed on:\ntile.stone.stone.name=Stone\ntile.dirt.name=Dirt\n",
         )
     }
 
@@ -1156,7 +1156,7 @@ mod tests {
              attribute.name.generic.maxHealth=Max Health\n\
              attribute.name.generic.knockbackResistance=Knockback Resistance\n\
              item.unbreakable=Unbreakable\nitem.canBreak=Can break:\n\
-             item.canPlace=Can be placed on:\ntile.stone.name=Stone\ntile.dirt.name=Dirt\n\
+             item.canPlace=Can be placed on:\ntile.stone.stone.name=Stone\ntile.dirt.name=Dirt\n\
              tile.redstoneDust.name=Redstone Dust\ntile.cloth.name=Wool\n\
              tile.wood.name=Wooden Planks",
         );

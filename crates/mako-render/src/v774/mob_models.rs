@@ -190,14 +190,16 @@ static SPIDER_PARTS: [MobPart; 11] = [
 const ENDERMAN_BODY: [Cube; 1] = [c([32.0, 16.0], [-4.0, 0.0, -2.0], [8.0, 12.0, 4.0])];
 const ENDERMAN_LIMB: [Cube; 1] = [c([56.0, 0.0], [-1.0, -2.0, -1.0], [2.0, 30.0, 2.0])];
 const ENDERMAN_LIMB_L: [Cube; 1] = [c([56.0, 0.0], [-1.0, -2.0, -1.0], [2.0, 30.0, 2.0]).flip()];
+const ENDERMAN_LEG: [Cube; 1] = [c([56.0, 0.0], [-1.0, 0.0, -1.0], [2.0, 30.0, 2.0])];
+const ENDERMAN_LEG_L: [Cube; 1] = [c([56.0, 0.0], [-1.0, 0.0, -1.0], [2.0, 30.0, 2.0]).flip()];
 
 static ENDERMAN_PARTS: [MobPart; 6] = [
     part("head", &ZOMBIE_HEAD, [0.0, -14.0, 0.0]).look(),
     part("body", &ENDERMAN_BODY, [0.0, -14.0, 0.0]),
     part("right_arm", &ENDERMAN_LIMB, [-5.0, -12.0, 0.0]).clamped_limb(PI, 0.5, 0.4),
     part("left_arm", &ENDERMAN_LIMB_L, [5.0, -12.0, 0.0]).clamped_limb(0.0, 0.5, 0.4),
-    part("right_leg", &ENDERMAN_LIMB, [-2.0, -6.0, 0.0]).clamped_limb(0.0, LEG_SWING * 0.5, 0.4),
-    part("left_leg", &ENDERMAN_LIMB_L, [2.0, -6.0, 0.0]).clamped_limb(PI, LEG_SWING * 0.5, 0.4),
+    part("right_leg", &ENDERMAN_LEG, [-2.0, -6.0, 0.0]).clamped_limb(0.0, LEG_SWING * 0.5, 0.4),
+    part("left_leg", &ENDERMAN_LEG_L, [2.0, -6.0, 0.0]).clamped_limb(PI, LEG_SWING * 0.5, 0.4),
 ];
 
 const QUAD_LEG_SHORT: [Cube; 1] = [c([0.0, 16.0], [-2.0, 0.0, -2.0], [4.0, 6.0, 4.0])];
@@ -758,6 +760,23 @@ mod tests {
         assert!(mob_model("ender_dragon").is_none());
         assert!(mob_model("notamod:zombie").is_none());
         assert!(mob_model("").is_none());
+    }
+
+    #[test]
+    fn enderman_legs_start_at_the_hip_and_arms_above_the_shoulder() {
+        let parts = mob_model("minecraft:enderman").unwrap().parts;
+        let origin = |name: &str| {
+            parts
+                .iter()
+                .find(|part| part.name == name)
+                .map(|part| part.cubes[0].origin)
+        };
+        for arm in ["right_arm", "left_arm"] {
+            assert_eq!(origin(arm), Some([-1.0, -2.0, -1.0]), "{arm}");
+        }
+        for leg in ["right_leg", "left_leg"] {
+            assert_eq!(origin(leg), Some([-1.0, 0.0, -1.0]), "{leg}");
+        }
     }
 
     #[test]
