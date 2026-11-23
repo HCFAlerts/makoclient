@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mako_integrated_server::{
-    BlockActionKind, BlockPos, BlockSink, BlockView, ClientMessage, EnvironmentControl,
-    IntegratedServerHandle, KitPreset, LocalMessage, ModernHit, MoveQuery, PlayerInput,
+    BlockActionKind, BlockPos, BlockSink, BlockView, BotMode, ClientMessage, EnvironmentControl,
+    IntegratedServerHandle, KitPreset, LocalMessage, ModernHit, MoveQuery, PIT_CENTER, PlayerInput,
     PrewarmedArena, ProtocolVersion, SPAWN_POS, STONE, SandboxConfig, ServerError, WOOL,
     attack_scale, encode_state, knockback_121, knockback_189, move_body, restore_cow, state_id,
 };
@@ -345,6 +345,44 @@ fn hit_once(config: SandboxConfig) -> mako_integrated_server::BotCombatStats {
             | ClientMessage::ArenaReady { .. } => {}
         }
     }
+}
+
+fn strike_from(pos: [f64; 3]) -> mako_integrated_server::BotCombatStats {
+    let server = IntegratedServerHandle::spawn(SandboxConfig {
+        bot_mode: BotMode::Idle,
+        ..SandboxConfig::default()
+    })
+    .expect("spawn");
+    wait_ready(&server);
+    server
+        .send(LocalMessage::PlayerInput(input(pos, false, false)))
+        .expect("move");
+    server
+        .send(LocalMessage::AttackEntity {
+            entity_id: 1,
+            client_reach: 3.0,
+        })
+        .expect("attack");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "missing telemetry");
+        if let ClientMessage::EntityTelemetry(stats) = server.recv_timeout(left).expect("recv")
+            && stats.entity_id == 1
+        {
+            server.shutdown().expect("shutdown");
+            return stats;
+        }
+    }
+}
+
+#[test]
+fn practice_reach_counts_the_pick_border_like_the_client() {
+    let bot_face = PIT_CENTER[2] + 0.3;
+    let inside = strike_from([PIT_CENTER[0], PIT_CENTER[1], bot_face + 3.05]);
+    assert_eq!(inside.combo, 1);
+    let outside = strike_from([PIT_CENTER[0], PIT_CENTER[1], bot_face + 3.15]);
+    assert_eq!(outside.combo, 0);
 }
 
 fn next_delta(server: &IntegratedServerHandle) -> (BlockPos, u16) {

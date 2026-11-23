@@ -55,6 +55,8 @@ pub fn sprint_horizontal_scale(sprinting: bool) -> f64 {
     }
 }
 
+pub const PICK_BORDER: f64 = 0.1;
+
 pub fn body_box(feet: [f64; 3], height: f64) -> Aabb {
     Aabb::new(
         feet[0] - PLAYER_HALF_WIDTH,
