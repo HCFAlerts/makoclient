@@ -275,7 +275,8 @@ For testing without sign-in (offline play). Cargo feature `dev` on `mako-launche
 
 - `mako-protocol`: server hash with the public examples (`Notch`, `jeb_`, `simon`), CFB8 against the NIST SP 800-38A vector and across split reads and writes, RSA with a generated 1024-bit key, malformed and oversized Encryption Requests, a full encrypted online login against a fake server, a failed session join, a bad key and a repeated request.
 - `mako-auth`: device code (pending, slow down, declined, expired, cancelled, broken replies), refresh and `invalid_grant`, Xbox and XSTS bodies, every XErr code, `login_with_xbox` 403 and 429, no licence, no profile, invalid profiles, skin URL checks, session join and its errors, the stdin handoff (round trip, size limit, invalid input), offline.
-- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
+- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments, keychain item names per account and removal of one account's pieces only (fake keychain), the account channel with a fake provider and with a real child process (account list, switch, unknown account, broken lines, no token in the log).
+- `mako-client`: the launcher link request/reply flow over pipes (list, switch, stale replies, failure, closed launcher) under a strict logger that fails on any token-shaped line.
 - Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window. A real Microsoft account and real online-mode servers were checked on 2026-11-23 (see below).
 
 ### Real-account checks
@@ -328,6 +329,13 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 - Signed out, the account control shows the Microsoft logo and "Sign in". Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
 - With at least one account the control opens a menu: every account (click to make it active, the cross removes it) and "Add account". Adding opens the usual sign-in panel; cancelling it returns to the active account.
 - Each account has its own keychain item keyed by the Minecraft profile UUID. `accounts.json` next to `preferences.json` keeps only UUID, name and the active account. Launch uses the active account. Up to 8 accounts. The old single stored token is migrated on the next start, so an existing sign-in stays.
+
+## In-game account switcher
+
+- The launcher keeps the client's stdin pipe open after the first session line and reads the client's stdout. Both carry one JSON line per message (`mako_auth::channel`: `Request::Accounts`, `Request::Switch`, `Reply::Accounts`, `Reply::Session`, `Reply::Failed`, each with an id). The launcher side is `crates/mako-launcher/src/link.rs`, the client side `crates/mako-client/src/launcher_link.rs`.
+- Title screen: an "Account: <name>" button opens a list of the launcher's accounts. Picking one asks the launcher for a session: it makes that account active (as in the launcher menu), refreshes it from its keychain item, checks the beta gate and sends a fresh session. The client then uses the new name, UUID and token, reloads that account's mod settings and restarts cosmetics sync. Failures are shown under the list.
+- Pause menu: "Switch Account..." opens a confirmation, "This disconnects you from the server." (in singleplayer: "This saves the world and leaves it."). "Disconnect and switch" leaves the game and opens the account list on the title screen; "Cancel" or Escape returns to the pause menu.
+- Adding and removing accounts stays in the launcher. The buttons are hidden when the client was not started by the launcher or the launcher closed the channel. Only the newest request counts; older replies are ignored.
 
 ### Singleplayer in normal builds
 

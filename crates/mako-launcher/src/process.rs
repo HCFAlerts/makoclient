@@ -1,5 +1,7 @@
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -9,12 +11,18 @@ use tauri::{AppHandle, Manager};
 
 use crate::client_log::{self, ClientLog};
 use crate::crash;
+use crate::link::{self, Provider};
 use crate::preferences::Preferences;
 use crate::versions;
 
 pub const MAIN_WINDOW: &str = "main";
 const EXIT_POLL: Duration = Duration::from_millis(500);
 const CLOCK_GRACE: Duration = Duration::from_secs(2);
+
+pub struct Link {
+    pub provider: Arc<dyn Provider>,
+    pub log: Box<dyn Write + Send>,
+}
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -152,15 +160,24 @@ impl ClientProcess {
         Ok(self.ended.take())
     }
 
-    fn start(&mut self, command: &mut Command, session: Option<&GameSession>) -> Result<Session> {
+    fn start(
+        &mut self,
+        command: &mut Command,
+        session: Option<&GameSession>,
+        link: Option<Link>,
+    ) -> Result<Session> {
         if self.status()?.running {
             bail!("The client is already running.");
         }
+        let link = link.filter(|_| session.is_some());
         command.stdin(if session.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         });
+        if link.is_some() {
+            command.stdout(Stdio::piped());
+        }
         self.crash_report = None;
         self.ended = None;
         self.previous_report = self
@@ -174,15 +191,27 @@ impl ClientProcess {
                 .stdin
                 .take()
                 .context("The client has no input pipe.")
-                .and_then(|stdin| {
+                .and_then(|mut stdin| {
                     session
-                        .write_to(stdin)
-                        .context("Could not pass the sign-in to the client.")
+                        .write_to(&mut stdin)
+                        .context("Could not pass the sign-in to the client.")?;
+                    Ok(stdin)
                 });
-            if let Err(error) = sent {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
+            match (sent, link) {
+                (Err(error), _) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+                (Ok(stdin), Some(link)) => match child.stdout.take() {
+                    Some(stdout) => {
+                        std::thread::spawn(move || {
+                            link::serve(BufReader::new(stdout), stdin, &*link.provider, link.log)
+                        });
+                    }
+                    None => drop(stdin),
+                },
+                (Ok(stdin), None) => drop(stdin),
             }
         }
         self.child = Some(child);
@@ -200,6 +229,7 @@ impl ClientProcess {
         args: &[String],
         session: Option<&GameSession>,
         minecraft_dir: Option<&Path>,
+        provider: Arc<dyn Provider>,
     ) -> Result<Session> {
         if self.status()?.running {
             bail!("The client is already running.");
@@ -210,6 +240,10 @@ impl ClientProcess {
         let sink = ClientLog::create(log, client_log::LIMIT)
             .context("Could not create the client log.")?;
         let (reader, writer) = std::io::pipe().context("Could not create the client log.")?;
+        let link = Link {
+            provider,
+            log: Box::new(writer.try_clone()?),
+        };
         let mut command = Command::new(executable);
         command
             .args(args)
@@ -225,7 +259,7 @@ impl ClientProcess {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        self.start(&mut command, session)
+        self.start(&mut command, session, Some(link))
     }
 
     pub fn stop(&mut self) -> Result<Session> {
@@ -275,11 +309,41 @@ mod tests {
             }
             Ok("session") => {
                 let expected = std::env::var("MAKO_FIXTURE_NAME").unwrap_or_default();
-                let read = GameSession::read_from(std::io::stdin().lock());
+                let read = GameSession::read_from(&mut std::io::stdin().lock());
                 let matches = read.is_ok_and(|session| {
                     session.name == expected && session.access_token.expose() == "SECRET-VALUE"
                 });
                 std::process::exit(if matches { 0 } else { 24 });
+            }
+            Ok("link") => {
+                use mako_auth::channel::{Reply, Request};
+                let mut input = std::io::stdin().lock();
+                let passed = (|| -> Option<()> {
+                    let first = GameSession::read_from(&mut input).ok()?;
+                    let mut out = std::io::stdout().lock();
+                    Request::Accounts { id: 1 }.write_to(&mut out).ok()?;
+                    let Reply::Accounts { id: 1, accounts } =
+                        Reply::read_from(&mut input).ok()??
+                    else {
+                        return None;
+                    };
+                    let other = accounts.iter().find(|account| !account.active)?;
+                    Request::Switch {
+                        id: 2,
+                        uuid: other.uuid.clone(),
+                    }
+                    .write_to(&mut out)
+                    .ok()?;
+                    let Reply::Session { id: 2, session } = Reply::read_from(&mut input).ok()??
+                    else {
+                        return None;
+                    };
+                    (first.name == "Notch"
+                        && session.name == "jeb_"
+                        && session.access_token.expose() == "OTHER-SECRET")
+                        .then_some(())
+                })();
+                std::process::exit(if passed.is_some() { 0 } else { 25 });
             }
             _ => {}
         }
@@ -288,11 +352,11 @@ mod tests {
     #[test]
     fn prevents_duplicate_launch_and_can_stop_and_restart() -> Result<()> {
         let mut client = ClientProcess::default();
-        assert!(client.start(&mut fixture("sleep")?, None)?.running);
-        assert!(client.start(&mut fixture("sleep")?, None).is_err());
+        assert!(client.start(&mut fixture("sleep")?, None, None)?.running);
+        assert!(client.start(&mut fixture("sleep")?, None, None).is_err());
         assert!(!client.stop()?.running);
         assert!(!client.status()?.running);
-        assert!(client.start(&mut fixture("sleep")?, None)?.running);
+        assert!(client.start(&mut fixture("sleep")?, None, None)?.running);
         client.stop()?;
         Ok(())
     }
@@ -301,7 +365,7 @@ mod tests {
     fn collects_success_and_failure_exits() -> Result<()> {
         for (mode, code) in [("success", 0), ("failure", 23)] {
             let mut client = ClientProcess::default();
-            client.start(&mut fixture(mode)?, None)?;
+            client.start(&mut fixture(mode)?, None, None)?;
             let deadline = Instant::now() + Duration::from_secs(10);
             while client.status()?.running && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -331,7 +395,7 @@ mod tests {
         let mut client = ClientProcess::with_crash_dir(Some(reports.clone()));
         let mut command = fixture("crash")?;
         command.env("MAKO_FIXTURE_CRASH_DIR", &reports);
-        client.start(&mut command, None)?;
+        client.start(&mut command, None, None)?;
         let session = wait_for_session_end(&mut client)?;
         assert!(session.failed);
         assert_eq!(session.crash.as_deref(), Some("crash-fixture-client.txt"));
@@ -339,7 +403,7 @@ mod tests {
             client.crash_report(),
             Some(reports.join("crash-fixture-client.txt").as_path())
         );
-        client.start(&mut fixture("success")?, None)?;
+        client.start(&mut fixture("success")?, None, None)?;
         assert!(client.crash_report().is_none());
         let session = wait_for_session_end(&mut client)?;
         assert!(session.crash.is_none());
@@ -356,7 +420,7 @@ mod tests {
             .open(&old)?
             .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
         let mut client = ClientProcess::with_crash_dir(Some(dir.path().to_path_buf()));
-        client.start(&mut fixture("success")?, None)?;
+        client.start(&mut fixture("success")?, None, None)?;
         let session = wait_for_session_end(&mut client)?;
         assert!(!session.failed);
         assert!(session.crash.is_none());
@@ -371,12 +435,71 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct SharedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for SharedLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct TwoAccounts;
+
+    impl Provider for TwoAccounts {
+        fn accounts(&self) -> Vec<mako_auth::channel::AccountInfo> {
+            [
+                ("069a79f444e94726a5befca90e38aaf5", "Notch", true),
+                ("853c80ef3c3749fdaa49938b674adae6", "jeb_", false),
+            ]
+            .into_iter()
+            .map(|(uuid, name, active)| mako_auth::channel::AccountInfo {
+                uuid: uuid.into(),
+                name: name.into(),
+                active,
+            })
+            .collect()
+        }
+
+        fn session(&self, uuid: &str) -> std::result::Result<GameSession, String> {
+            (uuid == "853c80ef3c3749fdaa49938b674adae6")
+                .then(|| GameSession {
+                    name: "jeb_".into(),
+                    uuid: uuid.into(),
+                    access_token: mako_auth::Secret::new("OTHER-SECRET".into()),
+                })
+                .ok_or_else(|| "not listed".to_string())
+        }
+    }
+
+    #[test]
+    fn a_running_client_lists_accounts_and_gets_a_new_session_over_its_pipes() -> Result<()> {
+        let mut client = ClientProcess::default();
+        let log = SharedLog::default();
+        let link = Link {
+            provider: Arc::new(TwoAccounts),
+            log: Box::new(log.clone()),
+        };
+        client.start(&mut fixture("link")?, Some(&session()), Some(link))?;
+        let ended = wait_for_session_end(&mut client)?;
+        assert_eq!(ended.exit_code, Some(0));
+        let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        assert!(!log.contains("SECRET"), "{log}");
+        assert!(!log.contains("\"request\""), "{log}");
+        Ok(())
+    }
+
     #[test]
     fn the_session_reaches_the_client_through_stdin_only() -> Result<()> {
         let mut client = ClientProcess::default();
         let mut command = fixture("session")?;
         command.env("MAKO_FIXTURE_NAME", "Notch");
-        client.start(&mut command, Some(&session()))?;
+        client.start(&mut command, Some(&session()), None)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while client.status()?.running && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));

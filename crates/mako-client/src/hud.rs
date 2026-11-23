@@ -40,6 +40,7 @@ pub enum Screen {
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
+    ConfirmAccountSwitch,
     Sign(SignEdit),
     Book(Book),
 }
@@ -67,9 +68,19 @@ pub enum MenuAction {
     Respawn,
     ConfirmDeathQuit,
     QuitToTitle,
+    ConfirmAccountSwitch,
+    SwitchAccount,
     SignDone,
     Book(BookAction),
 }
+
+const SWITCH_BUTTON: Button = Button {
+    label: "Switch Account...",
+    action: Some(MenuAction::ConfirmAccountSwitch),
+    x: -100.0,
+    y: 128.0,
+    width: 200.0,
+};
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
 const DEATH_TOP: u32 = 0x60500000;
@@ -214,6 +225,7 @@ pub struct Hud {
     pub hardcore: bool,
     pub border_warning: f32,
     pub local: bool,
+    pub account_switch: bool,
     pub stats: Stats,
     pub achievements: Map,
     pub server_ui: ServerUi,
@@ -292,6 +304,7 @@ impl Hud {
             hardcore: false,
             border_warning: 0.0,
             local: false,
+            account_switch: false,
             stats: Stats::default(),
             achievements: Map::default(),
             server_ui: ServerUi::default(),
@@ -492,8 +505,8 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, action)| action),
-            Screen::Paused => BUTTONS
-                .iter()
+            Screen::Paused => self
+                .pause_buttons()
                 .find(|button| Self::button_rect(size, button).contains(self.cursor))
                 .and_then(|button| button.action),
             Screen::Achievements
@@ -518,11 +531,54 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::ConfirmAccountSwitch => Self::account_switch_buttons(size)
+                .into_iter()
+                .find(|(rect, _, _)| rect.contains(self.cursor))
+                .map(|(_, _, action)| action),
             Screen::Book(book) => book.click(size, self.cursor).map(MenuAction::Book),
             Screen::Sign(_) => SignEdit::done_button(size)
                 .contains(self.cursor)
                 .then_some(MenuAction::SignDone),
             _ => None,
+        }
+    }
+
+    fn pause_buttons(&self) -> impl Iterator<Item = &'static Button> {
+        BUTTONS
+            .iter()
+            .chain(self.account_switch.then_some(&SWITCH_BUTTON))
+    }
+
+    fn account_switch_buttons((w, h): (f32, f32)) -> [(Rect, &'static str, MenuAction); 2] {
+        let x = (w / 2.0).floor() - 155.0;
+        let y = (h / 6.0).floor() + 96.0;
+        [
+            (
+                Rect::new(x, y, YES_NO_W, BUTTON_H),
+                "Disconnect and switch",
+                MenuAction::SwitchAccount,
+            ),
+            (
+                Rect::new(x + 160.0, y, YES_NO_W, BUTTON_H),
+                "Cancel",
+                MenuAction::Pause,
+            ),
+        ]
+    }
+
+    fn confirm_account_switch(&self, ui: &mut Ui, size: (f32, f32)) {
+        widgets::dim(ui);
+        let cx = (size.0 / 2.0).floor();
+        let warning = if self.local {
+            "This saves the world and leaves it."
+        } else {
+            "This disconnects you from the server."
+        };
+        self.font
+            .draw_centered(ui, cx, 70.0, "Switch to another account?", rgb(WHITE));
+        self.font.draw_centered(ui, cx, 90.0, warning, rgb(WHITE));
+        for (rect, label, _) in Self::account_switch_buttons(size) {
+            widgets::button(ui, &self.font, rect, label, true, self.cursor);
         }
     }
 
@@ -679,6 +735,7 @@ impl Hud {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::ConfirmAccountSwitch => self.confirm_account_switch(ui, size),
             Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
             Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),
             _ => {}
@@ -1055,7 +1112,7 @@ impl Hud {
         widgets::dim(ui);
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
-        for button in &BUTTONS {
+        for button in self.pause_buttons() {
             let label = if self.local && button.action == Some(MenuAction::Quit) {
                 "Save and Quit to Title"
             } else {
@@ -1226,6 +1283,26 @@ mod tests {
     }
 
     #[test]
+    fn switching_accounts_from_the_pause_menu_asks_first() {
+        let mut hud = hud();
+        let size = (427.0, 240.0);
+        hud.screen = Screen::Paused;
+        let switch = Hud::button_rect(size, &SWITCH_BUTTON);
+        assert_eq!((switch.x, switch.y, switch.w), (113.0, 188.0, 200.0));
+        hud.set_cursor(switch.x + 1.0, switch.y + 1.0);
+        assert_eq!(hud.click(size), None);
+        hud.account_switch = true;
+        assert_eq!(hud.click(size), Some(MenuAction::ConfirmAccountSwitch));
+        hud.screen = Screen::ConfirmAccountSwitch;
+        let [(yes, yes_label, _), (no, _, _)] = Hud::account_switch_buttons(size);
+        assert_eq!(yes_label, "Disconnect and switch");
+        hud.set_cursor(yes.x + 1.0, yes.y + 1.0);
+        assert_eq!(hud.click(size), Some(MenuAction::SwitchAccount));
+        hud.set_cursor(no.x + 1.0, no.y + 1.0);
+        assert_eq!(hud.click(size), Some(MenuAction::Pause));
+    }
+
+    #[test]
     fn death_quit_confirm_goes_to_title_or_respawns() {
         let mut hud = hud();
         let size = (427.0, 240.0);
@@ -1322,6 +1399,7 @@ mod tests {
         );
         for debug in [false, true] {
             hud.debug = debug;
+            hud.account_switch = debug;
             for screen in [
                 Screen::Playing,
                 Screen::Paused,
@@ -1330,6 +1408,7 @@ mod tests {
                 Screen::dead(now),
                 Screen::Dead { buttons_at: now },
                 Screen::ConfirmDeathQuit,
+                Screen::ConfirmAccountSwitch,
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));

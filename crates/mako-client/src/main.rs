@@ -52,6 +52,7 @@ mod lan;
 mod language;
 #[cfg(feature = "frame-log")]
 mod latency;
+mod launcher_link;
 mod limiter;
 mod links;
 mod local_windows;
@@ -159,7 +160,7 @@ fn main() -> Result<()> {
     }
     let session = if has("--session-from-stdin") {
         Some(
-            GameSession::read_from(std::io::stdin().lock())
+            GameSession::read_from(&mut std::io::stdin().lock())
                 .context("cannot read the session from the launcher")?,
         )
     } else {

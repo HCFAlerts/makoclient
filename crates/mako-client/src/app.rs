@@ -306,6 +306,7 @@ pub struct App {
     container_shown: bool,
     item_icons: Arc<ItemIcons>,
     menu: Menu,
+    launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
     connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
@@ -1104,6 +1105,10 @@ impl App {
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
+            launcher: options
+                .session
+                .is_some()
+                .then(crate::launcher_link::LauncherLink::stdio),
             game_frames: 0,
             capture_requested: false,
             benchmark_shot_wait: None,
@@ -2028,6 +2033,16 @@ impl App {
                     self.mod_menu.set_options(&self.game_options);
                     self.mod_menu.quick_import(source, &self.mods);
                     self.mod_menu.open_import();
+                }
+            }
+            MenuEvent::Accounts => self.request_accounts(),
+            MenuEvent::SwitchAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.switch(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
                 }
             }
             MenuEvent::ImportLater => {
@@ -3825,7 +3840,68 @@ impl App {
             }
             MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
             MenuAction::QuitToTitle => self.leave_game(Page::Title),
+            MenuAction::ConfirmAccountSwitch => self.open_screen(Screen::ConfirmAccountSwitch),
+            MenuAction::SwitchAccount => {
+                self.leave_game(Page::Title);
+                self.menu.open_accounts();
+                self.request_accounts();
+            }
         }
+    }
+
+    fn request_accounts(&mut self) {
+        let sent = match &mut self.launcher {
+            Some(link) => link.request_accounts(),
+            None => Err(crate::launcher_link::CLOSED.into()),
+        };
+        if let Err(message) = sent {
+            self.menu.account_failed(message);
+        }
+    }
+
+    fn poll_launcher(&mut self) {
+        let open = self
+            .launcher
+            .as_ref()
+            .is_some_and(crate::launcher_link::LauncherLink::is_open);
+        self.hud.account_switch = open;
+        self.menu.set_accounts_available(open);
+        let Some(link) = &mut self.launcher else {
+            return;
+        };
+        let Some(event) = link.poll() else {
+            return;
+        };
+        use crate::launcher_link::LinkEvent;
+        match event {
+            LinkEvent::Accounts(accounts) => self.menu.show_accounts(accounts),
+            LinkEvent::Session(session) if self.in_game => {
+                log::warn!("ignored a new session for {} while in game", session.name);
+            }
+            LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Failed(message) => self.menu.account_failed(message),
+            LinkEvent::Closed => {
+                self.hud.account_switch = false;
+                self.menu.set_accounts_available(false);
+            }
+        }
+    }
+
+    fn apply_session(&mut self, session: mako_auth::GameSession) {
+        self.mods.save();
+        if !crate::safe_mode::active() {
+            self.mods = Mods::load(mods_path(Some(&session.uuid), &session.name));
+        }
+        if self.options.benchmark.is_none() && !self.options.smoke {
+            self.cosmetics_sync = crate::cosmetics_sync::CosmeticsSync::start(
+                mako_auth::Endpoints::default(),
+                Some(session.clone()),
+            );
+        }
+        self.options.name = session.name.clone();
+        self.player_name = session.name.clone();
+        self.menu.account_switched(&session.name);
+        self.options.session = Some(session);
     }
 
     fn chat_clicked(&mut self, click: &Click) {
@@ -6205,6 +6281,7 @@ impl App {
             self.reap_saves();
         }
         self.mod_menu.poll_import(&mut self.mods);
+        self.poll_launcher();
         self.apply_mod_menu_options();
         self.offer_import();
 
@@ -7018,7 +7095,8 @@ impl ApplicationHandler for App {
                 | Screen::Dead { .. }
                 | Screen::Sign(_)
                 | Screen::Book(_)
-                | Screen::ConfirmDeathQuit => {
+                | Screen::ConfirmDeathQuit
+                | Screen::ConfirmAccountSwitch => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -7151,7 +7229,7 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Achievements | Screen::Statistics => {
+                    Screen::Achievements | Screen::Statistics | Screen::ConfirmAccountSwitch => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Paused);
                         }
