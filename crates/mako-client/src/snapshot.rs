@@ -2989,7 +2989,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("screenshot-panel") {
         let now = Instant::now();
-        let mut panel = crate::screenshot_panel::ScreenshotPanel::system();
+        let mut panel = crate::screenshot_panel::ScreenshotPanel::system(None);
         let shot = mako_render::Screenshot {
             width: 1,
             height: 1,

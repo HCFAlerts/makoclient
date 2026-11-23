@@ -77,10 +77,9 @@ struct Finished {
 pub struct ScreenshotActions {
     clipboard: ImageClipboard,
     open: fn(&Path) -> io::Result<()>,
-    publisher: Publisher,
+    publisher: Option<Publisher>,
     links: HashMap<PathBuf, String>,
     uploading: HashSet<PathBuf>,
-    upload_enabled: bool,
     sender: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -133,7 +132,7 @@ pub fn line(pattern: &str, path: &Path, upload_enabled: bool) -> Vec<Styled> {
                 DISABLED,
                 Format::default(),
                 None,
-                "Coming soon",
+                crate::screenshot_upload::NOT_AVAILABLE,
             ));
         } else {
             out.push(piece(
@@ -172,7 +171,7 @@ impl ScreenshotActions {
     pub fn new(
         clipboard: ImageClipboard,
         open: fn(&Path) -> io::Result<()>,
-        publisher: Publisher,
+        publisher: Option<Publisher>,
     ) -> Self {
         let (sender, finished) = channel();
         Self {
@@ -181,24 +180,21 @@ impl ScreenshotActions {
             publisher,
             links: HashMap::new(),
             uploading: HashSet::new(),
-            upload_enabled: true,
             sender,
             finished,
         }
     }
 
-    pub fn with_upload(mut self, enabled: bool) -> Self {
-        self.upload_enabled = enabled;
-        self
+    pub fn upload_enabled(&self) -> bool {
+        self.publisher.is_some()
     }
 
-    pub fn system() -> Self {
+    pub fn system(publish_endpoint: Option<&str>) -> Self {
         Self::new(
             ImageClipboard::system(),
             crate::links::open_file,
-            Arc::new(crate::screenshot_upload::publish),
+            crate::screenshot_upload::publisher(publish_endpoint),
         )
-        .with_upload(crate::screenshot_upload::is_configured())
     }
 
     pub fn run(&mut self, action: Action, path: &Path) -> Option<Update> {
@@ -241,9 +237,12 @@ impl ScreenshotActions {
                 }
             }
             Action::Upload => {
-                if !self.upload_enabled {
-                    return None;
-                }
+                let Some(publisher) = &self.publisher else {
+                    return Some(Update::Notice(format!(
+                        "\u{a7}7{}",
+                        crate::screenshot_upload::NOT_AVAILABLE
+                    )));
+                };
                 if let Some(link) = self.links.get(path) {
                     return Some(Update::Link(link.clone()));
                 }
@@ -251,7 +250,7 @@ impl ScreenshotActions {
                     return Some(Update::Notice("\u{a7}7Already uploading...".into()));
                 }
                 let sender = self.sender.clone();
-                let publisher = Arc::clone(&self.publisher);
+                let publisher = Arc::clone(publisher);
                 let owned = path.to_owned();
                 let spawned = std::thread::Builder::new()
                     .name("screenshot-upload".into())
@@ -348,7 +347,7 @@ mod tests {
         publisher: Publisher,
         open: fn(&Path) -> io::Result<()>,
     ) -> ScreenshotActions {
-        ScreenshotActions::new(ImageClipboard::new(sink), open, publisher)
+        ScreenshotActions::new(ImageClipboard::new(sink), open, Some(publisher))
     }
 
     fn idle_sink() -> crate::image_clipboard::Sink {
@@ -414,26 +413,23 @@ mod tests {
         assert!(upload.click.is_none());
         assert_eq!(upload.span.color, rgb(DISABLED));
         match upload.hover.as_deref() {
-            Some(Hover::Text(spans)) => assert_eq!(chat::plain(spans), "Coming soon"),
+            Some(Hover::Text(spans)) => {
+                assert_eq!(chat::plain(spans), crate::screenshot_upload::NOT_AVAILABLE)
+            }
             other => panic!("unexpected hover {other:?}"),
         }
         assert_eq!(pieces.iter().filter(|p| p.click.is_some()).count(), 4);
 
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&calls);
-        let mut actions = actions(
-            idle_sink(),
-            Arc::new(move |_: &Screenshot| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Ok("https://example.com/s/abc".to_owned())
-            }),
-            no_open,
-        )
-        .with_upload(false);
-        assert_eq!(actions.run(Action::Upload, &path), None);
+        let mut actions = ScreenshotActions::new(ImageClipboard::new(idle_sink()), no_open, None);
+        assert!(!actions.upload_enabled());
+        assert_eq!(
+            actions.run(Action::Upload, &path),
+            Some(Update::Notice(
+                "\u{a7}7Publishing is not available yet".into()
+            ))
+        );
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(actions.poll(), None);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -965,6 +965,7 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
         let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
             crate::cosmetics_sync::CosmeticsSync::start(
                 mako_auth::Endpoints::default(),
@@ -1107,8 +1108,8 @@ impl App {
             game_frames: 0,
             capture_requested: false,
             benchmark_shot_wait: None,
-            screenshot_panel: ScreenshotPanel::system(),
-            screenshot_actions: ScreenshotActions::system(),
+            screenshot_panel: ScreenshotPanel::system(publish_endpoint),
+            screenshot_actions: ScreenshotActions::system(publish_endpoint),
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -6020,7 +6021,7 @@ impl App {
                     .lang
                     .get("screenshot.success")
                     .unwrap_or("Saved screenshot as %s");
-                let upload = crate::screenshot_upload::is_configured();
+                let upload = self.screenshot_actions.upload_enabled();
                 let pieces = screenshot_actions::line(pattern, &path, upload);
                 self.hud.push_chat_styled(&pieces, 1, now);
                 log::info!("saved screenshot {}", path.display());
