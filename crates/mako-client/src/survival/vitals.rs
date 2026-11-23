@@ -23,6 +23,7 @@ const MAX_ARMOR: i32 = 20;
 const ARMOR_SCALE: f32 = 25.0;
 const PEACEFUL_HEAL_INTERVAL: u32 = 20;
 const PEACEFUL_FOOD_INTERVAL: u32 = 10;
+const RESISTANCE_PER_LEVEL: i32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
@@ -37,22 +38,41 @@ pub enum Damage {
     Arrow,
     Explosion,
     Magic,
+    Wither,
+    InWall,
+    Cactus,
 }
 
 impl Damage {
     fn bypasses_armor(self) -> bool {
         matches!(
             self,
-            Self::Fall | Self::Drown | Self::Void | Self::Starve | Self::Magic
+            Self::Fall
+                | Self::Drown
+                | Self::Void
+                | Self::Starve
+                | Self::Magic
+                | Self::Wither
+                | Self::InWall
         )
+    }
+
+    fn resisted(self) -> bool {
+        !matches!(self, Self::Void | Self::Starve)
+    }
+
+    fn is_fire(self) -> bool {
+        matches!(self, Self::Lava | Self::InFire | Self::OnFire)
     }
 
     fn exhaustion(self) -> f32 {
         match self {
             Self::Fall => 0.3,
             Self::Lava | Self::InFire | Self::OnFire => 0.1,
-            Self::Mob | Self::Arrow | Self::Explosion => 0.3,
-            Self::Drown | Self::Void | Self::Starve | Self::Magic => 0.0,
+            Self::Mob | Self::Arrow | Self::Explosion | Self::Cactus => 0.3,
+            Self::Drown | Self::Void | Self::Starve | Self::Magic | Self::Wither | Self::InWall => {
+                0.0
+            }
         }
     }
 }
@@ -63,7 +83,16 @@ pub struct Surroundings {
     pub in_water: bool,
     pub in_lava: bool,
     pub in_fire: bool,
+    pub in_wall: bool,
+    pub on_cactus: bool,
     pub y: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Guard {
+    pub resistance: i32,
+    pub fire_immune: bool,
+    pub water_breathing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +130,8 @@ pub struct Vitals {
     invulnerable: i32,
     last_damage: f32,
     peace_timer: u32,
+    absorption: f32,
+    guard: Guard,
 }
 
 impl Default for Vitals {
@@ -116,6 +147,8 @@ impl Default for Vitals {
             invulnerable: 0,
             last_damage: 0.0,
             peace_timer: 0,
+            absorption: 0.0,
+            guard: Guard::default(),
         }
     }
 }
@@ -139,6 +172,22 @@ impl Vitals {
 
     pub fn is_burning(&self) -> bool {
         self.burning > 0
+    }
+
+    pub fn absorption(&self) -> f32 {
+        self.absorption
+    }
+
+    pub fn set_guard(&mut self, guard: Guard) {
+        self.guard = guard;
+    }
+
+    pub fn refresh_absorption(&mut self, old: f32, new: f32) {
+        self.absorption = (self.absorption - old).max(0.0) + new;
+    }
+
+    pub fn lose_absorption(&mut self, amount: f32) {
+        self.absorption = (self.absorption - amount).max(0.0);
     }
 
     pub fn is_dead(&self) -> bool {
@@ -165,7 +214,7 @@ impl Vitals {
     }
 
     pub fn hurt(&mut self, source: Damage, amount: f32, armor: i32) -> bool {
-        if self.is_dead() || amount <= 0.0 {
+        if self.is_dead() || amount <= 0.0 || (self.guard.fire_immune && source.is_fire()) {
             return false;
         }
         let amount = if source.bypasses_armor() {
@@ -185,9 +234,21 @@ impl Vitals {
             self.invulnerable = INVULNERABLE_TICKS;
             amount
         };
-        self.health = (self.health - dealt).max(0.0);
+        let dealt = self.resist(source, dealt);
+        let absorbed = dealt.min(self.absorption);
+        self.absorption -= absorbed;
+        self.health = (self.health - (dealt - absorbed)).max(0.0);
         self.exhaust(source.exhaustion());
         true
+    }
+
+    fn resist(&self, source: Damage, amount: f32) -> f32 {
+        let levels = self.guard.resistance.max(0);
+        if levels == 0 || !source.resisted() {
+            return amount;
+        }
+        let kept = (ARMOR_SCALE as i32 - levels * RESISTANCE_PER_LEVEL).max(0);
+        amount * kept as f32 / ARMOR_SCALE
     }
 
     pub fn tick(&mut self, around: Surroundings, armor: i32, difficulty: u8) {
@@ -245,13 +306,21 @@ impl Vitals {
 
     fn tick_environment(&mut self, around: Surroundings, armor: i32) {
         if around.head_in_water {
-            self.air -= 1;
-            if self.air <= AIR_DAMAGE_AT {
-                self.air = 0;
-                self.hurt(Damage::Drown, 2.0, armor);
+            if !self.guard.water_breathing {
+                self.air -= 1;
+                if self.air <= AIR_DAMAGE_AT {
+                    self.air = 0;
+                    self.hurt(Damage::Drown, 2.0, armor);
+                }
             }
         } else {
             self.air = MAX_AIR;
+        }
+        if around.in_wall {
+            self.hurt(Damage::InWall, 1.0, armor);
+        }
+        if around.on_cactus {
+            self.hurt(Damage::Cactus, 1.0, armor);
         }
         if around.y < VOID_Y as i64 {
             self.hurt(Damage::Void, 4.0, armor);
@@ -546,6 +615,112 @@ mod tests {
             },
         );
         assert_eq!(safe.health(), 20.0);
+    }
+
+    #[test]
+    fn suffocation_hurts_one_point_every_half_second_through_armor() {
+        let mut vitals = Vitals::default();
+        let wall = Surroundings {
+            in_wall: true,
+            ..Surroundings::default()
+        };
+        for _ in 0..20 {
+            vitals.tick(wall, 20, NORMAL);
+        }
+        assert_eq!(vitals.health(), 18.0);
+        assert_eq!(vitals.exhaustion, 0.0);
+    }
+
+    #[test]
+    fn cactus_hurts_one_point_every_half_second_and_armor_softens_it() {
+        let mut vitals = Vitals::default();
+        let cactus = Surroundings {
+            on_cactus: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 20, cactus);
+        assert_eq!(vitals.health(), 18.0);
+        let mut armored = Vitals::default();
+        armored.tick(cactus, 10, NORMAL);
+        assert_eq!(armored.health(), 19.4);
+    }
+
+    #[test]
+    fn fire_resistance_blocks_fire_and_lava_but_keeps_other_damage() {
+        let mut vitals = Vitals::default();
+        vitals.set_guard(Guard {
+            fire_immune: true,
+            ..Guard::default()
+        });
+        let lava = Surroundings {
+            in_lava: true,
+            in_fire: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 60, lava);
+        assert_eq!(vitals.health(), 20.0);
+        assert!(vitals.hurt(Damage::Fall, 2.0, 0));
+        assert_eq!(vitals.health(), 18.0);
+    }
+
+    #[test]
+    fn water_breathing_keeps_the_air_bar_full() {
+        let mut vitals = Vitals::default();
+        vitals.set_guard(Guard {
+            water_breathing: true,
+            ..Guard::default()
+        });
+        let under = Surroundings {
+            head_in_water: true,
+            in_water: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 600, under);
+        assert_eq!(vitals.air(), MAX_AIR);
+        assert_eq!(vitals.health(), 20.0);
+    }
+
+    #[test]
+    fn resistance_takes_a_fifth_per_level_except_void_and_starvation() {
+        let mut vitals = Vitals::default();
+        vitals.set_guard(Guard {
+            resistance: 1,
+            ..Guard::default()
+        });
+        vitals.hurt(Damage::Mob, 10.0, 0);
+        assert_eq!(vitals.health(), 12.0);
+        let mut void = Vitals::default();
+        void.set_guard(Guard {
+            resistance: 1,
+            ..Guard::default()
+        });
+        void.hurt(Damage::Void, 10.0, 0);
+        assert_eq!(void.health(), 10.0);
+        let mut immune = Vitals::default();
+        immune.set_guard(Guard {
+            resistance: 5,
+            ..Guard::default()
+        });
+        immune.hurt(Damage::Magic, 10.0, 0);
+        assert_eq!(immune.health(), 20.0);
+    }
+
+    #[test]
+    fn absorption_soaks_damage_first_and_does_not_stack() {
+        let mut vitals = Vitals::default();
+        vitals.refresh_absorption(0.0, 4.0);
+        vitals.hurt(Damage::Mob, 3.0, 0);
+        assert_eq!(vitals.absorption(), 1.0);
+        assert_eq!(vitals.health(), 20.0);
+        vitals.refresh_absorption(4.0, 4.0);
+        assert_eq!(vitals.absorption(), 4.0);
+        run(&mut vitals, 20, Surroundings::default());
+        vitals.hurt(Damage::Mob, 6.0, 0);
+        assert_eq!(vitals.absorption(), 0.0);
+        assert_eq!(vitals.health(), 18.0);
+        vitals.refresh_absorption(0.0, 4.0);
+        vitals.lose_absorption(4.0);
+        assert_eq!(vitals.absorption(), 0.0);
     }
 
     #[test]

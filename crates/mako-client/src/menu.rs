@@ -203,6 +203,7 @@ pub enum MenuEvent {
     Connect(Target),
     PlayWorld(String),
     Copy(String),
+    Practice,
     Demo,
     Quit,
     CancelConnect,
@@ -338,6 +339,7 @@ struct Item {
 enum Action {
     Singleplayer,
     Multiplayer,
+    Practice,
     Demo,
     Options,
     Themes,
@@ -842,11 +844,20 @@ impl Menu {
                         Action::Multiplayer,
                     ),
                 ];
+                let practice_width = if DEV_WORLD { 98.0 } else { 200.0 };
+                items.push(item(
+                    cx - 100.0,
+                    top + 48.0,
+                    practice_width,
+                    "Practice",
+                    true,
+                    Action::Practice,
+                ));
                 if DEV_WORLD {
                     items.push(item(
-                        cx - 100.0,
+                        cx + 2.0,
                         top + 48.0,
-                        200.0,
+                        98.0,
                         "Demo World",
                         true,
                         Action::Demo,
@@ -1101,6 +1112,7 @@ impl Menu {
         match (action, self.page.clone()) {
             (Action::Multiplayer, _) => self.open_servers(lang),
             (Action::Singleplayer, _) => self.open_worlds(),
+            (Action::Practice, _) => return Some(MenuEvent::Practice),
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
@@ -2208,6 +2220,25 @@ mod tests {
     }
 
     #[test]
+    fn the_practice_button_opens_the_practice_arena() {
+        let mut m = menu();
+        let size = (427.0, 240.0);
+        assert_eq!(
+            click_label(&mut m, size, "Practice"),
+            Some(MenuEvent::Practice)
+        );
+        let items = m.items(size);
+        let practice = items
+            .iter()
+            .find(|i| i.label == "Practice")
+            .expect("practice");
+        assert!(items.iter().filter(|i| i.label != "Practice").all(|i| {
+            let (a, b) = (&i.rect, &practice.rect);
+            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+        }));
+    }
+
+    #[test]
     fn the_singleplayer_button_opens_the_world_list_and_play_names_the_folder() {
         let guard = tempfile::tempdir().expect("temp dir");
         let mut m = menu();
@@ -2245,16 +2276,18 @@ mod tests {
             [
                 "Singleplayer",
                 "Multiplayer",
+                "Practice",
                 "Themes",
                 "Mods",
                 "Options...",
                 "Quit Game"
             ]
         );
-        assert_eq!(all[2].rect.y, all[3].rect.y);
-        assert_eq!(all[4].rect.y, all[5].rect.y);
-        assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
-        assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
+        assert_eq!(all[2].rect.y - all[1].rect.y, 24.0);
+        assert_eq!(all[3].rect.y, all[4].rect.y);
+        assert_eq!(all[5].rect.y, all[6].rect.y);
+        assert_eq!(all[5].rect.y - all[3].rect.y, 36.0);
+        assert!(all[6].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

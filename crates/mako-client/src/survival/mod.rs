@@ -5,6 +5,7 @@ pub(crate) mod difficulty;
 mod drops;
 pub(crate) mod enchanting;
 pub(crate) mod enchantments;
+mod effects;
 mod experience;
 mod field;
 mod food;
@@ -19,25 +20,31 @@ mod vitals;
 use mako_integrated_server::{PlayerData, SavedExperience, SavedTiles};
 use mako_inventory::items::armor_points;
 use mako_physics::{
-    Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, landing_multiplier, unbroken_wear,
+    Aabb, Clicker, Player, Projectile, eye_medium, fall_damage, floor_double, is_opaque_cube,
+    landing_multiplier, unbroken_wear,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
 use mako_world::tiles::WALL_SIGN;
-use mako_world::{BlockState, ColumnPos, ItemStack, Medium, SectionPos, World};
+use mako_world::{
+    BlockState, ColumnPos, Effect, Entity, EntityKind, FixedPos, ItemStack, Medium, SectionPos,
+    World,
+};
 
 use clock::TickClock;
 use drops::{Loot, block_drops};
+pub use effects::melee_damage;
+use effects::{ABSORPTION, Dose, ITEM_GOLDEN_APPLE, ITEM_MILK, ITEM_POTION};
 use experience::Experience;
-pub use field::Pickup;
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
+pub use field::{Pickup, store};
 use food::meal_of;
 use inhabited::Inhabited;
 use orbs::OrbField;
 pub(crate) use rng::Rng;
 pub use tiles::LocalTiles;
 pub use vitals::{Damage, Vitals};
-use vitals::{Exertion, Surroundings};
+use vitals::{Exertion, Guard, Surroundings};
 
 const SPREAD: f64 = 0.5;
 const POP: f64 = 0.2;
@@ -48,6 +55,19 @@ const FEET_PROBE: f64 = 0.2;
 const JUMP_SPEED: f64 = 0.3;
 const LAVA: [u16; 2] = [10, 11];
 const FIRE: [u16; 1] = [51];
+const CACTUS: [u16; 1] = [81];
+const WALL_PROBE_SIDE: f64 = 0.24;
+const WALL_PROBE_HEIGHT: f64 = 0.05;
+const OBJECT_POTION: u8 = 73;
+const POTION_FIRST_ID: i32 = 0x6000_0000;
+const POTION_SPEED: f64 = 0.5;
+const POTION_LIFT: f32 = 20.0;
+const POTION_SELF_GRACE: u32 = 5;
+const POTION_LIFETIME: u32 = 1200;
+const MAX_POTIONS: usize = 32;
+const FIXED_SCALE: f64 = 32.0;
+const VELOCITY_SCALE: f64 = 8000.0;
+const VOID_FLOOR: f64 = -64.0;
 const BLAST_TOOL: u16 = 278;
 const ENCHANT_SILK_TOUCH: i16 = 33;
 const ENCHANT_UNBREAKING: i16 = 34;
@@ -73,6 +93,13 @@ pub struct Wake {
 struct Sleep {
     bed: [i32; 3],
     ticks: u32,
+}
+
+struct ThrownPotion {
+    id: i32,
+    damage: i16,
+    shot: Projectile,
+    age: u32,
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +132,10 @@ pub struct Survival {
     sleep: Option<Sleep>,
     wake: Option<Wake>,
     bed_missing: bool,
+    mourned: bool,
+    potions: Vec<ThrownPotion>,
+    next_potion: i32,
+    scratch: Vec<Aabb>,
 }
 
 impl Survival {
@@ -134,6 +165,10 @@ impl Survival {
             sleep: None,
             wake: None,
             bed_missing: false,
+            mourned: false,
+            potions: Vec::new(),
+            next_potion: 0,
+            scratch: Vec::new(),
         }
     }
 
@@ -294,7 +329,7 @@ impl Survival {
             return;
         }
         self.vitals.kill();
-        self.die(world, player);
+        self.mourn(world, player);
     }
 
     pub fn vitals(&self) -> &Vitals {
@@ -455,13 +490,18 @@ impl Survival {
         self.tick_sleep(world);
         self.inhabited.tick(world, [player.x, player.z]);
         self.tiles.tick(world, &mut self.dirty);
+        let pulse = effects::pulse(&world.effects);
+        self.settle_effects(world, player);
+        self.fly_potions(world, player);
         if self.is_survival() {
             if self.vitals.is_dead() {
+                self.mourn(world, player);
                 return 0;
             }
             let armor = worn_armor(world);
             self.land(world, player, armor);
             self.exert(player);
+            self.apply_pulse(pulse);
             let health = self.vitals.health();
             self.vitals
                 .tick(surroundings(world, player), armor, self.difficulty);
@@ -470,7 +510,7 @@ impl Survival {
             }
             player.food_level = self.vitals.food();
             if self.vitals.is_dead() {
-                self.die(world, player);
+                self.mourn(world, player);
                 return 0;
             }
         }
@@ -494,6 +534,170 @@ impl Survival {
         picked
     }
 
+    fn apply_pulse(&mut self, pulse: effects::Pulse) {
+        if pulse.heal > 0.0 {
+            self.vitals.heal(pulse.heal);
+        }
+        if pulse.poison > 0.0 && self.vitals.health() > 1.0 {
+            self.vitals.hurt(Damage::Magic, pulse.poison, 0);
+        }
+        if pulse.wither > 0.0 {
+            self.vitals.hurt(Damage::Wither, pulse.wither, 0);
+        }
+    }
+
+    fn settle_effects(&mut self, world: &mut World, player: &mut Player) {
+        for effect in effects::expired(&world.effects) {
+            world.effects.remove(effect.id);
+            self.vitals
+                .lose_absorption(effects::absorption_of(Some(effect)));
+        }
+        effects::sync_movement(&world.effects, &mut player.movement_speed);
+        self.guard(world);
+    }
+
+    fn guard(&mut self, world: &World) {
+        self.vitals.set_guard(Guard {
+            resistance: effects::resistance_levels(&world.effects),
+            fire_immune: world.effects.get(effects::FIRE_RESISTANCE).is_some(),
+            water_breathing: world.effects.get(effects::WATER_BREATHING).is_some(),
+        });
+    }
+
+    pub fn give_effect(&mut self, world: &mut World, effect: Effect) {
+        let before = world.effects.get(effect.id);
+        world.effects.apply(effect);
+        let after = world.effects.get(effect.id);
+        if effect.id == ABSORPTION && after != before {
+            self.vitals.refresh_absorption(
+                effects::absorption_of(before),
+                effects::absorption_of(after),
+            );
+        }
+        self.guard(world);
+    }
+
+    pub fn clear_effects(&mut self, world: &mut World) {
+        let absorbed = effects::absorption_of(world.effects.get(ABSORPTION));
+        self.vitals.lose_absorption(absorbed);
+        world.effects.clear();
+        self.guard(world);
+    }
+
+    fn dose(&mut self, world: &mut World, dose: Dose) {
+        match dose {
+            Dose::Lasting(effect) => self.give_effect(world, effect),
+            Dose::Heal(amount) => self.heal(amount),
+            Dose::Harm(amount) => {
+                self.hurt_player(world, Damage::Magic, amount);
+            }
+        }
+    }
+
+    pub fn finish_drink(
+        &mut self,
+        world: &mut World,
+        player: &Player,
+        clicker: &mut Clicker,
+    ) -> bool {
+        if clicker.use_ticks().is_none_or(|ticks| ticks.remaining > 0) {
+            return false;
+        }
+        let Some(stack) = world.inventory.held().cloned() else {
+            return false;
+        };
+        match stack.item {
+            ITEM_POTION if !effects::is_splash(stack.damage) => {
+                if let Some(dose) = effects::potion(stack.damage, 1.0) {
+                    self.dose(world, dose);
+                }
+            }
+            ITEM_MILK => self.clear_effects(world),
+            _ => return false,
+        }
+        clicker.complete_use(world, !self.is_survival());
+        if self.is_survival() && self.vitals.is_dead() {
+            self.mourn(world, player);
+        }
+        true
+    }
+
+    pub fn throw_potion(&mut self, world: &mut World, player: &Player, stack: &ItemStack) {
+        if stack.item != ITEM_POTION
+            || !effects::is_splash(stack.damage)
+            || self.potions.len() >= MAX_POTIONS
+        {
+            return;
+        }
+        let at = player.eye_position();
+        let yaw = f64::from(player.yaw).to_radians();
+        let pitch = f64::from(player.pitch - POTION_LIFT).to_radians();
+        let motion = [
+            -yaw.sin() * pitch.cos() * POTION_SPEED,
+            -pitch.sin() * POTION_SPEED,
+            yaw.cos() * pitch.cos() * POTION_SPEED,
+        ];
+        let packed = motion.map(|v| (v * VELOCITY_SCALE).round().clamp(-32_000.0, 32_000.0) as i16);
+        let Some(shot) =
+            Projectile::spawn(OBJECT_POTION, at, player.yaw, player.pitch, Some(packed))
+        else {
+            return;
+        };
+        let id = POTION_FIRST_ID + self.next_potion;
+        self.next_potion = (self.next_potion + 1) % 0x0fff_ffff;
+        let mut entity = Entity::new(
+            EntityKind::Object {
+                kind: OBJECT_POTION,
+                data: i32::from(stack.damage),
+            },
+            fixed(at),
+            0,
+            0,
+        );
+        entity.velocity = packed;
+        if world.entities.spawn(id, entity) {
+            self.potions.push(ThrownPotion {
+                id,
+                damage: stack.damage,
+                shot,
+                age: 0,
+            });
+        }
+    }
+
+    fn fly_potions(&mut self, world: &mut World, player: &Player) {
+        let mut potions = std::mem::take(&mut self.potions);
+        let mut splashes = Vec::new();
+        potions.retain_mut(|potion| {
+            potion.age += 1;
+            potion.shot.tick(world, &mut self.scratch);
+            let at = potion.shot.position();
+            let direct = potion.age > POTION_SELF_GRACE && holds(&player.bb, at);
+            let impact = potion.shot.take_impact().or(direct.then_some(at));
+            let done = impact.is_some() || potion.age > POTION_LIFETIME || at[1] < VOID_FLOOR;
+            if let Some(at) = impact {
+                splashes.push((potion.damage, at));
+            }
+            if done {
+                world.entities.remove(potion.id);
+            }
+            !done
+        });
+        self.potions = potions;
+        for (damage, at) in splashes {
+            self.splash(world, player, damage, at);
+        }
+    }
+
+    fn splash(&mut self, world: &mut World, player: &Player, damage: i16, at: [f64; 3]) {
+        let Some(potency) = effects::splash_potency(&player.bb, at) else {
+            return;
+        };
+        if let Some(dose) = effects::potion(damage, potency) {
+            self.dose(world, dose);
+        }
+    }
+
     pub fn take_pickups(&mut self) -> Vec<Pickup> {
         let mut flights = self.drops.take_pickups();
         flights.append(&mut self.orb_flights);
@@ -504,11 +708,23 @@ impl Survival {
         if !self.is_survival() || clicker.use_ticks().is_none_or(|ticks| ticks.remaining > 0) {
             return false;
         }
-        let Some(meal) = world.inventory.held().and_then(|stack| meal_of(stack.item)) else {
+        let Some((item, damage)) = world
+            .inventory
+            .held()
+            .map(|stack| (stack.item, stack.damage))
+        else {
+            return false;
+        };
+        let Some(meal) = meal_of(item) else {
             return false;
         };
         clicker.finish_use();
         self.vitals.eat(meal.food, meal.saturation);
+        if item == ITEM_GOLDEN_APPLE {
+            for effect in effects::golden_apple(damage) {
+                self.give_effect(world, effect);
+            }
+        }
         let emptied = world.inventory.held_mut().is_some_and(|stack| {
             stack.count = stack.count.saturating_sub(1);
             stack.count == 0
@@ -531,10 +747,14 @@ impl Survival {
 
     pub fn respawn(&mut self, world: &mut World, bed_surroundings: Option<&World>) -> [f64; 3] {
         self.vitals.respawn();
+        self.mourned = false;
         self.track = Track::default();
         self.sleep = None;
         self.wake = None;
         world.effects.clear();
+        for potion in self.potions.drain(..) {
+            world.entities.remove(potion.id);
+        }
         if let Some(head) = self.bed {
             if let Some(at) = bed::standing_spot(bed_surroundings.unwrap_or(world), head) {
                 return at;
@@ -564,6 +784,12 @@ impl Survival {
         );
         if damage > 0 {
             self.vitals.hurt(Damage::Fall, damage as f32, armor);
+        }
+    }
+
+    fn mourn(&mut self, world: &mut World, player: &Player) {
+        if !std::mem::replace(&mut self.mourned, true) {
+            self.die(world, player);
         }
     }
 
@@ -853,7 +1079,38 @@ fn surroundings(world: &World, player: &Player) -> Surroundings {
         in_water: player.in_water,
         in_lava: touches(world, &player.bb.expand(-0.1, -0.4, -0.1), &LAVA),
         in_fire: touches(world, &player.bb.contract(0.001, 0.001, 0.001), &FIRE),
+        in_wall: inside_wall(world, player.eye_position()),
+        on_cactus: touches(world, &player.bb.contract(0.001, 0.001, 0.001), &CACTUS),
         y: i64::from(floor_double(player.y)),
+    }
+}
+
+fn inside_wall(world: &World, eye: [f64; 3]) -> bool {
+    (0..8).any(|corner| {
+        let side = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
+        let x = eye[0] + side(1) * WALL_PROBE_SIDE;
+        let y = eye[1] + side(2) * WALL_PROBE_HEIGHT;
+        let z = eye[2] + side(4) * WALL_PROBE_SIDE;
+        is_opaque_cube(
+            world
+                .block(floor_double(x), floor_double(y), floor_double(z))
+                .id(),
+        )
+    })
+}
+
+fn holds(bb: &Aabb, at: [f64; 3]) -> bool {
+    (bb.min_x..=bb.max_x).contains(&at[0])
+        && (bb.min_y..=bb.max_y).contains(&at[1])
+        && (bb.min_z..=bb.max_z).contains(&at[2])
+}
+
+fn fixed(pos: [f64; 3]) -> FixedPos {
+    let scaled = |v: f64| (v * FIXED_SCALE).round() as i32;
+    FixedPos {
+        x: scaled(pos[0]),
+        y: scaled(pos[1]),
+        z: scaled(pos[2]),
     }
 }
 
@@ -1468,11 +1725,245 @@ mod tests {
         };
         let mut out = Vec::new();
         let mut finished = false;
+        let player = standing(70.0);
         for _ in 0..ticks {
             clicker.tick(world, &Pick::None, input, &env, &mut out);
+            finished |= survival.finish_drink(world, &player, clicker);
             finished |= survival.finish_meal(world, clicker);
         }
         finished
+    }
+
+    fn hold_with(world: &mut World, item: u16, damage: i16) {
+        world
+            .inventory
+            .set_slot(HOTBAR_START, Some(ItemStack::new(item, 1, damage)));
+    }
+
+    fn live(survival: &mut Survival, world: &mut World, player: &mut Player, ticks: u32) {
+        for _ in 0..ticks {
+            world.effects.tick();
+            survival.tick(world, player, |_| None);
+        }
+    }
+
+    fn effect(id: u8, amplifier: i8, duration: i32) -> Effect {
+        Effect {
+            id,
+            amplifier,
+            duration,
+        }
+    }
+
+    #[test]
+    fn a_golden_apple_gives_regeneration_and_four_absorption_points() {
+        let mut world = world();
+        hold_with(&mut world, ITEM_GOLDEN_APPLE, 0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(
+            world.effects.get(effects::REGENERATION),
+            Some(effect(10, 1, 100))
+        );
+        assert_eq!(survival.vitals().absorption(), 4.0);
+        assert!(world.inventory.held().is_none());
+        let mut player = standing(70.0);
+        live(&mut survival, &mut world, &mut player, 2400);
+        assert!(world.effects.is_empty());
+        assert_eq!(survival.vitals().absorption(), 0.0);
+    }
+
+    #[test]
+    fn an_enchanted_golden_apple_adds_resistance_and_fire_resistance() {
+        let mut world = world();
+        hold_with(&mut world, ITEM_GOLDEN_APPLE, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(
+            world.effects.get(effects::REGENERATION),
+            Some(effect(10, 4, 600))
+        );
+        assert!(world.effects.get(effects::RESISTANCE).is_some());
+        assert!(world.effects.get(effects::FIRE_RESISTANCE).is_some());
+        assert!(!survival.hurt_player(&world, Damage::Lava, 4.0));
+        assert!(survival.hurt_player(&world, Damage::Mob, 5.0));
+        assert_eq!(survival.vitals().absorption(), 0.0);
+        assert_eq!(survival.vitals().health(), 20.0);
+    }
+
+    #[test]
+    fn drinking_a_swiftness_potion_speeds_the_player_until_it_runs_out() {
+        let mut world = world();
+        hold_with(&mut world, ITEM_POTION, 8226);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut clicker = Clicker::default();
+        assert!(!eat_for(&mut survival, &mut world, &mut clicker, 31));
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 1));
+        assert_eq!(world.effects.get(effects::SPEED), Some(effect(1, 1, 1800)));
+        assert_eq!(world.inventory.held().map(|stack| stack.item), Some(374));
+        let mut player = standing(70.0);
+        live(&mut survival, &mut world, &mut player, 1);
+        let base = mako_physics::Attribute::movement_speed().value();
+        assert!(player.movement_speed.value() > base * 1.39);
+        live(&mut survival, &mut world, &mut player, 1800);
+        assert!(world.effects.get(effects::SPEED).is_none());
+        assert_eq!(player.movement_speed.value(), base);
+    }
+
+    #[test]
+    fn healing_and_harming_potions_act_at_once() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.vitals.kill();
+        survival.vitals.respawn();
+        survival.hurt_player(&world, Damage::Void, 10.0);
+        hold_with(&mut world, ITEM_POTION, 8229);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(survival.vitals().health(), 18.0);
+        let mut player = standing(70.0);
+        live(&mut survival, &mut world, &mut player, 20);
+        hold_with(&mut world, ITEM_POTION, 8204);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(survival.vitals().health(), 12.0);
+    }
+
+    #[test]
+    fn a_lethal_harming_drink_drops_the_inventory_once() {
+        let mut world = world();
+        world
+            .inventory
+            .set_slot(12, Some(ItemStack::new(276, 1, 0)));
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut player = standing(70.0);
+        survival.hurt_player(&world, Damage::Void, 16.0);
+        live(&mut survival, &mut world, &mut player, 11);
+        hold_with(&mut world, ITEM_POTION, 8204);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert!(survival.vitals().is_dead());
+        assert!((0..PLAYER_WINDOW_SLOTS).all(|slot| world.inventory.slot(slot).is_none()));
+        assert_eq!(dropped_items(&world), vec![(276, 1), (374, 1)]);
+        live(&mut survival, &mut world, &mut player, 5);
+        assert_eq!(dropped_items(&world), vec![(276, 1), (374, 1)]);
+    }
+
+    #[test]
+    fn a_lethal_harming_splash_drops_the_inventory_once() {
+        let mut world = world();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(x, 69, z, BlockState::new(1, 0));
+            }
+        }
+        world
+            .inventory
+            .set_slot(12, Some(ItemStack::new(276, 1, 0)));
+        let mut player = standing(70.0);
+        player.pitch = 90.0;
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.hurt_player(&world, Damage::Void, 18.0);
+        live(&mut survival, &mut world, &mut player, 11);
+        survival.throw_potion(&mut world, &player, &ItemStack::new(ITEM_POTION, 1, 16396));
+        live(&mut survival, &mut world, &mut player, 20);
+        assert!(survival.vitals().is_dead());
+        assert!(world.inventory.slot(12).is_none());
+        assert_eq!(dropped_items(&world), vec![(276, 1)]);
+        live(&mut survival, &mut world, &mut player, 5);
+        assert_eq!(dropped_items(&world), vec![(276, 1)]);
+    }
+
+    #[test]
+    fn milk_clears_every_effect() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.give_effect(&mut world, effect(effects::ABSORPTION, 0, 2400));
+        survival.give_effect(&mut world, effect(effects::POISON, 0, 900));
+        assert_eq!(survival.vitals().absorption(), 4.0);
+        hold_with(&mut world, ITEM_MILK, 0);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert!(world.effects.is_empty());
+        assert_eq!(survival.vitals().absorption(), 0.0);
+        assert_eq!(world.inventory.held().map(|stack| stack.item), Some(325));
+    }
+
+    #[test]
+    fn poison_stops_at_half_a_heart_but_wither_kills() {
+        let mut world = world();
+        let mut player = standing(70.0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.vitals.eat(-20, -20.0);
+        survival.give_effect(&mut world, effect(effects::POISON, 1, 2400));
+        live(&mut survival, &mut world, &mut player, 2400);
+        assert_eq!(survival.vitals().health(), 1.0);
+        survival.give_effect(&mut world, effect(effects::WITHER, 3, 2400));
+        live(&mut survival, &mut world, &mut player, 40);
+        assert!(survival.vitals().is_dead());
+    }
+
+    #[test]
+    fn regeneration_heals_a_point_every_fifty_ticks() {
+        let mut world = world();
+        let mut player = standing(70.0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.vitals.eat(-10, -5.0);
+        survival.hurt_player(&world, Damage::Void, 10.0);
+        survival.give_effect(&mut world, effect(effects::REGENERATION, 0, 900));
+        live(&mut survival, &mut world, &mut player, 900);
+        assert_eq!(survival.vitals().health(), 20.0 - 10.0 + 18.0_f32.min(10.0));
+        let mut slow = Survival::new(Mode::Survival, SPAWN, None);
+        slow.vitals.eat(-10, -5.0);
+        slow.hurt_player(&world, Damage::Void, 19.0);
+        slow.give_effect(&mut world, effect(effects::REGENERATION, 0, 100));
+        live(&mut slow, &mut world, &mut player, 100);
+        assert_eq!(slow.vitals().health(), 3.0);
+    }
+
+    #[test]
+    fn a_head_inside_stone_suffocates_and_a_cactus_pricks() {
+        let mut world = world();
+        world.set_block(0, 71, 0, BlockState::new(1, 0));
+        let mut player = standing(70.0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        live(&mut survival, &mut world, &mut player, 20);
+        assert_eq!(survival.vitals().health(), 18.0);
+        let mut world = self::world();
+        world.set_block(1, 70, 0, BlockState::new(81, 0));
+        let mut player = Player::new(1.0 + 0.0625 - 0.3, 70.0, 0.5, 0.0, 0.0);
+        player.on_ground = true;
+        let mut pricked = Survival::new(Mode::Survival, SPAWN, None);
+        live(&mut pricked, &mut world, &mut player, 20);
+        assert_eq!(pricked.vitals().health(), 18.0);
+        let mut world = self::world();
+        let mut clear = Survival::new(Mode::Survival, SPAWN, None);
+        let mut player = standing(70.0);
+        live(&mut clear, &mut world, &mut player, 40);
+        assert_eq!(clear.vitals().health(), 20.0);
+    }
+
+    #[test]
+    fn a_thrown_healing_potion_splashes_the_thrower_at_their_feet() {
+        let mut world = world();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(x, 69, z, BlockState::new(1, 0));
+            }
+        }
+        let mut player = standing(70.0);
+        player.pitch = 90.0;
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.hurt_player(&world, Damage::Void, 10.0);
+        survival.throw_potion(&mut world, &player, &ItemStack::new(ITEM_POTION, 1, 16389));
+        assert_eq!(world.entities.len(), 1);
+        live(&mut survival, &mut world, &mut player, 20);
+        assert!(survival.vitals().health() > 10.0);
+        assert_eq!(world.entities.len(), 0);
+        survival.throw_potion(&mut world, &player, &ItemStack::new(ITEM_POTION, 1, 8197));
+        assert_eq!(world.entities.len(), 0);
     }
 
     #[test]

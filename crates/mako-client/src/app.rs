@@ -93,6 +93,7 @@ use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu
 use crate::packs;
 use crate::particles::Particles;
 use crate::pickup::Flights;
+use crate::practice_arena::{ArenaUpdate, PracticeArena};
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, SaveFlush, WorldSave};
@@ -259,6 +260,8 @@ pub struct App {
     world: World,
     net: Option<NetSession>,
     sandbox: Option<Practice>,
+    arena: Option<PracticeArena>,
+    arena_hits: Vec<(i32, bool)>,
     survival: Option<Survival>,
     mobs: Mobs,
     block_ticks: Option<BlockTicks>,
@@ -1064,6 +1067,8 @@ impl App {
             world: World::new(),
             net: None,
             sandbox: None,
+            arena: None,
+            arena_hits: Vec::new(),
             survival: None,
             mobs: Mobs::default(),
             block_ticks: None,
@@ -1688,6 +1693,61 @@ impl App {
         log::info!("entered the demo world");
     }
 
+    fn enter_arena(&mut self) {
+        self.reset_world();
+        self.server = None;
+        let mut arena = match PracticeArena::open(mako_integrated_server::SandboxConfig::default())
+        {
+            Ok(arena) => arena,
+            Err(error) => {
+                log::warn!("cannot start the practice arena: {error}");
+                return;
+            }
+        };
+        let mut update = ArenaUpdate::default();
+        let Some(spawn) = arena.wait_ready(&mut self.world, &mut update) else {
+            return;
+        };
+        arena.fill_hotbar(&mut self.world);
+        self.containers.set_local(true);
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        self.sim.sync_camera(&mut self.camera);
+        self.mesh_queue.push(&update.dirty);
+        self.arena = Some(arena);
+        self.enter_game();
+        log::info!("entered the practice arena");
+    }
+
+    fn poll_arena(&mut self) {
+        let Some(arena) = self.arena.as_mut() else {
+            return;
+        };
+        let sent = arena.send_turn(&self.sim.player, &self.arena_hits);
+        self.arena_hits.clear();
+        match sent.and_then(|()| arena.poll(&mut self.world)) {
+            Ok(update) => self.apply_arena(update),
+            Err(error) => {
+                log::warn!("the practice arena stopped: {error}");
+                self.leave_game(Page::Title);
+            }
+        }
+    }
+
+    fn apply_arena(&mut self, update: ArenaUpdate) {
+        self.mesh_queue.push(&update.dirty);
+        if let Some((pos, yaw, pitch)) = update.teleport {
+            self.sim.spawn(pos[0], pos[1], pos[2], yaw, pitch);
+            self.sim.sync_camera(&mut self.camera);
+        }
+        if let Some(push) = update.knockback {
+            self.sim.apply(&PlayerUpdate::AddMotion(push));
+        }
+        for (id, event) in update.events {
+            self.animator.event(id, event);
+        }
+        self.animator.track(&self.world.entities);
+    }
+
     fn enter_benchmark(&mut self, event_loop: &ActiveEventLoop) {
         match crate::benchmark::fresh_world() {
             Ok((saves, folder)) => {
@@ -1990,6 +2050,10 @@ impl App {
         if let Some(sandbox) = self.sandbox.take() {
             teardown::drop_later(sandbox);
         }
+        if let Some(arena) = self.arena.take() {
+            teardown::drop_later(arena);
+        }
+        self.arena_hits.clear();
         self.world_start = None;
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(None);
@@ -2086,6 +2150,7 @@ impl App {
                 }
                 self.start_connect(target)
             }
+            MenuEvent::Practice => self.enter_arena(),
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Copy(text) => {
@@ -2399,6 +2464,7 @@ impl App {
         self.experience = Some(experience);
         self.containers.set_level(experience.1);
         self.saturation = vitals.saturation();
+        self.absorption = vitals.absorption();
         self.air = vitals.air() as i16;
         if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
             self.containers.reset();
@@ -2518,6 +2584,9 @@ impl App {
             && let Err(error) = net.send_packets(packets)
         {
             log::warn!("{error:#}");
+        }
+        if self.arena.is_some() {
+            PracticeArena::settle_windows(&mut self.containers, &mut self.world);
         }
         self.sync_container_grab();
     }
@@ -2711,6 +2780,7 @@ impl App {
         let adventure_mode = self.gamemode == 2;
         let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
+        let mut arena_hits = self.arena.is_some().then_some(&mut self.arena_hits);
         let projectiles = &self.projectiles;
         let held = self.attack_held;
         let vehicle = self.vehicle;
@@ -2947,6 +3017,7 @@ impl App {
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
                         survival.after_clicks(world, clicker, &mut changed);
+                        survival.finish_drink(world, player, clicker);
                         if survival.finish_meal(world, clicker) {
                             sounds.named(
                                 "random.burp",
@@ -2999,6 +3070,9 @@ impl App {
                                 if other {
                                     combo.attack(id, Instant::now());
                                 }
+                                if let Some(hits) = arena_hits.as_mut() {
+                                    hits.push((id, player.sprinting));
+                                }
                                 particles.attack(world, player, id);
                                 if local
                                     && !other
@@ -3008,6 +3082,7 @@ impl App {
                                     let damage = mobs::player_damage(
                                         held.as_ref(),
                                         mobs::is_critical(player),
+                                        &world.effects,
                                     );
                                     let from = [player.x, player.y, player.z];
                                     if mobs.attack(id, damage, from, player.yaw, player.sprinting) {
@@ -3063,6 +3138,9 @@ impl App {
                             }
                             ClickAction::UseItem { stack } => {
                                 if let Some(stack) = &stack {
+                                    if local && let Some(survival) = survival {
+                                        survival.throw_potion(world, player, stack);
+                                    }
                                     cooldowns.use_item(stack.item, Instant::now());
                                     if stack.item == crate::book::WRITABLE_BOOK
                                         || (local && stack.item == crate::book::WRITTEN_BOOK)
@@ -6667,6 +6745,7 @@ impl App {
 
         if self.in_game {
             self.poll_practice();
+            self.poll_arena();
             self.sync_far_distance();
         }
         let world_paused = self.sandbox.is_some()
