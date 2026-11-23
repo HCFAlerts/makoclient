@@ -9,6 +9,7 @@ use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
 
+use crate::chunk_borders::ChunkBorders;
 use crate::crosshair::Crosshair;
 use crate::debug_screen;
 use crate::hud_mods::{POTION_IDS, PotionLine};
@@ -38,6 +39,8 @@ pub struct Mods {
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
     pub visual: Visual,
+    pub chunk_borders: Option<ChunkBorders>,
+    pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
 }
 
@@ -87,6 +90,8 @@ impl Mods {
             memory: ProcessMemory::default(),
             crosshair: None,
             visual: Visual::default(),
+            chunk_borders: None,
+            tooltip_scroll: None,
             path,
         };
         mods.sync();
@@ -173,6 +178,17 @@ impl Mods {
         }
         let visual = Visual::from_config(&self.config, |id| self.active(id));
         self.visual = visual;
+        self.chunk_borders = self
+            .active(mako_mods::CHUNK_BORDERS)
+            .then(|| ChunkBorders::from_config(&self.config));
+        self.tooltip_scroll = self.active(mako_mods::SCROLL_TOOLTIPS).then(|| {
+            match self.config.value(mako_mods::SCROLL_TOOLTIPS, "lines") {
+                Some(mako_mods::SettingValue::Number(lines)) if lines.is_finite() => {
+                    lines.clamp(1.0, 5.0) as u32
+                }
+                _ => 1,
+            }
+        });
     }
 
     pub fn leave_server(&mut self) {
@@ -370,6 +386,8 @@ mod tests {
             mako_mods::TNT_COUNTDOWN,
             mako_mods::ENVIRONMENT,
             mako_mods::BLOCK_INFO,
+            mako_mods::CHUNK_BORDERS,
+            mako_mods::SCROLL_TOOLTIPS,
         ];
         for id in ids {
             assert!(!mods.active(id));
@@ -378,9 +396,11 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","scroll_tooltips"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
+        assert_eq!(mods.chunk_borders, None);
+        assert_eq!(mods.tooltip_scroll, None);
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));
     }

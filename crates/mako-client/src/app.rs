@@ -355,6 +355,7 @@ pub struct App {
     chunk_updates: usize,
     hitboxes: bool,
     chunk_borders: bool,
+    block_info: crate::block_info::BlockInfo,
     f3_held: bool,
     last_frame: Instant,
     last_logic: Instant,
@@ -852,7 +853,7 @@ const OBJECT_MINECART: u8 = 10;
 const OBJECT_TNT: u8 = 50;
 const OBJECT_FALLING_BLOCK: u8 = 70;
 const BLOCK_TNT: u16 = 46;
-const TNT_FUSE: f32 = 80.0;
+const TNT_FUSE: f32 = crate::tnt_timer::FUSE_TICKS as f32;
 const META_CART_BLOCK: usize = 20;
 
 fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
@@ -1116,6 +1117,7 @@ impl App {
             chunk_updates: 0,
             hitboxes: false,
             chunk_borders: false,
+            block_info: crate::block_info::BlockInfo::default(),
             f3_held: false,
             fps_frames: 0,
             fps_presented: 0,
@@ -4446,14 +4448,16 @@ impl App {
         }
     }
 
-    fn hud_block_info(&mut self) -> Option<mako_world::ItemStack> {
-        if !self.mods.active(mako_mods::BLOCK_INFO) {
-            return None;
-        }
-        let block = self.looked_at_block()?;
-        let state = self.world.block(block.x, block.y, block.z);
-        let (item, damage) = mako_inventory::items::pick_block_item(state.id(), state.meta())?;
-        Some(mako_world::ItemStack::new(item, 1, damage))
+    fn update_block_info(&mut self) {
+        let target = if self.mods.active(mako_mods::BLOCK_INFO) {
+            self.looked_at_block().map(|block| {
+                let state = self.world.block(block.x, block.y, block.z);
+                (state.id(), state.meta())
+            })
+        } else {
+            None
+        };
+        self.block_info.update(target, &self.lang);
     }
 
     fn looked_at_block(&mut self) -> Option<Position> {
@@ -4870,7 +4874,8 @@ impl App {
                         if tnt_countdown
                             && top.distance_squared(viewer) < NAME_TAG_RANGE * NAME_TAG_RANGE
                         {
-                            let color = crate::tnt_timer::label(fuse, &mut tnt_text);
+                            let ticks = crate::tnt_timer::fuse_left(age);
+                            let color = crate::tnt_timer::label(ticks, &mut tnt_text);
                             let spans = crate::chat::legacy(&tnt_text, rgb(color));
                             mesh.label_decorated(
                                 top,
@@ -5831,6 +5836,12 @@ impl App {
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
+        if let Some(borders) = &self.mods.chunk_borders {
+            let player = &self.sim.player;
+            borders.lines([player.x, player.y, player.z], |a, b, color| {
+                boxes.line(a, b, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
+            });
+        }
         if self.chunk_borders {
             let player = &self.sim.player;
             let (cx, cz) = (
@@ -6393,10 +6404,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
-        let looked_at = self.hud_block_info();
-        let looked_at_name = looked_at
-            .as_ref()
-            .map(|stack| crate::tooltip::display_name(stack, &self.lang));
+        self.update_block_info();
+        let held_item = self.world.inventory.held().map(|stack| stack.item);
         let day = self.hud_day();
         let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
@@ -6581,7 +6590,7 @@ impl App {
             sprint,
             sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
-            block: looked_at.as_ref().zip(looked_at_name.as_deref()),
+            block: self.block_info.view(held_item),
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
@@ -6605,6 +6614,7 @@ impl App {
                         &mut self.hud_layout,
                     );
                 }
+                self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
                 preview = self.containers.draw(
                     ui,
                     &self.font,

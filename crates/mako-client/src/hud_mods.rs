@@ -19,6 +19,8 @@ const PAD: f32 = 3.0;
 const TEXT_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
 const DIM: u32 = 0xa9b4c2;
+const HARVEST_OK: u32 = 0x55ff55;
+const HARVEST_NO: u32 = 0xff5555;
 const PANEL: u32 = 0x0f1217;
 const KEY: f32 = 20.0;
 const GAP: f32 = 2.0;
@@ -75,8 +77,22 @@ pub struct HudFrame<'a> {
     pub sprint: SprintState,
     pub sneak_toggled: bool,
     pub potions: &'a [PotionLine],
-    pub block: Option<(&'a ItemStack, &'a str)>,
+    pub block: Option<LookedAt<'a>>,
     pub sample: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LookedAt<'a> {
+    pub stack: &'a ItemStack,
+    pub name: &'a str,
+    pub tool: Option<ToolLine<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ToolLine<'a> {
+    pub name: &'a str,
+    pub required: bool,
+    pub held_works: bool,
 }
 
 pub(crate) struct PotionKind {
@@ -582,17 +598,41 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             p.text(0.0, 0.0, time, p.ink);
         }
         mako_mods::BLOCK_INFO => {
-            let sample = ItemStack::new(2, 1, 0);
-            let (stack, name) = match frame.block {
+            let sample_stack = ItemStack::new(1, 1, 0);
+            let sample = LookedAt {
+                stack: &sample_stack,
+                name: "Stone",
+                tool: Some(ToolLine {
+                    name: "Wooden Pickaxe",
+                    required: true,
+                    held_works: true,
+                }),
+            };
+            let info = match frame.block {
                 Some(block) => block,
-                None if frame.sample => (&sample, "Grass Block"),
+                None if frame.sample => sample,
                 None => return None,
             };
-            if config.flag(id, "icon") {
-                p.item(0.0, 0.0, stack);
-                p.text(19.0, 4.0, name, p.ink);
-            } else {
-                p.text(0.0, 0.0, name, p.ink);
+            let icon = config.flag(id, "icon");
+            let x = if icon { 19.0 } else { 0.0 };
+            if icon {
+                p.item(0.0, 0.0, info.stack);
+            }
+            match info.tool.filter(|_| config.flag(id, "tool")) {
+                Some(tool) => {
+                    let tool_y = if icon { 9.0 } else { 10.0 };
+                    p.text(x, 0.0, info.name, p.ink);
+                    let color = match (tool.required, tool.held_works) {
+                        (true, true) => HARVEST_OK,
+                        (true, false) => HARVEST_NO,
+                        (false, _) => p.ink,
+                    };
+                    let left = p.text(x, tool_y, "Tool", p.label);
+                    p.text(left + 4.0, tool_y, tool.name, color);
+                }
+                None => {
+                    p.text(x, if icon { 4.0 } else { 0.0 }, info.name, p.ink);
+                }
             }
         }
         mako_mods::SERVER_ADDRESS => {
@@ -1175,7 +1215,11 @@ mod tests {
         let mut live = frame(&font, &items, &inventory, &lang, false);
         assert_eq!(element_size(mako_mods::BLOCK_INFO, &config, &live), None);
         let stone = ItemStack::new(1, 1, 0);
-        live.block = Some((&stone, "Stone"));
+        live.block = Some(LookedAt {
+            stack: &stone,
+            name: "Stone",
+            tool: None,
+        });
         let with_icon = element_size(mako_mods::BLOCK_INFO, &config, &live).unwrap();
         assert!(config.set_value(
             mako_mods::BLOCK_INFO,
@@ -1184,6 +1228,26 @@ mod tests {
         ));
         let text_only = element_size(mako_mods::BLOCK_INFO, &config, &live).unwrap();
         assert!(with_icon.0 > text_only.0);
+        live.block = Some(LookedAt {
+            stack: &stone,
+            name: "Stone",
+            tool: Some(ToolLine {
+                name: "Wooden Pickaxe",
+                required: true,
+                held_works: false,
+            }),
+        });
+        let with_tool = element_size(mako_mods::BLOCK_INFO, &config, &live).unwrap();
+        assert!(with_tool.1 > text_only.1);
+        assert!(config.set_value(
+            mako_mods::BLOCK_INFO,
+            "tool",
+            mako_mods::SettingValue::Bool(false),
+        ));
+        assert_eq!(
+            element_size(mako_mods::BLOCK_INFO, &config, &live),
+            Some(text_only)
+        );
         let sample = frame(&font, &items, &inventory, &lang, true);
         assert!(element_size(mako_mods::BLOCK_INFO, &config, &sample).is_some());
     }
