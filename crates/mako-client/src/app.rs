@@ -27,10 +27,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
-    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections, name_tag_anchor,
-    rgb, rgba,
+    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard,
+    MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
+    Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
+    name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -166,6 +166,8 @@ const STAND_FLAGS_META: usize = 10;
 const STAND_SMALL: i32 = 1;
 const STAND_MARKER: i32 = 16;
 const STAND_HEIGHT: f32 = 1.975;
+const OBJECT_LABEL_HEIGHT: f32 = 0.25;
+const XP_ORB_HEIGHT: f32 = 0.5;
 const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
@@ -4713,7 +4715,7 @@ impl App {
         }
     }
 
-    fn push_stand_label(
+    fn push_object_label(
         &self,
         mesh: &mut EntityMesh,
         id: i32,
@@ -4721,24 +4723,18 @@ impl App {
         pos: Vec3,
         camera: &Camera,
     ) {
-        if entity.meta_int(META_ALWAYS_NAME) != 1 {
+        if self.hud.hidden || entity.meta_int(META_ALWAYS_NAME) == 0 {
             return;
         }
+        let Some(height) = object_label_height(entity) else {
+            return;
+        };
         let Some(name) = self.world.entities.custom_name(id) else {
             return;
         };
         if pos.distance_squared(self.label_viewer(camera)) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
             return;
         }
-        let flags = entity.meta_int(STAND_FLAGS_META);
-        let full = object_size(OBJECT_ARMOR_STAND).map_or(STAND_HEIGHT, |size| size.height);
-        let height = if flags & STAND_MARKER != 0 {
-            0.0
-        } else if flags & STAND_SMALL != 0 {
-            full * 0.5
-        } else {
-            full
-        };
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
@@ -4973,14 +4969,15 @@ impl App {
                                     slot: map.slot,
                                     icons: &map.icons,
                                 });
-                        mesh.item_frame(
-                            block,
-                            (data & 3) as u8,
-                            held.as_ref(),
-                            card.as_ref(),
-                            rotation,
-                            lamp,
-                        );
+                        let framed_map = entity.equipment[SLOT_HELD]
+                            .is_some_and(|worn| worn.item == ITEM_FILLED_MAP);
+                        let content = if framed_map {
+                            FrameContent::Map(card.as_ref())
+                        } else {
+                            held.as_ref()
+                                .map_or(FrameContent::Empty, FrameContent::Item)
+                        };
+                        mesh.item_frame(block, (data & 3) as u8, content, rotation, lamp);
                     }
                     OBJECT_ARMOR_STAND => {
                         let flags = entity.meta_int(10);
@@ -5002,12 +4999,12 @@ impl App {
                             crown.as_ref(),
                             lamp_at(pos + Vec3::Y),
                         );
-                        self.push_stand_label(mesh, *id, entity, pos, camera);
                     }
                     _ => {}
                 },
                 _ => {}
             }
+            self.push_object_label(mesh, *id, entity, pos, camera);
         }
         if self.flights.is_empty() || !self.sim.is_active() {
             return;
@@ -7631,12 +7628,106 @@ mod music_tests {
     }
 }
 
+fn object_label_height(entity: &Entity) -> Option<f32> {
+    match entity.kind {
+        EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            ..
+        } => {
+            let flags = entity.meta_int(STAND_FLAGS_META);
+            let full = object_size(OBJECT_ARMOR_STAND).map_or(STAND_HEIGHT, |size| size.height);
+            Some(if flags & STAND_MARKER != 0 {
+                0.0
+            } else if flags & STAND_SMALL != 0 {
+                full * 0.5
+            } else {
+                full
+            })
+        }
+        EntityKind::Object {
+            kind: OBJECT_ITEM_FRAME,
+            ..
+        }
+        | EntityKind::Painting { .. }
+        | EntityKind::Player { .. }
+        | EntityKind::Mob { .. } => None,
+        EntityKind::Object { kind, .. } => {
+            Some(object_size(kind).map_or(OBJECT_LABEL_HEIGHT, |size| size.height))
+        }
+        EntityKind::XpOrb { .. } => Some(XP_ORB_HEIGHT),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    fn lobby_entity(kind: EntityKind, metadata: &[u8]) -> (Entities, Entity) {
+        let mut entities = Entities::default();
+        let flags = mako_protocol::play::players::metadata_flags(metadata)
+            .unwrap()
+            .unwrap_or(0);
+        let mut entity = Entity::new(kind, mako_world::FixedPos { x: 0, y: 0, z: 0 }, 0, 0);
+        entity.flags = flags;
+        entities.spawn(1, entity);
+        for (index, value) in mako_protocol::play::players::metadata_entries(metadata).unwrap() {
+            entities.apply_meta(1, index, value);
+        }
+        let entity = *entities.get(1).unwrap();
+        (entities, entity)
+    }
+
+    #[test]
+    fn hologram_stands_put_their_name_where_vanilla_does() {
+        let stand = EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            data: 0,
+        };
+        let hologram = |flags: u8| {
+            lobby_entity(
+                stand,
+                &[0x00, 0x20, 0x82, 2, b'S', b'G', 0x03, 1, 0x0a, flags, 0x7f],
+            )
+        };
+        let (entities, normal) = hologram(0);
+        assert!(normal.is_invisible());
+        assert_eq!(entities.custom_name(1), Some("SG"));
+        assert_eq!(normal.meta_int(META_ALWAYS_NAME), 1);
+        assert_eq!(object_label_height(&normal), Some(STAND_HEIGHT));
+        let (_, small) = hologram(0x01);
+        assert_eq!(object_label_height(&small), Some(STAND_HEIGHT * 0.5));
+        let (_, marker) = hologram(0x10 | 0x01);
+        assert_eq!(object_label_height(&marker), Some(0.0));
+    }
+
+    #[test]
+    fn named_objects_get_labels_but_frames_and_mobs_do_not() {
+        let named = [0x82, 2, b'S', b'G', 0x03, 1, 0x7f];
+        let (entities, item) = lobby_entity(
+            EntityKind::Object {
+                kind: OBJECT_ITEM,
+                data: 1,
+            },
+            &named,
+        );
+        assert_eq!(entities.custom_name(1), Some("SG"));
+        assert_eq!(object_label_height(&item), Some(OBJECT_LABEL_HEIGHT));
+        let (_, frame) = lobby_entity(
+            EntityKind::Object {
+                kind: OBJECT_ITEM_FRAME,
+                data: 2,
+            },
+            &named,
+        );
+        assert_eq!(object_label_height(&frame), None);
+        let (_, giant) = lobby_entity(EntityKind::Mob { kind: 53 }, &[0x00, 0x20, 0x7f]);
+        assert!(giant.is_invisible());
+        assert_eq!(object_label_height(&giant), None);
+        assert!(mako_render::mob_model::holds_items(MobKind::Giant));
+    }
 
     #[test]
     fn adventure_outlines_need_the_block_in_a_held_list() {

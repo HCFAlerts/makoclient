@@ -1867,6 +1867,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_encoded_partial_map_packet_keeps_the_rest_of_the_picture() {
+        let mut full = vec![0x34, 7, 0, 0, 128, 128, 0, 0, 0x80, 0x80, 0x01];
+        full.extend(std::iter::repeat_n(30u8, 128 * 128));
+        let mut world = World::new();
+        apply_map(&mut world, Map::decode(&full).unwrap());
+        apply_map(
+            &mut world,
+            Map::decode(&[0x34, 7, 0, 0, 2, 1, 5, 3, 2, 34, 35]).unwrap(),
+        );
+        apply_map(&mut world, Map::decode(&[0x34, 7, 0, 0, 0]).unwrap());
+        let colors = world.maps.get(7).unwrap().colors();
+        assert_eq!(colors[3 * 128 + 4..3 * 128 + 8], [30, 34, 35, 30]);
+        assert_eq!(colors[2 * 128 + 5], 30);
+        assert_eq!(colors[4 * 128 + 5], 30);
+        assert_eq!(colors.iter().filter(|&&c| c != 30).count(), 2);
+    }
+
+    #[test]
     fn map_packets_fill_the_map_and_replace_its_icons() {
         use mako_protocol::play::misc::{MapIcon as WireIcon, MapPatch as WirePatch};
         let mut world = World::new();
