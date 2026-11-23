@@ -285,6 +285,7 @@ impl Potions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_mods::{BUILTIN, RECONNECT};
 
     #[test]
     fn server_rules_lock_mods_and_end_freelook() {
