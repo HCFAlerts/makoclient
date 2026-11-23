@@ -1826,10 +1826,13 @@ impl ModMenu {
         }
     }
 
-    pub fn poll_import(&mut self, mods: &mut Mods) {
+    pub fn poll_import(&mut self, mods: &mut Mods) -> bool {
         let Some(live) = self.importer.as_mut().and_then(Importer::poll) else {
-            return;
+            return false;
         };
+        if live.sound_changed {
+            self.pending_save = true;
+        }
         if let Some(text) = live.options {
             self.game = GameOptions::parse(&text);
             self.game_changed = true;
@@ -1839,6 +1842,7 @@ impl ModMenu {
             mods.config = config;
             mods.changed();
         }
+        live.servers_changed
     }
 
     fn remember(&mut self, id: &'static str, before: Option<Placement>) {

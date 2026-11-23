@@ -429,6 +429,16 @@ impl Menu {
         }
     }
 
+    pub fn reload_servers(&mut self) {
+        self.servers = load_servers(self.path.as_deref());
+        self.sync_slots();
+        self.icons_dirty = true;
+        if matches!(self.page, Page::Servers { .. }) {
+            let lang = Arc::clone(&self.lang);
+            self.refresh(&lang);
+        }
+    }
+
     pub fn set_import_offer(&mut self, offer: Option<String>) {
         self.import_offer = offer;
     }

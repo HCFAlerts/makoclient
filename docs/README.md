@@ -29,7 +29,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
 | [plans/2026-11-18-competitor-ideas.md](plans/2026-11-18-competitor-ideas.md) | Ideas from Horizon, Lunar and other clients (November 2026) |
 | [plans/2026-11-18-store-and-beta-access.md](plans/2026-11-18-store-and-beta-access.md) | Plan: waitlist, beta access purchase, how the launcher learns about it, in-game Store |
-| [plans/2026-11-20-client-importer.md](plans/2026-11-20-client-importer.md) | Plan: import settings, mods and HUD positions from Lunar, Feather, Dawn and Badlion |
+| [plans/2026-11-20-client-importer.md](plans/2026-11-20-client-importer.md) | Plan: import settings, sounds, servers, resource packs, mods and HUD positions from Lunar, Feather, Dawn, Badlion, LabyMod and vanilla |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 
