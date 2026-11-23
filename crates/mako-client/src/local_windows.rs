@@ -708,7 +708,8 @@ mod tests {
         }
         let row = 1;
         let id = rig.ui.local_window().expect("window").id;
-        rig.survival.add_levels(expected[row].cost - 1);
+        let needed = expected[row].cost.max(row as i32 + 1);
+        rig.survival.add_levels(needed - 1);
         send(
             &mut rig,
             ClientPacket::EnchantItem(mako_protocol::play::serverbound::EnchantItem {
