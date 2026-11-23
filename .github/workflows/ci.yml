@@ -38,6 +38,7 @@ jobs:
       - run: node --check launcher/quick-setup-ui.js
       - run: node --test
         working-directory: launcher
+      - run: node --test tools/release-files.test.mjs
       - run: node --test
         working-directory: services/waitlist-worker
       - run: node --test

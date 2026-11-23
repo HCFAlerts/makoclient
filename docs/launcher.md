@@ -190,7 +190,7 @@ Validation:
 
 ## Channels, automatic install and hosting: 2026-11-11
 
-- **Channels.** Settings has "Update channel": Stable or Experimental (saved as `update_channel`, default Stable). `MAKO_UPDATE_ENDPOINT` may contain `{channel}`; the launcher fills in `stable` or `experimental`. Experimental asks its own manifest first and falls back to the stable manifest when the experimental one is missing (the updater moves on after a non-success status). `tools/publish-updates.ps1 -Channel stable` also writes the stable manifest to the experimental channel when the live experimental version is missing or older, so Experimental is never behind Stable. Saving a channel change clears the old update state immediately and makes Check for Updates available for the new channel. The scheduler checks the new channel on its next cycle if automatic updates are enabled. A lower version on the other channel is never installed (no downgrades).
+- **Channels.** Settings has "Update channel": Stable or Experimental (saved as `update_channel`, default Stable). `MAKO_UPDATE_ENDPOINT` may contain `{channel}`; the launcher fills in `stable` or `experimental`. Experimental asks its own manifest first and falls back to the stable manifest when the experimental one is missing (the updater moves on after a non-success status). `tools/publish-updates.ps1 -Channel stable` also writes the stable manifest to the experimental channel when the live experimental version is missing or older, so Experimental is never behind Stable. Saving a channel change clears the old update state immediately and makes Check for Updates available for the new channel. The old check is fenced: its state is marked superseded, so it can no longer change the phase, stage a download or report a failure, and it stops before the delta or full download if it has not started it yet. A delta download it is already running finishes into its own staging folder and cannot touch the active stage or the rollback files. The scheduler checks the new channel on its next cycle if automatic updates are enabled. A lower version on the other channel is never installed (no downgrades).
 - **Automatic install.** The launcher waits for the webview to show the restart notice and for the game to close. It then waits four seconds before preparing the installer. Windows uses the NSIS progress window during the handoff. A local version marker lets the reopened launcher confirm the update after it starts the expected version. Failed checks retry after two minutes.
 - **Defaults for releases.** `tools/package-launcher-windows.ps1 -Release [-Channel stable|experimental]` now finds everything itself: the endpoint defaults to `https://updates.makoclient.com/{channel}/latest.json?...`, the public key to `%USERPROFILE%\.mako\mako-update.key.pub` and the private key to `%USERPROFILE%\.mako\mako-update.key`. The release goes to `.local/release/<channel>/<version>/`. The manifest is written by `tools/release-manifest.mjs` (Node), because Windows has no Python by default.
 - **Key.** Created on 2026-11-11 on the founder's PC in `%USERPROFILE%\.mako\` (no password). Back it up in a password manager or on a USB stick. Losing it means players must reinstall by hand.
@@ -459,3 +459,81 @@ The Optimize dialog has no target FPS. The player picks one of three modes with 
 - **Power saver.** Tests every API with the lightest settings (render distance 6, Fast graphics, smooth lighting off) and picks like Max performance. Writes `maxFps` equal to the monitor refresh rate (60 if unknown). VSync stays as the player had it, because the frame limit saves the same power without adding latency.
 
 Test runs use `mako-client --benchmark --quick-setup --step "<text>"`. `--quick-setup` forces full screen (the player's own fullscreen mode, on the monitor the window opens on), ignores all keyboard, mouse and touch input, does not grab the cursor, and draws "Optimizing for your PC... please don't touch" with the step text. Esc exits with code 3, which the launcher treats as Cancel. One game process runs per test, because the video settings and frame limit are read at start. Max performance and Power saver need exactly one process per graphics API, which is the minimum. Balanced still needs follow-up runs on the winning API and starts a new process for each.
+
+## Delta updates: 2026-11-23
+
+Issue #409. A beta fix often changes only `mako-launcher.exe` or only `mako-client.exe`, but the full NSIS installer carries both. The launcher now downloads only the files that changed, and keeps the full signed installer as the fallback.
+
+### Where it applies
+
+- Only the Windows per-user NSIS install. The install folder is the folder of the running `mako-launcher.exe`.
+- The Linux AppImage is one file, so per-file updates would not save anything; it keeps the full signed update. The portable zip and dev installs never self-update.
+- Whole-file replacement, no binary patches.
+
+### Signed file list
+
+For each platform the release publishes `files-<target>.json` (for example `files-windows-x86_64.json`) and links it from `latest.json`:
+
+```json
+"windows-x86_64-nsis": {
+  "url": "https://<base>/<version>/MakoClient-<version>-windows-x64-setup.exe",
+  "signature": "<minisign signature of the installer>",
+  "files": {
+    "url": "https://<base>/<version>/files-windows-x86_64.json",
+    "signature": "<minisign signature of files-windows-x86_64.json>"
+  }
+}
+```
+
+The list itself:
+
+```json
+{
+  "format": 1,
+  "version": "0.4.0",
+  "target": "windows-x86_64",
+  "files": [
+    { "path": "mako-launcher.exe", "size": 123, "sha256": "<64 hex>", "url": "file-<sha256>" },
+    { "path": "mako-client.exe", "size": 456, "sha256": "<64 hex>", "url": "file-<sha256>" }
+  ]
+}
+```
+
+- The signature covers the exact bytes of the list, with the same minisign key as the installers (the public key compiled into the launcher). The launcher checks it (`minisign-verify`, prehashed signatures only) before it parses the list. No signature, a bad signature or another key: the list is rejected.
+- `version` must equal the version Tauri accepted from `latest.json`, and `target` must equal the running target. A list signed for another version or platform is rejected, so an old signed list cannot be replayed.
+- The launcher looks the list up with the architecture-qualified target from `tauri_plugin_updater::target()` (`windows-x86_64`), first under `<target>-nsis`, then `<target>`. It does not use `Update.target`: without an explicit updater target that field holds only the operating system (`windows`), which would never match the release keys. The updater builder itself still uses Tauri's default target and the endpoint placeholders.
+- `path` is relative to the install folder, `/`-separated, without `..`, `.`, empty parts, drive letters, Windows-reserved characters, a trailing dot or space, or the `.mako-update` folder; paths must be unique ignoring case. At most 256 files, each at most 512 MiB. `url` is resolved against the list URL and must be https.
+- Every file the install needs is listed, changed or not. A listed file that is missing locally makes the delta unusable (the full installer then repairs the install).
+
+### Download, check, swap
+
+1. Tauri checks `latest.json` as before (https, newer version only).
+2. The launcher fetches the list (at most 1 MiB), checks the signature, version and target.
+3. It hashes each installed file (SHA-256) and selects those whose size or hash differ.
+4. It downloads only those into `<install>/.mako-update/v<version>/`: each file goes to `<name>.part`, is size-limited while streaming, hashed, compared with the signed size and hash, flushed, and only then renamed into the staging folder. A failed, short, oversized or wrong file is deleted. Files already staged and still matching are not downloaded again after an interruption. Each `.part` name carries the process id and a counter, so two downloads into the same folder never share a temporary file. A download never removes anything outside its own `.part` files: the journal, `backup/`, `trash/` and staging folders of other versions stay. All `v*` staging folders are removed only after a successful swap.
+5. "Restart to update" rechecks every staged file against the signed hash and writes a journal (`.mako-update/journal.json`, state `swapping`, with the list of files and their hashes). It then copies the running launcher to `.mako-update/helper-<pid>-mako-launcher.exe`, starts that copy with `--mako-delta-helper finish <install> <launcher path>` and exits. The helper holds `.mako-update/helper.lock`, rechecks the staged hashes, and for each file: copies the installed file to `.mako-update/backup-copy/`, renames the complete copy into `.mako-update/backup/`, then renames the staged file over the installed one. It marks the journal `done`, removes the lock and starts the installed launcher. If any step fails, it renames the backups back over the installed files and drops the journal.
+   - Why a helper: Windows lets a process rename a running executable (the source of a rename) but not replace or delete it (the target of a rename), because the loaded image keeps the file open. The old swap therefore had to move the running launcher away first, which left no `mako-launcher.exe` at the shortcut path if the PC lost power between the two renames, and the recovery code lived in the missing file. Now the launcher is never moved away. Each installed path is replaced with one rename-over (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, which `std::fs::rename` uses), done by the helper after the old launcher has exited, so it always names a complete old or new file. Until the old process has exited, the rename fails with access denied or a sharing violation; the helper retries for up to 60 seconds.
+   - A start while the lock is younger than 2 minutes exits at once, because the helper will start the launcher. An older lock is treated as a crashed helper.
+6. The new launcher marks the journal `starting` when it starts and removes the journal and backup once the window has loaded its state (`get_state`). If a start never gets that far, the next start finds `starting` and rolls back. A journal still in `swapping` (crash or power loss mid-swap, or a helper that never ran) is also rolled back on the next start. A rollback is done by a helper too: the launcher copies the backed-up old launcher (or itself, if the launcher did not change) to a helper file, starts it with `--mako-delta-helper roll-back ...` and exits; the helper renames every backup over the installed file and starts the restored launcher. If the helper cannot be started, the launcher tries the rollback itself and restarts. Old helper copies are removed on a later start. A journal for versions other than the running one (for example after a manual reinstall) is dropped without restoring. Before a rollback restores anything it writes the version it undoes to `.mako-update/failed-version`. Automatic checks then show that version as available but do not download it again. Pressing Check for Updates retries it with the full signed installer only, never the delta. A newer version is handled normally. The file is removed when that version starts and confirms, or when it starts after a full install. A rollback caused by an unreadable journal does not know the version and records nothing.
+
+### Fallback
+
+Any delta failure (no `files` entry, bad signature, version or target mismatch, invalid list, missing local file, nothing changed, network error, size or hash mismatch, disk error) is logged and the launcher downloads the full installer through the Tauri updater, with the same signature and `requireSignedVersion` checks as before. A failure while swapping is undone and reported; the next check tries again.
+
+The delta path does not run the NSIS installer, so the version shown in Windows "Installed apps" stays at the last version installed by the full installer until the next full update. Shortcuts and the uninstaller keep working because file names do not change.
+
+### What the release pipeline must produce
+
+For every Windows release, in `<base>/<version>/`:
+
+- The signed NSIS installer and its `.sig` (unchanged; this is the fallback and the first install).
+- One `file-<sha256>` copy of every installed program file, with the exact bytes NSIS installs. `mako-client.exe` is the build output. `mako-launcher.exe` is not: the Tauri bundler stamps `__TAURI_BUNDLE_TYPE_VAR_NSS` over the `__TAURI_BUNDLE_TYPE_VAR_UNK` marker only in the copy it packs into the installer and then restores the build output. `tools/release-files.mjs --nsis-main mako-launcher.exe` applies the same stamp before hashing, so a launcher installed by a delta update still detects the NSIS bundle and can self-update again. It refuses a file without the marker. Each must fit the 25 MiB per-file limit of the update host; the script skips delta updates for a release otherwise.
+- `files-<target>.json` listing every installed file with its size, SHA-256 and `file-<sha256>` URL, and `files-<target>.json.sig`, made with `cargo tauri signer sign` and the same private key as the installer.
+- `latest.json` with a `files` object (`url`, `signature`) inside each NSIS platform entry.
+
+`tools/package-launcher-windows.ps1 -Release` does all of this (`tools/release-files.mjs` writes the list and file copies, then signs the list; `tools/release-manifest.mjs --files` links it). `tools/release-manifest.py` accepts the same `--files` option. Upload order stays: all files first, `latest.json` last, so no client sees a list whose files are not there yet. `tools/publish-updates.ps1` also mirrors the file list and files of the other live channel.
+
+### Tested
+
+- Unit tests (`cargo test -p mako-launcher`, `delta::tests`): signed list accepted; rejected with another key, after a one-byte change, with a missing or garbage signature, for another version or target; unsafe paths, duplicate paths and plain http file URLs rejected even when signed; only changed files are selected and downloaded; missing local file and already-current install refuse the delta; hash mismatch, wrong size and oversized downloads leave nothing staged and nothing replaced; an interrupted download leaves no `.part` file and the retry fetches only the missing file; every delta error leads to the full download; the staging swap installs the new files, confirms and cleans up; a staged file changed before install is refused; a swap failing halfway is undone; a crash mid-swap, an unconfirmed start and an unreadable journal roll back; a swap cut after any of its steps leaves every installed file complete (old or new bytes, never missing) and rolls back; a live helper lock stops a second start from rolling back; helper arguments are parsed strictly; a rolled-back version is remembered until it runs and only a manual check retries it, with the full installer; an old channel's download keeps the active stage, journal and backup; a journal for unrelated versions is dropped; the release manifest's file list is found with Tauri's default updater target (`update::tests`); the packaged NSIS launcher carries the NSIS bundle marker (`node --test tools/release-files.test.mjs`); the HTTP fetcher streams from a local server and enforces the size limit.
+- The release scripts were run with throwaway files (`release-files.mjs`, both manifest generators). Not run: the PowerShell scripts, `cargo tauri signer sign`, and the delta path on a real Windows install, since no Windows machine was available. In particular the helper hand-off (starting the helper copy, the rename-over retry while the old launcher exits, and the NSIS-stamped launcher keeping self-update) is covered only by unit tests on Linux, where rename-over of a running file always succeeds.

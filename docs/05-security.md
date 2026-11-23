@@ -55,6 +55,7 @@ Marketing: "We never see your password or your token."
 - The client rejects updates without a valid signature. The signature also names the version it was made for (`requireSignedVersion`), so a tampered `latest.json` cannot pair a new version number with an older signed build. Older or equal versions are never installed.
 - The request carries only the target, the CPU architecture and the current version, in the URL. No player name, UUID, machine id or token.
 - Nothing is installed while the game runs. The player starts the install ("Restart to update").
+- Delta updates (Windows NSIS install): `latest.json` links a per-file list (`files-<target>.json`) signed with the same key. The launcher checks that signature before reading the list, requires the list's version and target to match the offered update, rejects unsafe or duplicate paths and non-https URLs, and checks every downloaded file against the signed size and SHA-256 before it is staged. Staged files are checked again just before the swap. Files are swapped by rename with a backup and a journal, so a failed swap, a crash mid-swap or a start that never completes is rolled back. Any delta failure falls back to the full signed installer. Details: [launcher.md](launcher.md#delta-updates-2026-11-23).
 - Rollback: publish the last good build again under a new, higher version number.
 
 ## Code signing
