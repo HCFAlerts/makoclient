@@ -950,8 +950,15 @@ mod tests {
                 settings: Vec::new(),
             }],
             unmapped: Vec::new(),
+            sounds: Vec::new(),
+            servers: Vec::new(),
         };
-        let plan = mako_import::preview_live(&report, "", &steve_config);
+        let plan = mako_import::preview_live(
+            &report,
+            "",
+            &steve_config,
+            &mako_import::SavedFiles::default(),
+        );
         let ids = changed_ids(&plan);
         importer.start_apply(plan, &ids, "", &steve_config);
         let imported = wait_for_settings(&mut importer).config.unwrap();

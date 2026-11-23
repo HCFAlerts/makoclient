@@ -134,9 +134,18 @@ fn live_undo_cannot_restore_another_players_mod_settings() {
     let tmp = TempDir::new();
     tmp.write("options.txt", "fov:60\n");
     let config = ModConfig::default();
-    let plan = preview_live(&sample(), MEMORY, &config);
+    let plan = preview_live(&sample(), MEMORY, &config, &SavedFiles::default());
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let live = apply_live_at(&plan, &tmp.0, &player(), MEMORY, &config, at).unwrap();
+    let live = apply_live_at(
+        &plan,
+        &tmp.0,
+        &player(),
+        MEMORY,
+        &config,
+        &SavedFiles::default(),
+        at,
+    )
+    .unwrap();
     let backup = live.applied.backup.unwrap();
     let other = Player {
         uuid: None,

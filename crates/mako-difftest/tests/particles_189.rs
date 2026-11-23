@@ -597,7 +597,15 @@ fn attack_crits_from_critical_wave_match_vanilla_1_8_9() -> Result {
         let mut gravity = None;
         for seed in 1..=256 {
             let mut system = ParticleSystem::new(seed);
-            critical_wave(&mut system, &world, centre, width, height, seed % 2 == 0);
+            critical_wave(
+                &mut system,
+                &world,
+                centre,
+                width,
+                height,
+                seed % 2 == 0,
+                1.0,
+            );
             for p in system.particles() {
                 let first = [0, 1, 2].map(|i| p.pos[i] - p.prev[i]);
                 let pull = first[1] * CRIT_DRAG - p.vel[1];

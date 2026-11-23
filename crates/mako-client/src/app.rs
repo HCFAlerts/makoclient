@@ -8600,8 +8600,15 @@ mod tests {
         };
         let mut plan = Importer::scene("import-plan").plan.unwrap();
         plan.select_only(&["mod:fps"]);
-        let live =
-            mako_import::apply_live(&plan, dir.path(), &player, "", &app.mods.config).unwrap();
+        let live = mako_import::apply_live(
+            &plan,
+            dir.path(),
+            &player,
+            "",
+            &app.mods.config,
+            &mako_import::SavedFiles::default(),
+        )
+        .unwrap();
         let backup = live.applied.backup.unwrap();
         let mut importer = Importer::new(Some(dir.path().to_path_buf()), player);
         importer.undo(&backup.id);

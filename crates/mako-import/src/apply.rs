@@ -72,9 +72,10 @@ pub struct Backup {
 
 impl Backup {
     pub fn matches_player_file(&self, file_name: &str) -> bool {
-        self.files
-            .iter()
-            .all(|file| file == OPTIONS_FILE || mod_file_name(file) == Some(file_name))
+        self.files.iter().all(|file| {
+            [OPTIONS_FILE, SETTINGS_FILE, SERVERS_FILE].contains(&file.as_str())
+                || mod_file_name(file) == Some(file_name)
+        })
     }
 }
 
