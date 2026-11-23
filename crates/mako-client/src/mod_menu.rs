@@ -6991,4 +6991,66 @@ mod tests {
         let (_, _, smallest) = menu.elements[0];
         assert_eq!(smallest, scale_bounds(g).0);
     }
+
+    #[test]
+    fn wildcard_locks_all_mods_in_menu_and_leaving_server_restores_them() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut config = ModConfig::default();
+        for info in BUILTIN {
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        menu.show(Page::Mods);
+
+        mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Ranked lock."}]}"#,
+        );
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.visible.len(), BUILTIN.len());
+
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.visible.len(), BUILTIN.len());
+
+        let freelook = BUILTIN
+            .iter()
+            .position(|m| m.id == mako_mods::FREELOOK)
+            .unwrap();
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        assert!(!click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook)).click);
+        assert!(!mods.active(mako_mods::FREELOOK));
+        assert!(mods.config.enabled(mako_mods::FREELOOK));
+
+        let (x, y) = center_of(&menu, Hit::Card(freelook));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        assert_eq!(menu.help, Some(Help::Mod(freelook)));
+
+        menu.show(Page::Mod(freelook));
+        draw(&mut menu, &mods, &fixture);
+        assert!(!click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook)).click);
+        assert_eq!(mods.reason(mako_mods::FREELOOK), Some("Ranked lock."));
+
+        mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["fps"]}"#,
+        );
+        assert!(mods.active(mako_mods::FPS));
+        assert!(!mods.active(mako_mods::FREELOOK));
+
+        menu.show(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(!menu.visible.contains(&fps));
+        assert!(menu.visible.contains(&freelook));
+
+        mods.leave_server();
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.visible.is_empty());
+        for info in BUILTIN {
+            assert!(mods.active(info.id));
+        }
+    }
 }

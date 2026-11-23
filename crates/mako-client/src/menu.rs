@@ -472,14 +472,18 @@ impl Menu {
         self.reconnect_allowed = allowed;
     }
 
-    fn reconnect_shown(&self) -> bool {
+    pub fn set_connected_server(&mut self, address: &str) {
+        self.last_server = Some(address.to_string());
+        self.reconnect_allowed = true;
+    }
+
+    pub fn reconnect_shown(&self) -> bool {
         self.reconnect_allowed && self.last_server.is_some()
     }
 
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
         let target = self.target(&address)?;
-        self.last_server = Some(address.clone());
-        self.reconnect_allowed = true;
+        self.set_connected_server(&address);
         self.page = Page::Connecting { target: address };
         Some(MenuEvent::Connect(target))
     }

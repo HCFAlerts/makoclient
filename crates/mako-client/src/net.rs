@@ -288,6 +288,7 @@ pub struct Changes {
     pub book_open: bool,
     pub camera: Option<i32>,
     pub bed: Option<Option<[i32; 3]>>,
+    pub disconnected: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -455,9 +456,18 @@ impl NetSession {
             let event = match self.connection.try_recv() {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Err(anyhow!("connection closed")),
+                Err(TryRecvError::Disconnected) => {
+                    if changes.plugin.is_empty() {
+                        return Err(anyhow!("connection closed"));
+                    }
+                    changes.disconnected = Some("connection closed".into());
+                    break;
+                }
             };
             self.handle(event, world, &mut changes)?;
+            if changes.disconnected.is_some() {
+                break;
+            }
         }
         changes.dirty.sort_unstable_by_key(|p| (p.x, p.z, p.y));
         changes.dirty.dedup();
@@ -1033,7 +1043,9 @@ impl NetSession {
             ServerEvent::BossData { id, name, health } => {
                 changes.ui.push(UiEvent::BossData { id, name, health });
             }
-            ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
+            ServerEvent::Disconnected(reason) => {
+                changes.disconnected = Some(format!("disconnected: {reason}"));
+            }
             _ => {}
         }
         Ok(())
@@ -2178,5 +2190,63 @@ mod tests {
             drop_packets(1, true, false)[0].encode().unwrap(),
             vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn plugin_messages_before_disconnect_in_one_poll_are_kept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut s = Server {
+                reader: BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: FrameCodec::new(),
+            };
+            s.read();
+            s.read();
+            s.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+            s.send(&cb::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":["reconnect"]}"#.to_vec(),
+            });
+            s.send(&cb::Disconnect {
+                reason: "{\"text\":\"Bye\"}".into(),
+            });
+            let _ = s.read();
+            let _ = s.read();
+        });
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+        let mut net = NetSession::connect(&target).unwrap();
+        let mut world = World::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut seen_plugin = Vec::new();
+        let mut disconnected = None;
+        while disconnected.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            let changes = net.poll(&mut world).unwrap();
+            seen_plugin.extend(changes.plugin);
+            disconnected = changes.disconnected;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(seen_plugin.len(), 1);
+        assert_eq!(seen_plugin[0].0, mako_mods::control::CHANNEL);
+        assert!(disconnected.unwrap().contains("Bye"));
+        let _ = server.join();
     }
 }
