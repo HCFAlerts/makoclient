@@ -10,6 +10,7 @@ class MathOracle {
             case "sqrt" -> roots();
             case "floor" -> floors();
             case "skylight" -> skylight();
+            case "atan2" -> atans();
             default -> throw new IllegalArgumentException(args[0]);
         }
         OUT.flush();
@@ -102,6 +103,78 @@ class MathOracle {
         for (int i = -4096; i <= 4096; i++) {
             floorCase(i * 0.25);
         }
+    }
+
+    private static final double[] ASIN = new double[257];
+    private static final double[] COS = new double[257];
+
+    private static void atans() throws IOException {
+        for (int i = 0; i < 257; i++) {
+            ASIN[i] = StrictMath.asin(i / 256.0);
+            COS[i] = StrictMath.cos(ASIN[i]);
+        }
+        double[] special = {0.0, -0.0, 1.0, -1.0, 0.5, -2.0, 1.0e-9, -3.0e-12, 7.25};
+        for (double y : special) {
+            for (double x : special) {
+                atanCase(y, x);
+            }
+        }
+        long state = 0x2545F4914F6CDD1DL;
+        for (int i = 0; i < 8192; i++) {
+            state = state * 6364136223846793005L + 1442695040888963407L;
+            double y = ((state >>> 11) * 0x1.0p-53 - 0.5) * 4.0;
+            state = state * 6364136223846793005L + 1442695040888963407L;
+            double x = ((state >>> 11) * 0x1.0p-53 - 0.5) * 4.0;
+            atanCase(y, x);
+        }
+    }
+
+    private static void atanCase(double y, double x) throws IOException {
+        OUT.writeLong(Double.doubleToRawLongBits(y));
+        OUT.writeLong(Double.doubleToRawLongBits(x));
+        OUT.writeLong(Double.doubleToRawLongBits(fastAtan2(y, x)));
+    }
+
+    private static double fastAtan2(double y, double x) {
+        double length = x * x + y * y;
+        if (Double.isNaN(length)) {
+            return Double.NaN;
+        }
+        boolean negativeY = y < 0.0;
+        if (negativeY) {
+            y = -y;
+        }
+        boolean negativeX = x < 0.0;
+        if (negativeX) {
+            x = -x;
+        }
+        boolean swap = y > x;
+        if (swap) {
+            double t = x;
+            x = y;
+            y = t;
+        }
+        double half = 0.5 * length;
+        double guess = Double.longBitsToDouble(6910469410427058090L - (Double.doubleToRawLongBits(length) >> 1));
+        double scale = guess * (1.5 - half * guess * guess);
+        x *= scale;
+        y *= scale;
+        double bias = 17592186044416.0;
+        double biased = bias + y;
+        int index = (int) Double.doubleToRawLongBits(biased);
+        double step = biased - bias;
+        double rest = y * COS[index] - x * step;
+        double angle = ASIN[index] + (6.0 + rest * rest) * rest * 0.16666666666666666;
+        if (swap) {
+            angle = Math.PI / 2.0 - angle;
+        }
+        if (negativeX) {
+            angle = Math.PI - angle;
+        }
+        if (negativeY) {
+            angle = -angle;
+        }
+        return angle;
     }
 
     private static void floorCase(double value) throws IOException {
