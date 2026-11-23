@@ -297,7 +297,7 @@ pub struct Clicker {
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
     particles: Vec<ClickParticle>,
-    destroyed: Vec<([i32; 3], BlockState)>,
+    destroyed: Vec<([i32; 3], BlockState, Option<ItemStack>)>,
     next_map_id: i16,
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
@@ -362,7 +362,9 @@ impl Clicker {
         self.particles.drain(..)
     }
 
-    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+    pub fn drain_destroyed(
+        &mut self,
+    ) -> std::vec::Drain<'_, ([i32; 3], BlockState, Option<ItemStack>)> {
         self.destroyed.drain(..)
     }
 
@@ -1388,12 +1390,13 @@ impl Clicker {
             id: world.block(block[0], block[1], block[2]).id(),
         });
         let old = world.block(block[0], block[1], block[2]);
+        let tool = world.inventory.held().cloned();
         if !creative {
             self.wear_for_block(world, old.id());
         }
         self.particles
             .push(ClickParticle::Broke { block, state: old });
-        self.destroyed.push((block, old));
+        self.destroyed.push((block, old, tool));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -2315,7 +2318,7 @@ mod sound_tests {
         let mut clicker = Clicker::default();
         hold_ticks(&mut clicker, &mut world, true, 1);
         let destroyed: Vec<_> = clicker.drain_destroyed().collect();
-        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0), None)]);
         assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
         assert_eq!(clicker.drain_destroyed().count(), 0);
     }

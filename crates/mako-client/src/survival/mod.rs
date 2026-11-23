@@ -349,8 +349,8 @@ impl Survival {
         changed: &mut Vec<[i32; 3]>,
     ) {
         let broken: Vec<_> = clicker.drain_destroyed().collect();
-        for (at, state) in broken {
-            self.block_broken(world, at, state, changed);
+        for (at, state, tool) in broken {
+            self.block_broken(world, at, state, tool.as_ref(), changed);
         }
     }
 
@@ -359,14 +359,14 @@ impl Survival {
         world: &mut World,
         at: [i32; 3],
         state: BlockState,
+        tool: Option<&ItemStack>,
         changed: &mut Vec<[i32; 3]>,
     ) {
-        let tool = world.inventory.held().map(|stack| stack.item);
         self.forget_tile(world, at);
         if self.is_survival() {
-            let loot = block_drops(state, tool, &mut self.rng);
+            let loot = block_drops(state, tool.map(|stack| stack.item), &mut self.rng);
             self.drop_loot(world, at, loot);
-            if !holds_silk_touch(world) {
+            if !tool.is_some_and(|stack| stack.enchantment_level(ENCHANT_SILK_TOUCH) > 0) {
                 let owed = ore_experience(state.id(), &mut self.rng);
                 let centre = at.map(|axis| f64::from(axis) + 0.5);
                 self.award_experience(world, centre, owed);
@@ -619,13 +619,6 @@ fn wear_held(world: &mut World, wear: i16, rng: &mut Rng) {
     }
 }
 
-fn holds_silk_touch(world: &World) -> bool {
-    world
-        .inventory
-        .held()
-        .is_some_and(|stack| stack.enchantment_level(ENCHANT_SILK_TOUCH) > 0)
-}
-
 fn ore_experience(block: u16, rng: &mut Rng) -> i32 {
     let (low, high) = match block {
         16 => (0, 2),
@@ -727,7 +720,8 @@ mod tests {
         state: BlockState,
     ) -> Vec<[i32; 3]> {
         let mut changed = Vec::new();
-        survival.block_broken(world, at, state, &mut changed);
+        let tool = world.inventory.held().cloned();
+        survival.block_broken(world, at, state, tool.as_ref(), &mut changed);
         changed
     }
 
@@ -948,6 +942,25 @@ mod tests {
         for _ in 0..10 {
             clicker.tick(world, &Pick::None, ClickInput::default(), &env, &mut out);
         }
+    }
+
+    #[test]
+    fn a_tool_that_breaks_on_its_last_block_still_harvests_it() {
+        let mut world = world();
+        hold(&mut world, 270, 1);
+        if let Some(stack) = world.inventory.held_mut() {
+            stack.damage = max_damage(270) as i16;
+        }
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut clicker = Clicker::default();
+        dig(
+            &mut survival,
+            &mut world,
+            &mut clicker,
+            BlockState::new(1, 0),
+        );
+        assert!(world.inventory.held().is_none());
+        assert_eq!(dropped_items(&world), [(4, 1)]);
     }
 
     #[test]
