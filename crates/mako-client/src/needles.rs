@@ -103,7 +103,7 @@ mod tests {
     fn spawn_straight_ahead_points_up() {
         assert!(spawn_turn(&view(None, 0.0), [0, 64, 10]).abs() < 1e-4);
         let facing_west = spawn_turn(&view(None, 90.0), [-10, 64, 0]);
-        assert!(facing_west < 1e-4 || facing_west > 1.0 - 1e-4);
+        assert!(!(1e-4..=1.0 - 1e-4).contains(&facing_west));
     }
 
     #[test]
