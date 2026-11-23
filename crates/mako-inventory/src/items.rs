@@ -229,9 +229,27 @@ pub fn is_stackable(stack: &ItemStack) -> bool {
 }
 
 pub fn block_language_key(block: u16) -> Option<String> {
-    BLOCK_KEYS
-        .get(usize::from(block))
-        .map(|key| format!("tile.{key}.name"))
+    let key = match block {
+        1 => "tile.stone.stone.name",
+        6 => "tile.sapling.oak.name",
+        19 => "tile.sponge.dry.name",
+        64 | 193..=197 => "tile.doorWood.name",
+        93 | 94 => "item.diode.name",
+        117 => "item.brewingStand.name",
+        139 => "tile.cobbleWall.normal.name",
+        140 => "item.flowerPot.name",
+        144 => "item.skull.skeleton.name",
+        149 | 150 => "item.comparator.name",
+        168 => "tile.prismarine.rough.name",
+        176 | 177 => "item.banner.black.name",
+        181 | 182 => "tile.stoneSlab2.red_sandstone.name",
+        _ => {
+            return BLOCK_KEYS
+                .get(usize::from(block))
+                .map(|key| format!("tile.{key}.name"));
+        }
+    };
+    Some(key.to_owned())
 }
 
 pub fn language_key(stack: &ItemStack) -> Option<String> {
@@ -298,6 +316,23 @@ pub fn can_merge(onto: &ItemStack, stack: &ItemStack) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_names_use_the_keys_the_language_file_has() {
+        for (block, key) in [
+            (1, "tile.stone.stone.name"),
+            (3, "tile.dirt.name"),
+            (6, "tile.sapling.oak.name"),
+            (64, "tile.doorWood.name"),
+            (71, "tile.doorIron.name"),
+            (139, "tile.cobbleWall.normal.name"),
+            (168, "tile.prismarine.rough.name"),
+            (197, "tile.doorWood.name"),
+        ] {
+            assert_eq!(block_language_key(block).as_deref(), Some(key), "{block}");
+        }
+        assert_eq!(block_language_key(198), None);
+    }
 
     fn stack(item: u16, damage: i16) -> ItemStack {
         ItemStack {
