@@ -219,6 +219,11 @@ pub fn delta_platform_keys(target: &str) -> Vec<String> {
     vec![format!("{target}-nsis"), target.to_string()]
 }
 
+pub fn delta_lookup() -> Option<(Vec<String>, String)> {
+    let target = tauri_plugin_updater::target()?;
+    Some((delta_platform_keys(&target), target))
+}
+
 pub fn delta_fallback(result: Result<Prepared, DeltaError>) -> Option<Prepared> {
     match result {
         Ok(prepared) => Some(prepared),
@@ -523,14 +528,13 @@ async fn try_delta(
     install_dir: PathBuf,
     updates: Arc<Updates>,
 ) -> Result<Prepared, DeltaError> {
+    let (keys, target) = delta_lookup().ok_or(DeltaError::NotPublished)?;
     let raw_json = update.raw_json.clone();
-    let target = update.target.clone();
     let version = update.version.clone();
     let current_version = update.current_version.clone();
     let pubkey = settings.pubkey.clone();
     let allow_insecure = settings.allow_insecure;
     tauri::async_runtime::spawn_blocking(move || {
-        let keys = delta_platform_keys(&target);
         let request = delta::Request {
             raw_json: &raw_json,
             platform_keys: &keys,
@@ -806,6 +810,49 @@ mod tests {
         experimental.fail("Could not reach the update server.".into());
         assert_eq!(stable.view().phase, Phase::Checking);
         assert!(stable.begin_install(false).is_err());
+    }
+
+    #[test]
+    fn release_manifest_offers_its_file_list_to_the_default_updater_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), serde_json::json!({ "pubkey": "key" }));
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)?;
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let entry = serde_json::json!({
+            "url": "https://updates.example.test/stable/9.9.9/setup.exe",
+            "signature": "installer",
+            "files": {
+                "url": format!("https://updates.example.test/stable/9.9.9/files-{platform}.json"),
+                "signature": "list",
+            },
+        });
+        let raw_json = serde_json::json!({
+            "version": "9.9.9",
+            "platforms": { format!("{platform}-nsis"): entry, platform.clone(): entry },
+        });
+        let update = app
+            .updater_builder()
+            .pubkey("key")
+            .endpoints(vec!["https://updates.example.test/latest.json".parse()?])?
+            .build()?
+            .restore_update(raw_json.clone())?
+            .ok_or("9.9.9 is not offered as an update")?;
+        let (keys, target) = delta_lookup().ok_or("no delta target")?;
+        assert_eq!(update.version, "9.9.9");
+        assert_eq!(target, platform);
+        assert!(
+            keys.iter()
+                .any(|key| raw_json["platforms"][key]["files"].is_object()),
+            "{keys:?}"
+        );
+        Ok(())
     }
 
     #[test]

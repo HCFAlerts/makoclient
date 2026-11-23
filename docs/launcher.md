@@ -501,6 +501,7 @@ The list itself:
 
 - The signature covers the exact bytes of the list, with the same minisign key as the installers (the public key compiled into the launcher). The launcher checks it (`minisign-verify`, prehashed signatures only) before it parses the list. No signature, a bad signature or another key: the list is rejected.
 - `version` must equal the version Tauri accepted from `latest.json`, and `target` must equal the running target. A list signed for another version or platform is rejected, so an old signed list cannot be replayed.
+- The launcher looks the list up with the architecture-qualified target from `tauri_plugin_updater::target()` (`windows-x86_64`), first under `<target>-nsis`, then `<target>`. It does not use `Update.target`: without an explicit updater target that field holds only the operating system (`windows`), which would never match the release keys. The updater builder itself still uses Tauri's default target and the endpoint placeholders.
 - `path` is relative to the install folder, `/`-separated, without `..`, `.`, empty parts, drive letters, Windows-reserved characters, a trailing dot or space, or the `.mako-update` folder; paths must be unique ignoring case. At most 256 files, each at most 512 MiB. `url` is resolved against the list URL and must be https.
 - Every file the install needs is listed, changed or not. A listed file that is missing locally makes the delta unusable (the full installer then repairs the install).
 
