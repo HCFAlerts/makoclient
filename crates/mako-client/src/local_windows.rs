@@ -487,6 +487,19 @@ impl LocalWindows {
         experience
     }
 
+    pub fn close_for_save(
+        &mut self,
+        ui: &mut ContainerUi,
+        world: &mut World,
+        survival: &mut Survival,
+        player: &Player,
+    ) -> f32 {
+        if ui.is_open() {
+            ui.close_local(&mut world.inventory);
+        }
+        self.settle(ui, world, survival, player)
+    }
+
     pub fn reset(&mut self) {
         self.open = None;
     }
@@ -818,6 +831,34 @@ mod tests {
         rig.close();
         assert_eq!(rig.world.inventory.count_item(4), 16);
         assert_eq!(rig.survival.experience().1, 2);
+    }
+
+    #[test]
+    fn closing_for_a_save_gives_back_workstation_inputs_and_the_cursor() {
+        let mut rig = rig();
+        let at = [3, 64, 3];
+        rig.place(at, ANVIL);
+        rig.world
+            .inventory
+            .set_slot(mako_world::inventory::HOTBAR_START, stack(264, 5));
+        assert!(rig.open(at));
+        rig.put(0, stack(278, 1));
+        let window = rig.ui.local_window().expect("window");
+        let spec = window.layout.slots[30];
+        let x = window.origin.0 + i32::from(spec.x) + 8;
+        let y = window.origin.1 + i32::from(spec.y) + 8;
+        rig.ui.mouse_moved(x as f32, y as f32);
+        rig.ui
+            .mouse_button(&mut rig.world.inventory, 0, true, &rig.lang);
+        rig.ui
+            .mouse_button(&mut rig.world.inventory, 0, false, &rig.lang);
+        assert_eq!(rig.world.inventory.count_item(264), 0);
+        rig.windows
+            .close_for_save(&mut rig.ui, &mut rig.world, &mut rig.survival, &rig.player);
+        assert!(!rig.ui.is_open());
+        assert!(rig.windows.open.is_none());
+        assert_eq!(rig.world.inventory.count_item(278), 1);
+        assert_eq!(rig.world.inventory.count_item(264), 5);
     }
 
     #[test]

@@ -1856,6 +1856,16 @@ impl App {
         if self.world_save.is_none() {
             return;
         }
+        if let Some(survival) = self.survival.as_mut() {
+            let owed = self.local_windows.close_for_save(
+                &mut self.containers,
+                &mut self.world,
+                survival,
+                &self.sim.player,
+            );
+            let p = &self.sim.player;
+            survival.award_fraction(&mut self.world, [p.x, p.y + 0.5, p.z], owed);
+        }
         self.save_world(true);
         if let Some(save) = self.world_save.take() {
             self.saves_in_flight.push(save.close());
