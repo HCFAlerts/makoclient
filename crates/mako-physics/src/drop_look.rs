@@ -1,4 +1,4 @@
-use crate::math::sin;
+use crate::math::{JavaRandom, sin};
 
 const DEGREES_PER_RADIAN: f32 = 180.0 / std::f32::consts::PI;
 const ORB_PHASE: f32 = 4.188_790_3;
@@ -37,26 +37,6 @@ pub fn orb_color(age: f32) -> [u8; 3] {
         255,
         ((sin(phase + ORB_PHASE) + 1.0) * 0.1 * 255.0) as u8,
     ]
-}
-
-struct JavaRandom(i64);
-
-impl JavaRandom {
-    const MULTIPLIER: i64 = 0x5DEECE66D;
-    const MASK: i64 = (1 << 48) - 1;
-
-    fn new(seed: i64) -> Self {
-        Self((seed ^ Self::MULTIPLIER) & Self::MASK)
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.0 = (self.0.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB)) & Self::MASK;
-        (self.0 >> (48 - bits)) as i32
-    }
-
-    fn next_float(&mut self) -> f32 {
-        self.next(24) as f32 / (1 << 24) as f32
-    }
 }
 
 pub fn copy_offsets(copies: usize, flat: bool) -> [[f32; 3]; MAX_COPIES] {

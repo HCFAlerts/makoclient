@@ -5108,6 +5108,9 @@ impl App {
             let Some(motion) = self.animator.get(*id) else {
                 continue;
             };
+            if self.projectiles.hidden(*id) {
+                continue;
+            }
             let sample = motion.sample(t);
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
@@ -6746,7 +6749,15 @@ impl App {
             let p = &self.sim.player;
             [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
         });
-        self.projectiles.advance(dt, &self.world, own_pull);
+        let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
+            let p = &self.sim.player;
+            crate::projectiles::own_hit_box(
+                self.net.as_ref().and_then(|net| net.own_entity_id()),
+                [p.x, p.y, p.z],
+                self.gamemode == 1,
+            )
+        });
+        self.projectiles.advance(dt, &self.world, own_pull, own_box);
         self.flights.advance(dt);
         let viewer = [self.sim.player.x, self.sim.player.y, self.sim.player.z];
         for (object, at) in self.projectiles.drain_impacts() {
