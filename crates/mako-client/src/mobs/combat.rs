@@ -1,5 +1,7 @@
 use mako_physics::Player;
-use mako_world::ItemStack;
+use mako_world::{Effects, ItemStack};
+
+use crate::survival::melee_damage;
 
 const SHARPNESS: i16 = 16;
 const SHARPNESS_PER_LEVEL: f32 = 1.25;
@@ -46,19 +48,22 @@ fn class_of(item: u16) -> Option<(Class, f32)> {
     Some((class, tier))
 }
 
-pub fn weapon_damage(held: Option<&ItemStack>) -> f32 {
-    let Some(stack) = held else {
+fn weapon_base(held: Option<&ItemStack>) -> f32 {
+    let Some((class, tier)) = held.and_then(|stack| class_of(stack.item)) else {
         return FIST;
     };
-    let Some((class, tier)) = class_of(stack.item) else {
-        return FIST;
-    };
-    let base = match class {
+    match class {
         Class::Sword => 4.0 + tier,
         Class::Axe => 3.0 + tier,
         Class::Pickaxe => 2.0 + tier,
         Class::Shovel => 1.0 + tier,
         Class::Hoe => FIST,
+    }
+}
+
+fn sharpness_bonus(held: Option<&ItemStack>) -> f32 {
+    let Some(stack) = held.filter(|stack| class_of(stack.item).is_some()) else {
+        return 0.0;
     };
     let sharp = stack
         .enchantments
@@ -66,7 +71,7 @@ pub fn weapon_damage(held: Option<&ItemStack>) -> f32 {
         .filter(|e| e.id == SHARPNESS)
         .map(|e| f32::from(e.level))
         .fold(0.0, f32::max);
-    base + sharp * SHARPNESS_PER_LEVEL
+    sharp * SHARPNESS_PER_LEVEL
 }
 
 pub fn attack_wear(held: Option<&ItemStack>) -> i16 {
@@ -81,8 +86,8 @@ pub fn is_critical(player: &Player) -> bool {
     player.fall_distance > 0.0 && !player.on_ground && !player.in_water
 }
 
-pub fn player_damage(held: Option<&ItemStack>, critical: bool) -> f32 {
-    let damage = weapon_damage(held);
+pub fn player_damage(held: Option<&ItemStack>, critical: bool, effects: &Effects) -> f32 {
+    let damage = melee_damage(weapon_base(held), effects) + sharpness_bonus(held);
     if critical {
         damage * CRITICAL_SCALE
     } else {
@@ -99,6 +104,10 @@ mod tests {
     use mako_world::Enchantment;
 
     use super::*;
+
+    fn weapon_damage(held: Option<&ItemStack>) -> f32 {
+        weapon_base(held) + sharpness_bonus(held)
+    }
 
     fn held(item: u16) -> ItemStack {
         ItemStack::new(item, 1, 0)
@@ -127,8 +136,30 @@ mod tests {
 
     #[test]
     fn a_critical_hit_is_half_again_as_strong() {
-        assert_eq!(player_damage(Some(&held(276)), true), 10.5);
-        assert_eq!(player_damage(Some(&held(276)), false), 7.0);
+        let none = Effects::default();
+        assert_eq!(player_damage(Some(&held(276)), true, &none), 10.5);
+        assert_eq!(player_damage(Some(&held(276)), false, &none), 7.0);
+    }
+
+    #[test]
+    fn strength_and_weakness_change_the_weapon_but_not_sharpness() {
+        let mut strong = Effects::default();
+        strong.apply(mako_world::Effect {
+            id: 5,
+            amplifier: 0,
+            duration: 100,
+        });
+        let mut sword = held(276);
+        sword.enchantments.push(Enchantment { id: 16, level: 2 });
+        let damage = player_damage(Some(&sword), false, &strong);
+        assert!((damage - (7.0 * 2.3 + 2.5)).abs() < 1e-5, "{damage}");
+        let mut weak = Effects::default();
+        weak.apply(mako_world::Effect {
+            id: 18,
+            amplifier: 0,
+            duration: 100,
+        });
+        assert_eq!(player_damage(None, false, &weak), 0.5);
     }
 
     #[test]
