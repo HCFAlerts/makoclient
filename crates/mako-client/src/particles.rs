@@ -786,8 +786,8 @@ mod tests {
         assert!((red * expect.0 as f32 - green).abs() < 0.01);
         assert!((red * expect.1 as f32 - blue).abs() < 0.01);
         assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
-        let vel0 = [vel[0] / 0.7, (vel[1] + 0.06) / 0.7, vel[2] / 0.7];
-        let d = [vel0[0] / 0.4, (vel0[1] - 0.2) / 0.4, vel0[2] / 0.4];
+        let vel0 = [vel[0] / 0.7, (vel[1] + 0.02) / 0.7, vel[2] / 0.7];
+        let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
         let off = [
             pos[0] - vel0[0] - CRIT_CENTRE[0],
             pos[1] - vel0[1] - CRIT_CENTRE[1],
@@ -821,10 +821,10 @@ mod tests {
                 assert!((0.74..=1.51).contains(&spark.scale));
                 let vel0 = [
                     spark.vel[0] / 0.7,
-                    (spark.vel[1] + 0.06) / 0.7,
+                    (spark.vel[1] + 0.02) / 0.7,
                     spark.vel[2] / 0.7,
                 ];
-                let d = [vel0[0] / 0.4, (vel0[1] - 0.2) / 0.4, vel0[2] / 0.4];
+                let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
                 let off = [
                     spark.pos[0] - vel0[0] - CRIT_CENTRE[0],
                     spark.pos[1] - vel0[1] - CRIT_CENTRE[1],
