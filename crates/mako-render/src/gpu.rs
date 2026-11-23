@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
 
-use crate::blur::BackgroundBlur;
+use crate::blur::{BackgroundBlur, BlurLook};
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::{Camera, world_far};
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
@@ -89,6 +89,7 @@ pub struct Renderer {
     ui: Ui,
     ui_renderer: UiRenderer,
     blur_background: bool,
+    blur_look: BlurLook,
     blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
     motion_weight: Option<f32>,
@@ -740,6 +741,7 @@ impl Renderer {
             ui: Ui::new(),
             ui_renderer,
             blur_background: false,
+            blur_look: BlurLook::default(),
             blur_regions: false,
             background_blur: None,
             motion_weight: None,
@@ -993,6 +995,10 @@ impl Renderer {
 
     pub fn set_background_blur(&mut self, enabled: bool) {
         self.blur_background = enabled;
+    }
+
+    pub fn set_background_look(&mut self, look: BlurLook) {
+        self.blur_look = look;
     }
 
     pub fn set_region_blur(&mut self, enabled: bool) {
@@ -1347,6 +1353,14 @@ impl Renderer {
                 let blur = BackgroundBlur::new(&self.device, self.config.format, size, false);
                 self.ui_renderer.set_backdrop(&self.device, blur.blurred());
                 self.background_blur = Some(blur);
+            }
+            let look = if full_blur {
+                self.blur_look
+            } else {
+                BlurLook::default()
+            };
+            if let Some(blur) = self.background_blur.as_mut() {
+                blur.set_look(&self.queue, look);
             }
             self.background_blur.as_ref()
         } else {

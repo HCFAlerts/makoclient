@@ -326,6 +326,7 @@ pub fn critical_wave(
     width: f32,
     height: f32,
     magic: bool,
+    size: f32,
 ) {
     let id = if magic {
         spawn::CRIT_MAGIC
@@ -345,6 +346,7 @@ pub fn critical_wave(
         ];
         let vel = [v[0], v[1] + 0.2, v[2]];
         if let Some(mut particle) = make(id, pos, vel, None, &mut system.rng) {
+            particle.scale *= size;
             crate::step(&mut particle, world, &mut system.boxes, &mut system.rng);
             system.push(particle);
         }
@@ -719,12 +721,24 @@ mod tests {
     fn critical_waves_use_the_damage_particle_sprites_at_age_one() {
         for (magic, cell) in [(false, [1, 4]), (true, [2, 4])] {
             let mut system = ParticleSystem::new(1);
-            critical_wave(&mut system, &world(), [0.0, 5.0, 0.0], 0.6, 1.8, magic);
+            critical_wave(&mut system, &world(), [0.0, 5.0, 0.0], 0.6, 1.8, magic, 1.0);
             assert!((1..=16).contains(&system.len()));
             for spark in system.particles() {
                 assert_eq!(spark.sprite, crate::Sprite::Sheet { cell });
                 assert_eq!(spark.age, 1);
             }
+        }
+    }
+
+    #[test]
+    fn critical_wave_size_scales_every_spark() {
+        let mut plain = ParticleSystem::new(9);
+        let mut big = ParticleSystem::new(9);
+        critical_wave(&mut plain, &world(), [0.0, 5.0, 0.0], 0.6, 1.8, false, 1.0);
+        critical_wave(&mut big, &world(), [0.0, 5.0, 0.0], 0.6, 1.8, false, 1.5);
+        assert_eq!(plain.len(), big.len());
+        for (a, b) in plain.particles().iter().zip(big.particles()) {
+            assert_eq!(b.scale, a.scale * 1.5);
         }
     }
 

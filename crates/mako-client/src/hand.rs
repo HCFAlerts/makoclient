@@ -138,8 +138,8 @@ pub fn hand_use(worn: Option<&Worn>, ticks: Option<UseTicks>, partial: f32) -> H
 pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
     HandStyle {
         block_swing: old.block_hit,
-        old_block: old.first_person_items,
-        old_bow: old.first_person_items,
+        old_block: old.block_pose,
+        old_bow: old.bow_pose,
         old_rod: old.first_person_items && held.is_some_and(|worn| worn.item == ITEM_FISHING_ROD),
         old_eat: old.eating,
     }
@@ -190,6 +190,8 @@ mod tests {
         );
         let all = OldAnimations {
             block_hit: true,
+            block_pose: true,
+            bow_pose: true,
             first_person_items: true,
             third_person_item: true,
             armour_tint: true,
@@ -208,6 +210,22 @@ mod tests {
             Some(&rod),
         );
         assert!(eating_only.old_eat && !eating_only.old_block && !eating_only.old_rod);
+        let bow_only = hand_style(
+            OldAnimations {
+                bow_pose: true,
+                ..OldAnimations::default()
+            },
+            Some(&sword),
+        );
+        assert!(bow_only.old_bow && !bow_only.old_block && !bow_only.block_swing);
+        let block_only = hand_style(
+            OldAnimations {
+                block_pose: true,
+                ..OldAnimations::default()
+            },
+            Some(&rod),
+        );
+        assert!(block_only.old_block && !block_only.old_bow && !block_only.old_rod);
     }
 
     #[test]

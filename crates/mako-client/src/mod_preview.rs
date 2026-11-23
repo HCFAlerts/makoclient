@@ -328,7 +328,7 @@ fn fullbright(p: &mut Painter, mods: &Mods) {
 
 fn tnt(p: &mut Painter) {
     let side = 24.0;
-    for (i, fuse) in [70.0, 30.0, 10.0].into_iter().enumerate() {
+    for (i, fuse) in [70, 30, 10].into_iter().enumerate() {
         let cx = 15.0 + i as f32 * 30.0;
         let mut text = String::new();
         let color = crate::tnt_timer::label(fuse, &mut text);

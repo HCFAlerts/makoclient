@@ -567,6 +567,42 @@ mod tests {
     }
 
     #[test]
+    fn the_old_bow_pose_draws_back_smoothly_and_leaves_blocking_alone() {
+        let style = HandStyle {
+            old_bow: true,
+            ..HandStyle::default()
+        };
+        let pose = |using| {
+            HandPose {
+                style,
+                using,
+                ..HandPose::default()
+            }
+            .item()
+        };
+        let mut last = at(pose(HandUse::Bow { drawn: 0.0 }), Vec3::ZERO);
+        for step in 1..=40 {
+            let now = at(
+                pose(HandUse::Bow {
+                    drawn: step as f32 * 0.5,
+                }),
+                Vec3::ZERO,
+            );
+            assert!(now.is_finite());
+            assert!((now - last).length() < 0.05);
+            last = now;
+        }
+        let full = at(pose(HandUse::Bow { drawn: 20.0 }), Vec3::ZERO);
+        let rest = at(pose(HandUse::Bow { drawn: 0.0 }), Vec3::ZERO);
+        assert!(full.z > rest.z);
+        let vanilla = HandPose {
+            using: HandUse::Block,
+            ..HandPose::default()
+        };
+        assert_eq!(pose(HandUse::Block), vanilla.item());
+    }
+
+    #[test]
     fn a_swing_also_moves_the_empty_arm() {
         let rest = at(HandPose::default().arm(), Vec3::ZERO);
         let mid = at(

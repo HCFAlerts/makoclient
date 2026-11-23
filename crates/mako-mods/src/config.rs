@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
 use crate::nick::{DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text};
-use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind, NICK_HIDER};
+use crate::{
+    CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind, NICK_HIDER, OLD_ANIMATIONS,
+};
 
 fn clean_nick(text: &str) -> String {
     let cleaned = clean_nick_text(text, MAX_NICK_CHARS);
@@ -331,6 +333,29 @@ fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
         .filter(|v| v.is_finite())
 }
 
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(temp, path)
+}
+
+fn migrate_item_positions(info: &ModInfo, values: &Map<String, Value>, slots: &mut [SettingValue]) {
+    let Some(old) = values.get("first_person_items").and_then(Value::as_bool) else {
+        return;
+    };
+    for (def, slot) in info.settings.iter().zip(slots) {
+        if matches!(def.key, "block_pose" | "bow_pose") && !values.contains_key(def.key) {
+            *slot = SettingValue::Bool(old);
+        }
+    }
+}
+
 impl ModConfig {
     fn index(id: &str) -> Option<usize> {
         BUILTIN.iter().position(|m| m.id == id)
@@ -396,6 +421,9 @@ impl ModConfig {
                     {
                         *slot = value;
                     }
+                }
+                if info.id == OLD_ANIMATIONS {
+                    migrate_item_positions(info, values, &mut state.values);
                 }
             }
             if info.id == NICK_HIDER
@@ -496,15 +524,7 @@ impl ModConfig {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let temp = path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(self.to_json().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(temp, path)
+        write_atomically(path, self.to_json().as_bytes())
     }
 
     pub fn enabled(&self, id: &str) -> bool {
@@ -928,5 +948,24 @@ mod tests {
         assert!(config.favorite(crate::CPS));
         assert!(config.flag(crate::CPS, "right"));
         assert_eq!(config.placement(crate::CPS).map(|p| p.x), Some(0.0));
+    }
+
+    #[test]
+    fn old_item_positions_setting_carries_over_to_the_split_poses() {
+        let text = |settings: &str| {
+            format!(
+                r#"{{"version":1,"mods":{{"old_animations":{{"enabled":true,"settings":{settings}}}}}}}"#
+            )
+        };
+        let off = ModConfig::from_json(&text(r#"{"first_person_items":false}"#)).unwrap();
+        for key in ["block_pose", "bow_pose", "first_person_items"] {
+            assert!(!off.flag(OLD_ANIMATIONS, key), "{key}");
+        }
+        let mixed =
+            ModConfig::from_json(&text(r#"{"first_person_items":false,"bow_pose":true}"#)).unwrap();
+        assert!(mixed.flag(OLD_ANIMATIONS, "bow_pose"));
+        assert!(!mixed.flag(OLD_ANIMATIONS, "block_pose"));
+        let fresh = ModConfig::from_json(&text("{}")).unwrap();
+        assert!(fresh.flag(OLD_ANIMATIONS, "block_pose") && fresh.flag(OLD_ANIMATIONS, "bow_pose"));
     }
 }

@@ -5,6 +5,7 @@ pub const BACKSPACE: i32 = 14;
 pub const LEFT_CONTROL: i32 = 29;
 pub const KEY_C: i32 = 46;
 pub const KEY_V: i32 = 47;
+pub const KEY_B: i32 = 48;
 pub const RIGHT_SHIFT: i32 = 54;
 pub const LEFT_ALT: i32 = 56;
 pub const DELETE: i32 = 211;
