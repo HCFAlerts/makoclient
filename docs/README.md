@@ -1,6 +1,6 @@
 # Mako Client docs
 
-Status: 2026-11-09. Planning. No game code yet.
+Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in and online joins work, including Hypixel. Singleplayer is an in-memory world inside the client. The closed beta is planned for early December 2026, 1.8.9 only. 1.21.11 is paused until 1.8.9 ships. The plan is in #447. The open beta list is in #23.
 
 ## Index
 
@@ -35,11 +35,11 @@ Status: 2026-11-09. Planning. No game code yet.
 
 ## Now (phase 0)
 
-1. Buy the domain `makoclient.com` or `makoclient.gg`.
+1. Done: the domain `makoclient.com` is in use by the live Workers.
 2. Claim `@makoclient` on TikTok, YouTube and X. Create the Discord server.
 3. Check the "Mako" trademark on [TMview](https://www.tmdn.org/tmview/).
-4. Website with a waitlist (`web/`).
-5. Azure app + Minecraft API access request to Mojang. Done: approved (confirmed 2026-11-18).
+4. Done: website with a waitlist (`web/`, #252, #279).
+5. Done: Azure app and Minecraft API access approved by Mojang (confirmed 2026-11-18).
 6. First TikTok video.
 
 Details: [09-roadmap.md](09-roadmap.md).
