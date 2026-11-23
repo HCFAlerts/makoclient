@@ -4296,6 +4296,10 @@ impl App {
         camera.view_proj_with(aspect, eye)
     }
 
+    fn marker_view(&self, render_camera: &Camera) -> Mat4 {
+        self.view_proj(render_camera)
+    }
+
     fn waypoint_scope(&self) -> Option<(String, &'static str)> {
         let folder = self.world_save.as_ref().and(self.world_folder.as_deref());
         let server = mako_mods::waypoint_server_key(self.server.as_deref(), folder)?;
@@ -6739,7 +6743,7 @@ impl App {
         let pack_names = self.pack_names();
         let waypoint_scope = self.waypoint_scope();
         let marker_style = self.marker_style().zip(waypoint_scope.clone());
-        let waypoint_view = self.view_proj(&self.camera);
+        let waypoint_view = self.marker_view(&render_camera);
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_outline_style(self.mods.visual.outline);
@@ -8517,6 +8521,29 @@ mod tests {
             .entities
             .spawn(3, Entity::new(bobber, place(-6.0), 0, 0));
         assert!(built(&mut app) > ahead);
+    }
+
+    #[test]
+    fn waypoint_markers_follow_the_third_person_and_zoomed_camera() {
+        let mut app = zoom_app();
+        let eye = app.camera.position;
+        let ahead = app.render_camera(0.0).forward() * 10.0;
+        app.perspective = Perspective::Front;
+        let front = app.render_camera(0.0);
+        let screen = (320.0, 180.0);
+        let (x, y) = crate::waypoints::project(app.marker_view(&front), eye, screen)
+            .expect("the player is in front of the front camera");
+        assert!((x - 160.0).abs() < 1.0 && (y - 90.0).abs() < 1.0, "{x} {y}");
+
+        app.perspective = Perspective::First;
+        let normal = app.render_camera(0.0);
+        let side = eye + ahead + normal.forward().cross(Vec3::Y).normalize() * 2.0;
+        let (wide, _) = crate::waypoints::project(app.marker_view(&normal), side, screen).unwrap();
+        app.mods.zoom.set_held(true);
+        let zoomed = app.render_camera(0.5);
+        let (narrow, _) =
+            crate::waypoints::project(app.marker_view(&zoomed), side, screen).unwrap();
+        assert!(narrow > wide + 1.0, "{wide} {narrow}");
     }
 
     #[test]
