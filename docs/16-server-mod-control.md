@@ -92,8 +92,11 @@ Sent once, right after the client's `REGISTER`:
 | `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
 | `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
 | `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
-| `glint_color` | Glint color | No. It only changes the color of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
+| `glint_color` | Glint color | No. It only changes the color and scroll speed of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
 | `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
+| `particle_changer` | Particle changer | No. It draws crit and sharpness particles 1 to 5 times and at another size. "Always show on your hits" draws your own crits once from the local hit, using the same vanilla conditions the client already checks (falling, not on the ground, ladder or water, no blindness, enchanted weapon), and skips the server's echo of that hit. It never shows a crit vanilla would not show. Off by default. |
+| `environment` | Fog, time and weather | No. It changes only the drawn time of day (preset or a custom tick), weather (for example always clear), fog start and clouds. It sends nothing; the server's time and weather are untouched. Off by default. |
+| `menu_blur` | Menu blur | No. It blurs the drawn game behind menus, inventories and screens and sets its saturation. Off by default. |
 | `fly_boost` | Creative fly boost | No. It makes creative and spectator flight faster while sprinting. Works on servers unless the server disables it. |
 | `tnt_countdown` | TNT countdown | No. It counts the vanilla 80-tick fuse down one step per game tick from the moment the primed TNT spawns (1.8.9 sends no fuse value) and draws the seconds above it. |
 | `block_info` | Block info | No. It shows the name (from the loaded language file) of the block the crosshair already targets, the same block vanilla outlines, and the tool the public harvest rules ask for. It never looks through walls and shows no hidden data. |

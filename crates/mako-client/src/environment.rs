@@ -1,4 +1,4 @@
-use mako_mods::ENVIRONMENT;
+use mako_mods::{ENVIRONMENT, ModConfig, SettingValue};
 use mako_render::daylight::{FOG_START_FRACTION, WeatherView};
 
 use crate::mods::Mods;
@@ -13,6 +13,9 @@ const TIMES: [Option<f64>; 5] = [
 const WEATHERS: [Option<(f32, f32)>; 4] =
     [None, Some((0.0, 0.0)), Some((1.0, 0.0)), Some((1.0, 1.0))];
 const FOG_STARTS: [f32; 3] = [FOG_START_FRACTION, 0.9, 0.98];
+const CUSTOM_TIME: usize = TIMES.len();
+const CUSTOM_FOG: usize = FOG_STARTS.len();
+const DAY_TICKS: f64 = 24_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
@@ -40,19 +43,26 @@ impl Look {
         }
         let config = &mods.config;
         Self {
-            time: TIMES
-                .get(config.choice(ENVIRONMENT, "time"))
-                .copied()
-                .flatten(),
+            time: match config.choice(ENVIRONMENT, "time") {
+                CUSTOM_TIME => number(config, "custom_time")
+                    .map(|ticks| f64::from(ticks).rem_euclid(DAY_TICKS)),
+                choice => TIMES.get(choice).copied().flatten(),
+            },
             weather: WEATHERS
                 .get(config.choice(ENVIRONMENT, "weather"))
                 .copied()
                 .flatten(),
             hide_clouds: config.flag(ENVIRONMENT, "hide_clouds"),
-            fog_start: FOG_STARTS
-                .get(config.choice(ENVIRONMENT, "fog"))
-                .copied()
-                .unwrap_or(FOG_START_FRACTION),
+            fog_start: match config.choice(ENVIRONMENT, "fog") {
+                CUSTOM_FOG => number(config, "fog_distance")
+                    .map_or(FOG_START_FRACTION, |percent| {
+                        (percent / 100.0).clamp(0.5, 0.99)
+                    }),
+                choice => FOG_STARTS
+                    .get(choice)
+                    .copied()
+                    .unwrap_or(FOG_START_FRACTION),
+            },
         }
     }
 
@@ -73,10 +83,16 @@ impl Look {
     }
 }
 
+fn number(config: &ModConfig, key: &str) -> Option<f32> {
+    match config.value(ENVIRONMENT, key) {
+        Some(SettingValue::Number(value)) if value.is_finite() => Some(value),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mako_mods::{ModConfig, SettingValue};
 
     fn look(settings: &[(&str, SettingValue)]) -> Look {
         let mut mods = Mods::new(ModConfig::default(), None);
@@ -124,5 +140,30 @@ mod tests {
         assert_eq!(clear.time, 3.0);
         assert_eq!(chosen.fog_start, 0.98);
         assert!(chosen.hide_clouds);
+    }
+
+    #[test]
+    fn custom_time_and_fog_distance_use_their_sliders() {
+        let custom = look(&[
+            ("time", SettingValue::Choice(5)),
+            ("custom_time", SettingValue::Number(13_500.0)),
+            ("fog", SettingValue::Choice(3)),
+            ("fog_distance", SettingValue::Number(95.0)),
+        ]);
+        assert_eq!(custom.time(1000.0), 13_500.0);
+        assert!((custom.fog_start - 0.95).abs() < 1e-6);
+        let defaults = look(&[
+            ("time", SettingValue::Choice(5)),
+            ("fog", SettingValue::Choice(3)),
+        ]);
+        assert_eq!(defaults.time(1000.0), 6000.0);
+        assert!((defaults.fog_start - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_changer_is_off_by_default() {
+        let config = ModConfig::default();
+        assert!(!config.enabled(ENVIRONMENT));
+        assert_eq!(Look::read(&Mods::new(config, None)), Look::default());
     }
 }

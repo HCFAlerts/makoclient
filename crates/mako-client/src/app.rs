@@ -2248,6 +2248,7 @@ impl App {
         for (collector, pickup) in std::mem::take(&mut changes.pickups) {
             self.flights.add_for(collector, pickup);
         }
+        self.particles.hit_style = self.mods.visual.hit_particles;
         self.particles.apply(&changes.particles, own, &self.world);
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
@@ -2584,6 +2585,7 @@ impl App {
         let cooldowns = &mut self.mods.cooldowns;
         let particles = &mut self.particles;
         let visual = self.mods.visual;
+        particles.hit_style = visual.hit_particles;
         let fov_ease = &mut self.fov_ease;
         let view_bob = &mut self.view_bob;
         let view_hurt = &mut self.view_hurt;
@@ -6464,7 +6466,7 @@ impl App {
                 .server_ui
                 .sync(&self.world, &self.font, &self.lang, dt, gui_width, visible);
         }
-        self.glint_clock = (self.glint_clock + dt) % 3600.0;
+        self.glint_clock = (self.glint_clock + dt * self.mods.visual.glint.speed) % 3600.0;
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
@@ -6656,12 +6658,22 @@ impl App {
         } else if self.pack_download.is_some() {
             PackPrompt::draw_downloading(ui, &self.font, &self.lang);
         }
-        let blur = self.mods.config.hud_editor.blur
-            && (self.mod_menu.is_open()
-                || self.options_menu.is_open()
-                || self.hud.screen == Screen::Paused);
-        gfx.renderer
-            .set_background_blur(self.in_game && self.waiting_for_spawn.is_none() && blur);
+        let legacy_menu = self.mod_menu.is_open()
+            || self.options_menu.is_open()
+            || self.hud.screen == Screen::Paused;
+        let any_menu = legacy_menu
+            || self.containers.is_open()
+            || self.pack_menu.is_some()
+            || !matches!(self.hud.screen, Screen::Playing | Screen::Chat(_));
+        let backdrop = self
+            .mods
+            .visual
+            .menu_backdrop(self.mods.config.hud_editor.blur, legacy_menu, any_menu)
+            .filter(|_| self.in_game && self.waiting_for_spawn.is_none());
+        gfx.renderer.set_background_blur(backdrop.is_some());
+        if let Some(look) = backdrop {
+            gfx.renderer.set_background_look(look);
+        }
         if let Some(s) = &mut self.frame_stats {
             s.phase(2, t_phase.elapsed());
             t_phase = Instant::now();

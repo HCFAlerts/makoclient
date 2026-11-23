@@ -9,7 +9,9 @@ mod features;
 mod fly_boost;
 mod freelook;
 mod glint;
+mod hit_particles;
 pub mod keys;
+mod menu_blur;
 mod motion_blur;
 mod nick;
 mod old_animations;
@@ -36,7 +38,9 @@ pub use features::{OTHER_FEATURES, ServerFeature, control_ids, server_features};
 pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
+pub use hit_particles::HitParticles;
 pub use keys::{Capture, KeyBind, KeyCapture};
+pub use menu_blur::MenuBlur;
 pub use motion_blur::{blend_weight, strength as motion_blur_strength};
 pub use nick::{
     DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
@@ -80,6 +84,8 @@ pub const HEALTH_INDICATOR: &str = "health_indicator";
 pub const COOLDOWNS: &str = "cooldowns";
 pub const GLINT_COLOR: &str = "glint_color";
 pub const MOTION_BLUR: &str = "motion_blur";
+pub const PARTICLE_CHANGER: &str = "particle_changer";
+pub const MENU_BLUR: &str = "menu_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
 pub const FULLBRIGHT: &str = "fullbright";
 pub const FLY_BOOST: &str = "fly_boost";

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use mako_mods::HitParticles;
 use mako_particles::spawn::{BLOCK_CRACK, BLOCK_DUST, ITEM_CRACK, SLIME, SNOWBALL};
 use mako_particles::{BlockTexture, ParticleSystem, Setting, Sprite};
 use mako_physics::Player;
@@ -17,6 +18,10 @@ use crate::items::{ItemIcons, ParticleIcon};
 const ANIMATION_CRITICAL: u8 = 4;
 const ANIMATION_MAGIC_CRITICAL: u8 = 5;
 const CRITICAL_EMITTER_CAP: usize = 256;
+const OWN_HIT_SLOTS: usize = 4;
+const OWN_HIT_TICKS: u8 = 20;
+const PLAIN_CRIT: u8 = 1;
+const MAGIC_CRIT: u8 = 2;
 const BLINDNESS: u8 = 15;
 const GRASS_BLOCK: u16 = 2;
 const SHARPNESS: i16 = 16;
@@ -125,6 +130,8 @@ pub struct Particles {
     tiles: Option<BlockTiles>,
     items: Arc<ItemIcons>,
     critical_hits: Vec<CriticalHit>,
+    own_hits: [OwnHit; OWN_HIT_SLOTS],
+    pub hit_style: HitParticles,
     own_wet: Option<bool>,
     wet: HashMap<i32, bool>,
     eating: HashMap<i32, Eating>,
@@ -226,6 +233,15 @@ struct CriticalHit {
     entity: i32,
     magic: bool,
     remaining: u8,
+    waves: u8,
+    size: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct OwnHit {
+    entity: i32,
+    kinds: u8,
+    ticks: u8,
 }
 
 impl CriticalHit {
@@ -235,14 +251,17 @@ impl CriticalHit {
         };
         let (width, height) = entity_dimensions(entity.kind);
         let (x, y, z) = entity.pos.to_blocks();
-        mako_particles::critical_wave(
-            system,
-            world,
-            [x, y + f64::from(height) / 2.0, z],
-            width,
-            height,
-            self.magic,
-        );
+        for _ in 0..self.waves {
+            mako_particles::critical_wave(
+                system,
+                world,
+                [x, y + f64::from(height) / 2.0, z],
+                width,
+                height,
+                self.magic,
+                self.size,
+            );
+        }
         true
     }
 }
@@ -269,6 +288,8 @@ impl Particles {
             tiles: None,
             items: Arc::default(),
             critical_hits: Vec::new(),
+            own_hits: [OwnHit::default(); OWN_HIT_SLOTS],
+            hit_style: HitParticles::default(),
             own_wet: None,
             wet: HashMap::new(),
             eating: HashMap::new(),
@@ -441,6 +462,7 @@ impl Particles {
     pub fn clear(&mut self) {
         self.system.clear();
         self.critical_hits.clear();
+        self.own_hits = [OwnHit::default(); OWN_HIT_SLOTS];
         self.own_wet = None;
         self.wet.clear();
         self.eating.clear();
@@ -453,6 +475,9 @@ impl Particles {
             hit.remaining -= 1;
             hit.emit(&mut self.system, world) && hit.remaining > 0
         });
+        for hit in &mut self.own_hits {
+            hit.ticks = hit.ticks.saturating_sub(1);
+        }
     }
 
     fn critical(&mut self, world: &World, entity: i32, magic: bool) {
@@ -460,6 +485,8 @@ impl Particles {
             entity,
             magic,
             remaining: 2,
+            waves: self.hit_style.waves(magic),
+            size: self.hit_style.size,
         };
         if hit.emit(&mut self.system, world) && self.critical_hits.len() < CRITICAL_EMITTER_CAP {
             self.critical_hits.push(hit);
@@ -470,6 +497,7 @@ impl Particles {
         let Some(entity) = world.entities.get(target) else {
             return;
         };
+        let mut kinds = 0;
         let kind = match entity.kind {
             EntityKind::Player { .. } => None,
             EntityKind::Mob { kind } => Some(kind),
@@ -484,6 +512,7 @@ impl Particles {
             && world.effects.get(BLINDNESS).is_none()
         {
             self.critical(world, target, false);
+            kinds |= PLAIN_CRIT;
         }
         if world.inventory.held().is_some_and(|stack| {
             stack.enchantment_level(SHARPNESS) > 0
@@ -492,6 +521,55 @@ impl Particles {
                     && stack.enchantment_level(BANE_OF_ARTHROPODS) > 0)
         }) {
             self.critical(world, target, true);
+            kinds |= MAGIC_CRIT;
+        }
+        if kinds != 0 {
+            self.remember_own_hit(target, kinds);
+        }
+    }
+
+    fn remember_own_hit(&mut self, entity: i32, kinds: u8) {
+        let slot = self
+            .own_hits
+            .iter()
+            .position(|hit| hit.ticks > 0 && hit.entity == entity)
+            .unwrap_or_else(|| {
+                self.own_hits
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, hit)| hit.ticks)
+                    .map_or(0, |(index, _)| index)
+            });
+        let hit = &mut self.own_hits[slot];
+        if hit.ticks == 0 || hit.entity != entity {
+            hit.kinds = 0;
+        }
+        *hit = OwnHit {
+            entity,
+            kinds: hit.kinds | kinds,
+            ticks: OWN_HIT_TICKS,
+        };
+    }
+
+    fn echo_of_own_hit(&mut self, entity: i32, kind: u8) -> bool {
+        if !self.hit_style.always_show {
+            return false;
+        }
+        let Some(hit) = self
+            .own_hits
+            .iter_mut()
+            .find(|hit| hit.ticks > 0 && hit.entity == entity && hit.kinds & kind != 0)
+        else {
+            return false;
+        };
+        hit.kinds &= !kind;
+        true
+    }
+
+    fn server_critical(&mut self, world: &World, entity: i32, magic: bool) {
+        let kind = if magic { MAGIC_CRIT } else { PLAIN_CRIT };
+        if !self.echo_of_own_hit(entity, kind) {
+            self.critical(world, entity, magic);
         }
     }
 
@@ -551,8 +629,8 @@ impl Particles {
                     blocks,
                 } => mako_particles::explosion(&mut self.system, *center, *radius, blocks),
                 ParticleEvent::Animation { entity, kind } => match *kind {
-                    ANIMATION_CRITICAL => self.critical(world, *entity, false),
-                    ANIMATION_MAGIC_CRITICAL => self.critical(world, *entity, true),
+                    ANIMATION_CRITICAL => self.server_critical(world, *entity, false),
+                    ANIMATION_MAGIC_CRITICAL => self.server_critical(world, *entity, true),
                     _ => {}
                 },
             }
@@ -713,6 +791,148 @@ mod tests {
             &world,
         );
         assert!(particles.system.is_empty());
+    }
+
+    fn target_world(enchanted: bool) -> World {
+        let mut world = World::new();
+        world.entities.spawn(
+            90000,
+            mako_world::Entity::new(
+                EntityKind::Player { uuid: 0 },
+                FixedPos {
+                    x: 16,
+                    y: 128,
+                    z: 96,
+                },
+                0,
+                0,
+            ),
+        );
+        if enchanted {
+            let mut sword = ItemStack::new(276, 1, 0);
+            sword.enchantments.push(Enchantment {
+                id: SHARPNESS,
+                level: 1,
+            });
+            world.inventory.set_slot(HOTBAR_START, Some(sword));
+        }
+        world
+    }
+
+    fn falling_player() -> Player {
+        let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+        player.on_ground = false;
+        player.fall_distance = 2.0;
+        player
+    }
+
+    fn sparks(particles: &Particles, cell: [i32; 2]) -> usize {
+        particles
+            .system
+            .particles()
+            .iter()
+            .filter(|p| p.sprite == Sprite::Sheet { cell })
+            .count()
+    }
+
+    fn crit_style(crits: u8, sharpness: u8, always_show: bool, size: f32) -> HitParticles {
+        HitParticles {
+            crits,
+            sharpness,
+            always_show,
+            size,
+        }
+    }
+
+    #[test]
+    fn multipliers_repeat_each_wave_and_size_scales_the_sparks() {
+        let world = target_world(true);
+        let player = falling_player();
+        let mut plain = Particles::new();
+        let mut boosted = Particles::new();
+        boosted.hit_style = crit_style(3, 5, false, 1.5);
+        plain.attack(&world, &player, 90000);
+        boosted.attack(&world, &player, 90000);
+        let (crit, magic) = ([1, 4], [2, 4]);
+        assert!(sparks(&plain, crit) > 0 && sparks(&plain, magic) > 0);
+        assert!(sparks(&boosted, crit) > sparks(&plain, crit));
+        assert!(sparks(&boosted, magic) > sparks(&plain, magic));
+        assert!(sparks(&boosted, crit) <= 3 * 16);
+        assert!(sparks(&boosted, magic) <= 5 * 16);
+        let mut bigger = Particles::new();
+        bigger.hit_style = crit_style(1, 1, false, 1.5);
+        bigger.attack(&world, &player, 90000);
+        assert_eq!(bigger.system.len(), plain.system.len());
+        for (a, b) in plain
+            .system
+            .particles()
+            .iter()
+            .zip(bigger.system.particles())
+        {
+            assert_eq!(b.scale, a.scale * 1.5);
+        }
+    }
+
+    #[test]
+    fn hits_without_vanilla_crit_conditions_show_no_crits() {
+        let world = target_world(false);
+        let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+        player.on_ground = true;
+        let mut particles = Particles::new();
+        particles.hit_style = crit_style(5, 5, true, 2.0);
+        particles.attack(&world, &player, 90000);
+        assert!(particles.system.is_empty());
+    }
+
+    #[test]
+    fn always_show_draws_own_crits_once_and_skips_the_server_echo() {
+        let world = target_world(false);
+        let player = falling_player();
+        let echo = [ParticleEvent::Animation {
+            entity: 90000,
+            kind: ANIMATION_CRITICAL,
+        }];
+        let mut vanilla = Particles::new();
+        vanilla.attack(&world, &player, 90000);
+        let local = vanilla.system.len();
+        vanilla.apply(&echo, [0.0; 3], &world);
+        assert!(vanilla.system.len() > local);
+
+        let mut once = Particles::new();
+        once.hit_style = crit_style(1, 1, true, 1.0);
+        once.attack(&world, &player, 90000);
+        let local = once.system.len();
+        assert!(local > 0);
+        once.apply(&echo, [0.0; 3], &world);
+        assert_eq!(once.system.len(), local);
+        once.apply(&echo, [0.0; 3], &world);
+        assert!(once.system.len() > local);
+    }
+
+    #[test]
+    fn server_crits_on_other_targets_and_after_the_window_still_show() {
+        let world = target_world(false);
+        let player = falling_player();
+        let mut particles = Particles::new();
+        particles.hit_style = crit_style(1, 1, true, 1.0);
+        particles.attack(&world, &player, 90000);
+        for _ in 0..OWN_HIT_TICKS {
+            particles.tick(&world);
+        }
+        particles.system.clear();
+        particles.apply(
+            &[ParticleEvent::Animation {
+                entity: 90000,
+                kind: ANIMATION_CRITICAL,
+            }],
+            [0.0; 3],
+            &world,
+        );
+        assert!(!particles.system.is_empty());
+        particles.attack(&world, &player, 90000);
+        assert!(!particles.echo_of_own_hit(90000, MAGIC_CRIT));
+        assert!(particles.echo_of_own_hit(90000, PLAIN_CRIT));
+        assert!(!particles.echo_of_own_hit(7, PLAIN_CRIT));
     }
 
     #[test]

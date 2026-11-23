@@ -1,6 +1,14 @@
 @group(0) @binding(0) var background: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 
+struct Look {
+    radius: f32,
+    saturation: f32,
+    brightness: f32,
+    pad: f32,
+}
+@group(0) @binding(2) var<uniform> look: Look;
+
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -24,16 +32,17 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn horizontal(input: VertexOutput) -> @location(0) vec4<f32> {
-    let step = 2.4 / f32(textureDimensions(background).x);
+    let step = 2.4 * look.radius / f32(textureDimensions(background).x);
     return vec4<f32>(blur(input.uv, vec2<f32>(step, 0.0)), 1.0);
 }
 
 @fragment
 fn vertical(input: VertexOutput) -> @location(0) vec4<f32> {
-    let step = 1.2 / f32(textureDimensions(background).y);
+    let step = 1.2 * look.radius / f32(textureDimensions(background).y);
     let color = blur(input.uv, vec2<f32>(0.0, step));
     let gray = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    return vec4<f32>(mix(color, vec3<f32>(gray), 0.55) * 0.72, 1.0);
+    let shaded = mix(vec3<f32>(gray), color, look.saturation) * look.brightness;
+    return vec4<f32>(clamp(shaded, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 @fragment
