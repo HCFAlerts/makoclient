@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use mako_auth::{Auth, AuthError, Endpoints, GameSession, MAX_LOOKUP, PlayerCosmetics, Secret};
 
-use crate::cosmetics::{CapeChoice, Owned};
+use crate::cosmetics::{CapeChoice, Owned, unlocked_in};
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -50,7 +50,7 @@ pub struct CosmeticsSync {
     sent: Option<CapeChoice>,
     next_scan: Option<Instant>,
     next_refresh: Option<Instant>,
-    owned_known: bool,
+    owned: Option<Owned>,
 }
 
 impl CosmeticsSync {
@@ -63,7 +63,7 @@ impl CosmeticsSync {
             sent: None,
             next_scan: None,
             next_refresh: None,
-            owned_known: false,
+            owned: None,
         }
     }
 
@@ -96,7 +96,7 @@ impl CosmeticsSync {
     pub fn tick(
         &mut self,
         now: Instant,
-        own: CapeChoice,
+        choice: CapeChoice,
         own_uuid: Option<u128>,
         players: impl Iterator<Item = u128>,
     ) {
@@ -107,8 +107,15 @@ impl CosmeticsSync {
         if self.next_refresh.is_none_or(|at| now >= at) && jobs.send(Job::Refresh).is_ok() {
             self.next_refresh = Some(now + OWNED_EVERY);
         }
-        if self.owned_known && self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
-            self.sent = Some(own);
+        if let Some(owned) = self.owned {
+            let own = if unlocked_in(choice, Some(owned)) {
+                choice
+            } else {
+                CapeChoice::None
+            };
+            if self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
+                self.sent = Some(own);
+            }
         }
         if self.next_scan.is_some_and(|at| now < at) {
             return;
@@ -158,7 +165,7 @@ impl CosmeticsSync {
                 Ok(Answer::Capes(found)) => self.apply(found, now),
                 Ok(Answer::Owned(owned)) => {
                     crate::cosmetics::set_owned(owned);
-                    self.owned_known = true;
+                    self.owned = Some(owned);
                 }
                 Err(TryRecvError::Empty) => {
                     self.found = Some(found);
@@ -311,7 +318,7 @@ mod tests {
         let sync = CosmeticsSync {
             jobs: Some(jobs),
             found: Some(found),
-            owned_known: true,
+            owned: Some(Owned::from_items(["mako_beta"])),
             ..CosmeticsSync::disabled()
         };
         (sync, inbox, outbox)
@@ -343,7 +350,7 @@ mod tests {
     #[test]
     fn equip_waits_for_the_owned_list_and_refresh_repeats() {
         let (mut sync, inbox, _outbox) = sync();
-        sync.owned_known = false;
+        sync.owned = None;
         let now = Instant::now();
         sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
         sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
@@ -357,6 +364,26 @@ mod tests {
             std::iter::empty(),
         );
         assert!(matches!(inbox.try_iter().next(), Some(Job::Refresh)));
+    }
+
+    #[test]
+    fn first_equip_uses_the_owned_list_that_just_arrived() {
+        let (mut sync, inbox, outbox) = sync();
+        sync.owned = None;
+        let now = Instant::now();
+        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        outbox
+            .send(Answer::Owned(Owned::from_items([crate::cosmetics::BETA])))
+            .unwrap();
+        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        let equips: Vec<CapeChoice> = inbox
+            .try_iter()
+            .filter_map(|job| match job {
+                Job::Equip(cape) => Some(cape),
+                Job::Lookup(_) | Job::Refresh => None,
+            })
+            .collect();
+        assert_eq!(equips, [CapeChoice::None]);
     }
 
     #[test]
