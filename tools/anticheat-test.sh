@@ -51,8 +51,10 @@ if ! server_running; then
 fi
 
 target_pid=""
+second_pid=""
 cleanup() {
   if [[ -n "$target_pid" ]]; then kill "$target_pid" 2>/dev/null || true; fi
+  if [[ -n "$second_pid" ]]; then kill "$second_pid" 2>/dev/null || true; fi
   if [[ "$started_here" == 1 && "$keep_running" == 0 ]]; then
     "$root/tools/grim-server.sh" --stop
   elif [[ "$keep_running" == 1 ]]; then
@@ -110,14 +112,22 @@ for scenario in "${scenarios[@]}"; do
   echo "scenario: $scenario"
   route_file="$routes/scenarios/$scenario.route"
   target_route=""
+  second_route=""
   if [[ -f "$route_file" ]]; then
     target_key="$(sed -n 's/^#[[:space:]]*target:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$route_file" | head -1)"
     [[ -n "$target_key" ]] && target_route="$routes/targets/$target_key.route"
+    second_key="$(sed -n 's/^#[[:space:]]*target2:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$route_file" | head -1)"
+    [[ -n "$second_key" ]] && second_route="$routes/targets/$second_key.route"
   fi
   marker="$(wc -l < "$log")"
   if [[ -n "$target_route" ]]; then
     "$exe" --connect "localhost:$port" --name "$target_name" --headless --bot-route "$target_route" --seconds 120 > "$runs/$scenario.target.log" 2>&1 &
     target_pid=$!
+    sleep 6
+  fi
+  if [[ -n "$second_route" ]]; then
+    "$exe" --connect "localhost:$port" --name "${target_name}2" --headless --bot-route "$second_route" --seconds 120 > "$runs/$scenario.target2.log" 2>&1 &
+    second_pid=$!
     sleep 6
   fi
   client_exit=0
@@ -131,6 +141,11 @@ for scenario in "${scenarios[@]}"; do
     wait "$target_pid" 2>/dev/null || true
     target_pid=""
   fi
+  if [[ -n "$second_pid" ]]; then
+    kill "$second_pid" 2>/dev/null || true
+    wait "$second_pid" 2>/dev/null || true
+    second_pid=""
+  fi
   sleep 3
 
   bot="$(report_of "$marker" "$name" "$runs/$scenario.report.txt")"
@@ -138,6 +153,11 @@ for scenario in "${scenarios[@]}"; do
   [[ -n "$target_route" ]] && tgt="$(report_of "$marker" "$target_name" "$runs/$scenario.target-report.txt")"
   bot_flags="${bot%%|*}"; bot_checks="${bot#*|}"
   tgt_flags="${tgt%%|*}"; tgt_checks="${tgt#*|}"
+  if [[ -n "$second_route" ]]; then
+    second="$(report_of "$marker" "${target_name}2" "$runs/$scenario.target2-report.txt")"
+    tgt_flags=$((tgt_flags + ${second%%|*}))
+    for item in ${second#*|}; do tgt_checks="$tgt_checks ${target_name}2:$item"; done
+  fi
   actions="$(sed -n 's/^route actions: //p' "$runs/$scenario.client.log" | head -1)"
 
   if [[ "$client_exit" != 0 ]]; then
@@ -163,7 +183,7 @@ echo
 for row in "${rows[@]}"; do
   IFS='|' read -r scenario status _ <<< "$row"
   [[ "$status" == FLAGGED || "$status" == KNOWN* ]] || continue
-  for report in "$runs/$scenario.report.txt" "$runs/$scenario.target-report.txt"; do
+  for report in "$runs/$scenario.report.txt" "$runs/$scenario.target-report.txt" "$runs/$scenario.target2-report.txt"; do
     if [[ -f "$report" ]] && grep -q '^flags: [1-9]' "$report"; then
       echo "== $(basename "$report")"
       cat "$report"

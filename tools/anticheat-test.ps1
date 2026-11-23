@@ -56,6 +56,7 @@ if (-not (Test-ServerRunning)) {
 
 $exitCode = 0
 $targetProc = $null
+$secondProc = $null
 try {
   Write-Output "waiting for the server to finish loading"
   $deadline = (Get-Date).AddSeconds(240)
@@ -100,9 +101,12 @@ try {
       $routeFile = Join-Path $routes "scenarios\$s.route"
       $isRoute = Test-Path $routeFile
       $targetRoute = $null
+      $secondRoute = $null
       if ($isRoute) {
         $header = Select-String -Path $routeFile -Pattern '^#\s*target:\s*(\S+)' | Select-Object -First 1
         if ($header) { $targetRoute = Join-Path $routes "targets\$($header.Matches[0].Groups[1].Value).route" }
+        $header = Select-String -Path $routeFile -Pattern '^#\s*target2:\s*(\S+)' | Select-Object -First 1
+        if ($header) { $secondRoute = Join-Path $routes "targets\$($header.Matches[0].Groups[1].Value).route" }
       }
       $marker = @(Get-Content $log -Encoding UTF8).Count
       $clientOut = Join-Path $runs "$s.client.log"
@@ -113,6 +117,12 @@ try {
         $targetProc = Start-Client $TargetName @("--bot-route", $targetRoute, "--seconds", "120") $targetOut
         Start-Sleep -Seconds 6
       }
+      $secondProc = $null
+      if ($secondRoute) {
+        if (-not (Test-Path $secondRoute)) { throw "target route not found: $secondRoute" }
+        $secondProc = Start-Client "${TargetName}2" @("--bot-route", $secondRoute, "--seconds", "120") (Join-Path $runs "$s.target2.log")
+        Start-Sleep -Seconds 6
+      }
       $clientArgs = if ($isRoute) { @("--bot-route", $routeFile) } else { @("--bot", $s, "--seconds", "$Seconds") }
       $p = Start-Client $Name $clientArgs $clientOut
       $p.WaitForExit()
@@ -120,6 +130,10 @@ try {
       if ($targetProc) {
         if (-not $targetProc.HasExited) { Stop-Process -Id $targetProc.Id -Force -ErrorAction SilentlyContinue }
         $targetProc = $null
+      }
+      if ($secondProc) {
+        if (-not $secondProc.HasExited) { Stop-Process -Id $secondProc.Id -Force -ErrorAction SilentlyContinue }
+        $secondProc = $null
       }
       Start-Sleep -Seconds 3
 
@@ -129,6 +143,11 @@ try {
       if ($targetRoute) {
         $tgtReport = Invoke-Report $marker $TargetName
         Set-Content (Join-Path $runs "$s.target-report.txt") $tgtReport.Text
+      }
+      if ($secondRoute) {
+        $secondReport = Invoke-Report $marker "${TargetName}2"
+        Set-Content (Join-Path $runs "$s.target2-report.txt") $secondReport.Text
+        $tgtReport = [pscustomobject]@{ Count = $tgtReport.Count + $secondReport.Count; Checks = "$($tgtReport.Checks) ${TargetName}2:$($secondReport.Checks)"; Text = $tgtReport.Text }
       }
 
       $actions = ""
@@ -151,6 +170,7 @@ try {
   Write-Output "per-scenario client logs and reports: $runs"
 } finally {
   if ($targetProc -and -not $targetProc.HasExited) { Stop-Process -Id $targetProc.Id -Force -ErrorAction SilentlyContinue }
+  if ($secondProc -and -not $secondProc.HasExited) { Stop-Process -Id $secondProc.Id -Force -ErrorAction SilentlyContinue }
   if ($startedHere -and -not $KeepRunning) {
     & $serverScript -Stop
   } elseif ($KeepRunning) {
