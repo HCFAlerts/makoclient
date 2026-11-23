@@ -6,7 +6,7 @@ import vm from "node:vm";
 const file = (path) => readFileSync(new URL(`../web/${path}`, import.meta.url), "utf8");
 const context = { module: { exports: {} } };
 vm.runInNewContext(file("showcase.js"), context);
-const { MODS, message } = context.module.exports;
+const { MODS, messages } = context.module.exports;
 const rows = [...file("server-control.html").matchAll(/<tr><td><code>([a-z0-9_]+)<\/code><\/td><td>([^<]+)<\/td><td>([^<]+)<\/td>/g)];
 
 test("demo mods match the public feature list", () => {
@@ -23,11 +23,39 @@ test("the page names the real number of mods", () => {
   assert.ok(named.every((count) => count === mods.length), `${named} should be ${mods.length}`);
 });
 
-test("the server view shows valid control messages", () => {
-  const plain = (value) => JSON.parse(JSON.stringify(value));
-  assert.deepEqual(plain(message([], false)), { v: 1, type: "reset" });
-  assert.deepEqual(plain(message(["zoom"], false)).mods.map((mod) => mod.id), ["zoom"]);
-  assert.deepEqual(plain(message(["zoom"], true)).mods.map((mod) => mod.id), ["*"]);
+function locked(list) {
+  let wildcard = false;
+  const disabled = new Set();
+  const allowed = new Set();
+  for (const { v, type, mods = [] } of list) {
+    assert.equal(v, 1);
+    const ids = mods.map((mod) => mod.id ?? mod);
+    if (type === "reset") {
+      wildcard = false;
+      disabled.clear();
+      allowed.clear();
+    } else if (type === "disable") {
+      for (const id of ids) {
+        wildcard ||= id === "*";
+        disabled.add(id);
+        allowed.delete(id);
+      }
+    } else {
+      assert.equal(type, "allow");
+      ids.forEach((id) => { disabled.delete(id); allowed.add(id); });
+    }
+  }
+  return (id) => !allowed.has(id) && (wildcard || disabled.has(id));
+}
+
+test("the server view messages leave the shown mods locked", () => {
+  const plain = (...args) => JSON.parse(JSON.stringify(messages(...args)));
+  const none = locked(plain([], false));
+  assert.ok(!none("zoom"));
+  const some = locked([...plain(["zoom", "fps"], false), ...plain(["fps"], false)]);
+  assert.ok(some("fps") && !some("zoom"));
+  const all = locked(plain([], true, ["zoom"]));
+  assert.ok(all("fps") && all("waypoints") && !all("zoom"));
 });
 
 test("the demo loads nothing from other hosts", () => {

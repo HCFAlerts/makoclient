@@ -17,15 +17,21 @@
     return { id, reason: REASON };
   }
 
-  function message(blocked, everything) {
+  function messages(blocked, everything, allowed = []) {
+    const list = [{ v: 1, type: "reset" }];
     if (everything) {
-      return { v: 1, type: "disable", mods: [rule("*")] };
+      list.push({ v: 1, type: "disable", mods: [rule("*")] });
+      if (allowed.length) {
+        list.push({ v: 1, type: "allow", mods: allowed });
+      }
+    } else if (blocked.length) {
+      list.push({ v: 1, type: "disable", mods: blocked.map(rule) });
     }
-    return blocked.length ? { v: 1, type: "disable", mods: blocked.map(rule) } : { v: 1, type: "reset" };
+    return list;
   }
 
   if (typeof module !== "undefined") {
-    module.exports = { MODS, message };
+    module.exports = { MODS, messages };
     return;
   }
 
@@ -41,6 +47,7 @@
   const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const enabled = new Set(MODS.filter((mod) => mod.on).map((mod) => mod.id));
   const blocked = new Set();
+  const allowed = new Set();
   const crosshair = { shape: "Cross", size: 6, thickness: 2, gap: 2, color: "White" };
   const clicks = { left: [], right: [] };
   const held = new Set();
@@ -50,12 +57,14 @@
   let sprint = false;
   let heading = 0.5;
   let zoomed = false;
+  let pointerKey = null;
+  let zoomHeld = false;
   let scene = null;
   let visible = false;
   let frames = [];
   let drawn = 0;
 
-  const isBlocked = (id) => everything || blocked.has(id);
+  const isBlocked = (id) => everything ? !allowed.has(id) : blocked.has(id);
   const active = (id) => enabled.has(id) && !isBlocked(id);
 
   function renderList() {
@@ -89,7 +98,7 @@
     }
     $(".server-tools").hidden = view !== "server";
     $(".crosshair-tools").hidden = view !== "player" || !active("custom_crosshair");
-    $(".wire").textContent = JSON.stringify(message([...blocked], everything));
+    $(".wire").textContent = messages([...blocked], everything, [...allowed]).map((entry) => JSON.stringify(entry)).join("\n");
   }
 
   function renderHud() {
@@ -203,11 +212,8 @@
     }
     const id = row.dataset.id;
     if (view === "server") {
-      if (everything) {
-        everything = false;
-        MODS.forEach((mod) => blocked.add(mod.id));
-      }
-      blocked[blocked.has(id) ? "delete" : "add"](id);
+      const changed = everything ? allowed : blocked;
+      changed[changed.has(id) ? "delete" : "add"](id);
     } else if (!isBlocked(id)) {
       enabled[enabled.has(id) ? "delete" : "add"](id);
     }
@@ -223,10 +229,12 @@
     } else if (event.target.closest(".all-off")) {
       everything = true;
       blocked.clear();
+      allowed.clear();
       update();
     } else if (event.target.closest(".reset")) {
       everything = false;
       blocked.clear();
+      allowed.clear();
       update();
     } else if (event.target.closest(".edit")) {
       editing = !editing;
@@ -283,9 +291,12 @@
     if (event.target.closest(".sprint")) {
       toggleSprint();
     } else if (key) {
-      press(key.dataset.key, true);
+      pointerKey = key.dataset.key;
     } else {
-      press(event.button === 2 ? "right" : "left", true);
+      pointerKey = event.button === 2 ? "right" : "left";
+    }
+    if (pointerKey) {
+      press(pointerKey, true);
     }
   });
 
@@ -311,12 +322,26 @@
     setZoom(false);
     renderKeys();
   }
-  window.addEventListener("pointerup", release);
-  window.addEventListener("pointercancel", release);
+
+  function pointerEnd() {
+    if (pointerKey) {
+      press(pointerKey, false);
+      pointerKey = null;
+    }
+    if (zoomHeld) {
+      zoomHeld = false;
+      setZoom(false);
+    }
+  }
+  window.addEventListener("pointerup", pointerEnd);
+  window.addEventListener("pointercancel", pointerEnd);
   window.addEventListener("blur", release);
 
   const zoom = $(".zoom");
-  zoom.addEventListener("pointerdown", () => setZoom(true));
+  zoom.addEventListener("pointerdown", () => {
+    zoomHeld = true;
+    setZoom(true);
+  });
   zoom.addEventListener("keydown", (event) => {
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
@@ -328,7 +353,13 @@
 
   const KEYS = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", Space: "space" };
   window.addEventListener("keydown", (event) => {
-    if (!visible || event.repeat || event.altKey || event.metaKey || event.target.closest("input, select, textarea")) {
+    if (!visible || event.altKey || event.metaKey || event.target.closest("input, select, textarea")) {
+      return;
+    }
+    if (event.code === "Space" && document.activeElement === stage && !event.ctrlKey) {
+      event.preventDefault();
+    }
+    if (event.repeat) {
       return;
     }
     if (event.code.startsWith("Control")) {
@@ -338,9 +369,6 @@
     } else if (event.code === "KeyC") {
       setZoom(true);
     } else if (KEYS[event.code]) {
-      if (event.code === "Space" && document.activeElement === stage) {
-        event.preventDefault();
-      }
       press(KEYS[event.code], true);
     }
   });
