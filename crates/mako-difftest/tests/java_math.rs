@@ -56,6 +56,22 @@ fn square_root_matches_java_across_float_exponents() -> Result {
 }
 
 #[test]
+fn fast_atan2_matches_java_tables_bit_for_bit() -> Result {
+    let bytes = oracle("atan2", 24, 81 + 8192)?;
+    for record in bytes.as_chunks::<24>().0 {
+        let y = f64::from_bits(u64::from_be_bytes(record[0..8].try_into()?));
+        let x = f64::from_bits(u64::from_be_bytes(record[8..16].try_into()?));
+        let expected = u64::from_be_bytes(record[16..24].try_into()?);
+        assert_eq!(
+            mako_physics::atan2(y, x).to_bits(),
+            expected,
+            "atan2({y:?}, {x:?})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn floor_matches_java_at_integer_boundaries_and_overflow() -> Result {
     let bytes = oracle("floor", 12, 8193 + 21)?;
     for record in bytes.as_chunks::<12>().0 {

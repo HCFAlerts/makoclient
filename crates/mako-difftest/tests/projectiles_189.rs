@@ -3,32 +3,16 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mako_physics::{Aabb, Projectile};
+use mako_physics::{Aabb, EntityHit, HitBox, Projectile, entity_box};
 use mako_protocol::play::ClientboundPacket;
 use mako_world::{BlockState, Column, ColumnPos, FixedPos, World, angle_degrees};
 use serde_json::Value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-const ANGLE_TOLERANCE: f32 = 1.0e-3;
-
-const UNSUPPORTED: &[(&str, i64, &str)] = &[
-    (
-        "arrow_up",
-        39,
-        "the arrow falls onto the shooter's head; client-side entity hits are not implemented",
-    ),
-    (
-        "rod_cast_ground",
-        30,
-        "the bobber reaches the floor; bobber block collision is not implemented",
-    ),
-    (
-        "rod_cast_water",
-        30,
-        "the bobber reaches the water; bobber floating is not implemented",
-    ),
-];
+const OBJECT_ARROW: u8 = 60;
+const OBJECT_BOBBER: u8 = 90;
+const FIRST_TARGET_ID: i32 = 90_000;
 
 fn dir(kind: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -125,13 +109,18 @@ fn apply(tracked: &mut BTreeMap<i32, Tracked>, packet: ClientboundPacket) {
     };
     match packet {
         ClientboundPacket::SpawnObject(p) => {
-            if let Some(projectile) = Projectile::spawn(
+            if let Some(mut projectile) = Projectile::spawn(
                 p.kind,
                 blocks(p.pos),
                 angle_degrees(p.yaw),
                 angle_degrees(p.pitch),
                 p.velocity,
             ) {
+                projectile.set_owner(match p.kind {
+                    OBJECT_ARROW => (p.data > 0).then_some(p.data),
+                    OBJECT_BOBBER => Some(p.data),
+                    _ => None,
+                });
                 tracked.insert(
                     p.entity_id,
                     Tracked {
@@ -167,6 +156,56 @@ fn apply(tracked: &mut BTreeMap<i32, Tracked>, packet: ClientboundPacket) {
     }
 }
 
+fn hit_boxes(state: &Value, own_id: i32, own_hit: EntityHit) -> Result<Vec<HitBox>> {
+    let mut boxes = vec![HitBox {
+        id: own_id,
+        bb: entity_box(
+            f64_bits(&state["x"])?,
+            f64_bits(&state["y"])?,
+            f64_bits(&state["z"])?,
+            0.6,
+            1.8,
+        ),
+        hit: own_hit,
+    }];
+    for (i, target) in state["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if target["collidable"].as_bool() != Some(true) {
+            continue;
+        }
+        let corners = target["box"]
+            .as_array()
+            .ok_or("box")?
+            .iter()
+            .map(f64_bits)
+            .collect::<Result<Vec<f64>>>()?;
+        let [min_x, min_y, min_z, max_x, max_y, max_z] = corners[..] else {
+            return Err("box needs six corners".into());
+        };
+        boxes.push(HitBox {
+            id: FIRST_TARGET_ID + i32::try_from(i)?,
+            bb: Aabb {
+                min_x,
+                min_y,
+                min_z,
+                max_x,
+                max_y,
+                max_z,
+            },
+            hit: if target["player"].as_bool() == Some(true) {
+                EntityHit::Remove
+            } else {
+                EntityHit::Bounce
+            },
+        });
+    }
+    Ok(boxes)
+}
+
 fn compare(name: &str, tick: i64, id: i32, p: &Projectile, want: &Value) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let pos = p.position();
@@ -191,7 +230,7 @@ fn compare(name: &str, tick: i64, id: i32, p: &Projectile, want: &Value) -> Resu
     }
     for (key, ours) in [("yaw", yaw), ("pitch", pitch)] {
         let w = f32_bits(&want[key])?;
-        if (ours - w).abs() > ANGLE_TOLERANCE {
+        if ours.to_bits() != w.to_bits() {
             out.push(format!(
                 "{name} tick {tick} entity {id}: {key} {ours} != {w}"
             ));
@@ -207,17 +246,26 @@ fn run(trace_path: &Path) -> Result<(usize, Vec<String>)> {
         dir("scenarios").join(format!("{name}.json")),
     )?)?;
     let world = build_world(&scenario)?;
-    let cutoff = UNSUPPORTED
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|(_, tick, _)| *tick);
+    let ticks = trace["ticks"].as_array().ok_or("ticks")?;
+    let own_id = ticks
+        .first()
+        .and_then(|initial| initial["entity_id"].as_i64())
+        .map(i32::try_from)
+        .transpose()?
+        .unwrap_or(-1);
+    let own_hit = if scenario["creative"].as_bool() == Some(true) {
+        EntityHit::Pass
+    } else {
+        EntityHit::Bounce
+    };
     let mut tracked = BTreeMap::new();
+    let mut randoms: BTreeMap<i32, i64> = BTreeMap::new();
     let mut scratch: Vec<Aabb> = Vec::new();
     let mut checked = 0;
     let mut errors = Vec::new();
-    for state in trace["ticks"].as_array().ok_or("ticks")? {
+    for state in ticks {
         let tick = int(&state["tick"])?;
-        if tick < 0 || cutoff.is_some_and(|c| tick >= c) {
+        if tick < 0 {
             continue;
         }
         for r in state["received"].as_array().into_iter().flatten() {
@@ -228,10 +276,24 @@ fn run(trace_path: &Path) -> Result<(usize, Vec<String>)> {
             payload.extend(from_hex(r["wire"].as_str().ok_or("wire")?)?);
             apply(&mut tracked, ClientboundPacket::decode(&payload)?);
         }
-        for t in tracked.values_mut() {
-            t.projectile.tick(&world, &mut scratch);
+        let boxes = hit_boxes(state, own_id, own_hit)?;
+        for (id, t) in tracked.iter_mut() {
+            if let Some(&random) = randoms.get(id) {
+                t.projectile.set_random_state(random);
+            }
+            t.projectile.tick(&world, &boxes, &mut scratch);
         }
+        tracked.retain(|_, t| !t.projectile.is_removed());
         let seen = state["projectiles"].as_array().ok_or("projectiles")?;
+        randoms.clear();
+        for want in seen {
+            if let Some(random) = want["random"].as_str() {
+                randoms.insert(
+                    i32::try_from(int(&want["id"])?)?,
+                    i64::from_str_radix(random, 16)?,
+                );
+            }
+        }
         let mut ids: Vec<i32> = Vec::new();
         for want in seen {
             let id = i32::try_from(int(&want["id"])?)?;
@@ -258,7 +320,7 @@ fn projectiles_match_the_189_client_tick_by_tick() -> Result {
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
     paths.sort();
-    assert!(paths.len() >= 16, "missing projectile traces");
+    assert!(paths.len() >= 19, "missing projectile traces");
     let mut checked = 0;
     let mut errors = Vec::new();
     for path in &paths {
