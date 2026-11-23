@@ -170,6 +170,7 @@ mod tests {
     use mako_world::Enchantment;
 
     use super::*;
+    use crate::survival::enchantments::BOOK;
 
     const DIAMOND_SWORD: u16 = 276;
     const DIAMOND: u16 = 264;
@@ -281,6 +282,18 @@ mod tests {
             levels(&books.output.expect("output")),
             [(20, 2), (21, 3), (34, 1)]
         );
+    }
+
+    #[test]
+    fn a_plain_book_takes_no_enchantments() {
+        let plain = ItemStack::new(BOOK, 1, 0);
+        let book = tagged(ENCHANTED_BOOK, 0, &[(34, 1)], 0);
+        assert_eq!(
+            forge(Some(&plain), Some(&book), "", false),
+            Forge::default()
+        );
+        let into_book = forge(Some(&book), Some(&book), "", false);
+        assert_eq!(levels(&into_book.output.expect("output")), [(34, 2)]);
     }
 
     #[test]

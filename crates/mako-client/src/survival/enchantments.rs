@@ -160,6 +160,9 @@ pub fn fits_table(info: &Info, item: u16) -> bool {
 }
 
 pub fn fits_anvil(info: &Info, item: u16) -> bool {
+    if item == BOOK {
+        return false;
+    }
     if item == ENCHANTED_BOOK || fits_table(info, item) {
         return true;
     }
