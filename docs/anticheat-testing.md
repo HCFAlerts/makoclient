@@ -209,3 +209,18 @@ Not expressible yet: inventory clicks while walking (needs window click and clos
 | all other 28 | 0 | |
 
 Server sprint reset: every fight burst started with an offset of 0.0294 (0.03 for diagonal input), the difference between walk and sprint acceleration times 0.98, then decayed with ground friction. It came once per sprint segment with more than one hit. After the first sprint hit the server clears its sprint flag and sends the own entity metadata (sprint bit off) and a movement speed snapshot without the sprint modifier. Vanilla 1.8.9 sets its sprint flag from the metadata; with the sprint key held it sprints again in the next tick and adds the modifier back. Mako ignored the flag, applied the snapshot, stayed "sprinting" without the modifier and walked for a tick or two. Fixed: `Player::apply_server_flags`, used by the client and the headless bot, and by the movement difftest for recorded metadata. The oracle records own entity metadata (`wire` scenarios) and a `server_sprint` event clears the sprint flag on the integrated server; the `sprint_reset_*` scenarios cover holding the key, W only, strafing, backing off, jumping and diagonal input.
+
+### Run with the sprint reset fix (run 45206629480, 2026-11-23)
+
+All 9 basic and 67 route scenarios plus 10 extra `hit-stand` runs (two-attackers was added after this run). 73 of 76 scenarios clean, `kb-web` KNOWN (Grim #522, Simulation 5, AntiKB 1).
+
+| Scenario | Bot flags | First run | Status |
+| --- | --- | --- | --- |
+| fight-long | 0 | 93 | fixed |
+| fight-slabs | 0 | 30 | fixed |
+| fight-stairs | 0 | 8 | fixed |
+| strafe-circle-fight | 0 | 4 | fixed |
+| lava-bucket | 0 | 3 | clean this run; the first-run flags decayed by 0.8 per tick (water drag), not repeated yet |
+| fight-edge | 15 (max 0.0143) | 22 | open, #475: starts at 0.0088 = 0.0294 x 0.3, a sneaking tick with a different speed modifier |
+| tp-then-move | 1 (0.00588) | 1 | open, #476: 0.00588 = 0.006 x 0.98, sprint vs walk air speed in one tick |
+| stap-jump-reset | 1 (0.00588) | 0 | open, #476: same signature |
