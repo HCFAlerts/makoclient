@@ -41,6 +41,7 @@ enum Id {
     Language,
     GuiScale,
     Vsync,
+    InactivityFps,
     Fullscreen,
     FullscreenMode,
     Invert,
@@ -82,6 +83,7 @@ enum VideoItem {
     Slider(Slider),
     GuiScale,
     Vsync,
+    InactivityFps,
     Fullscreen,
     FullscreenMode,
     Graphics,
@@ -96,7 +98,7 @@ enum VideoItem {
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 19] = [
+const VIDEO: [VideoItem; 20] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -116,6 +118,7 @@ const VIDEO: [VideoItem; 19] = [
     VideoItem::FarDistance,
     VideoItem::ExactDistance,
     VideoItem::FullscreenMode,
+    VideoItem::InactivityFps,
 ];
 
 type Cell = (Id, &'static str);
@@ -392,6 +395,9 @@ impl OptionsMenu {
                         VideoItem::Slider(kind) => (Id::Slider(kind), options.label(kind), true),
                         VideoItem::GuiScale => (Id::GuiScale, options.gui_scale_label(), true),
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
+                        VideoItem::InactivityFps => {
+                            (Id::InactivityFps, options.inactivity_fps_label(), true)
+                        }
                         VideoItem::Fullscreen => (Id::Fullscreen, options.fullscreen_label(), true),
                         VideoItem::FullscreenMode => {
                             (Id::FullscreenMode, options.fullscreen_mode_label(), true)
@@ -731,6 +737,7 @@ impl OptionsMenu {
                 options.vsync = !options.vsync;
                 outcome.video = true;
             }
+            Id::InactivityFps => options.cycle_inactivity_fps(),
             Id::Fullscreen => {
                 options.fullscreen = !options.fullscreen;
                 outcome.video = true;
@@ -1022,6 +1029,7 @@ impl OptionsMenu {
 mod tests {
     use super::*;
     use crate::game_options::{ChatVisibility, Clouds, Particles, SmoothLighting};
+    use crate::limiter::InactivityFps;
 
     const SIZE: (f32, f32) = (427.0, 240.0);
 
@@ -1147,6 +1155,7 @@ mod tests {
         assert!(!options.vsync);
         click(&mut menu, &mut options, Id::Fullscreen);
         assert!(options.fullscreen);
+
         click(&mut menu, &mut options, Id::GuiScale);
         assert_eq!(options.gui_scale, 1);
         click(&mut menu, &mut options, Id::Graphics);
@@ -1165,6 +1174,29 @@ mod tests {
         assert_eq!(options.fps_limit(), None);
         menu.release();
         assert!(!click(&mut menu, &mut options, Id::Fixed).click);
+    }
+
+    #[test]
+    fn inactivity_fps_cycles_from_the_bottom_of_the_video_list() {
+        let mut menu = OptionsMenu::new();
+        let mut options = GameOptions::default();
+        menu.open(false, None);
+        click(&mut menu, &mut options, Id::Video);
+        menu.wheel(-7, SIZE);
+        assert_eq!(
+            label(&menu, &options, "Inactivity FPS: Unfocused").id,
+            Id::InactivityFps
+        );
+        click(&mut menu, &mut options, Id::InactivityFps);
+        assert_eq!(options.inactivity_fps, InactivityFps::Minimized);
+        click(&mut menu, &mut options, Id::InactivityFps);
+        assert_eq!(options.inactivity_fps, InactivityFps::Off);
+        assert_eq!(
+            label(&menu, &options, "Inactivity FPS: OFF").id,
+            Id::InactivityFps
+        );
+        click(&mut menu, &mut options, Id::InactivityFps);
+        assert_eq!(options.inactivity_fps, InactivityFps::Unfocused);
     }
 
     #[test]

@@ -32,11 +32,15 @@ pub enum Damage {
     Mob,
     Arrow,
     Explosion,
+    Magic,
 }
 
 impl Damage {
     fn bypasses_armor(self) -> bool {
-        matches!(self, Self::Fall | Self::Drown | Self::Void | Self::Starve)
+        matches!(
+            self,
+            Self::Fall | Self::Drown | Self::Void | Self::Starve | Self::Magic
+        )
     }
 
     fn exhaustion(self) -> f32 {
@@ -44,7 +48,7 @@ impl Damage {
             Self::Fall => 0.3,
             Self::Lava | Self::InFire | Self::OnFire => 0.1,
             Self::Mob | Self::Arrow | Self::Explosion => 0.3,
-            Self::Drown | Self::Void | Self::Starve => 0.0,
+            Self::Drown | Self::Void | Self::Starve | Self::Magic => 0.0,
         }
     }
 }
@@ -248,6 +252,10 @@ impl Vitals {
 
     pub fn respawn(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn kill(&mut self) {
+        self.health = 0.0;
     }
 
     pub fn saved(&self) -> SavedVitals {
