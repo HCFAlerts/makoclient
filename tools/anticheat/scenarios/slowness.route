@@ -1,0 +1,15 @@
+# Slowness II: walk, sprint, sprint-jump, strafe and sneak, then the effect is removed while moving.
+chat /effect Bot clear
+3
+chat /effect Bot 2 100000 1
+3
+chat /tp Bot 212.5 131 -90.5 0 0
+40
+60 forward
+60 forward sprint
+60 forward sprint jump
+30 forward left
+30 forward sneak
+chat /effect Bot clear
+60 forward sprint
+20

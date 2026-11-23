@@ -1,0 +1,20 @@
+# target: follow
+# Block-hit spam at about 14 clicks per second: a click every 1 or 2 ticks, uneven.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot wooden_sword 1
+10
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+1 slot=0 aim=player
+repeat 20
+1 aim=player lclick rclick rhold
+1 aim=player rhold
+1 aim=player lclick rclick rhold
+1 aim=player lclick rclick rhold
+1 aim=player rhold
+1 aim=player lclick rclick rhold
+1 aim=player rhold
+end

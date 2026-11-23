@@ -1,0 +1,26 @@
+# Sneak off the edge platform onto a slab one half block lower, from different sides, then walk off and back.
+chat /effect Bot clear
+3
+chat /setblock 207 131 20 stone_slab 0
+3
+chat /setblock 202 131 20 stone_slab 0
+3
+chat /setblock 205 131 22 stone_slab 0
+3
+chat /tp Bot 205.5 132 20.5 -90 0
+30
+repeat 2
+30 forward sneak
+20 back sneak
+30 forward
+20 back
+end
+chat /tp Bot 204.5 132 20.5 90 0
+30
+40 forward sneak
+40 back sneak
+chat /tp Bot 205.5 132 21.5 0 0
+30
+30 forward sneak
+30 forward
+20

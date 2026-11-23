@@ -1,0 +1,12 @@
+# Long sprint and sprint-jump across many chunk borders in two directions, turning while moving.
+chat /effect Bot clear
+3
+chat /tp Bot 3.5 131 -300.5 0 0
+80
+300 forward sprint
+300 forward sprint jump
+chat /tp Bot 3.5 131 -300.5 -45 0
+80
+200 forward sprint turn=0.5
+200 forward sprint jump turn=-0.5
+20

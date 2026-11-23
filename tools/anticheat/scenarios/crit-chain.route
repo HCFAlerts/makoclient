@@ -1,0 +1,13 @@
+# target: follow
+# Crit chain: jump, hit on the way down, land, jump again. Fifteen jumps with forward held.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 15
+1 forward jump aim=player
+12 forward aim=player lclick=2
+2 forward aim=player
+end

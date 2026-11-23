@@ -1,0 +1,14 @@
+# target: follow-edge
+# Fight on the small edge platform: knockback pushes the Bot over the edge, the Bot sneaks and walks back.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 205.5 132 20.5 90 0
+60
+repeat 8
+15 sneak aim=player lclick=3
+10 forward sprint aim=player lclick=3
+10 back sneak aim=player lclick=3
+10 jump aim=player lclick=2
+end

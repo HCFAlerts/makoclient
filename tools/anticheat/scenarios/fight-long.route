@@ -1,0 +1,15 @@
+# target: follow
+# One minute of fighting: sprint hits, strafes, jump hits and back steps. Covers Timer and simulation drift.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 20
+20 forward sprint aim=player lclick=3
+10 left aim=player lclick=3
+10 forward jump aim=player lclick=2
+10 back aim=player
+10 right aim=player lclick=3
+end

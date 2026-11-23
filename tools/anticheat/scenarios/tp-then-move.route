@@ -1,0 +1,16 @@
+# Server teleports (far, high, close, with new angles) followed directly by movement and a jump.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -90.5 0 0
+20
+repeat 3
+20 forward sprint
+chat /tp Bot 300.5 131 300.5 45 0
+10 forward sprint jump
+chat /tp Bot 300.5 150 300.5 -135 30
+30 forward sprint
+chat /tp Bot 301.5 131 301.5 90 0
+2 forward sprint jump
+chat /tp Bot 212.5 131 -90.5 180 0
+20 forward
+end

@@ -1,0 +1,18 @@
+# target: follow
+# Circle the Target: forward plus left or right with sprint and jumps, always aiming and hitting.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 3
+30 forward left sprint aim=player lclick=3
+10 forward left sprint jump aim=player lclick=3
+30 forward right sprint aim=player lclick=3
+10 forward right sprint jump aim=player lclick=3
+end
+repeat 3
+15 back left aim=player lclick=3
+15 back right aim=player lclick=3
+end
