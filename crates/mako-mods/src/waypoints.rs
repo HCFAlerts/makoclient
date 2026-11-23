@@ -20,7 +20,7 @@ pub const MAX_WAYPOINT_BYTES: u64 = 1024 * 1024;
 pub const MAX_PER_WORLD: usize = 64;
 pub const MAX_WORLDS: usize = 512;
 pub const MAX_WAYPOINT_NAME: usize = 32;
-const MAX_KEY_CHARS: usize = 128;
+const MAX_KEY_CHARS: usize = 160;
 const COORD_LIMIT: i32 = 30_000_000;
 pub const WAYPOINT_COLORS: [u32; 8] = [
     0x55ffff, 0xff5555, 0x55ff55, 0xffff55, 0xff55ff, 0x5555ff, 0xffaa00, 0xffffff,
@@ -126,10 +126,10 @@ fn clean_key(text: &str) -> String {
 pub fn server_key(address: Option<&str>, singleplayer: Option<&str>) -> Option<String> {
     match (address, singleplayer) {
         (Some(address), _) if !address.trim().is_empty() => {
-            Some(format!("server:{}", clean_key(address.trim())))
+            Some(clean_key(&format!("server:{}", address.trim())))
         }
         (_, Some(world)) if !world.trim().is_empty() => {
-            Some(format!("singleplayer:{}", clean_key(world.trim())))
+            Some(clean_key(&format!("singleplayer:{}", world.trim())))
         }
         _ => None,
     }
@@ -323,6 +323,24 @@ mod tests {
         assert_eq!(world_key(-1), "nether");
         assert_eq!(world_key(1), "end");
         assert_eq!(world_key(7), "overworld");
+    }
+
+    #[test]
+    fn keys_for_long_server_addresses_survive_a_reload() {
+        let host = format!("{}.example.net", "a".repeat(108));
+        assert_eq!(host.len(), 120);
+        for address in [
+            format!("{host}:25565"),
+            format!("{}:25565", "b".repeat(128)),
+            "c".repeat(400),
+        ] {
+            let key = server_key(Some(&address), None).unwrap();
+            assert!(key.chars().count() <= MAX_KEY_CHARS);
+            let mut store = WaypointStore::default();
+            assert!(store.add(&key, "overworld", point("Base", 1)));
+            let loaded = WaypointStore::from_json(&store.to_json()).unwrap();
+            assert_eq!(loaded.list(&key, "overworld").len(), 1, "{key}");
+        }
     }
 
     #[test]
