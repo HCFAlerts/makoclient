@@ -289,6 +289,11 @@ impl ContainerUi {
         self.session.server_property(window_id, property, value);
     }
 
+    #[cfg(test)]
+    pub fn property(&self, index: usize) -> i16 {
+        self.session.property(index)
+    }
+
     pub fn take_dropped(&mut self) -> Vec<ItemStack> {
         self.session.take_dropped()
     }

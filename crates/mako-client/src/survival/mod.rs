@@ -1,5 +1,8 @@
+pub(crate) mod anvil;
 mod clock;
 mod drops;
+pub(crate) mod enchanting;
+pub(crate) mod enchantments;
 mod experience;
 mod field;
 mod food;
@@ -11,7 +14,7 @@ pub(crate) mod special;
 pub(crate) mod tiles;
 mod vitals;
 
-use mako_integrated_server::{PlayerData, SavedTiles};
+use mako_integrated_server::{PlayerData, SavedExperience, SavedTiles};
 use mako_inventory::items::armor_points;
 use mako_physics::{
     Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, landing_multiplier, unbroken_wear,
@@ -81,13 +84,16 @@ pub struct Survival {
     orb_flights: Vec<Pickup>,
     dirty: Vec<SectionPos>,
     keep_inventory: bool,
+    enchant_seed: i32,
 }
 
 impl Survival {
     pub fn new(mode: Mode, spawn: [f64; 3], time_of_day: Option<u64>) -> Self {
+        let mut rng = Rng::from_clock();
+        let enchant_seed = rng.next_u32() as i32;
         Self {
             mode,
-            rng: Rng::from_clock(),
+            rng,
             drops: DropField::default(),
             clock: time_of_day.map_or_else(TickClock::default, TickClock::at),
             inhabited: Inhabited::default(),
@@ -101,6 +107,7 @@ impl Survival {
             orb_flights: Vec::new(),
             dirty: Vec::new(),
             keep_inventory: false,
+            enchant_seed,
         }
     }
 
@@ -209,7 +216,10 @@ impl Survival {
             spawn: Some(self.spawn),
             drops: self.drops.saved(&world.entities, near),
             mobs: None,
-            experience: (!lost).then(|| self.xp.saved()),
+            experience: (!lost).then(|| SavedExperience {
+                seed: Some(i64::from(self.enchant_seed)),
+                ..self.xp.saved()
+            }),
         }
     }
 
@@ -228,7 +238,33 @@ impl Survival {
         }
         if let Some(saved) = &data.experience {
             self.xp = Experience::restored(saved);
+            if let Some(seed) = saved.seed {
+                self.enchant_seed = seed as i32;
+            }
         }
+    }
+
+    pub fn enchant_seed(&self) -> i32 {
+        self.enchant_seed
+    }
+
+    pub fn spend_levels(&mut self, levels: i32) {
+        if self.is_survival() {
+            self.xp.add_levels(-levels);
+        }
+    }
+
+    pub fn enchanted(&mut self, levels: i32) {
+        self.spend_levels(levels);
+        self.enchant_seed = self.rng.next_u32() as i32;
+    }
+
+    pub fn roll(&mut self) -> f64 {
+        self.rng.unit()
+    }
+
+    pub fn set_block(&mut self, world: &mut World, at: [i32; 3], state: BlockState) {
+        world.set_block_lit(at[0], at[1], at[2], state, &mut self.dirty);
     }
 
     pub fn experience(&self) -> (f32, i32) {
