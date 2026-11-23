@@ -76,7 +76,6 @@ mod packs;
 mod particles;
 mod pickup;
 mod plugin_channels;
-mod practice_arena;
 mod projectiles;
 mod safe_mode;
 mod sandbox;

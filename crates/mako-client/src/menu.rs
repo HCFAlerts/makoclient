@@ -37,7 +37,6 @@ const GRAY: u32 = 0xa0a0a0;
 const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
-const DEV_WORLD: bool = cfg!(any(debug_assertions, feature = "dev"));
 const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
 const OFFER_IMPORT_W: f32 = 90.0;
 const OFFER_LATER_W: f32 = 50.0;
@@ -221,8 +220,6 @@ pub enum MenuEvent {
     Connect(Target),
     PlayWorld(String),
     Copy(String),
-    Practice,
-    Demo,
     Quit,
     CancelConnect,
     Options,
@@ -360,8 +357,6 @@ struct Item {
 enum Action {
     Singleplayer,
     Multiplayer,
-    Practice,
-    Demo,
     Options,
     Themes,
     Mods,
@@ -860,7 +855,7 @@ impl Menu {
                 )]
             }
             Page::Title => {
-                let options_offset = 108.0;
+                let options_offset = 84.0;
                 let account_offset = options_offset + BUTTON_H + 4.0;
                 let account_y = (h - ACCOUNT_FOOTER).max(account_offset);
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
@@ -887,34 +882,15 @@ impl Menu {
                         Action::Multiplayer,
                     ),
                 ];
-                let practice_width = if DEV_WORLD { 98.0 } else { 200.0 };
                 items.push(item(
                     cx - 100.0,
                     top + 48.0,
-                    practice_width,
-                    "Practice",
-                    true,
-                    Action::Practice,
-                ));
-                if DEV_WORLD {
-                    items.push(item(
-                        cx + 2.0,
-                        top + 48.0,
-                        98.0,
-                        "Demo World",
-                        true,
-                        Action::Demo,
-                    ));
-                }
-                items.push(item(
-                    cx - 100.0,
-                    top + 72.0,
                     98.0,
                     "Themes",
                     true,
                     Action::Themes,
                 ));
-                items.push(item(cx + 2.0, top + 72.0, 98.0, "Mods", true, Action::Mods));
+                items.push(item(cx + 2.0, top + 48.0, 98.0, "Mods", true, Action::Mods));
                 items.push(item(
                     cx - 100.0,
                     top + options_offset,
@@ -1276,8 +1252,6 @@ impl Menu {
         match (action, self.page.clone()) {
             (Action::Multiplayer, _) => self.open_servers(lang),
             (Action::Singleplayer, _) => self.open_worlds(),
-            (Action::Practice, _) => return Some(MenuEvent::Practice),
-            (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
@@ -2561,7 +2535,7 @@ mod tests {
     }
 
     #[test]
-    fn the_demo_world_is_a_dev_option_and_singleplayer_comes_first() {
+    fn singleplayer_comes_first_and_there_are_no_test_worlds() {
         let m = menu();
         let labels: Vec<String> = m
             .items((427.0, 240.0))
@@ -2570,26 +2544,7 @@ mod tests {
             .collect();
         assert_eq!(labels[0], "Singleplayer");
         assert_eq!(labels[1], "Multiplayer");
-        assert_eq!(labels.iter().any(|l| l == "Demo World"), DEV_WORLD);
-    }
-
-    #[test]
-    fn the_practice_button_opens_the_practice_arena() {
-        let mut m = menu();
-        let size = (427.0, 240.0);
-        assert_eq!(
-            click_label(&mut m, size, "Practice"),
-            Some(MenuEvent::Practice)
-        );
-        let items = m.items(size);
-        let practice = items
-            .iter()
-            .find(|i| i.label == "Practice")
-            .expect("practice");
-        assert!(items.iter().filter(|i| i.label != "Practice").all(|i| {
-            let (a, b) = (&i.rect, &practice.rect);
-            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
-        }));
+        assert!(!labels.iter().any(|l| l == "Demo World" || l == "Practice"));
     }
 
     #[test]
@@ -2623,14 +2578,13 @@ mod tests {
     fn title_keeps_the_vanilla_button_layout() {
         let m = menu();
         let items = m.items((427.0, 240.0));
-        let all: Vec<_> = items.iter().filter(|i| i.label != "Demo World").collect();
+        let all: Vec<_> = items.iter().collect();
         let labels: Vec<_> = all.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(
             labels,
             [
                 "Singleplayer",
                 "Multiplayer",
-                "Practice",
                 "Themes",
                 "Mods",
                 "Options...",
@@ -2638,10 +2592,10 @@ mod tests {
             ]
         );
         assert_eq!(all[2].rect.y - all[1].rect.y, 24.0);
-        assert_eq!(all[3].rect.y, all[4].rect.y);
-        assert_eq!(all[5].rect.y, all[6].rect.y);
-        assert_eq!(all[5].rect.y - all[3].rect.y, 36.0);
-        assert!(all[6].rect.y + BUTTON_H <= 240.0 - 13.0);
+        assert_eq!(all[2].rect.y, all[3].rect.y);
+        assert_eq!(all[4].rect.y, all[5].rect.y);
+        assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
+        assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

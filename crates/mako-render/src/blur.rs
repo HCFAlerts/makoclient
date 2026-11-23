@@ -18,6 +18,11 @@ impl Default for BlurLook {
 }
 
 impl BlurLook {
+    pub const MODS_MENU: Self = Self {
+        radius: 4.0,
+        saturation: 0.3,
+        brightness: 0.5,
+    };
     pub const MAX_RADIUS: f32 = 4.0;
     pub const MAX_SATURATION: f32 = 2.0;
 

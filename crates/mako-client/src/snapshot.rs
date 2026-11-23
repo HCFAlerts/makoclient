@@ -3137,6 +3137,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some((mods, Some(menu))) = &mod_scene {
         renderer.set_background_blur(menu.blur_background(mods));
+        renderer.set_background_look(mako_render::BlurLook::MODS_MENU);
     }
     if scene.name == Some("mods-glass") {
         renderer.set_region_blur(true);
