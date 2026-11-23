@@ -52,6 +52,7 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 36px; }
   .card { padding: 26px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
   .card h3 { margin: 0; font-size: 19px; font-weight: 600; }
+  .card a { color: var(--blue-light); }
   .card p { margin: 10px 0 0; color: var(--muted); font-size: 15px; }
   .icon { width: 36px; height: 36px; margin-bottom: 18px; display: grid; place-items: center; border-radius: 8px; background: rgba(7, 114, 254, 0.14); color: var(--blue-light); }
   .icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -94,14 +95,99 @@
   .official p + p { margin-top: 10px; }
   .official a { color: var(--blue-light); }
   .official strong { color: var(--text); font-weight: 600; }
+  .nav { position: absolute; z-index: 2; inset: 0 0 auto; background: rgba(2, 6, 15, 0.82); }
+  .nav-in { max-width: 1120px; margin: 0 auto; padding: 16px 24px; display: flex; align-items: center; justify-content: flex-end; gap: 8px 28px; flex-wrap: wrap; font-size: 15px; }
+  .nav a { color: var(--muted); text-decoration: none; }
+  .nav a:hover { color: var(--text); }
+  .nav a.strong { color: var(--text); font-weight: 600; }
+  a:focus-visible, button:focus-visible, .stage:focus-visible, .stage [tabindex="0"]:focus-visible { outline: 2px solid var(--blue-light); outline-offset: 2px; }
+  .demo { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); margin-top: 36px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .side { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--edge); }
+  .who { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 14px; }
+  .demo button { font: inherit; color: inherit; cursor: pointer; }
+  .who button, .tool { padding: 9px 12px; border: 1px solid var(--edge); border-radius: 8px; background: transparent; color: var(--muted); font-size: 14px; }
+  .who button[aria-pressed="true"], .tool[aria-pressed="true"] { border-color: var(--blue); background: rgba(7, 114, 254, 0.18); color: var(--text); font-weight: 600; }
+  .tool:hover, .who button:hover { color: var(--text); }
+  .mods { display: grid; }
+  .mod { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; padding: 10px 16px; border: 0; background: transparent; text-align: left; }
+  .mod:hover { background: rgba(159, 183, 214, 0.06); }
+  .mod strong { display: block; font-size: 15px; font-weight: 600; }
+  .mod small { display: block; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+  .mod i { flex: none; position: relative; width: 36px; height: 20px; border-radius: 10px; background: rgba(159, 183, 214, 0.2); transition: background 0.15s; }
+  .mod i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+  .mod[aria-checked="true"] i { background: var(--blue); }
+  .mod[aria-checked="true"] i::after { transform: translateX(16px); }
+  .mod[aria-disabled="true"] { cursor: not-allowed; }
+  .mod[aria-disabled="true"] strong { color: var(--dim); }
+  .mod[aria-disabled="true"] small { color: #ffb3a6; }
+  .stage { position: relative; min-height: 460px; overflow: hidden; background: var(--bg); user-select: none; -webkit-user-select: none; touch-action: manipulation; cursor: crosshair; }
+  .stage canvas { position: absolute; inset: -3%; width: 106%; height: 106%; image-rendering: pixelated; transform: translateX(var(--pan, 0)); transition: transform 0.2s ease-out; transform-origin: 50% 50%; }
+  .stage.zoomed canvas { transform: scale(3); }
+  .stage [hidden] { display: none; }
+  .aim { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); fill: currentColor; stroke: currentColor; pointer-events: none; }
+  .hud { position: absolute; padding: 6px 10px; border-radius: 4px; background: rgba(2, 6, 15, 0.62); color: #fff; font-size: 14px; white-space: nowrap; }
+  .hud b { font-weight: 600; }
+  .fps { left: 3%; top: 4%; }
+  .cps { left: 3%; top: 13%; }
+  .clock { right: 3%; top: 4%; }
+  .direction { left: 50%; top: 4%; transform: translateX(-50%); }
+  .sprint { left: 3%; bottom: 17%; }
+  .keys { right: 3%; bottom: 5%; display: grid; grid-template-columns: repeat(6, 22px); gap: 4px; padding: 0; background: none; }
+  .keys span { display: grid; place-items: center; grid-column: span 2; height: 44px; border-radius: 4px; background: rgba(2, 6, 15, 0.62); font-weight: 600; }
+  .keys .w { grid-column: 3 / span 2; }
+  .keys .w + span { grid-column: 1 / span 2; }
+  .keys .half { grid-column: span 3; height: 34px; font-size: 13px; }
+  .keys .wide { grid-column: span 6; height: 18px; }
+  .keys .wide::after { content: ""; width: 40px; height: 2px; background: currentColor; }
+  .keys .down { background: #fff; color: #02060f; }
+  .editing .hud { cursor: move; outline: 1px dashed var(--blue-light); outline-offset: 2px; touch-action: none; }
+  .bar { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); display: flex; gap: 8px; cursor: default; }
+  .bar .tool { background: rgba(2, 6, 15, 0.72); white-space: nowrap; }
+  .tools { padding: 14px 16px 18px; border-top: 1px solid var(--edge); font-size: 13.5px; color: var(--muted); }
+  .tools[hidden] { display: none; }
+  .tools label { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 10px; min-height: 32px; }
+  .tools select { min-width: 0; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  .tools { color-scheme: dark; }
+  .tools input { width: 100%; height: 20px; margin: 0; appearance: none; background: linear-gradient(var(--edge), var(--edge)) center / 100% 4px no-repeat; cursor: pointer; }
+  .tools input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--blue-light); }
+  .tools input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--blue-light); }
+  .tools p { margin: 0 0 10px; }
+  .tools pre { margin: 0 0 12px; padding: 10px 12px; border-radius: 6px; background: var(--bg); color: var(--blue-light); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .pair { display: flex; flex-wrap: wrap; gap: 8px; }
+  .fine { margin: 14px 0 0; color: var(--dim); font-size: 14px; }
+  .points { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px 40px; margin: 36px 0 0; padding: 0; list-style: none; }
+  .points strong { display: block; font-size: 17px; font-weight: 600; }
+  .points span { color: var(--muted); font-size: 15px; }
+  .go { display: inline-block; margin-top: 32px; padding: 12px 24px; border-radius: 8px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; }
+  .go:hover { background: #1a80ff; }
+  @media (max-width: 860px) {
+    .demo { grid-template-columns: 1fr; }
+    .side { order: 2; border-right: 0; border-top: 1px solid var(--edge); }
+    .stage { min-height: 400px; }
+    .sprint { bottom: auto; top: 22%; }
+    .bar { left: 3%; transform: none; flex-direction: column; }
+  }
+  @media (max-width: 640px) {
+    .nav-in { justify-content: center; padding: 18px 16px; gap: 6px 20px; font-size: 14px; }
+    .nav .wide-only { display: none; }
+  }
   @media (max-width: 640px) {
     .phase { grid-template-columns: 1fr; gap: 12px; }
   }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .stage canvas, .mod i, .mod i::after { transition: none; } }
 </style>
 </head>
 <body>
 <header class="hero">
+  <nav class="nav" aria-label="Main">
+    <div class="nav-in">
+      <a href="#try">Try the mods</a>
+      <a class="strong" href="server-control.html">For servers</a>
+      <a class="wide-only" href="#plan">The plan</a>
+      <a class="wide-only" href="#faq">Questions</a>
+      <a href="beta.html">Beta access</a>
+    </div>
+  </nav>
   <canvas id="sky" aria-hidden="true"></canvas>
   <div class="shade"></div>
   <div class="hero-content">
@@ -110,10 +196,72 @@
     <p class="status">In development · Minecraft 1.8.9 first</p>
     <a class="cta" href="#waitlist">Join the waitlist</a>
   </div>
-  <a class="more" href="#why">The plan ↓</a>
+  <a class="more" href="#try">Try it ↓</a>
 </header>
 
 <main>
+  <section class="block" id="try">
+    <p class="kicker">Try it</p>
+    <h2>Play with the mods.</h2>
+    <p class="lead">Eight of the 42 built-in mods, working in your browser. Click in the scene, press WASD, hold C to zoom. Then switch sides and see what a server can turn off.</p>
+    <div class="demo" id="demo">
+      <div class="side">
+        <div class="who" role="group" aria-label="Whose view">
+          <button type="button" data-view="player" aria-pressed="true">Player</button>
+          <button type="button" data-view="server" aria-pressed="false">Server owner</button>
+        </div>
+        <div class="mods" aria-label="Mods"></div>
+        <div class="tools server-tools" hidden>
+          <p>Your server sends this on <code>mako:control</code>:</p>
+          <pre class="wire" aria-live="polite"></pre>
+          <div class="pair">
+            <button type="button" class="tool all-off">Turn everything off</button>
+            <button type="button" class="tool reset">Allow everything</button>
+          </div>
+        </div>
+        <div class="tools crosshair-tools">
+          <label>Shape <select data-crosshair="shape"><option>Cross</option><option>Gapped cross</option><option>Dot</option></select></label>
+          <label>Color <select data-crosshair="color"><option>White</option><option>Red</option><option>Green</option><option>Cyan</option><option>Yellow</option></select></label>
+          <label>Size <input data-crosshair="size" type="range" min="2" max="10" step="1" value="6"></label>
+          <label>Thickness <input data-crosshair="thickness" type="range" min="1" max="3" step="0.5" value="2"></label>
+          <label>Center gap <input data-crosshair="gap" type="range" min="1" max="5" step="0.5" value="2"></label>
+        </div>
+      </div>
+      <div class="stage" tabindex="0" aria-label="HUD demo. Click to count clicks, press W, A, S, D and space to light up the keys, hold C to zoom.">
+        <canvas aria-hidden="true"></canvas>
+        <svg class="aim" viewBox="-30 -30 60 60" aria-hidden="true"></svg>
+        <div class="hud fps" data-mod="fps"><b>0</b> FPS</div>
+        <div class="hud cps" data-mod="cps"><b>0 | 0</b> CPS</div>
+        <div class="hud clock" data-mod="clock"></div>
+        <div class="hud direction" data-mod="direction"></div>
+        <div class="hud sprint" data-mod="toggle_sprint"></div>
+        <div class="hud keys" data-mod="keystrokes">
+          <span class="w" data-key="w">W</span>
+          <span data-key="a">A</span><span data-key="s">S</span><span data-key="d">D</span>
+          <span class="half" data-key="left">LMB</span><span class="half" data-key="right">RMB</span>
+          <span class="wide" data-key="space"></span>
+        </div>
+        <div class="bar">
+          <button type="button" class="tool zoom">Hold to zoom</button>
+          <button type="button" class="tool edit" aria-pressed="false">Move the HUD</button>
+        </div>
+      </div>
+    </div>
+    <p class="fine">A browser demo on our own art, not a game screenshot. FPS is your browser's. In a new install every mod is off until you turn it on.</p>
+  </section>
+
+  <section class="block" id="servers">
+    <p class="kicker">For servers</p>
+    <h2>Your server, your rules.</h2>
+    <p class="lead">Every mod can be turned off by the server a player joins. The player sees which mods are locked and your reason.</p>
+    <ul class="points">
+      <li><strong>One plugin message</strong><span>Send a short JSON message on <code>mako:control</code>. Nothing to install for players.</span></li>
+      <li><strong>All or one by one</strong><span>Turn off a single mod, or everything at once, including mods we add later.</span></li>
+      <li><strong>Silent until asked</strong><span>The client sends nothing extra to servers that do not use the channel.</span></li>
+    </ul>
+    <a class="go" href="server-control.html">See every feature you can turn off</a>
+  </section>
+
   <section class="block" id="why">
     <p class="kicker">Why Mako</p>
     <h2>A PvP client built from scratch.</h2>
@@ -122,7 +270,7 @@
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></div>
         <h3>Plays like vanilla</h3>
-        <p>Movement, combat and packets are tested against the real game, so servers and anticheats see a normal player.</p>
+        <p>More than 1,400 scenes recorded from the real 1.8.9 client are our tests for movement, combat and packets.</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div>
@@ -137,7 +285,7 @@
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg></div>
         <h3>Fair play only</h3>
-        <p>No reach, aim assist, autoclicker, X-ray or ESP. Servers can turn off any Mako feature.</p>
+        <p>No reach, aim assist, autoclicker, X-ray or ESP. <a href="server-control.html">Servers can turn off any Mako feature</a>.</p>
       </article>
     </div>
   </section>
@@ -150,34 +298,23 @@
       <article class="phase now">
         <span class="phase-tag">Now</span>
         <div>
-          <h3>Minecraft 1.8.9 core</h3>
+          <h3>Finishing Minecraft 1.8.9</h3>
           <ul>
-            <li class="done">Vanilla movement, sprinting, knockback and combat, checked against the real game</li>
-            <li class="done">Server browser, direct connect and saved servers</li>
-            <li class="done">Other players with skins, name tags and animations</li>
+            <li class="done">Vanilla movement, knockback and combat, checked against the real game</li>
+            <li class="done">Microsoft sign-in and online-mode servers</li>
+            <li class="done">Mod menu and HUD editor with 42 mods</li>
+            <li class="done">Singleplayer worlds</li>
             <li class="done">Launcher for Windows and Linux with automatic updates</li>
-            <li>Inventory, items, sounds, sky and world details</li>
+            <li>Last PvP details and tests with friends</li>
           </ul>
         </div>
       </article>
       <article class="phase">
         <span class="phase-tag">Next</span>
         <div>
-          <h3>Sign-in and online servers</h3>
+          <h3>Closed beta</h3>
           <ul>
-            <li>Sign in with your Microsoft account</li>
-            <li>Play on online-mode servers with the account that owns the game</li>
-          </ul>
-        </div>
-      </article>
-      <article class="phase">
-        <span class="phase-tag">Early access</span>
-        <div>
-          <h3>PvP features and community</h3>
-          <ul>
-            <li>Mod menu and HUD editor: keystrokes, CPS, armor and potion displays</li>
-            <li>Friends and invites</li>
-            <li>Cosmetics</li>
+            <li>Minecraft 1.8.9 only</li>
             <li><a href="beta.html">Beta access</a>: play before the public release</li>
           </ul>
         </div>
@@ -185,10 +322,11 @@
       <article class="phase">
         <span class="phase-tag">Later</span>
         <div>
-          <h3>More versions and platforms</h3>
+          <h3>Community and more versions</h3>
           <ul>
-            <li>Minecraft 1.21.11</li>
-            <li>Newer versions and macOS</li>
+            <li>Friends and invites</li>
+            <li>Cosmetics store</li>
+            <li>Minecraft 1.21.11, then newer versions and macOS</li>
           </ul>
         </div>
       </article>
@@ -242,11 +380,11 @@
       </div>
       <div>
         <h3>Is it allowed on servers?</h3>
-        <p>Mako Client has no cheating features and behaves like the normal game. Every Mako feature can be turned off by a server.</p>
+        <p>Mako Client has no cheating features and behaves like the normal game. Every Mako feature <a href="server-control.html">can be turned off by a server</a>.</p>
       </div>
       <div>
         <h3>When can I play?</h3>
-        <p>It is still in development. Early access comes after Microsoft sign-in works. <a href="#waitlist">Join the waitlist</a> to hear first.</p>
+        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="#waitlist">Join the waitlist</a> to hear when it opens for you.</p>
       </div>
       <div>
         <h3>Who makes it?</h3>
@@ -261,6 +399,7 @@
   <span>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</span>
 </footer>
 <script src="scene.js"></script>
+<script src="showcase.js"></script>
 <script>
   (function () {
     const canvas = document.getElementById("sky");
@@ -276,6 +415,7 @@
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.ceil(canvas.clientWidth * dpr);
       const h = Math.ceil(canvas.clientHeight * dpr);
+      if (!w || !h) return;
       const scale = Math.max(2, Math.round(h / 200));
       low.width = Math.ceil(w / scale);
       low.height = Math.ceil(h / scale);
@@ -288,6 +428,7 @@
     }
 
     function render(now) {
+      if (!scene) return;
       MakoScene.draw(lctx, scene, now / 1000);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(low, 0, 0, canvas.width, canvas.height);
