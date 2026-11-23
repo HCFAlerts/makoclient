@@ -1,6 +1,142 @@
 use std::time::{Duration, Instant};
 
+use winit::event::WindowEvent;
+
 const MENU_FPS: u32 = 30;
+pub const BACKGROUND_FPS: u32 = 30;
+const UNLIMITED_LOGIC_HZ: u32 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InactivityFps {
+    #[default]
+    Unfocused,
+    Minimized,
+    Off,
+}
+
+impl InactivityFps {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Unfocused => Self::Minimized,
+            Self::Minimized => Self::Off,
+            Self::Off => Self::Unfocused,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "unfocused" => Some(Self::Unfocused),
+            "minimized" => Some(Self::Minimized),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unfocused => "unfocused",
+            Self::Minimized => "minimized",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unfocused => "Unfocused",
+            Self::Minimized => "Minimized",
+            Self::Off => "OFF",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WindowState {
+    pub unfocused: bool,
+    pub hidden: bool,
+}
+
+const MINIMIZED_CHECK: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default)]
+pub struct WindowActivity {
+    unfocused: bool,
+    occluded: bool,
+    zero_size: bool,
+    minimized: bool,
+    checked: Option<Instant>,
+}
+
+impl WindowActivity {
+    pub fn event(&mut self, event: &WindowEvent) {
+        match *event {
+            WindowEvent::Focused(focused) => {
+                self.unfocused = !focused;
+                if focused {
+                    self.minimized = false;
+                    self.checked = None;
+                }
+            }
+            WindowEvent::Occluded(occluded) => self.occluded = occluded,
+            WindowEvent::Resized(size) => self.zero_size = size.width == 0 || size.height == 0,
+            _ => {}
+        }
+    }
+
+    pub fn minimized_check_due(&mut self, now: Instant) -> bool {
+        if !self.unfocused {
+            return false;
+        }
+        match self.checked {
+            Some(at) if now.saturating_duration_since(at) < MINIMIZED_CHECK => false,
+            _ => {
+                self.checked = Some(now);
+                true
+            }
+        }
+    }
+
+    pub fn set_minimized(&mut self, minimized: Option<bool>) {
+        self.minimized = minimized.unwrap_or(false);
+    }
+
+    pub fn state(&self) -> WindowState {
+        WindowState {
+            unfocused: self.unfocused,
+            hidden: self.occluded || self.zero_size || self.minimized,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pacing {
+    Foreground(Option<u32>),
+    Background { frames: Option<u32>, logic: u32 },
+}
+
+pub fn pacing(limit: Option<u32>, setting: InactivityFps, window: WindowState) -> Pacing {
+    let logic = limit.unwrap_or(UNLIMITED_LOGIC_HZ);
+    match setting {
+        InactivityFps::Off => Pacing::Foreground(limit),
+        _ if window.hidden => Pacing::Background {
+            frames: None,
+            logic,
+        },
+        InactivityFps::Unfocused if window.unfocused && logic > BACKGROUND_FPS => {
+            Pacing::Background {
+                frames: Some(BACKGROUND_FPS),
+                logic,
+            }
+        }
+        _ => Pacing::Foreground(limit),
+    }
+}
+
+pub fn next_wake(frame: Option<Instant>, logic: Option<Instant>) -> Option<Instant> {
+    match (frame, logic) {
+        (Some(frame), Some(logic)) => Some(frame.min(logic)),
+        (frame, logic) => frame.or(logic),
+    }
+}
 
 pub fn effective_limit(option: Option<u32>, menu_without_world: bool) -> Option<u32> {
     if menu_without_world {
@@ -16,6 +152,10 @@ pub struct FrameLimiter {
 }
 
 impl FrameLimiter {
+    pub fn reset(&mut self) {
+        self.next = None;
+    }
+
     pub fn wait_until(&mut self, now: Instant, fps: Option<u32>) -> Option<Instant> {
         let Some(fps) = fps.filter(|f| *f > 0) else {
             self.next = None;
@@ -47,6 +187,183 @@ mod tests {
         assert_eq!(effective_limit(Some(240), true), Some(30));
         assert_eq!(effective_limit(None, false), None);
         assert_eq!(effective_limit(Some(60), false), Some(60));
+    }
+
+    const FOCUSED: WindowState = WindowState {
+        unfocused: false,
+        hidden: false,
+    };
+    const UNFOCUSED: WindowState = WindowState {
+        unfocused: true,
+        hidden: false,
+    };
+    const HIDDEN: WindowState = WindowState {
+        unfocused: true,
+        hidden: true,
+    };
+
+    #[test]
+    fn focused_windows_keep_the_normal_limit() {
+        for setting in [
+            InactivityFps::Unfocused,
+            InactivityFps::Minimized,
+            InactivityFps::Off,
+        ] {
+            assert_eq!(pacing(None, setting, FOCUSED), Pacing::Foreground(None));
+            assert_eq!(
+                pacing(Some(120), setting, FOCUSED),
+                Pacing::Foreground(Some(120))
+            );
+        }
+    }
+
+    #[test]
+    fn unfocused_windows_draw_thirty_frames_but_keep_the_logic_rate() {
+        assert_eq!(
+            pacing(Some(120), InactivityFps::Unfocused, UNFOCUSED),
+            Pacing::Background {
+                frames: Some(30),
+                logic: 120
+            }
+        );
+        assert_eq!(
+            pacing(None, InactivityFps::Unfocused, UNFOCUSED),
+            Pacing::Background {
+                frames: Some(30),
+                logic: 1000
+            }
+        );
+        assert_eq!(
+            pacing(Some(30), InactivityFps::Unfocused, UNFOCUSED),
+            Pacing::Foreground(Some(30))
+        );
+        assert_eq!(
+            pacing(Some(10), InactivityFps::Unfocused, UNFOCUSED),
+            Pacing::Foreground(Some(10))
+        );
+    }
+
+    #[test]
+    fn minimized_setting_ignores_focus_loss() {
+        assert_eq!(
+            pacing(Some(120), InactivityFps::Minimized, UNFOCUSED),
+            Pacing::Foreground(Some(120))
+        );
+        assert_eq!(
+            pacing(None, InactivityFps::Off, UNFOCUSED),
+            Pacing::Foreground(None)
+        );
+    }
+
+    #[test]
+    fn hidden_windows_draw_nothing_unless_the_setting_is_off() {
+        for setting in [InactivityFps::Unfocused, InactivityFps::Minimized] {
+            assert_eq!(
+                pacing(Some(60), setting, HIDDEN),
+                Pacing::Background {
+                    frames: None,
+                    logic: 60
+                }
+            );
+            assert_eq!(
+                pacing(Some(10), setting, HIDDEN),
+                Pacing::Background {
+                    frames: None,
+                    logic: 10
+                }
+            );
+        }
+        assert_eq!(
+            pacing(Some(60), InactivityFps::Off, HIDDEN),
+            Pacing::Foreground(Some(60))
+        );
+    }
+
+    #[test]
+    fn setting_cycles_and_round_trips() {
+        let mut setting = InactivityFps::default();
+        assert_eq!(setting, InactivityFps::Unfocused);
+        for _ in 0..3 {
+            assert_eq!(InactivityFps::parse(setting.as_str()), Some(setting));
+            setting = setting.next();
+        }
+        assert_eq!(setting, InactivityFps::Unfocused);
+        assert_eq!(InactivityFps::parse("afk"), None);
+    }
+
+    #[test]
+    fn background_logic_runs_at_the_normal_rate_while_frames_are_capped() {
+        let mut frames = FrameLimiter::default();
+        let mut logic = FrameLimiter::default();
+        let start = Instant::now();
+        let (mut drawn, mut stepped) = (0, 0);
+        let mut now = start;
+        while now < start + Duration::from_secs(1) {
+            let frame_wait = frames.wait_until(now, Some(BACKGROUND_FPS));
+            let logic_wait = logic.wait_until(now, Some(120));
+            drawn += u32::from(frame_wait.is_none());
+            stepped += u32::from(logic_wait.is_none());
+            if frame_wait.is_some() && logic_wait.is_some() {
+                now = next_wake(frame_wait, logic_wait).unwrap_or(now);
+            }
+        }
+        assert!((29..=31).contains(&drawn), "{drawn}");
+        assert!((119..=121).contains(&stepped), "{stepped}");
+    }
+
+    #[test]
+    fn next_wake_takes_the_earlier_deadline() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(5);
+        assert_eq!(next_wake(Some(later), Some(now)), Some(now));
+        assert_eq!(next_wake(None, Some(later)), Some(later));
+        assert_eq!(next_wake(Some(now), None), Some(now));
+        assert_eq!(next_wake(None, None), None);
+    }
+
+    #[test]
+    fn reset_draws_the_next_frame_at_once() {
+        let mut limiter = FrameLimiter::default();
+        let now = Instant::now();
+        assert_eq!(limiter.wait_until(now, Some(30)), None);
+        assert!(limiter.wait_until(now, Some(30)).is_some());
+        limiter.reset();
+        assert_eq!(limiter.wait_until(now, Some(30)), None);
+    }
+
+    #[test]
+    fn window_events_track_focus_and_visibility() {
+        use winit::dpi::PhysicalSize;
+        let mut activity = WindowActivity::default();
+        assert_eq!(activity.state(), FOCUSED);
+        activity.event(&WindowEvent::Focused(false));
+        assert_eq!(activity.state(), UNFOCUSED);
+        activity.event(&WindowEvent::Resized(PhysicalSize::new(0, 0)));
+        assert_eq!(activity.state(), HIDDEN);
+        activity.event(&WindowEvent::Resized(PhysicalSize::new(854, 480)));
+        assert_eq!(activity.state(), UNFOCUSED);
+        activity.event(&WindowEvent::Occluded(true));
+        assert_eq!(activity.state(), HIDDEN);
+        activity.event(&WindowEvent::Occluded(false));
+        activity.set_minimized(Some(true));
+        assert_eq!(activity.state(), HIDDEN);
+        activity.event(&WindowEvent::Focused(true));
+        assert_eq!(activity.state(), FOCUSED);
+    }
+
+    #[test]
+    fn minimized_state_is_polled_only_while_unfocused_and_throttled() {
+        let mut activity = WindowActivity::default();
+        let now = Instant::now();
+        assert!(!activity.minimized_check_due(now));
+        activity.event(&WindowEvent::Focused(false));
+        assert!(activity.minimized_check_due(now));
+        assert!(!activity.minimized_check_due(now + Duration::from_millis(100)));
+        assert!(activity.minimized_check_due(now + Duration::from_millis(250)));
+        activity.set_minimized(None);
+        assert_eq!(activity.state(), UNFOCUSED);
+        activity.event(&WindowEvent::Focused(true));
+        assert!(!activity.minimized_check_due(now + Duration::from_secs(1)));
     }
 
     #[test]
