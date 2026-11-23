@@ -413,3 +413,150 @@ pub fn run(config: &Config) -> Result<()> {
     summary.print(config.scenario_name, &sim.player);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::tests::Server;
+    use mako_protocol::Packet;
+    use mako_protocol::play::{clientbound as cb, players::EntityMetadata, serverbound as sb};
+    use mako_world::{BlockState, Column, ColumnPos, Entity, FixedPos};
+
+    #[test]
+    fn sprint_hit_miss_sends_combat_before_movement() {
+        const BOT: i32 = 7;
+        const TARGET: i32 = 8;
+        let (mut net, mut server) = Server::connect(BOT);
+        let mut world = World::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while net.own_entity_id().is_none() {
+            net.poll(&mut world).unwrap();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut net = Some(net);
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        for z in 0..=5 {
+            world.set_block(0, 3, z, BlockState::new(1, 0));
+        }
+        assert!(world.entities.spawn(
+            TARGET,
+            Entity::new(
+                EntityKind::Player { uuid: 2 },
+                FixedPos {
+                    x: 16,
+                    y: 128,
+                    z: 112
+                },
+                0,
+                0,
+            ),
+        ));
+        let route = Route::parse(concat!(
+            "6 forward sprint\n",
+            "1 forward sprint lclick\n",
+            "1 forward sprint\n",
+            "1 forward sprint yaw=180\n",
+            "1 forward sprint lclick\n",
+            "1\n",
+            "11 yaw=0\n",
+            "1 lclick\n",
+        ))
+        .unwrap();
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 4.0, 0.5, 0.0, 0.0);
+        sim.player.on_ground = true;
+        let mut clicking = Clicking::new();
+        let mut sprint_speed = 0;
+
+        for tick in 0..route.len() {
+            let output = route_tick(
+                route.frame(tick).unwrap(),
+                &mut world,
+                &mut sim,
+                &mut net,
+                &mut clicking,
+            )
+            .unwrap()
+            .unwrap();
+            let net = net.as_mut().unwrap();
+            net.send_tick(&output).unwrap();
+            let mut packets = Vec::new();
+            loop {
+                let packet = server.read();
+                let name = match i32::from(packet[0]) {
+                    sb::Animation::ID => "swing",
+                    sb::UseEntity::ID => {
+                        let attack = sb::UseEntity::decode(&packet).unwrap();
+                        assert_eq!(attack.target, TARGET);
+                        assert_eq!(attack.action, sb::UseAction::Attack);
+                        "attack"
+                    }
+                    sb::EntityAction::ID => match sb::EntityAction::decode(&packet).unwrap().action
+                    {
+                        sb::EntityActionKind::StartSprinting => "start sprint",
+                        sb::EntityActionKind::StopSprinting => "stop sprint",
+                        action => panic!("unexpected entity action {action:?}"),
+                    },
+                    sb::Player::ID => "ground",
+                    sb::PlayerPosition::ID => "position",
+                    sb::PlayerLook::ID => "look",
+                    sb::PlayerPositionAndLook::ID => "position and look",
+                    id => panic!("unexpected packet {id:#04x}"),
+                };
+                packets.push(name);
+                if matches!(packet[0], 0x03..=0x06) {
+                    break;
+                }
+            }
+
+            let expected: &[_] = match tick {
+                0 => &["start sprint", "position"],
+                1..=5 | 7 => &["position"],
+                6 => &["swing", "attack", "position"],
+                8 => &["look"],
+                9 => &["swing", "position"],
+                10 => &["stop sprint", "position"],
+                11 => &["position and look"],
+                13 => &["position"],
+                22 => &["swing", "attack", "ground"],
+                _ => &["ground"],
+            };
+            assert_eq!(packets, expected, "tick {tick}");
+
+            if tick == 6 {
+                sprint_speed = sim.player.movement_speed.value().to_bits();
+                server.send(&EntityMetadata {
+                    entity_id: BOT,
+                    metadata: vec![0, 0, 0x7f],
+                });
+                server.send(&cb::EntityProperties {
+                    entity_id: BOT,
+                    properties: vec![cb::EntityProperty {
+                        key: mako_physics::MOVEMENT_SPEED_KEY.into(),
+                        value: sim.player.movement_speed.base,
+                        modifiers: Vec::new(),
+                    }],
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let changes = net.poll(&mut world).unwrap();
+                    for update in &changes.player {
+                        sim.apply(update);
+                    }
+                    if let Some((base, modifiers)) = changes.movement_speed {
+                        sim.player.movement_speed.replace(base, modifiers);
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!sim.player.sprinting);
+            }
+            if tick == 7 {
+                assert!(sim.player.sprinting);
+                assert_eq!(sim.player.movement_speed.value().to_bits(), sprint_speed);
+            }
+        }
+    }
+}
