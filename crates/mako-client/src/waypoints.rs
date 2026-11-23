@@ -1,6 +1,7 @@
 use glam::{Mat4, Vec3, Vec4};
 use mako_mods::{MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint};
 use mako_render::{Ui, rgb, rgba};
+use winit::keyboard::KeyCode;
 
 use crate::font::BitmapFont;
 use crate::widgets::{self, BUTTON_H, Field, Rect};
@@ -86,6 +87,29 @@ impl WaypointMenu {
             _ if name.is_empty() => WaypointAction::None,
             Some(index) => WaypointAction::Edit { index, name, color },
             None => WaypointAction::Add { name, color },
+        }
+    }
+
+    pub fn key(
+        &mut self,
+        key: Option<KeyCode>,
+        text: Option<&str>,
+        repeat: bool,
+    ) -> WaypointAction {
+        match key {
+            Some(KeyCode::Escape) => WaypointAction::Done,
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) if repeat => WaypointAction::None,
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) => self.submit(),
+            Some(KeyCode::Backspace) => {
+                self.backspace();
+                WaypointAction::None
+            }
+            _ => {
+                if let Some(text) = text {
+                    self.type_text(text);
+                }
+                WaypointAction::None
+            }
         }
     }
 
@@ -405,6 +429,31 @@ mod tests {
         assert_eq!(menu.submit(), WaypointAction::None);
         menu.type_text("Base\n");
         assert!(matches!(menu.submit(), WaypointAction::Add { name, .. } if name == "Base"));
+    }
+
+    #[test]
+    fn holding_enter_adds_only_once() {
+        let mut menu = WaypointMenu::new("Base", WAYPOINT_COLORS[0]);
+        let enter = Some(KeyCode::Enter);
+        assert!(matches!(
+            menu.key(enter, None, false),
+            WaypointAction::Add { .. }
+        ));
+        assert_eq!(menu.key(enter, None, true), WaypointAction::None);
+        assert_eq!(
+            menu.key(Some(KeyCode::NumpadEnter), None, true),
+            WaypointAction::None
+        );
+        menu.key(Some(KeyCode::Backspace), None, true);
+        menu.key(Some(KeyCode::KeyX), Some("x"), true);
+        assert!(matches!(
+            menu.key(enter, None, false),
+            WaypointAction::Add { name, .. } if name == "Basx"
+        ));
+        assert_eq!(
+            menu.key(Some(KeyCode::Escape), None, true),
+            WaypointAction::Done
+        );
     }
 
     #[test]

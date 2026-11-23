@@ -4422,20 +4422,11 @@ impl App {
                 action
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape) => WaypointAction::Done,
-                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => menu.submit(),
-                    PhysicalKey::Code(KeyCode::Backspace) => {
-                        menu.backspace();
-                        WaypointAction::None
-                    }
-                    _ => {
-                        if let Some(text) = &event.text {
-                            menu.type_text(text);
-                        }
-                        WaypointAction::None
-                    }
-                }
+                let key = match event.physical_key {
+                    PhysicalKey::Code(code) => Some(code),
+                    PhysicalKey::Unidentified(_) => None,
+                };
+                menu.key(key, event.text.as_deref(), event.repeat)
             }
             WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } => {
                 WaypointAction::None
