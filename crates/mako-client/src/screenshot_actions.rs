@@ -1,9 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use mako_render::{Screenshot, rgb};
 
@@ -13,6 +14,7 @@ use crate::image_clipboard::ImageClipboard;
 use crate::screenshot_panel::Publisher;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const WHITE: u32 = 0xffffff;
 const GRAY: u32 = 0xaaaaaa;
 const DISABLED: u32 = 0x555555;
@@ -78,8 +80,9 @@ pub struct ScreenshotActions {
     clipboard: ImageClipboard,
     open: fn(&Path) -> io::Result<()>,
     publisher: Option<Publisher>,
-    links: HashMap<PathBuf, String>,
-    uploading: HashSet<PathBuf>,
+    links: HashMap<PathBuf, (String, Instant)>,
+    uploading: HashMap<PathBuf, Instant>,
+    link_lifetime: Duration,
     sender: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -179,7 +182,8 @@ impl ScreenshotActions {
             open,
             publisher,
             links: HashMap::new(),
-            uploading: HashSet::new(),
+            uploading: HashMap::new(),
+            link_lifetime: LINK_LIFETIME,
             sender,
             finished,
         }
@@ -243,12 +247,20 @@ impl ScreenshotActions {
                         crate::screenshot_upload::NOT_AVAILABLE
                     )));
                 };
-                if let Some(link) = self.links.get(path) {
-                    return Some(Update::Link(link.clone()));
+                let now = Instant::now();
+                match self.links.get(path) {
+                    Some((link, until)) if now < *until => {
+                        return Some(Update::Link(link.clone()));
+                    }
+                    Some(_) => {
+                        self.links.remove(path);
+                    }
+                    None => {}
                 }
-                if !self.uploading.insert(path.to_owned()) {
+                if self.uploading.contains_key(path) {
                     return Some(Update::Notice("\u{a7}7Already uploading...".into()));
                 }
+                self.uploading.insert(path.to_owned(), now);
                 let sender = self.sender.clone();
                 let publisher = Arc::clone(publisher);
                 let owned = path.to_owned();
@@ -293,8 +305,10 @@ impl ScreenshotActions {
                     return Some(Update::Notice("\u{a7}aCopied to the clipboard".into()));
                 }
                 Kind::Uploaded(Ok(link)) => {
-                    self.uploading.remove(&done.path);
-                    self.links.insert(done.path, link.clone());
+                    if let Some(started) = self.uploading.remove(&done.path) {
+                        self.links
+                            .insert(done.path, (link.clone(), started + self.link_lifetime));
+                    }
                     return Some(Update::Link(link));
                 }
                 Kind::Uploaded(Err(error)) => {
@@ -311,7 +325,6 @@ impl ScreenshotActions {
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -562,6 +575,38 @@ mod tests {
             Some(Update::Link("https://example.com/s/abc".into()))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_expired_link_is_uploaded_again() {
+        let dir = temp_dir("upload-expired");
+        let path = write_shot(&dir);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let mut actions = actions(
+            idle_sink(),
+            Arc::new(move |_: &Screenshot| {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("https://example.com/s/{n}"))
+            }),
+            no_open,
+        );
+        actions.link_lifetime = Duration::ZERO;
+        actions.run(Action::Upload, &path);
+        assert_eq!(
+            wait(&mut actions),
+            Update::Link("https://example.com/s/0".into())
+        );
+        assert!(matches!(
+            actions.run(Action::Upload, &path),
+            Some(Update::Notice(text)) if text.contains("Uploading")
+        ));
+        assert_eq!(
+            wait(&mut actions),
+            Update::Link("https://example.com/s/1".into())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 
