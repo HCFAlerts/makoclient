@@ -6500,7 +6500,7 @@ impl App {
         let allowed = self.mods.cosmetics_allowed();
         self.cosmetics_sync.tick(
             Instant::now(),
-            crate::cosmetics::effective(),
+            crate::cosmetics::current(),
             own_uuid,
             self.world
                 .players

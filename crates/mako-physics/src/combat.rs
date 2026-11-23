@@ -9,7 +9,7 @@ use mako_world::{
 };
 
 use crate::activate::{Activator, activate};
-use crate::placing::{Placement, View, flint_durability, place};
+use crate::placing::{Placement, View, flint_durability, place, place_on_support};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
@@ -297,7 +297,7 @@ pub struct Clicker {
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
     particles: Vec<ClickParticle>,
-    destroyed: Vec<([i32; 3], BlockState)>,
+    destroyed: Vec<([i32; 3], BlockState, Option<ItemStack>)>,
     next_map_id: i16,
     love: Vec<(i32, i32)>,
     turn: Option<[f32; 2]>,
@@ -362,7 +362,9 @@ impl Clicker {
         self.particles.drain(..)
     }
 
-    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+    pub fn drain_destroyed(
+        &mut self,
+    ) -> std::vec::Drain<'_, ([i32; 3], BlockState, Option<ItemStack>)> {
         self.destroyed.drain(..)
     }
 
@@ -575,11 +577,14 @@ impl Clicker {
                             return;
                         }
                     }
+                    let support = stack
+                        .as_ref()
+                        .map_or(block, |s| place_on_support(world, s, block, face));
                     let view = View {
                         eye: env.eye,
                         yaw: env.yaw,
                         cursor: offsets,
-                        adventure: env.adventure && !self.may_place_on(world, block),
+                        adventure: env.adventure && !self.may_place_on(world, support),
                     };
                     let placement = stack.as_ref().map(|s| {
                         place(world, s, block, face, &view, &env.player_box, env.blockers)
@@ -1385,12 +1390,13 @@ impl Clicker {
             id: world.block(block[0], block[1], block[2]).id(),
         });
         let old = world.block(block[0], block[1], block[2]);
+        let tool = world.inventory.held().cloned();
         if !creative {
             self.wear_for_block(world, old.id());
         }
         self.particles
             .push(ClickParticle::Broke { block, state: old });
-        self.destroyed.push((block, old));
+        self.destroyed.push((block, old, tool));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -1477,6 +1483,9 @@ impl Clicker {
         }
         if !self.hitting_position(world, block) {
             return self.click_block(world, block, face, id, env, out);
+        }
+        if env.adventure && !self.may_destroy(world, id) {
+            return false;
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
             return false;
@@ -2173,6 +2182,45 @@ mod sound_tests {
     }
 
     #[test]
+    fn switching_to_adventure_mid_dig_stops_the_dig() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        for n in 0..5 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+        }
+        out.clear();
+        let adventure = ClickEnv {
+            adventure: true,
+            ..env(false)
+        };
+        let input = ClickInput {
+            held: true,
+            ..ClickInput::default()
+        };
+        for _ in 0..30 {
+            clicker.tick(&mut world, &aim(), input, &adventure, &mut out);
+        }
+        assert!(
+            !out.iter().any(|action| matches!(
+                action,
+                ClickAction::Changed { .. }
+                    | ClickAction::Dig {
+                        status: DigStatus::Finish,
+                        ..
+                    }
+            )),
+            "{out:?}"
+        );
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
+    }
+
+    #[test]
     fn digging_plays_a_hit_every_four_ticks_then_the_break() {
         let mut world = world_with(DIRT);
         let mut clicker = Clicker::default();
@@ -2270,7 +2318,7 @@ mod sound_tests {
         let mut clicker = Clicker::default();
         hold_ticks(&mut clicker, &mut world, true, 1);
         let destroyed: Vec<_> = clicker.drain_destroyed().collect();
-        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0), None)]);
         assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
         assert_eq!(clicker.drain_destroyed().count(), 0);
     }
@@ -2500,6 +2548,28 @@ mod sound_tests {
 
         hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
         let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(out.contains(&ClickAction::Swing));
+    }
+
+    #[test]
+    fn adventure_can_place_on_checks_the_block_under_replaced_tall_grass() {
+        let mut env = env(false);
+        env.adventure = true;
+        let grass = Pick::Block {
+            pos: [1.5, 61.2, 1.5],
+            block: [1, 61, 1],
+            face: 1,
+        };
+        let mut world = world_with(DIRT);
+        world.set_block(1, 61, 1, BlockState::new(31, 1));
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:tallgrass"]);
+        let out = right_click(&mut world, &grass, &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::new(31, 1));
+        assert!(!out.contains(&ClickAction::Swing));
+
+        hold_listed(&mut world, stack(1), "CanPlaceOn", &["minecraft:dirt"]);
+        let out = right_click(&mut world, &grass, &env);
         assert_eq!(world.block(1, 61, 1).id(), 1);
         assert!(out.contains(&ClickAction::Swing));
     }

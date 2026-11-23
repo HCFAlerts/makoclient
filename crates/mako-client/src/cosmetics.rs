@@ -145,7 +145,7 @@ pub fn unlocked(choice: CapeChoice) -> bool {
     unlocked_in(choice, owned())
 }
 
-fn unlocked_in(choice: CapeChoice, owned: Option<Owned>) -> bool {
+pub fn unlocked_in(choice: CapeChoice, owned: Option<Owned>) -> bool {
     match (choice.item(), owned) {
         (None, _) | (_, None) => true,
         (Some(item), Some(owned)) => owned.has(item),
