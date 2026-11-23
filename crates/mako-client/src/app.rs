@@ -1356,9 +1356,9 @@ impl App {
         );
         self.panorama_loaded = load_panorama_textures(&mut renderer);
         if let Some(target) = self.options.connect.clone() {
-            self.menu.page = Page::Connecting {
-                target: format!("{}:{}", target.host, target.port),
-            };
+            let address = format!("{}:{}", target.host, target.port);
+            self.menu.set_connected_server(&address);
+            self.menu.page = Page::Connecting { target: address };
             self.start_connect(target);
         }
         let mut gfx = Gfx { window, renderer };
@@ -1575,6 +1575,7 @@ impl App {
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
+        self.hud.server_ui.set_nick(self.mods.nick());
         if self.net.is_none() {
             self.world
                 .players
@@ -2090,6 +2091,10 @@ impl App {
             {
                 log::warn!("{error:#}");
             }
+        }
+        self.hud.server_ui.set_nick(self.mods.nick());
+        if let Some(reason) = changes.disconnected {
+            return Err(anyhow::anyhow!(reason));
         }
         self.animator.track(&self.world.entities);
         self.projectiles.sync(&self.world.entities);
@@ -8297,5 +8302,250 @@ mod tests {
         assert_eq!(settings.chat_mode, 1);
         assert!(!settings.chat_colors);
         assert_eq!(settings.skin_parts, 0x7f & !0x40);
+    }
+
+    struct FakeServer {
+        stream: std::net::TcpStream,
+        reader: std::io::BufReader<std::net::TcpStream>,
+        codec: mako_protocol::FrameCodec,
+    }
+
+    impl FakeServer {
+        fn accept(listener: &std::net::TcpListener, name: &str) -> Self {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            stream.set_nodelay(true).unwrap();
+            let mut server = Self {
+                reader: std::io::BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: mako_protocol::FrameCodec::new(),
+            };
+            let handshake = server.read();
+            assert_eq!(handshake[0], 0x00);
+            let login_start = server.read();
+            assert_eq!(login_start[0], 0x00);
+            server.send(&mako_protocol::packet::LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: name.into(),
+            });
+            server.send(&mako_protocol::play::clientbound::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            server
+        }
+
+        fn send<P: mako_protocol::Packet>(&mut self, packet: &P) {
+            self.codec
+                .write_frame(&mut self.stream, &packet.encode().unwrap())
+                .unwrap();
+        }
+
+        fn read(&mut self) -> Vec<u8> {
+            self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn read_plugin(&mut self) -> mako_protocol::play::serverbound::PluginMessage {
+            use mako_protocol::Packet;
+            loop {
+                let frame = self.read();
+                if frame[0] == mako_protocol::play::serverbound::PluginMessage::ID as u8 {
+                    return mako_protocol::play::serverbound::PluginMessage::decode(&frame)
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vanilla_server_gets_no_control_packets_over_real_tcp() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut s = FakeServer::accept(&listener, "VanillaTest");
+            s.send(&mako_protocol::play::clientbound::PluginMessage {
+                channel: "REGISTER".into(),
+                data: b"BungeeCord\0WECUI".to_vec(),
+            });
+            let brand = s.read_plugin();
+            assert_eq!(brand.channel, "MC|Brand");
+            s.stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(150)))
+                .unwrap();
+            assert!(s.codec.read_frame(&mut s.reader).is_err());
+            let _ = done_rx.recv();
+        });
+
+        let mut app = zoom_app();
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "VanillaTest").unwrap();
+        app.net = Some(NetSession::connect(&target).unwrap());
+        app.enter_game();
+        for _ in 0..20 {
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.mods.policy.is_empty());
+        done_tx.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn server_control_handshake_disables_all_mods_with_wildcard_and_restores_on_leave() {
+        use mako_protocol::play::clientbound as cb;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (step1_tx, step1_rx) = std::sync::mpsc::channel::<()>();
+        let (step2_tx, step2_rx) = std::sync::mpsc::channel::<()>();
+        let (step3_tx, step3_rx) = std::sync::mpsc::channel::<()>();
+
+        let server = std::thread::spawn(move || {
+            let mut s = FakeServer::accept(&listener, "ControlTest");
+            s.send(&cb::PluginMessage {
+                channel: "REGISTER".into(),
+                data: b"BungeeCord\0mako:control".to_vec(),
+            });
+            let brand = s.read_plugin();
+            assert_eq!(brand.channel, "MC|Brand");
+            let reg = s.read_plugin();
+            assert_eq!(reg.channel, "REGISTER");
+            assert_eq!(reg.data, b"mako:control");
+            let hello = s.read_plugin();
+            assert_eq!(hello.channel, mako_mods::control::CHANNEL);
+            let parsed: serde_json::Value = serde_json::from_slice(&hello.data).unwrap();
+            assert_eq!(parsed["type"], "hello");
+            assert_eq!(parsed["client"], "mako");
+            let mods = parsed["mods"].as_array().unwrap();
+            for info in mako_mods::BUILTIN {
+                assert!(mods.iter().any(|v| v == info.id), "missing {}", info.id);
+            }
+            assert!(mods.iter().any(|v| v == mako_mods::RECONNECT));
+            assert!(mods.iter().any(|v| v == mako_mods::COSMETICS));
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"No freelook."},{"id":"nick_hider","reason":"Show names."},"toggle_sprint","toggle_sneak","zoom","custom_crosshair","fly_boost","cosmetics"]}"#.to_vec(),
+            });
+            s.send(&cb::ChatMessage {
+                json: r#"{"text":"<ControlTest> hello"}"#.into(),
+                position: 0,
+            });
+            step1_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data:
+                    br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Tournament mode."}]}"#
+                        .to_vec(),
+            });
+            step2_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"allow","mods":["fps","nick_hider"]}"#.to_vec(),
+            });
+            step3_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":["reconnect"]}"#.to_vec(),
+            });
+            s.send(&cb::Disconnect {
+                reason: r#"{"text":"Match ended"}"#.into(),
+            });
+        });
+
+        let mut config = ModConfig::default();
+        for info in mako_mods::BUILTIN {
+            config.set_enabled(info.id, true);
+        }
+        config.set_nick_text("MaskedName");
+
+        let mut app = zoom_app();
+        app.mods = Mods::new(config, None);
+        app.player_name = "ControlTest".into();
+        let address = format!("127.0.0.1:{port}");
+        app.menu.set_connected_server(&address);
+        let target = Target::parse(&address, "ControlTest").unwrap();
+        app.net = Some(NetSession::connect(&target).unwrap());
+        app.enter_game();
+        app.mods.freelook.begin(0.0, 0.0);
+        app.mods.sprint.press();
+        app.mods.sneak.press();
+        app.mods.zoom.set_held(true);
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while app.mods.reason(mako_mods::FREELOOK).is_none()
+            || app.hud.chat_message_texts().is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        assert_eq!(app.mods.reason(mako_mods::FREELOOK), Some("No freelook."));
+        assert!(!app.mods.active(mako_mods::FREELOOK));
+        assert!(!app.mods.freelook.is_active());
+        assert!(!app.mods.sprint.is_enabled() && !app.mods.sprint.is_latched());
+        assert!(!app.mods.sneak.is_enabled() && !app.mods.sneak.is_latched());
+        assert!(!app.mods.active(mako_mods::ZOOM));
+        assert_eq!(app.mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert!(app.mods.crosshair.is_none());
+        assert_eq!(app.mods.fly_boost(), 1.0);
+        assert!(!app.mods.cosmetics_allowed());
+        assert_eq!(app.mods.nick(), None);
+        assert!(app.mods.active(mako_mods::FPS));
+        let chats = app.hud.chat_message_texts();
+        let last_chat = chats.last().unwrap();
+        assert!(last_chat.contains("ControlTest"), "{last_chat}");
+
+        step1_tx.send(()).unwrap();
+        while app.mods.reason(mako_mods::FPS).is_none() {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for info in mako_mods::BUILTIN {
+            assert!(!app.mods.active(info.id), "{} active under *", info.id);
+            assert_eq!(app.mods.reason(info.id), Some("Tournament mode."));
+            assert!(!app.mods.toggle(info.id));
+        }
+        assert_eq!(app.mods.visual, crate::visual::Visual::default());
+        assert!(!app.mods.cosmetics_allowed());
+
+        step2_tx.send(()).unwrap();
+        while !app.mods.active(mako_mods::FPS) {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.mods.active(mako_mods::NICK_HIDER));
+        assert!(!app.mods.active(mako_mods::FREELOOK));
+
+        step3_tx.send(()).unwrap();
+        while app.in_game {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(matches!(app.menu.page, Page::Disconnected { .. }));
+        assert!(!app.menu.reconnect_shown());
+        assert!(app.mods.policy.is_empty());
+        for info in mako_mods::BUILTIN {
+            assert!(app.mods.active(info.id), "{} not restored", info.id);
+            assert_eq!(app.mods.reason(info.id), None);
+        }
+        assert!(app.mods.cosmetics_allowed());
+        assert!(app.mods.crosshair.is_some());
+        assert_eq!(app.mods.nick(), Some("MaskedName"));
+        server.join().unwrap();
     }
 }

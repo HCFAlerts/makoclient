@@ -282,6 +282,9 @@ pub fn run(config: &Config) -> Result<()> {
         if let Some(net) = &mut net {
             net.set_pose(&sim.player);
             let mut changes = net.poll(&mut world)?;
+            if let Some(reason) = changes.disconnected {
+                return Err(anyhow::anyhow!(reason));
+            }
             if changes.respawned {
                 sim.respawn();
             }
