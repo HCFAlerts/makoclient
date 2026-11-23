@@ -1090,7 +1090,7 @@ fn effect_icon(id: u8) -> Option<u8> {
     }
 }
 
-fn effect_name_key(id: u8) -> &'static str {
+pub(crate) fn effect_name_key(id: u8) -> &'static str {
     match id {
         1 => "potion.moveSpeed",
         2 => "potion.moveSlowdown",

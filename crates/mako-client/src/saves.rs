@@ -151,6 +151,14 @@ impl WorldSave {
         })
     }
 
+    pub fn meta(&self) -> &WorldMeta {
+        &self.meta
+    }
+
+    pub fn meta_mut(&mut self) -> &mut WorldMeta {
+        &mut self.meta
+    }
+
     pub fn autosave_due(&self, now: Instant) -> bool {
         now >= self.next_autosave
     }
