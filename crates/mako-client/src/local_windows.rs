@@ -692,6 +692,9 @@ mod tests {
     #[test]
     fn the_enchanting_table_offers_and_applies_enchantments() {
         let mut rig = rig();
+        while offers(stack(276, 1).as_ref(), 1, rig.survival.enchant_seed())[1].cost == 0 {
+            rig.survival.enchanted(0);
+        }
         let at = [3, 64, 3];
         rig.place(at, ENCHANTING_TABLE);
         rig.place([5, 64, 3], crate::survival::enchanting::BOOKSHELF);
@@ -708,8 +711,7 @@ mod tests {
         }
         let row = 1;
         let id = rig.ui.local_window().expect("window").id;
-        let needed = expected[row].cost.max(row as i32 + 1);
-        rig.survival.add_levels(needed - 1);
+        rig.survival.add_levels(expected[row].cost - 1);
         send(
             &mut rig,
             ClientPacket::EnchantItem(mako_protocol::play::serverbound::EnchantItem {
