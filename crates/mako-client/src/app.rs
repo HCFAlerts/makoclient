@@ -2399,8 +2399,7 @@ impl App {
         self.sim.spawn(x, y, z, yaw, pitch);
         self.sim.sync_camera(&mut self.camera);
         if wake.skipped_night {
-            self.weather.apply_game_state(2, 0.0);
-            self.weather.apply_game_state(8, 0.0);
+            clear_weather(&mut self.weather);
         }
     }
 
@@ -7471,6 +7470,12 @@ fn finish_benchmark(
     crate::benchmark::upload(&run);
 }
 
+fn clear_weather(weather: &mut WeatherState) {
+    weather.apply_game_state(2, 0.0);
+    weather.apply_game_state(7, 0.0);
+    weather.apply_game_state(8, 0.0);
+}
+
 fn change_dimension(
     current: &mut Dimension,
     next: Dimension,
@@ -7697,6 +7702,19 @@ mod music_tests {
             music_context(false, 0, Dimension::End, true, true),
             MusicContext::Menu
         );
+    }
+
+    #[test]
+    fn clearing_the_weather_ends_the_rain_at_once() {
+        let mut weather = WeatherState::default();
+        weather.apply_game_state(1, 0.0);
+        weather.apply_game_state(7, 1.0);
+        weather.apply_game_state(8, 1.0);
+        clear_weather(&mut weather);
+        assert_eq!(weather.view().rain, 0.0);
+        assert_eq!(weather.view().thunder, 0.0);
+        weather.advance(0.5);
+        assert_eq!(weather.view().rain, 0.0);
     }
 
     #[test]
