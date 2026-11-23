@@ -10,6 +10,8 @@ mod falling;
 mod growth;
 mod leaves;
 mod liquid;
+mod pistons;
+mod redstone;
 
 type Pos = [i32; 3];
 
@@ -31,6 +33,15 @@ const NEIGHBOURS: [Pos; 7] = [
 pub struct Output {
     pub dirty: Vec<SectionPos>,
     pub broken: Vec<(Pos, BlockState)>,
+    pub sounds: Vec<Sound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sound {
+    pub name: &'static str,
+    pub at: [f64; 3],
+    pub volume: f32,
+    pub pitch: f32,
 }
 
 pub struct BlockTicks {
@@ -43,6 +54,7 @@ pub struct BlockTicks {
     changes: Vec<Pos>,
     picks: Vec<Pos>,
     out: Output,
+    redstone: redstone::Redstone,
 }
 
 impl BlockTicks {
@@ -62,6 +74,7 @@ impl BlockTicks {
             changes: Vec::new(),
             picks: Vec::new(),
             out: Output::default(),
+            redstone: redstone::Redstone::default(),
         }
     }
 
@@ -72,7 +85,10 @@ impl BlockTicks {
     pub fn tick(&mut self, world: &mut World, around: [f64; 2], sky_dim: u8) {
         self.now += 1;
         self.react_to_changes(world);
+        self.press_plates(world);
+        self.redstone_flush(world);
         self.run_scheduled(world);
+        self.redstone_flush(world);
         let centre = ColumnPos {
             x: floor_double(around[0]) >> 4,
             z: floor_double(around[1]) >> 4,
@@ -100,6 +116,7 @@ impl BlockTicks {
         let mut changes = std::mem::take(&mut self.changes);
         world.take_changes(&mut changes);
         for at in changes.drain(..) {
+            self.redstone_around(at);
             for offset in NEIGHBOURS {
                 let near = [at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]];
                 self.neighbour_changed(world, near);
@@ -149,6 +166,7 @@ impl BlockTicks {
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_tick(world, at, state),
             id if falling::falls(id) => self.falling_tick(world, at, state),
+            id if redstone::ticks(id) => self.redstone_tick(world, at, state),
             _ => {}
         }
     }

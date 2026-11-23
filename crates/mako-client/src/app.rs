@@ -2699,6 +2699,7 @@ impl App {
                         }
                     }
                     if let Some(ticks) = block_ticks {
+                        ticks.set_player_box((!spectator).then_some(player.bb));
                         ticks.tick(
                             world,
                             [player.x, player.z],
@@ -2706,6 +2707,9 @@ impl App {
                         );
                         let out = ticks.output();
                         broken.append(&mut out.dirty);
+                        for cue in out.sounds.drain(..) {
+                            sounds.named(cue.name, cue.at, cue.volume, cue.pitch);
+                        }
                         for (at, state) in out.broken.drain(..) {
                             if let Some(survival) = survival {
                                 survival.world_broke(world, at, state);
@@ -2947,14 +2951,23 @@ impl App {
         let mut placed_sign = None;
         if let Some(survival) = self.survival.as_mut() {
             if let Some((at, face, bypass)) = self.local_use.take() {
-                let opened = !bypass
-                    && self.local_windows.open(
-                        at,
-                        &mut self.containers,
-                        &mut self.world,
-                        survival,
-                        &self.lang,
-                    );
+                let switched = !bypass
+                    && self
+                        .block_ticks
+                        .as_mut()
+                        .is_some_and(|ticks| ticks.use_block(&mut self.world, at));
+                if switched && let Some(ticks) = self.block_ticks.as_mut() {
+                    self.broken.append(&mut ticks.output().dirty);
+                }
+                let opened = switched
+                    || !bypass
+                        && self.local_windows.open(
+                            at,
+                            &mut self.containers,
+                            &mut self.world,
+                            survival,
+                            &self.lang,
+                        );
                 if !opened {
                     placed_sign =
                         survival.place_held_sign(&mut self.world, at, face, self.sim.player.yaw);
