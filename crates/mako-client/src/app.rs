@@ -6294,7 +6294,10 @@ impl App {
         let world_paused = self.sandbox.is_some()
             && matches!(
                 self.hud.screen,
-                Screen::Paused | Screen::Achievements | Screen::Statistics
+                Screen::Paused
+                    | Screen::Achievements
+                    | Screen::Statistics
+                    | Screen::ConfirmAccountSwitch
             );
         if self.world_save.is_some() && self.in_game {
             if world_paused != self.world_pause_saved {
@@ -7767,6 +7770,24 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn account_switch_confirmation_keeps_singleplayer_paused() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let (folder, _) = saves.create("Paused", 1, GameMode::Survival, 0).unwrap();
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        app.open_screen(Screen::Paused);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        app.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        let mut remote = zoom_app();
+        remote.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(remote.step_logic(Instant::now()), (false, true));
     }
 
     #[test]
