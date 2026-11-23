@@ -79,13 +79,26 @@ impl PracticeArena {
     }
 
     pub fn send_input(&mut self, player: &Player) -> Result<(), ServerError> {
+        self.send_turn(player, &[])
+    }
+
+    pub fn send_turn(&mut self, player: &Player, hits: &[(i32, bool)]) -> Result<(), ServerError> {
+        let sprint_hit = hits.iter().any(|&(_, sprinting)| sprinting);
+        self.send_player(player, sprint_hit)?;
+        for &(id, _) in hits {
+            self.attack(id)?;
+        }
+        Ok(())
+    }
+
+    fn send_player(&mut self, player: &Player, sprint_hit: bool) -> Result<(), ServerError> {
         let input = PlayerInput {
             pos: [player.x, player.y, player.z],
             vel: [player.motion_x, player.motion_y, player.motion_z],
             yaw: player.yaw,
             pitch: player.pitch,
             on_ground: player.on_ground,
-            sprinting: player.sprinting,
+            sprinting: player.sprinting || sprint_hit,
             sneaking: player.sneaking,
         };
         if self.sent == Some(input) {
@@ -296,6 +309,19 @@ mod tests {
                 .iter()
                 .any(|(id, event)| *id == 1 && *event == EntityEvent::Hurt)
         );
+    }
+
+    #[test]
+    fn a_sprinting_hit_reaches_the_server_while_still_sprinting() {
+        let (mut arena, _, _, spawn) = opened();
+        let mut player = Player::new(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        player.set_sprinting(true);
+        let hits = [(1, player.sprinting)];
+        player.attack(true);
+        arena.send_turn(&player, &hits).expect("send");
+        assert_eq!(arena.sent.map(|input| input.sprinting), Some(true));
+        arena.send_turn(&player, &[]).expect("send");
+        assert_eq!(arena.sent.map(|input| input.sprinting), Some(false));
     }
 
     #[test]

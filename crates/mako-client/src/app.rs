@@ -258,7 +258,7 @@ pub struct App {
     net: Option<NetSession>,
     sandbox: Option<Practice>,
     arena: Option<PracticeArena>,
-    arena_hits: Vec<i32>,
+    arena_hits: Vec<(i32, bool)>,
     survival: Option<Survival>,
     mobs: Mobs,
     block_ticks: Option<BlockTicks>,
@@ -1664,10 +1664,8 @@ impl App {
         let Some(arena) = self.arena.as_mut() else {
             return;
         };
-        let mut sent = arena.send_input(&self.sim.player);
-        for id in self.arena_hits.drain(..) {
-            sent = sent.and_then(|()| arena.attack(id));
-        }
+        let sent = arena.send_turn(&self.sim.player, &self.arena_hits);
+        self.arena_hits.clear();
         match sent.and_then(|()| arena.poll(&mut self.world)) {
             Ok(update) => self.apply_arena(update),
             Err(error) => {
@@ -2898,7 +2896,7 @@ impl App {
                                     combo.attack(id, Instant::now());
                                 }
                                 if let Some(hits) = arena_hits.as_mut() {
-                                    hits.push(id);
+                                    hits.push((id, player.sprinting));
                                 }
                                 particles.attack(world, player, id);
                                 if local
