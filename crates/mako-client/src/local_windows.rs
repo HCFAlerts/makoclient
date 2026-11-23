@@ -242,10 +242,17 @@ impl LocalWindows {
         Self::store(&open.target, &window.container, survival)
     }
 
-    pub fn client_packets(&mut self, packets: &[ClientPacket]) {
+    pub fn client_packets(
+        &mut self,
+        packets: &[ClientPacket],
+        ui: &mut ContainerUi,
+        world: &mut World,
+        survival: &mut Survival,
+    ) {
         let Some(open) = &self.open else {
             return;
         };
+        let (id, centre, target) = (open.id, open.centre, open.target.clone());
         for packet in packets {
             match packet {
                 ClientPacket::EnchantItem(pick)
@@ -260,6 +267,9 @@ impl LocalWindows {
                 }
                 _ => {}
             }
+        }
+        if let Target::Anvil(at) = target {
+            self.sync_anvil(ui, id, at, centre, world, survival);
         }
     }
 
@@ -647,7 +657,8 @@ mod tests {
     }
 
     fn send(rig: &mut Rig, packet: ClientPacket) {
-        rig.windows.client_packets(&[packet]);
+        rig.windows
+            .client_packets(&[packet], &mut rig.ui, &mut rig.world, &mut rig.survival);
         rig.windows
             .sync_out(&mut rig.ui, &mut rig.world, &mut rig.survival);
     }
@@ -777,6 +788,35 @@ mod tests {
         rig.windows
             .sync_out(&mut rig.ui, &mut rig.world, &mut rig.survival);
         assert_eq!(window(&rig), vec![None, None, None]);
+        assert_eq!(rig.survival.experience().1, 2);
+    }
+
+    #[test]
+    fn closing_right_after_taking_the_anvil_result_still_pays_for_it() {
+        let mut rig = rig();
+        let at = [3, 64, 3];
+        rig.place(at, ANVIL);
+        assert!(rig.open(at));
+        rig.survival.add_levels(3);
+        rig.put(0, stack(4, 16));
+        send(&mut rig, rename("Pile"));
+        let window = rig.ui.local_window().expect("window");
+        let spec = window.layout.slots[OUTPUT];
+        let x = window.origin.0 + i32::from(spec.x) + 8;
+        let y = window.origin.1 + i32::from(spec.y) + 8;
+        rig.ui.mouse_moved(x as f32, y as f32);
+        let mut packets = rig
+            .ui
+            .mouse_button(&mut rig.world.inventory, 0, true, &rig.lang);
+        packets.extend(
+            rig.ui
+                .mouse_button(&mut rig.world.inventory, 0, false, &rig.lang),
+        );
+        assert!(!packets.is_empty());
+        rig.windows
+            .client_packets(&packets, &mut rig.ui, &mut rig.world, &mut rig.survival);
+        rig.close();
+        assert_eq!(rig.world.inventory.count_item(4), 16);
         assert_eq!(rig.survival.experience().1, 2);
     }
 

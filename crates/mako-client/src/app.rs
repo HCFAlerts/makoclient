@@ -2353,8 +2353,13 @@ impl App {
     }
 
     fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
-        if self.survival.is_some() {
-            self.local_windows.client_packets(&packets);
+        if let Some(survival) = self.survival.as_mut() {
+            self.local_windows.client_packets(
+                &packets,
+                &mut self.containers,
+                &mut self.world,
+                survival,
+            );
         }
         if let Some(net) = &mut self.net
             && let Err(error) = net.send_packets(packets)
