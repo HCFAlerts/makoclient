@@ -670,7 +670,7 @@ impl Survival {
         let mut splashes = Vec::new();
         potions.retain_mut(|potion| {
             potion.age += 1;
-            potion.shot.tick(world, &mut self.scratch);
+            potion.shot.tick(world, &[], &mut self.scratch);
             let at = potion.shot.position();
             let direct = potion.age > POTION_SELF_GRACE && holds(&player.bb, at);
             let impact = potion.shot.take_impact().or(direct.then_some(at));
