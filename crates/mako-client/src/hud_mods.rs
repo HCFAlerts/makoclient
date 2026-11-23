@@ -2,7 +2,9 @@ use std::io::Write;
 use std::time::Duration;
 
 use mako_assets::GUI_INVENTORY;
-use mako_mods::{BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement};
+use mako_mods::{
+    BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement, SettingValue,
+};
 use mako_render::{Color, Ui, rgb, rgba};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::item_data::max_damage;
@@ -78,6 +80,8 @@ pub struct HudFrame<'a> {
     pub sneak_toggled: bool,
     pub potions: &'a [PotionLine],
     pub block: Option<LookedAt<'a>>,
+    pub packs: &'a [String],
+    pub server_pack: Option<&'a str>,
     pub sample: bool,
 }
 
@@ -635,6 +639,27 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 }
             }
         }
+        mako_mods::PACK_DISPLAY => {
+            let rows = match config.value(id, "rows") {
+                Some(SettingValue::Number(rows)) => rows.clamp(1.0, 10.0) as usize,
+                _ => 5,
+            };
+            let server = frame.server_pack.filter(|_| config.flag(id, "server_pack"));
+            let sample = [String::from("My PvP pack")];
+            let packs = if frame.sample && frame.packs.is_empty() {
+                &sample[..]
+            } else {
+                frame.packs
+            };
+            for (row, name) in pack_lines(packs, server, rows).enumerate() {
+                p.text(
+                    0.0,
+                    row as f32 * 10.0,
+                    name,
+                    if row == 0 { p.ink } else { p.label },
+                );
+            }
+        }
         mako_mods::SERVER_ADDRESS => {
             let text = match frame.server {
                 Some(server) => server,
@@ -874,6 +899,18 @@ fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> 
     Some(())
 }
 
+pub fn pack_lines<'a>(
+    packs: &'a [String],
+    server: Option<&'a str>,
+    rows: usize,
+) -> impl Iterator<Item = &'a str> {
+    server
+        .into_iter()
+        .chain(packs.iter().map(String::as_str))
+        .chain(std::iter::once("Default"))
+        .take(rows.max(1))
+}
+
 pub fn hud_ids() -> impl Iterator<Item = &'static str> {
     BUILTIN.iter().filter(|m| m.hud.is_some()).map(|m| m.id)
 }
@@ -1070,6 +1107,8 @@ mod tests {
             sneak_toggled: false,
             potions: &[],
             block: None,
+            packs: &[],
+            server_pack: None,
             sample,
         }
     }
@@ -1092,6 +1131,34 @@ mod tests {
             stack.count -= 1;
         }
         assert_eq!(item_count(&config, &inventory), 16);
+    }
+
+    #[test]
+    fn pack_lines_list_the_highest_priority_pack_first() {
+        let packs = ["Faithful".to_string(), "Low fire".to_string()];
+        assert_eq!(
+            pack_lines(&packs, Some("server"), 10).collect::<Vec<_>>(),
+            ["server", "Faithful", "Low fire", "Default"]
+        );
+        assert_eq!(
+            pack_lines(&packs, None, 2).collect::<Vec<_>>(),
+            ["Faithful", "Low fire"]
+        );
+        assert_eq!(pack_lines(&[], None, 0).collect::<Vec<_>>(), ["Default"]);
+    }
+
+    #[test]
+    fn pack_display_draws_only_when_on() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let live = frame(&font, &items, &inventory, &lang, false);
+        let id = mako_mods::PACK_DISPLAY;
+        assert!(hud_ids().any(|hud| hud == id));
+        assert!(element_size(id, &config, &live).is_some());
+        assert!(!config.enabled(id));
     }
 
     #[test]

@@ -103,6 +103,9 @@ Sent once, right after the client's `REGISTER`:
 | `chunk_borders` | Chunk borders | No. It draws lines on the edges of the chunk you stand in like F3+G, optionally corner lines of nearby chunks. |
 | `scroll_tooltips` | Scrollable tooltips | No. The mouse wheel moves an item tooltip that is taller than the screen. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
+| `old_animations` | 1.7 animations | No. It changes how the hand, the sword block pose, the bow pose, held items, eating and the red armor flash are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send, and hit timing is unchanged. |
+| `waypoints` | Waypoints | No. It draws markers the player saved by hand (name, color, distance, beacon line), stored per server and per world on the player's computer. It never creates waypoints from deaths or other players and reads no server state beyond the dimension. Turning it off hides the markers and closes the waypoint list. |
+| `pack_display` | Pack display | No. It lists the active resource packs in the HUD and opens the existing resource pack screen with a key. |
 
 `cosmetics` is not a mod menu entry either. Disabling it hides Mako cosmetics (capes) on that connection: other players' and the local player's. The client also stops asking the Mako backend which cosmetics the players on that server wear. The player's pick stays saved.
 

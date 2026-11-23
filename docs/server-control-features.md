@@ -31,9 +31,10 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `stopwatch` | Stopwatch | A stopwatch on a key: press to start, again to stop, again to reset. | Off |
 | `combo_counter` | Combo counter | Counts your hits on players in a row without taking damage. | Off |
 | `health_indicator` | Health indicator | Shows the health of other players under their name tag and above mobs. | Off |
-| `block_info` | Block info | Shows the name of the block you are looking at. | Off |
+| `block_info` | Block info | Shows the name of the block you are looking at and the tool it needs. | Off |
 | `cooldowns` | Cooldowns | Shows a timer after you throw an ender pearl or eat a golden apple. | Off |
 | `clock` | Clock | Shows the local time. | Off |
+| `pack_display` | Pack display | Lists your active resource packs and opens the pack organizer in game. | Off |
 | `server_address` | Server address | Shows the address of the server you joined. | Off |
 | `memory` | Memory | Shows how much memory the game process uses. | Off |
 | `toggle_sneak` | Toggle sneak | Press sneak once to keep sneaking. | Off |
@@ -42,12 +43,17 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `fov_changer` | FOV changer | Stops sprinting and speed effects from changing your field of view. | Off |
 | `hit_colour` | Hit colour | Changes the colour and strength of the red flash on hurt entities. | Off |
 | `nick_hider` | Nick hider | Replaces your own name with a custom text on your screen. Servers never see it. | Off |
-| `glint_color` | Glint color | Changes the color of the enchantment glint. | Off |
+| `glint_color` | Glint color | Changes the color and speed of the enchantment glint. | Off |
 | `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
+| `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
+| `menu_blur` | Menu blur | Blurs the game behind menus and inventories and sets its colour strength. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
+| `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
+| `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |
 | `environment` | Environment | Sets your own time of day, weather, fog and clouds. Only you see it. | Off |
 | `fullbright` | Fullbright | Lights up dark caves and nights so you can see everything. | Off |
-| `old_animations` | 1.7 animations | Brings back the 1.7 look of blocking, held items and eating. Drawing only. | Off |
+| `waypoints` | Waypoints | Marks places you save yourself, with a name, a color, the distance and a beacon line. Saved per server and per world. | Off |
+| `old_animations` | 1.7 animations | Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only. | Off |
 | `reconnect` | Reconnect button | Shows a Reconnect button on the Connection Lost and Failed to connect screens. The player has no setting for it. | On |
 | `cosmetics` | Mako cosmetics | Shows Mako capes on players and asks the Mako backend which capes the players on the server wear. The player's pick stays saved. | On |
 <!-- server-features:end -->

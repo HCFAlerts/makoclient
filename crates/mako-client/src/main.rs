@@ -113,6 +113,7 @@ mod view_hurt;
 mod visual;
 mod vitals;
 mod wallpaper;
+mod waypoints;
 mod weather;
 mod widgets;
 mod world_screen;

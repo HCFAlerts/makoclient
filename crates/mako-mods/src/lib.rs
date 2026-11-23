@@ -19,6 +19,7 @@ mod paths;
 mod sneak;
 mod sprint;
 mod stopwatch;
+mod waypoints;
 mod zoom;
 
 pub use catalog::{
@@ -51,6 +52,11 @@ pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
+pub use waypoints::{
+    MAX_PER_WORLD, MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint, WaypointError, WaypointStore,
+    clean_name as clean_waypoint_name, server_key as waypoint_server_key,
+    world_key as waypoint_world_key,
+};
 pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
@@ -87,6 +93,8 @@ pub const MOTION_BLUR: &str = "motion_blur";
 pub const PARTICLE_CHANGER: &str = "particle_changer";
 pub const MENU_BLUR: &str = "menu_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const WAYPOINTS: &str = "waypoints";
+pub const PACK_DISPLAY: &str = "pack_display";
 pub const FULLBRIGHT: &str = "fullbright";
 pub const FLY_BOOST: &str = "fly_boost";
 pub const BLOCK_INFO: &str = "block_info";
