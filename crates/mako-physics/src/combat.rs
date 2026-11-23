@@ -1478,6 +1478,9 @@ impl Clicker {
         if !self.hitting_position(world, block) {
             return self.click_block(world, block, face, id, env, out);
         }
+        if env.adventure && !self.may_destroy(world, id) {
+            return false;
+        }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
             return false;
         };
@@ -2170,6 +2173,45 @@ mod sound_tests {
         hold_can_destroy(&mut world, &["minecraft:sand", "dirt"]);
         assert_eq!(adventure_dig(&mut world, 24), 2);
         assert_eq!(world.block(1, 60, 1).id(), 0);
+    }
+
+    #[test]
+    fn switching_to_adventure_mid_dig_stops_the_dig() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        for n in 0..5 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+        }
+        out.clear();
+        let adventure = ClickEnv {
+            adventure: true,
+            ..env(false)
+        };
+        let input = ClickInput {
+            held: true,
+            ..ClickInput::default()
+        };
+        for _ in 0..30 {
+            clicker.tick(&mut world, &aim(), input, &adventure, &mut out);
+        }
+        assert!(
+            !out.iter().any(|action| matches!(
+                action,
+                ClickAction::Changed { .. }
+                    | ClickAction::Dig {
+                        status: DigStatus::Finish,
+                        ..
+                    }
+            )),
+            "{out:?}"
+        );
+        assert_eq!(world.block(1, 60, 1).id(), DIRT);
     }
 
     #[test]
