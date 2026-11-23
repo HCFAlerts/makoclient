@@ -46,6 +46,10 @@ const SAFE_LINE_H: f32 = 10.0;
 const SAFE_PAD: f32 = 8.0;
 const SAFE_PANEL_W: f32 = 260.0;
 const SAFE_BUTTON_W: f32 = 80.0;
+const ACCOUNT_ROWS_Y: f32 = 48.0;
+const ACCOUNT_ROW_STEP: f32 = BUTTON_H + 4.0;
+const ACCOUNT_FOOTER: f32 = 28.0;
+const ACCOUNT_STATUS_LINES: usize = 3;
 const YELLOW: u32 = 0xffff55;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +204,7 @@ pub enum Page {
     Accounts {
         accounts: Vec<AccountInfo>,
         status: AccountStatus,
+        page: usize,
     },
 }
 
@@ -376,6 +381,7 @@ enum Action {
     DismissSafeMode,
     Accounts,
     PickAccount(usize),
+    AccountPage(usize),
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -838,7 +844,15 @@ impl Menu {
                 )]
             }
             Page::Title => {
+                let options_offset = 108.0;
+                let account_offset = options_offset + BUTTON_H + 4.0;
+                let account_y = (h - ACCOUNT_FOOTER).max(account_offset);
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
+                let top = if self.accounts_available {
+                    top.min(account_y - account_offset)
+                } else {
+                    top
+                };
                 let mut items = vec![
                     item(
                         cx - 100.0,
@@ -878,7 +892,7 @@ impl Menu {
                 items.push(item(cx + 2.0, top + 72.0, 98.0, "Mods", true, Action::Mods));
                 items.push(item(
                     cx - 100.0,
-                    top + 108.0,
+                    top + options_offset,
                     98.0,
                     "Options...",
                     true,
@@ -886,7 +900,7 @@ impl Menu {
                 ));
                 items.push(item(
                     cx + 2.0,
-                    top + 108.0,
+                    top + options_offset,
                     98.0,
                     "Quit Game",
                     true,
@@ -894,7 +908,7 @@ impl Menu {
                 ));
                 if self.accounts_available {
                     items.push(Item {
-                        rect: Self::account_button(h),
+                        rect: Rect::new(4.0, account_y, (w - 8.0).clamp(0.0, 150.0), BUTTON_H),
                         label: Cow::Owned(format!("Account: {}", self.username)),
                         enabled: true,
                         id: Action::Accounts,
@@ -1058,13 +1072,32 @@ impl Menu {
                     Action::Back,
                 ),
             ],
-            Page::Accounts { accounts, status } => {
+            Page::Accounts {
+                accounts,
+                status,
+                page,
+            } => {
                 let idle = matches!(status, AccountStatus::Ready | AccountStatus::Failed(_));
+                let rows = ((Self::account_status_y(h) - ACCOUNT_ROWS_Y) / ACCOUNT_ROW_STEP).floor()
+                    as usize;
+                let per_page = rows.max(1);
+                let pages = accounts.len().div_ceil(per_page).max(1);
+                let page = (*page).min(pages - 1);
+                let width = (w - 8.0).clamp(0.0, 200.0);
+                let left = cx - width / 2.0;
                 let mut items: Vec<Item> = accounts
                     .iter()
                     .enumerate()
-                    .map(|(i, account)| Item {
-                        rect: Self::account_row(cx, i),
+                    .skip(page * per_page)
+                    .take(rows)
+                    .enumerate()
+                    .map(|(row, (i, account))| Item {
+                        rect: Rect::new(
+                            left,
+                            ACCOUNT_ROWS_Y + row as f32 * ACCOUNT_ROW_STEP,
+                            width,
+                            BUTTON_H,
+                        ),
                         label: if account.active {
                             Cow::Owned(format!("{} (playing)", account.name))
                         } else {
@@ -1074,12 +1107,34 @@ impl Menu {
                         id: Action::PickAccount(i),
                     })
                     .collect();
+                let footer_y = h - ACCOUNT_FOOTER;
+                let can_go_back = !matches!(status, AccountStatus::Switching(_));
+                let mut back_width = width;
+                if rows > 0 && pages > 1 {
+                    back_width = (width - 8.0).max(0.0) / 3.0;
+                    items.push(item(
+                        left,
+                        footer_y,
+                        back_width,
+                        "Previous",
+                        can_go_back && page > 0,
+                        Action::AccountPage(page.saturating_sub(1)),
+                    ));
+                    items.push(item(
+                        left + width - back_width,
+                        footer_y,
+                        back_width,
+                        "Next",
+                        can_go_back && page + 1 < pages,
+                        Action::AccountPage(page + 1),
+                    ));
+                }
                 items.push(item(
-                    cx - 100.0,
-                    h - 28.0,
-                    200.0,
+                    cx - back_width / 2.0,
+                    footer_y,
+                    back_width,
                     "Back",
-                    !matches!(status, AccountStatus::Switching(_)),
+                    can_go_back,
                     Action::Back,
                 ));
                 items
@@ -1118,12 +1173,8 @@ impl Menu {
         }
     }
 
-    fn account_button(h: f32) -> Rect {
-        Rect::new(4.0, h - 40.0, 150.0, BUTTON_H)
-    }
-
-    fn account_row(cx: f32, index: usize) -> Rect {
-        Rect::new(cx - 100.0, 48.0 + index as f32 * 24.0, 200.0, BUTTON_H)
+    fn account_status_y(h: f32) -> f32 {
+        h - ACCOUNT_FOOTER - ACCOUNT_STATUS_LINES as f32 * LINE - 6.0
     }
 
     pub fn set_accounts_available(&mut self, available: bool) {
@@ -1141,11 +1192,15 @@ impl Menu {
         self.page = Page::Accounts {
             accounts: Vec::new(),
             status: AccountStatus::Loading,
+            page: 0,
         };
     }
 
     pub fn show_accounts(&mut self, list: Vec<AccountInfo>) {
-        if let Page::Accounts { accounts, status } = &mut self.page {
+        if let Page::Accounts {
+            accounts, status, ..
+        } = &mut self.page
+        {
             *accounts = list;
             *status = AccountStatus::Ready;
         }
@@ -1210,11 +1265,17 @@ impl Menu {
                 self.open_accounts();
                 return Some(MenuEvent::Accounts);
             }
+            (Action::AccountPage(next), Page::Accounts { .. }) => {
+                if let Page::Accounts { page, .. } = &mut self.page {
+                    *page = next;
+                }
+            }
             (
                 Action::PickAccount(i),
                 Page::Accounts {
                     accounts,
                     status: AccountStatus::Ready | AccountStatus::Failed(_),
+                    ..
                 },
             ) => {
                 let account = accounts.get(i).filter(|account| !account.active)?.clone();
@@ -1783,9 +1844,9 @@ impl Menu {
                 font.draw_centered(ui, w / 2.0, 70.0, question, rgb(WHITE));
                 font.draw_centered(ui, w / 2.0, 90.0, &warning, rgb(WHITE));
             }
-            Page::Accounts { accounts, status } => {
+            Page::Accounts { status, .. } => {
                 font.draw_centered(ui, w / 2.0, 20.0, "Switch Account", rgb(WHITE));
-                let y = Self::account_row(w / 2.0, accounts.len()).y + 4.0;
+                let mut y = Self::account_status_y(h);
                 let (text, color) = match status {
                     AccountStatus::Loading => (
                         Cow::Borrowed("Asking Mako Launcher for your accounts..."),
@@ -1800,7 +1861,13 @@ impl Menu {
                     }
                     AccountStatus::Failed(message) => (Cow::Borrowed(message.as_str()), RED),
                 };
-                font.draw_centered(ui, w / 2.0, y, &text, rgb(color));
+                for line in wrap(ui, font, &text, w - 16.0)
+                    .into_iter()
+                    .take(ACCOUNT_STATUS_LINES)
+                {
+                    font.draw_centered(ui, w / 2.0, y, &line, rgb(color));
+                    y += LINE;
+                }
             }
             Page::Connecting { target } | Page::LoadingTerrain { target } => {
                 let dots = ".".repeat((elapsed / 400 % 4) as usize);
@@ -2307,6 +2374,64 @@ mod tests {
         ]
     }
 
+    fn eight_accounts() -> Vec<AccountInfo> {
+        (0..8)
+            .map(|i| AccountInfo {
+                uuid: format!("{i:032x}"),
+                name: format!("Player{i}"),
+                active: i == 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn account_picker_back_does_not_switch_the_last_account() {
+        let scale = crate::hud::gui_scale(1280, 720);
+        let size = (1280.0 / scale, 720.0 / scale);
+        let mut m = menu();
+        m.open_accounts();
+        m.show_accounts(eight_accounts());
+        m.set_cursor(size.0 / 2.0, size.1 - 18.0);
+        assert_eq!(m.click(size, &Arc::new(Translations::default())), None);
+        assert_eq!(m.page, Page::Title);
+    }
+
+    #[test]
+    fn account_picker_can_reach_the_last_account_on_another_page() {
+        let size = (1280.0 / 3.0, 240.0);
+        let mut m = menu();
+        m.open_accounts();
+        m.show_accounts(eight_accounts());
+        assert!(!has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Next"), None);
+        assert!(has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Previous"), None);
+        assert!(!has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Next"), None);
+        assert_eq!(
+            click_label(&mut m, size, "Player7"),
+            Some(MenuEvent::SwitchAccount(eight_accounts().pop().unwrap()))
+        );
+    }
+
+    #[test]
+    fn title_account_button_does_not_open_options_at_a_narrow_gui_size() {
+        let scale = crate::hud::gui_scale(1024, 768);
+        let lang = Arc::new(Translations::default());
+        for size in [(1024.0 / scale, 768.0 / scale), (320.0, 184.0)] {
+            let mut m = menu();
+            m.set_accounts_available(true);
+            let button = m
+                .items(size)
+                .into_iter()
+                .find(|item| item.id == Action::Accounts)
+                .unwrap()
+                .rect;
+            m.set_cursor(button.x + button.w / 2.0, button.y + button.h / 2.0);
+            assert_eq!(m.click(size, &lang), Some(MenuEvent::Accounts), "{size:?}");
+        }
+    }
+
     #[test]
     fn the_account_button_needs_the_launcher_and_lists_its_accounts() {
         let size = (427.0, 240.0);
@@ -2387,10 +2512,12 @@ mod tests {
             Page::Accounts {
                 accounts: accounts(),
                 status: AccountStatus::Failed("launcher is busy".into()),
+                page: 0,
             },
             Page::Accounts {
                 accounts: Vec::new(),
                 status: AccountStatus::Loading,
+                page: 0,
             },
         ];
         for page in pages {
