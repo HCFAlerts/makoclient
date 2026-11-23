@@ -202,6 +202,7 @@ pub enum Page {
 pub enum MenuEvent {
     Connect(Target),
     PlayWorld(String),
+    Copy(String),
     Demo,
     Quit,
     CancelConnect,
@@ -541,6 +542,7 @@ impl Menu {
                 None
             }
             Outcome::Play(folder) => Some(MenuEvent::PlayWorld(folder)),
+            Outcome::Copy(text) => Some(MenuEvent::Copy(text)),
         }
     }
 

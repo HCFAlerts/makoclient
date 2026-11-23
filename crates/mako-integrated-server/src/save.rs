@@ -97,6 +97,94 @@ impl GameMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    Peaceful,
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 4] = [Self::Peaceful, Self::Easy, Self::Normal, Self::Hard];
+
+    pub fn id(self) -> u8 {
+        match self {
+            Self::Peaceful => 0,
+            Self::Easy => 1,
+            Self::Normal => 2,
+            Self::Hard => 3,
+        }
+    }
+
+    pub fn from_id(id: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(id)).copied()
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(usize::from(self.id()) + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorldType {
+    #[default]
+    Default,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldSettings {
+    pub game_mode: GameMode,
+    pub cheats: bool,
+    pub difficulty: Difficulty,
+    pub world_type: WorldType,
+    pub structures: bool,
+    pub bonus_chest: bool,
+}
+
+impl Default for WorldSettings {
+    fn default() -> Self {
+        Self::from(GameMode::Survival)
+    }
+}
+
+impl From<GameMode> for WorldSettings {
+    fn from(game_mode: GameMode) -> Self {
+        Self {
+            game_mode,
+            cheats: false,
+            difficulty: Difficulty::Normal,
+            world_type: WorldType::Default,
+            structures: true,
+            bonus_chest: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRules {
+    #[serde(default)]
+    pub keep_inventory: bool,
+    #[serde(default = "yes")]
+    pub daylight_cycle: bool,
+    #[serde(default = "yes")]
+    pub mob_spawning: bool,
+}
+
+impl Default for GameRules {
+    fn default() -> Self {
+        Self {
+            keep_inventory: false,
+            daylight_cycle: true,
+            mob_spawning: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlayerState {
     pub x: f64,
@@ -275,10 +363,28 @@ pub struct WorldMeta {
     pub player: Option<PlayerState>,
     #[serde(default)]
     pub time_of_day: i64,
+    #[serde(default)]
+    pub cheats: bool,
+    #[serde(default)]
+    pub difficulty: Difficulty,
+    #[serde(default)]
+    pub world_type: WorldType,
+    #[serde(default = "yes")]
+    pub structures: bool,
+    #[serde(default)]
+    pub bonus_chest: bool,
+    #[serde(default)]
+    pub rules: GameRules,
 }
 
 impl WorldMeta {
-    pub fn new(name: &str, seed: i64, game_mode: GameMode, now_ms: i64) -> Result<Self, SaveError> {
+    pub fn new(
+        name: &str,
+        seed: i64,
+        settings: impl Into<WorldSettings>,
+        now_ms: i64,
+    ) -> Result<Self, SaveError> {
+        let settings = settings.into();
         Ok(Self {
             format: FORMAT_VERSION,
             name: clean_name(name)?,
@@ -286,10 +392,27 @@ impl WorldMeta {
             generator: GENERATOR_VERSION,
             created: now_ms,
             last_played: now_ms,
-            game_mode,
+            game_mode: settings.game_mode,
             player: None,
             time_of_day: 0,
+            cheats: settings.cheats,
+            difficulty: settings.difficulty,
+            world_type: settings.world_type,
+            structures: settings.structures,
+            bonus_chest: settings.bonus_chest,
+            rules: GameRules::default(),
         })
+    }
+
+    pub fn settings(&self) -> WorldSettings {
+        WorldSettings {
+            game_mode: self.game_mode,
+            cheats: self.cheats,
+            difficulty: self.difficulty,
+            world_type: self.world_type,
+            structures: self.structures,
+            bonus_chest: self.bonus_chest,
+        }
     }
 
     fn validate(&self) -> Result<(), SaveError> {
@@ -308,6 +431,10 @@ impl WorldMeta {
 
 fn first_generator() -> u32 {
     1
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn clean_name(name: &str) -> Result<String, SaveError> {
@@ -543,11 +670,11 @@ impl Saves {
         &self,
         name: &str,
         seed: i64,
-        game_mode: GameMode,
+        settings: impl Into<WorldSettings>,
         now_ms: i64,
     ) -> Result<(String, WorldMeta), SaveError> {
         let root = self.root.as_ref().ok_or(SaveError::NoRoot)?;
-        let meta = WorldMeta::new(name, seed, game_mode, now_ms)?;
+        let meta = WorldMeta::new(name, seed, settings, now_ms)?;
         fs::create_dir_all(root).map_err(SaveError::io("worlds folder"))?;
         let base = folder_name(&meta.name);
         for attempt in 0..FOLDER_ATTEMPTS {
@@ -588,10 +715,13 @@ impl Saves {
             .unwrap_or(base)
     }
 
-    pub fn rename(&self, folder: &str, name: &str) -> Result<(), SaveError> {
+    pub fn edit(&self, folder: &str, name: &str, settings: WorldSettings) -> Result<(), SaveError> {
         let dir = self.dir(folder)?;
         let mut meta = read_meta(&dir)?;
         meta.name = clean_name(name)?;
+        meta.game_mode = settings.game_mode;
+        meta.cheats = settings.cheats;
+        meta.difficulty = settings.difficulty;
         write_meta(&dir, &meta)
     }
 
@@ -920,7 +1050,7 @@ mod tests {
     }
 
     #[test]
-    fn create_list_rename_delete() {
+    fn create_list_edit_delete() {
         let (_guard, saves) = saves();
         let (folder, meta) = saves
             .create("My World", 42, GameMode::Creative, 1000)
@@ -934,10 +1064,33 @@ mod tests {
         let listed = saves.list();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].folder, "My World-1");
-        saves.rename(&folder, "Renamed").expect("rename");
+        let edited = WorldSettings {
+            game_mode: GameMode::Survival,
+            cheats: true,
+            difficulty: Difficulty::Peaceful,
+            world_type: WorldType::Flat,
+            structures: false,
+            bonus_chest: true,
+        };
+        saves.edit(&folder, "Renamed", edited).expect("edit");
         let (opened, chunks) = saves.open(&folder).expect("open");
         assert_eq!(opened.name, "Renamed");
+        assert_eq!(opened.seed, 42);
+        assert_eq!(
+            opened.settings(),
+            WorldSettings {
+                world_type: WorldType::Default,
+                structures: true,
+                bonus_chest: false,
+                ..edited
+            },
+            "only name, game mode, cheats and difficulty change after creation"
+        );
         assert!(chunks.is_empty());
+        assert!(matches!(
+            saves.edit(&folder, "  ", edited),
+            Err(SaveError::InvalidName)
+        ));
         saves.delete(&folder).expect("delete");
         assert_eq!(saves.list().len(), 1);
     }
@@ -1187,6 +1340,104 @@ mod tests {
         let (meta, _) = saves.open(&folder).expect("open");
         assert_eq!(meta.time_of_day, 42);
         assert_eq!(read_player(&dir).expect("player"), PlayerData::default());
+    }
+
+    #[test]
+    fn a_world_saved_before_world_settings_gets_the_defaults() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Old", 1, GameMode::Creative, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        let text = r#"{"format":1,"name":"Old","seed":1,"generator":2,"created":0,"last_played":0,"game_mode":"creative","time_of_day":7}"#;
+        fs::write(dir.join("world.json"), text).expect("write");
+        let (meta, _) = saves.open(&folder).expect("open");
+        assert_eq!(
+            meta.settings(),
+            WorldSettings {
+                game_mode: GameMode::Creative,
+                ..WorldSettings::default()
+            }
+        );
+        assert!(!meta.cheats);
+        assert_eq!(meta.difficulty, Difficulty::Normal);
+        assert_eq!(meta.world_type, WorldType::Default);
+        assert!(meta.structures);
+        assert!(!meta.bonus_chest);
+        assert_eq!(meta.rules, GameRules::default());
+    }
+
+    #[test]
+    fn game_rules_round_trip_and_missing_ones_get_vanilla_defaults() {
+        let (_guard, saves) = saves();
+        let (folder, mut meta) = saves
+            .create("Rules", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        meta.rules = GameRules {
+            keep_inventory: true,
+            daylight_cycle: false,
+            mob_spawning: false,
+        };
+        write_meta(&dir, &meta).expect("write");
+        assert_eq!(read_meta(&dir).expect("read").rules, meta.rules);
+        let text = r#"{"format":1,"name":"Rules","seed":1,"created":0,"last_played":0,"game_mode":"survival","rules":{"keep_inventory":true}}"#;
+        fs::write(dir.join("world.json"), text).expect("write");
+        assert_eq!(
+            read_meta(&dir).expect("read").rules,
+            GameRules {
+                keep_inventory: true,
+                ..GameRules::default()
+            }
+        );
+    }
+
+    #[test]
+    fn world_settings_round_trip_through_the_world_file() {
+        let (_guard, saves) = saves();
+        let settings = WorldSettings {
+            game_mode: GameMode::Creative,
+            cheats: true,
+            difficulty: Difficulty::Hard,
+            world_type: WorldType::Flat,
+            structures: false,
+            bonus_chest: true,
+        };
+        let (folder, created) = saves.create("New", 9, settings, 5).expect("create");
+        assert_eq!(created.settings(), settings);
+        let dir = saves.dir(&folder).expect("dir");
+        let text = fs::read_to_string(dir.join("world.json")).expect("read");
+        for field in [
+            r#""cheats": true"#,
+            r#""difficulty": "hard""#,
+            r#""world_type": "flat""#,
+            r#""structures": false"#,
+            r#""bonus_chest": true"#,
+        ] {
+            assert!(text.contains(field), "{field} missing in {text}");
+        }
+        let (meta, _) = saves.open(&folder).expect("open");
+        assert_eq!(meta, created);
+        let bad = text.replace(r#""difficulty": "hard""#, r#""difficulty": "extreme""#);
+        fs::write(dir.join("world.json"), bad).expect("write");
+        assert!(matches!(
+            saves.open(&folder),
+            Err(SaveError::Damaged { .. })
+        ));
+    }
+
+    #[test]
+    fn difficulties_cycle_and_map_to_vanilla_ids() {
+        assert_eq!(Difficulty::from_id(0), Some(Difficulty::Peaceful));
+        assert_eq!(Difficulty::from_id(3), Some(Difficulty::Hard));
+        assert_eq!(Difficulty::from_id(4), None);
+        let mut difficulty = Difficulty::Normal;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            difficulty = difficulty.next();
+            seen.push(difficulty.id());
+        }
+        assert_eq!(seen, [3, 0, 1, 2]);
     }
 
     #[test]

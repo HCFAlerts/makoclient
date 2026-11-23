@@ -26,6 +26,19 @@ pub fn registry_name(id: u16) -> Option<&'static str> {
         .map(|&(name, _)| name)
 }
 
+pub fn item_id(word: &str) -> Option<u16> {
+    let name = word.strip_prefix("minecraft:").unwrap_or(word);
+    if let Ok(i) = ITEM_IDS.binary_search_by_key(&name, |&(key, _)| key) {
+        return Some(ITEM_IDS[i].1);
+    }
+    let id: u16 = word.parse().ok()?;
+    registry_name(id).map(|_| id)
+}
+
+pub fn item_names() -> impl Iterator<Item = &'static str> {
+    ITEM_IDS.iter().map(|&(name, _)| name)
+}
+
 pub fn decode(value: &Value) -> Option<ItemStack> {
     let mut text = String::new();
     append_text(value, &mut text, 0)?;

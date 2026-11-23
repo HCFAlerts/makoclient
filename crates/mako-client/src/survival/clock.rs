@@ -5,6 +5,7 @@ const START: u64 = 1000;
 pub struct TickClock {
     ticks: u64,
     paused: bool,
+    frozen: bool,
 }
 
 impl Default for TickClock {
@@ -12,6 +13,7 @@ impl Default for TickClock {
         Self {
             ticks: START,
             paused: false,
+            frozen: false,
         }
     }
 }
@@ -21,13 +23,26 @@ impl TickClock {
         Self {
             ticks: time_of_day,
             paused: false,
+            frozen: false,
         }
     }
 
     pub fn tick(&mut self) {
-        if !self.paused {
+        if !self.paused && !self.frozen {
             self.ticks += 1;
         }
+    }
+
+    pub fn set(&mut self, ticks: u64) {
+        self.ticks = ticks;
+    }
+
+    pub fn add(&mut self, ticks: u64) {
+        self.ticks = self.ticks.saturating_add(ticks);
+    }
+
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -66,6 +81,21 @@ mod tests {
         assert_eq!(TickClock::at(18_000).time_of_day(), 18_000);
         assert_eq!(TickClock::at(30_000).time_of_day(), 6_000);
         assert_eq!(TickClock::at(30_000).total(), 30_000);
+    }
+
+    #[test]
+    fn a_frozen_clock_can_still_be_set_and_moved_forward() {
+        let mut clock = TickClock::default();
+        clock.set_frozen(true);
+        clock.tick();
+        assert_eq!(clock.total(), 1000);
+        clock.set(13_000);
+        clock.add(12_000);
+        assert_eq!(clock.total(), 25_000);
+        assert_eq!(clock.time_of_day(), 1000);
+        clock.set_frozen(false);
+        clock.tick();
+        assert_eq!(clock.total(), 25_001);
     }
 
     #[test]
