@@ -1,0 +1,674 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine as _;
+use minisign_verify::{PublicKey, Signature};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use url::Url;
+
+use crate::download::hex_lower;
+
+pub const STAGING_DIR: &str = ".mako-update";
+pub const LIST_FORMAT: u32 = 1;
+const JOURNAL: &str = "journal.json";
+const BACKUP: &str = "backup";
+const TRASH: &str = "trash";
+const PART_SUFFIX: &str = ".part";
+const MAX_LIST_BYTES: u64 = 1024 * 1024;
+const MAX_JOURNAL_BYTES: u64 = 4096;
+const MAX_FILES: usize = 256;
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PATH_LEN: usize = 240;
+const IO_CHUNK: usize = 64 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Error)]
+pub enum DeltaError {
+    #[error("no file list is published for this update")]
+    NotPublished,
+    #[error("the file list signature is not valid")]
+    Signature,
+    #[error("the file list is not valid: {0}")]
+    Invalid(String),
+    #[error("the install does not match the file list: {0}")]
+    NotApplicable(String),
+    #[error("could not download {0}")]
+    Network(String),
+    #[error("{0} is larger than its signed size")]
+    TooLarge(String),
+    #[error("{0} does not have its signed size")]
+    SizeMismatch(String),
+    #[error("{0} does not match its signed hash")]
+    HashMismatch(String),
+    #[error("disk error: {0}")]
+    Io(#[from] io::Error),
+}
+
+pub type DeltaResult<T> = Result<T, DeltaError>;
+
+pub trait Fetch {
+    fn fetch(&self, url: &Url, max_bytes: u64, out: &mut dyn Write) -> DeltaResult<u64>;
+}
+
+pub struct HttpFetch {
+    http: Client,
+}
+
+impl HttpFetch {
+    pub fn new() -> DeltaResult<Self> {
+        let http = Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| DeltaError::Network("the update server".into()))?;
+        Ok(Self { http })
+    }
+}
+
+impl Fetch for HttpFetch {
+    fn fetch(&self, url: &Url, max_bytes: u64, out: &mut dyn Write) -> DeltaResult<u64> {
+        let what = || url.path().to_string();
+        let mut response = self
+            .http
+            .get(url.clone())
+            .send()
+            .map_err(|_| DeltaError::Network(what()))?;
+        if !response.status().is_success() {
+            return Err(DeltaError::Network(what()));
+        }
+        let mut written = 0u64;
+        let mut buf = vec![0u8; IO_CHUNK];
+        loop {
+            let read = response
+                .read(&mut buf)
+                .map_err(|_| DeltaError::Network(what()))?;
+            if read == 0 {
+                return Ok(written);
+            }
+            written = written.saturating_add(read as u64);
+            if written > max_bytes {
+                return Err(DeltaError::TooLarge(what()));
+            }
+            out.write_all(&buf[..read])?;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Pointer {
+    url: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawList {
+    format: u32,
+    version: String,
+    target: String,
+    files: Vec<RawFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    path: String,
+    size: u64,
+    sha256: String,
+    url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub url: Url,
+}
+
+#[derive(Debug)]
+pub struct FileList {
+    pub version: String,
+    pub files: Vec<ListedFile>,
+}
+
+pub struct Request<'a> {
+    pub raw_json: &'a Value,
+    pub platform_keys: &'a [String],
+    pub target: &'a str,
+    pub version: &'a str,
+    pub current_version: &'a str,
+    pub pubkey: &'a str,
+    pub allow_insecure: bool,
+    pub install_dir: &'a Path,
+}
+
+#[derive(Debug)]
+pub struct Prepared {
+    install_dir: PathBuf,
+    from: String,
+    version: String,
+    files: Vec<ListedFile>,
+}
+
+pub fn prepare(
+    request: &Request<'_>,
+    fetch: &dyn Fetch,
+    progress: &mut dyn FnMut(u64, u64),
+) -> DeltaResult<Prepared> {
+    let pointer = pointer(request.raw_json, request.platform_keys)?;
+    let list_url = checked_url(&pointer.url, None, request.allow_insecure)?;
+    let mut body = Vec::new();
+    fetch.fetch(&list_url, MAX_LIST_BYTES, &mut body)?;
+    let list = verify_list(
+        &body,
+        &pointer.signature,
+        request.pubkey,
+        request.version,
+        request.target,
+        &list_url,
+        request.allow_insecure,
+    )?;
+    let changed = changed_files(request.install_dir, &list)?;
+    download(
+        request.install_dir,
+        &list.version,
+        &changed,
+        fetch,
+        progress,
+    )?;
+    Ok(Prepared {
+        install_dir: request.install_dir.to_path_buf(),
+        from: request.current_version.to_string(),
+        version: list.version,
+        files: changed,
+    })
+}
+
+fn pointer(raw_json: &Value, platform_keys: &[String]) -> DeltaResult<Pointer> {
+    let platforms = raw_json.get("platforms").ok_or(DeltaError::NotPublished)?;
+    platform_keys
+        .iter()
+        .find_map(|key| platforms.get(key))
+        .and_then(|platform| platform.get("files"))
+        .and_then(|files| Pointer::deserialize(files).ok())
+        .ok_or(DeltaError::NotPublished)
+}
+
+fn checked_url(raw: &str, base: Option<&Url>, allow_insecure: bool) -> DeltaResult<Url> {
+    let parsed = match base {
+        Some(base) => base.join(raw),
+        None => Url::parse(raw),
+    }
+    .map_err(|_| DeltaError::Invalid(format!("bad URL {raw}")))?;
+    let scheme_ok = match parsed.scheme() {
+        "https" => true,
+        "http" => allow_insecure,
+        _ => false,
+    };
+    if !scheme_ok || parsed.host_str().is_none() {
+        return Err(DeltaError::Invalid(format!("URL {raw} must use https")));
+    }
+    Ok(parsed)
+}
+
+fn decode_base64_text(value: &str) -> DeltaResult<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .map_err(|_| DeltaError::Signature)?;
+    String::from_utf8(bytes).map_err(|_| DeltaError::Signature)
+}
+
+pub fn verify_signature(data: &[u8], signature: &str, pubkey: &str) -> DeltaResult<()> {
+    let key = PublicKey::decode(&decode_base64_text(pubkey)?).map_err(|_| DeltaError::Signature)?;
+    let signature =
+        Signature::decode(&decode_base64_text(signature)?).map_err(|_| DeltaError::Signature)?;
+    key.verify(data, &signature, false)
+        .map_err(|_| DeltaError::Signature)
+}
+
+pub fn verify_list(
+    body: &[u8],
+    signature: &str,
+    pubkey: &str,
+    version: &str,
+    target: &str,
+    list_url: &Url,
+    allow_insecure: bool,
+) -> DeltaResult<FileList> {
+    verify_signature(body, signature, pubkey)?;
+    let raw: RawList =
+        serde_json::from_slice(body).map_err(|error| DeltaError::Invalid(error.to_string()))?;
+    if raw.format != LIST_FORMAT {
+        return Err(DeltaError::Invalid(format!("format {}", raw.format)));
+    }
+    if raw.version != version {
+        return Err(DeltaError::Invalid(format!(
+            "signed for {}, offered as {version}",
+            raw.version
+        )));
+    }
+    if raw.target != target {
+        return Err(DeltaError::Invalid(format!(
+            "signed for {}, this system is {target}",
+            raw.target
+        )));
+    }
+    if raw.files.is_empty() || raw.files.len() > MAX_FILES {
+        return Err(DeltaError::Invalid(format!("{} files", raw.files.len())));
+    }
+    let mut seen = HashSet::new();
+    let mut files = Vec::with_capacity(raw.files.len());
+    for file in raw.files {
+        if !safe_relative_path(&file.path) {
+            return Err(DeltaError::Invalid(format!("unsafe path {}", file.path)));
+        }
+        if !seen.insert(file.path.to_ascii_lowercase()) {
+            return Err(DeltaError::Invalid(format!("duplicate path {}", file.path)));
+        }
+        if file.size > MAX_FILE_BYTES {
+            return Err(DeltaError::TooLarge(file.path));
+        }
+        if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(DeltaError::Invalid(format!("hash of {}", file.path)));
+        }
+        files.push(ListedFile {
+            url: checked_url(&file.url, Some(list_url), allow_insecure)?,
+            sha256: file.sha256.to_ascii_lowercase(),
+            size: file.size,
+            path: file.path,
+        });
+    }
+    Ok(FileList {
+        version: raw.version,
+        files,
+    })
+}
+
+fn safe_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_PATH_LEN {
+        return false;
+    }
+    let mut components = path.split('/').peekable();
+    if components
+        .peek()
+        .is_some_and(|first| first.eq_ignore_ascii_case(STAGING_DIR))
+    {
+        return false;
+    }
+    components.all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.ends_with('.')
+            && !part.ends_with(' ')
+            && !part.chars().any(|c| {
+                c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            })
+    })
+}
+
+fn local_path(root: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; IO_CHUNK];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            return Ok(hex_lower(&hasher.finalize()));
+        }
+        hasher.update(&buf[..read]);
+    }
+}
+
+fn matches(path: &Path, file: &ListedFile) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() == file.size => {
+            Ok(sha256_file(path)? == file.sha256)
+        }
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn changed_files(install_dir: &Path, list: &FileList) -> DeltaResult<Vec<ListedFile>> {
+    let mut changed = Vec::new();
+    for file in &list.files {
+        let local = local_path(install_dir, &file.path);
+        if !local.is_file() {
+            return Err(DeltaError::NotApplicable(format!(
+                "{} is missing",
+                file.path
+            )));
+        }
+        if !matches(&local, file)? {
+            changed.push(file.clone());
+        }
+    }
+    if changed.is_empty() {
+        return Err(DeltaError::NotApplicable("no file changed".into()));
+    }
+    Ok(changed)
+}
+
+fn staging_root(install_dir: &Path) -> PathBuf {
+    install_dir.join(STAGING_DIR)
+}
+
+fn staged_dir(install_dir: &Path, version: &str) -> PathBuf {
+    staging_root(install_dir).join(format!("v{version}"))
+}
+
+fn remove_other_stages(install_dir: &Path, keep: &Path) -> io::Result<()> {
+    let root = staging_root(install_dir);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path != keep {
+            remove_any(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_any(path: &Path) -> io::Result<()> {
+    let result = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+struct HashingFile {
+    file: File,
+    hasher: Sha256,
+}
+
+impl Write for HashingFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn download(
+    install_dir: &Path,
+    version: &str,
+    files: &[ListedFile],
+    fetch: &dyn Fetch,
+    progress: &mut dyn FnMut(u64, u64),
+) -> DeltaResult<()> {
+    let stage = staged_dir(install_dir, version);
+    remove_other_stages(install_dir, &stage)?;
+    let total = files.iter().map(|file| file.size).sum::<u64>();
+    let mut done = 0u64;
+    progress(done, total);
+    for file in files {
+        let dest = local_path(&stage, &file.path);
+        if !matches(&dest, file)? {
+            download_one(file, &dest, fetch)?;
+        }
+        done = done.saturating_add(file.size);
+        progress(done, total);
+    }
+    Ok(())
+}
+
+fn download_one(file: &ListedFile, dest: &Path, fetch: &dyn Fetch) -> DeltaResult<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut part = dest.as_os_str().to_owned();
+    part.push(PART_SUFFIX);
+    let part = PathBuf::from(part);
+    let result = (|| {
+        let mut out = HashingFile {
+            file: File::create(&part)?,
+            hasher: Sha256::new(),
+        };
+        let written = fetch.fetch(&file.url, file.size, &mut out)?;
+        out.file.sync_all()?;
+        if written != file.size {
+            return Err(DeltaError::SizeMismatch(file.path.clone()));
+        }
+        if hex_lower(&out.hasher.finalize()) != file.sha256 {
+            return Err(DeltaError::HashMismatch(file.path.clone()));
+        }
+        fs::rename(&part, dest)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SwapState {
+    Swapping,
+    Done,
+    Starting,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Journal {
+    from: String,
+    to: String,
+    state: SwapState,
+}
+
+fn write_journal(install_dir: &Path, journal: &Journal) -> io::Result<()> {
+    let root = staging_root(install_dir);
+    fs::create_dir_all(&root)?;
+    let temp = root.join(format!("{JOURNAL}.tmp"));
+    let bytes = serde_json::to_vec(journal).map_err(io::Error::other)?;
+    let mut file = File::create(&temp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, root.join(JOURNAL))
+}
+
+enum JournalRead {
+    Missing,
+    Unreadable,
+    Valid(Journal),
+}
+
+fn read_journal(install_dir: &Path) -> io::Result<JournalRead> {
+    let file = match File::open(staging_root(install_dir).join(JOURNAL)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(JournalRead::Missing),
+        Err(error) => return Err(error),
+    };
+    let mut text = Vec::new();
+    file.take(MAX_JOURNAL_BYTES).read_to_end(&mut text)?;
+    Ok(serde_json::from_slice(&text).map_or(JournalRead::Unreadable, JournalRead::Valid))
+}
+
+fn move_into(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(from, to)
+}
+
+impl Prepared {
+    pub fn apply(&self) -> DeltaResult<()> {
+        let stage = staged_dir(&self.install_dir, &self.version);
+        for file in &self.files {
+            if !matches(&local_path(&stage, &file.path), file)? {
+                return Err(DeltaError::HashMismatch(file.path.clone()));
+            }
+        }
+        let root = staging_root(&self.install_dir);
+        let backup = root.join(BACKUP);
+        remove_any(&backup)?;
+        remove_any(&root.join(TRASH))?;
+        write_journal(
+            &self.install_dir,
+            &Journal {
+                from: self.from.clone(),
+                to: self.version.clone(),
+                state: SwapState::Swapping,
+            },
+        )?;
+        let swapped = self.swap(&stage, &backup).and_then(|()| {
+            write_journal(
+                &self.install_dir,
+                &Journal {
+                    from: self.from.clone(),
+                    to: self.version.clone(),
+                    state: SwapState::Done,
+                },
+            )
+            .map_err(DeltaError::from)
+        });
+        if let Err(error) = swapped {
+            if restore(&self.install_dir).is_ok() {
+                let _ = fs::remove_file(root.join(JOURNAL));
+            }
+            return Err(error);
+        }
+        let _ = remove_any(&stage);
+        Ok(())
+    }
+
+    fn swap(&self, stage: &Path, backup: &Path) -> DeltaResult<()> {
+        for file in &self.files {
+            let target = local_path(&self.install_dir, &file.path);
+            move_into(&target, &local_path(backup, &file.path))?;
+            move_into(&local_path(stage, &file.path), &target)?;
+        }
+        Ok(())
+    }
+}
+
+fn backed_up_files(dir: &Path, prefix: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let relative = prefix.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            backed_up_files(&entry.path(), &relative, out)?;
+        } else {
+            out.push(relative);
+        }
+    }
+    Ok(())
+}
+
+fn restore(install_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let root = staging_root(install_dir);
+    let backup = root.join(BACKUP);
+    let trash = root.join(TRASH);
+    let mut files = Vec::new();
+    backed_up_files(&backup, Path::new(""), &mut files)?;
+    let mut restored = Vec::with_capacity(files.len());
+    for relative in files {
+        let target = install_dir.join(&relative);
+        if fs::symlink_metadata(&target).is_ok() {
+            move_into(&target, &trash.join(&relative))?;
+        }
+        move_into(&backup.join(&relative), &target)?;
+        restored.push(target);
+    }
+    Ok(restored)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resumed {
+    Nothing,
+    Starting,
+    RolledBack(Vec<PathBuf>),
+}
+
+pub fn resume(install_dir: &Path, current_version: &str) -> DeltaResult<Resumed> {
+    let root = staging_root(install_dir);
+    match read_journal(install_dir)? {
+        JournalRead::Missing => {
+            let _ = remove_any(&root.join(BACKUP));
+            let _ = remove_any(&root.join(TRASH));
+            return Ok(Resumed::Nothing);
+        }
+        JournalRead::Unreadable => {}
+        JournalRead::Valid(journal)
+            if journal.state == SwapState::Done && journal.to == current_version =>
+        {
+            write_journal(
+                install_dir,
+                &Journal {
+                    state: SwapState::Starting,
+                    ..journal
+                },
+            )?;
+            return Ok(Resumed::Starting);
+        }
+        JournalRead::Valid(journal)
+            if journal.to != current_version && journal.from != current_version =>
+        {
+            fs::remove_file(root.join(JOURNAL))?;
+            let _ = remove_any(&root.join(BACKUP));
+            let _ = remove_any(&root.join(TRASH));
+            return Ok(Resumed::Nothing);
+        }
+        JournalRead::Valid(_) => {}
+    }
+    let restored = restore(install_dir)?;
+    fs::remove_file(root.join(JOURNAL))?;
+    let _ = remove_any(&root.join(BACKUP));
+    Ok(Resumed::RolledBack(restored))
+}
+
+pub fn confirm(install_dir: &Path, current_version: &str) -> DeltaResult<bool> {
+    let JournalRead::Valid(journal) = read_journal(install_dir)? else {
+        return Ok(false);
+    };
+    if journal.state != SwapState::Starting || journal.to != current_version {
+        return Ok(false);
+    }
+    let root = staging_root(install_dir);
+    fs::remove_file(root.join(JOURNAL))?;
+    let _ = remove_any(&root.join(BACKUP));
+    let _ = remove_any(&root.join(TRASH));
+    Ok(true)
+}
+
+#[cfg(test)]
+#[path = "delta_tests.rs"]
+mod tests;

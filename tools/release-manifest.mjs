@@ -9,6 +9,7 @@ const { values } = parseArgs({
     out: { type: "string" },
     artifact: { type: "string" },
     platform: { type: "string", multiple: true },
+    files: { type: "string" },
     notes: { type: "string", default: "" },
   },
 });
@@ -29,6 +30,18 @@ if (!existsSync(values.artifact) || !existsSync(signaturePath)) {
 const signature = readFileSync(signaturePath, "utf8").trim();
 const url = `${base}/${values.version}/${basename(values.artifact)}`;
 
+let files;
+if (values.files) {
+  const filesSignature = `${values.files}.sig`;
+  if (!existsSync(values.files) || !existsSync(filesSignature)) {
+    throw new Error(`Missing ${basename(values.files)} or its .sig file.`);
+  }
+  files = {
+    signature: readFileSync(filesSignature, "utf8").trim(),
+    url: `${base}/${values.version}/${basename(values.files)}`,
+  };
+}
+
 const manifestPath = join(values.out, "latest.json");
 let manifest = {};
 if (existsSync(manifestPath)) {
@@ -40,7 +53,7 @@ manifest.notes = values.notes || manifest.notes || "";
 manifest.pub_date = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 manifest.platforms ??= {};
 for (const platform of values.platform) {
-  manifest.platforms[platform] = { signature, url };
+  manifest.platforms[platform] = files ? { signature, url, files } : { signature, url };
 }
 mkdirSync(values.out, { recursive: true });
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

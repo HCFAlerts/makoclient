@@ -459,3 +459,78 @@ The Optimize dialog has no target FPS. The player picks one of three modes with 
 - **Power saver.** Tests every API with the lightest settings (render distance 6, Fast graphics, smooth lighting off) and picks like Max performance. Writes `maxFps` equal to the monitor refresh rate (60 if unknown). VSync stays as the player had it, because the frame limit saves the same power without adding latency.
 
 Test runs use `mako-client --benchmark --quick-setup --step "<text>"`. `--quick-setup` forces full screen (the player's own fullscreen mode, on the monitor the window opens on), ignores all keyboard, mouse and touch input, does not grab the cursor, and draws "Optimizing for your PC... please don't touch" with the step text. Esc exits with code 3, which the launcher treats as Cancel. One game process runs per test, because the video settings and frame limit are read at start. Max performance and Power saver need exactly one process per graphics API, which is the minimum. Balanced still needs follow-up runs on the winning API and starts a new process for each.
+
+## Delta updates: 2026-11-23
+
+Issue #409. A beta fix often changes only `mako-launcher.exe` or only `mako-client.exe`, but the full NSIS installer carries both. The launcher now downloads only the files that changed, and keeps the full signed installer as the fallback.
+
+### Where it applies
+
+- Only the Windows per-user NSIS install. The install folder is the folder of the running `mako-launcher.exe`.
+- The Linux AppImage is one file, so per-file updates would not save anything; it keeps the full signed update. The portable zip and dev installs never self-update.
+- Whole-file replacement, no binary patches.
+
+### Signed file list
+
+For each platform the release publishes `files-<target>.json` (for example `files-windows-x86_64.json`) and links it from `latest.json`:
+
+```json
+"windows-x86_64-nsis": {
+  "url": "https://<base>/<version>/MakoClient-<version>-windows-x64-setup.exe",
+  "signature": "<minisign signature of the installer>",
+  "files": {
+    "url": "https://<base>/<version>/files-windows-x86_64.json",
+    "signature": "<minisign signature of files-windows-x86_64.json>"
+  }
+}
+```
+
+The list itself:
+
+```json
+{
+  "format": 1,
+  "version": "0.4.0",
+  "target": "windows-x86_64",
+  "files": [
+    { "path": "mako-launcher.exe", "size": 123, "sha256": "<64 hex>", "url": "file-<sha256>" },
+    { "path": "mako-client.exe", "size": 456, "sha256": "<64 hex>", "url": "file-<sha256>" }
+  ]
+}
+```
+
+- The signature covers the exact bytes of the list, with the same minisign key as the installers (the public key compiled into the launcher). The launcher checks it (`minisign-verify`, prehashed signatures only) before it parses the list. No signature, a bad signature or another key: the list is rejected.
+- `version` must equal the version Tauri accepted from `latest.json`, and `target` must equal the running target. A list signed for another version or platform is rejected, so an old signed list cannot be replayed.
+- `path` is relative to the install folder, `/`-separated, without `..`, `.`, empty parts, drive letters, Windows-reserved characters, a trailing dot or space, or the `.mako-update` folder; paths must be unique ignoring case. At most 256 files, each at most 512 MiB. `url` is resolved against the list URL and must be https.
+- Every file the install needs is listed, changed or not. A listed file that is missing locally makes the delta unusable (the full installer then repairs the install).
+
+### Download, check, swap
+
+1. Tauri checks `latest.json` as before (https, newer version only).
+2. The launcher fetches the list (at most 1 MiB), checks the signature, version and target.
+3. It hashes each installed file (SHA-256) and selects those whose size or hash differ.
+4. It downloads only those into `<install>/.mako-update/v<version>/`: each file goes to `<name>.part`, is size-limited while streaming, hashed, compared with the signed size and hash, flushed, and only then renamed into the staging folder. A failed, short, oversized or wrong file is deleted. Files already staged and still matching are not downloaded again after an interruption. Staging folders for other versions are removed.
+5. "Restart to update" rechecks every staged file against the signed hash, writes a journal (`.mako-update/journal.json`, state `swapping`), moves each current file into `.mako-update/backup/` and the staged file into place (renames on the same volume; Windows allows renaming a running exe), then marks the journal `done` and restarts. If any move fails, the backup is restored at once and nothing changes.
+6. The new launcher marks the journal `starting` when it starts and removes the journal and backup once the window has loaded its state (`get_state`). If a start never gets that far, the next start finds `starting` and puts the backup back, then restarts into the old version. A journal still in `swapping` (crash or power loss mid-swap) is also rolled back on the next start. A journal for versions other than the running one (for example after a manual reinstall) is dropped without restoring.
+
+### Fallback
+
+Any delta failure (no `files` entry, bad signature, version or target mismatch, invalid list, missing local file, nothing changed, network error, size or hash mismatch, disk error) is logged and the launcher downloads the full installer through the Tauri updater, with the same signature and `requireSignedVersion` checks as before. A failure while swapping is undone and reported; the next check tries again.
+
+The delta path does not run the NSIS installer, so the version shown in Windows "Installed apps" stays at the last version installed by the full installer until the next full update. Shortcuts and the uninstaller keep working because file names do not change.
+
+### What the release pipeline must produce
+
+For every Windows release, in `<base>/<version>/`:
+
+- The signed NSIS installer and its `.sig` (unchanged; this is the fallback and the first install).
+- One `file-<sha256>` copy of every installed program file (`mako-launcher.exe` and `mako-client.exe` as built by `cargo tauri build`; the exact bytes NSIS installs). Each must fit the 25 MiB per-file limit of the update host; the script skips delta updates for a release otherwise.
+- `files-<target>.json` listing every installed file with its size, SHA-256 and `file-<sha256>` URL, and `files-<target>.json.sig`, made with `cargo tauri signer sign` and the same private key as the installer.
+- `latest.json` with a `files` object (`url`, `signature`) inside each NSIS platform entry.
+
+`tools/package-launcher-windows.ps1 -Release` does all of this (`tools/release-files.mjs` writes the list and file copies, then signs the list; `tools/release-manifest.mjs --files` links it). `tools/release-manifest.py` accepts the same `--files` option. Upload order stays: all files first, `latest.json` last, so no client sees a list whose files are not there yet. `tools/publish-updates.ps1` also mirrors the file list and files of the other live channel.
+
+### Tested
+
+- Unit tests (`cargo test -p mako-launcher`, `delta::tests`): signed list accepted; rejected with another key, after a one-byte change, with a missing or garbage signature, for another version or target; unsafe paths, duplicate paths and plain http file URLs rejected even when signed; only changed files are selected and downloaded; missing local file and already-current install refuse the delta; hash mismatch, wrong size and oversized downloads leave nothing staged and nothing replaced; an interrupted download leaves no `.part` file and the retry fetches only the missing file; every delta error leads to the full download; the staging swap installs the new files, confirms and cleans up; a staged file changed before install is refused; a swap failing halfway is undone; a crash mid-swap, an unconfirmed start and an unreadable journal roll back; a journal for unrelated versions is dropped; the HTTP fetcher streams from a local server and enforces the size limit.
+- The release scripts were run with throwaway files (`release-files.mjs`, both manifest generators). Not run: the PowerShell scripts, `cargo tauri signer sign`, and the delta path on a real Windows install, since no Windows machine was available.

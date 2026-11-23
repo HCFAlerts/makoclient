@@ -142,10 +142,30 @@ try {
         ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
       Set-Content (Join-Path $releaseDir "SHA256SUMS-windows") $hashes -Encoding ascii
       $channelEndpoint = $env:MAKO_UPDATE_ENDPOINT.Replace("{channel}", $Channel)
-      Invoke-Checked node @((Join-Path $root "tools\release-manifest.mjs"), "--version", $version,
+      $manifestArgs = @((Join-Path $root "tools\release-manifest.mjs"), "--version", $version,
         "--endpoint", $channelEndpoint, "--out", $releaseDir,
         "--artifact", (Join-Path $releaseDir $updateName),
         "--platform", $winPlatform, "--platform", "$winPlatform-nsis")
+      $installed = @{ "mako-launcher.exe" = (Join-Path $buildDir "mako-launcher.exe"); "mako-client.exe" = (Join-Path $buildDir "mako-client.exe") }
+      if ($installed.Values | Where-Object { (Get-Item $_).Length -gt 25MB }) {
+        Write-Host "A program file is larger than 25 MiB; this release has no delta update."
+      } else {
+        $fileArgs = @((Join-Path $root "tools\release-files.mjs"), "--version", $version,
+          "--target", $winPlatform, "--out", $releaseDir)
+        foreach ($entry in $installed.GetEnumerator()) { $fileArgs += @("--file", "$($entry.Key)=$($entry.Value)") }
+        Invoke-Checked node $fileArgs
+        $fileList = Join-Path $releaseDir "files-$winPlatform.json"
+        $signingKey = $env:TAURI_SIGNING_PRIVATE_KEY
+        if (Test-Path -LiteralPath $signingKey -PathType Leaf) {
+          $env:TAURI_SIGNING_PRIVATE_KEY = $null
+          try { Invoke-Checked cargo @("tauri", "signer", "sign", "--private-key-path", $signingKey, $fileList) }
+          finally { $env:TAURI_SIGNING_PRIVATE_KEY = $signingKey }
+        } else {
+          Invoke-Checked cargo @("tauri", "signer", "sign", $fileList)
+        }
+        $manifestArgs += @("--files", $fileList)
+      }
+      Invoke-Checked node $manifestArgs
       Write-Host ""
       Write-Host "Release folder: $releaseDir"
       Write-Host "Publish it: tools\publish-updates.ps1 -Channel $Channel -Version $version"

@@ -6,6 +6,7 @@ mod acl_tests;
 mod beta;
 mod client_log;
 mod crash;
+mod delta;
 mod download;
 mod import;
 mod keychain;
@@ -183,6 +184,7 @@ fn get_state(state: State<'_, Mutex<Launcher>>, presented_update: Option<String>
         if let Some(version) = presented_update {
             launcher.updates.acknowledge_ready(&version);
         }
+        launcher.updates.confirm_start();
         launcher.snapshot()
     })
 }
@@ -819,14 +821,25 @@ fn main() -> Result<()> {
                 &config_path.with_file_name(update::INSTALL_MARKER),
                 &current_version,
             );
-            let updates = Arc::new(Updates::new(
-                settings,
-                update::can_self_update(
-                    tauri::utils::platform::bundle_type(),
-                    std::env::var_os("APPIMAGE").is_some(),
-                ),
-                current_version,
-            ));
+            let bundle = tauri::utils::platform::bundle_type();
+            let can_self_update =
+                update::can_self_update(bundle.clone(), std::env::var_os("APPIMAGE").is_some());
+            let delta_dir =
+                update::delta_install_dir(bundle, can_self_update, &std::env::current_exe()?);
+            if let Some(dir) = &delta_dir {
+                match delta::resume(dir, &current_version) {
+                    Ok(delta::Resumed::RolledBack(files)) => {
+                        eprintln!("Undid an unfinished delta update ({} files).", files.len());
+                        app.handle().restart();
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Could not check the last delta update: {error}"),
+                }
+            }
+            let updates = Arc::new(
+                Updates::new(settings, can_self_update, current_version)
+                    .with_delta_dir(delta_dir),
+            );
             let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(
