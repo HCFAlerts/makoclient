@@ -14,6 +14,7 @@ We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure 
 | `#![forbid(unsafe_code)]` (workspace lint) | Memory safety, security pitch |
 | `cargo-nextest` (CI) | Faster test runs |
 | `cargo-machete` (CI) | Fails on unused dependencies |
+| Windows cross-check (CI) | The `windows-cross` job checks the whole workspace for `x86_64-pc-windows-gnu` with clippy on the Linux runner. `tools/mingw-w64.sh` puts mingw-w64 on `PATH` without root. Locally: `rustup target add x86_64-pc-windows-gnu`, then `PATH="$(tools/mingw-w64.sh):$PATH" cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu` |
 | `mimalloc` | Global allocator in `mako-client` (benchmark it once `mako-bench` exists) |
 | `profiling` + Tracy | `cargo run -p mako-client --features tracy,dev --profile profiling`, then connect the Tracy app. Off by default, zero cost. |
 | `divan` | `cargo bench -p mako-protocol` (VarInt, frame encode/decode) |
