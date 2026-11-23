@@ -1,4 +1,4 @@
-use mako_physics::{blocks_movement, floor_double, is_opaque_cube};
+use mako_physics::{blocks_movement, floor_double, has_solid_top};
 use mako_world::{BlockState, SectionPos, World};
 
 use super::special::{face_step, is_replaceable};
@@ -116,8 +116,8 @@ pub fn place(
     let head = step(foot, direction, 1);
     let free = |cell: [i32; 3]| {
         let here = world.block(cell[0], cell[1], cell[2]);
-        let floor = world.block(cell[0], cell[1] - 1, cell[2]);
-        (here.is_air() || is_replaceable(here)) && is_opaque_cube(floor.id())
+        (here.is_air() || is_replaceable(here))
+            && has_solid_top(world, [cell[0], cell[1] - 1, cell[2]])
     };
     if !(0..mako_world::WORLD_HEIGHT).contains(&foot[1]) || !free(foot) || !free(head) {
         return None;
@@ -140,10 +140,11 @@ pub fn place(
 }
 
 fn can_stand(world: &World, at: [i32; 3]) -> bool {
-    let below = world.block(at[0], at[1] - 1, at[2]).id();
     let feet = world.block(at[0], at[1], at[2]).id();
     let head = world.block(at[0], at[1] + 1, at[2]).id();
-    is_opaque_cube(below) && !blocks_movement(feet) && !blocks_movement(head)
+    has_solid_top(world, [at[0], at[1] - 1, at[2]])
+        && !blocks_movement(feet)
+        && !blocks_movement(head)
 }
 
 pub fn standing_spot(world: &World, head: [i32; 3]) -> Option<[f64; 3]> {
@@ -234,6 +235,21 @@ mod tests {
             place(&mut world, [2, 65, 2], 1, 0.0, &mut dirty),
             Some([2, 65, 3])
         );
+    }
+
+    #[test]
+    fn a_bed_can_lie_on_upper_slabs_but_not_on_lower_ones() {
+        let mut world = world();
+        let mut dirty = Vec::new();
+        world.set_block(4, 64, 4, BlockState::new(44, 8));
+        world.set_block(4, 64, 5, BlockState::new(44, 8));
+        assert_eq!(
+            place(&mut world, [4, 64, 4], 1, 0.0, &mut dirty),
+            Some([4, 65, 5])
+        );
+        world.set_block(8, 64, 8, BlockState::new(44, 0));
+        world.set_block(8, 64, 9, BlockState::new(44, 0));
+        assert_eq!(place(&mut world, [8, 64, 8], 1, 0.0, &mut dirty), None);
     }
 
     #[test]

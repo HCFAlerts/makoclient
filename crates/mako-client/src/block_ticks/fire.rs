@@ -1,4 +1,4 @@
-use mako_physics::{blocks_movement, is_opaque_cube};
+use mako_physics::{blocks_movement, has_solid_top};
 use mako_world::biome::{Precipitation, precipitation};
 use mako_world::{BlockState, World};
 
@@ -57,10 +57,6 @@ fn id_at(world: &World, at: Pos) -> u16 {
     state_at(world, at).map_or(0, BlockState::id)
 }
 
-fn solid_top(id: u16) -> bool {
-    is_opaque_cube(id)
-}
-
 fn next_to_fuel(world: &World, at: Pos) -> bool {
     FACES
         .iter()
@@ -92,7 +88,7 @@ fn spread_degree(fuel: u32, difficulty: u8, age: u8) -> u32 {
 }
 
 pub(super) fn fire_can_stay(world: &World, at: Pos) -> bool {
-    solid_top(id_at(world, offset(at, [0, -1, 0]))) || next_to_fuel(world, at)
+    has_solid_top(world, offset(at, [0, -1, 0])) || next_to_fuel(world, at)
 }
 
 impl BlockTicks {
@@ -137,7 +133,7 @@ impl BlockTicks {
         self.schedule(at, delay);
         if !eternal {
             if !next_to_fuel(world, at) {
-                if !solid_top(below) || age > SETTLED_AGE {
+                if !has_solid_top(world, offset(at, [0, -1, 0])) || age > SETTLED_AGE {
                     self.put(world, at, BlockState::AIR);
                 }
                 return;
@@ -253,6 +249,15 @@ mod tests {
         assert_eq!(world.block(3, 61, 3).id(), FIRE);
         run(&mut ticks, &mut world, 2000);
         assert!(world.block(3, 61, 3).is_air());
+    }
+
+    #[test]
+    fn fire_stays_on_an_upper_slab_but_not_on_a_lower_one() {
+        let mut world = flat_world(60, 1);
+        world.set_block(0, 61, 0, BlockState::new(44, 8));
+        world.set_block(4, 61, 4, BlockState::new(44, 0));
+        assert!(fire_can_stay(&world, [0, 62, 0]));
+        assert!(!fire_can_stay(&world, [4, 62, 4]));
     }
 
     #[test]
