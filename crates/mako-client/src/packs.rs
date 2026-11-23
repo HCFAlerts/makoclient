@@ -9,7 +9,10 @@ use mako_assets::ResourcePack;
 use reqwest::Url;
 use sha1::{Digest, Sha1};
 
+use crate::pack_cache::PackCache;
+
 const MAX_DOWNLOAD: u64 = 50 * 1024 * 1024;
+pub const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 pub const MAX_PENDING: usize = 16;
 
 fn http_url(url: &Url) -> bool {
@@ -24,7 +27,7 @@ fn checked_hash(hash: &str) -> Option<String> {
         .then(|| hash.to_ascii_lowercase())
 }
 
-fn valid_hash(bytes: &[u8], hash: &str) -> bool {
+pub(crate) fn valid_hash(bytes: &[u8], hash: &str) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     Sha1::digest(bytes)
         .iter()
@@ -43,18 +46,14 @@ pub fn download(
         .filter(http_url)
         .context("invalid resource pack URL")?;
     let hash = checked_hash(hash);
-    let cached = cache.zip(hash.as_ref()).map(|(dir, name)| dir.join(name));
-    if let Some(path) = &cached
-        && let Ok(file) = std::fs::File::open(path)
+    let cached = cache
+        .zip(hash.as_deref())
+        .map(|(dir, hash)| (PackCache::new(dir, CACHE_LIMIT, MAX_DOWNLOAD), hash));
+    if let Some((cache, hash)) = &cached
+        && let Some(bytes) = cache.load(hash)
     {
-        let mut bytes = Vec::new();
-        if file.take(MAX_DOWNLOAD + 1).read_to_end(&mut bytes).is_ok()
-            && bytes.len() as u64 <= MAX_DOWNLOAD
-            && hash.as_ref().is_some_and(|hash| valid_hash(&bytes, hash))
-        {
-            return ResourcePack::from_zip("Server Resource Pack".into(), bytes)
-                .context("cannot open cached resource pack");
-        }
+        return ResourcePack::from_zip("Server Resource Pack".into(), bytes)
+            .context("cannot open cached resource pack");
     }
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -104,18 +103,10 @@ pub fn download(
     );
     let pack = ResourcePack::from_zip("Server Resource Pack".into(), bytes.clone())
         .context("cannot open downloaded resource pack")?;
-    if let Some(path) = cached
-        && let Some(parent) = path.parent()
-        && let Err(error) = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            std::fs::create_dir_all(parent)?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
-            file.write_all(&bytes)?;
-            file.persist(&path)?;
-            Ok(())
-        })()
+    if let Some((cache, hash)) = &cached
+        && let Err(error) = cache.store(hash, &bytes)
     {
-        log::warn!("cannot cache resource pack: {error}");
+        log::warn!("cannot cache resource pack: {error:#}");
     }
     Ok(pack)
 }
@@ -276,7 +267,47 @@ mod tests {
         let pack = download(&address, &hash, Some(cache.path()), &cancelled).unwrap();
         assert_eq!(pack.description, "Resource pack download test");
         worker.join().unwrap();
-        assert!(download(&address, &hash, Some(cache.path()), &cancelled).is_ok());
+        let other_server = "http://127.0.0.1:9/other-name.zip";
+        assert!(download(other_server, &hash, Some(cache.path()), &cancelled).is_ok());
+        assert!(download(other_server, &hash, None, &cancelled).is_err());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn corrupt_cached_pack_is_downloaded_again() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let bytes = include_bytes!("../tests/fixtures/resource-pack.zip");
+        let digest = Sha1::digest(bytes);
+        let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = format!("http://{}/pack.zip", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                let count = reader.read_line(&mut line).unwrap();
+                if count == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            stream.write_all(bytes).unwrap();
+        });
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join(&hash), &bytes[..bytes.len() / 2]).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let pack = download(&address, &hash, Some(cache.path()), &cancelled).unwrap();
+        assert_eq!(pack.description, "Resource pack download test");
+        worker.join().unwrap();
+        assert_eq!(std::fs::read(cache.path().join(&hash)).unwrap(), bytes);
     }
 
     #[test]
