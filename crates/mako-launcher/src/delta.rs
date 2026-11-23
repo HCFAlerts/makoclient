@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -21,6 +22,7 @@ const JOURNAL: &str = "journal.json";
 const BACKUP: &str = "backup";
 const TRASH: &str = "trash";
 const PART_SUFFIX: &str = ".part";
+static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 4096;
 const MAX_FILES: usize = 256;
@@ -376,17 +378,16 @@ fn staged_dir(install_dir: &Path, version: &str) -> PathBuf {
     staging_root(install_dir).join(format!("v{version}"))
 }
 
-fn remove_other_stages(install_dir: &Path, keep: &Path) -> io::Result<()> {
-    let root = staging_root(install_dir);
-    let entries = match fs::read_dir(&root) {
+fn remove_stages(install_dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(staging_root(install_dir)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     for entry in entries {
-        let path = entry?.path();
-        if path != keep {
-            remove_any(&path)?;
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with('v') {
+            remove_any(&entry.path())?;
         }
     }
     Ok(())
@@ -429,7 +430,6 @@ fn download(
     progress: &mut dyn FnMut(u64, u64),
 ) -> DeltaResult<()> {
     let stage = staged_dir(install_dir, version);
-    remove_other_stages(install_dir, &stage)?;
     let total = files.iter().map(|file| file.size).sum::<u64>();
     let mut done = 0u64;
     progress(done, total);
@@ -449,7 +449,11 @@ fn download_one(file: &ListedFile, dest: &Path, fetch: &dyn Fetch) -> DeltaResul
         fs::create_dir_all(parent)?;
     }
     let mut part = dest.as_os_str().to_owned();
-    part.push(PART_SUFFIX);
+    part.push(format!(
+        ".{}-{}{PART_SUFFIX}",
+        std::process::id(),
+        PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let part = PathBuf::from(part);
     let result = (|| {
         let mut out = HashingFile {
@@ -561,7 +565,7 @@ impl Prepared {
             }
             return Err(error);
         }
-        let _ = remove_any(&stage);
+        let _ = remove_stages(&self.install_dir);
         Ok(())
     }
 

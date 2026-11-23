@@ -268,6 +268,7 @@ pub struct Updates {
     current_version: String,
     delta_dir: Option<PathBuf>,
     start_confirmed: AtomicBool,
+    superseded: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -279,6 +280,7 @@ impl Updates {
             current_version,
             delta_dir: None,
             start_confirmed: AtomicBool::new(false),
+            superseded: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
                 staged: None,
@@ -305,6 +307,10 @@ impl Updates {
 
     pub fn enabled(&self) -> bool {
         self.settings.is_some()
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::Relaxed)
     }
 
     pub fn view(&self) -> View {
@@ -344,8 +350,14 @@ impl Updates {
         .unwrap_or(false)
     }
 
+    fn with_live_inner(&self, action: impl FnOnce(&mut Inner)) {
+        if !self.superseded() {
+            self.with_inner(action);
+        }
+    }
+
     fn set_phase(&self, phase: Phase) {
-        self.with_inner(|inner| inner.phase = phase);
+        self.with_live_inner(|inner| inner.phase = phase);
     }
 
     pub fn fail(&self, message: String) {
@@ -353,6 +365,7 @@ impl Updates {
     }
 
     pub fn for_channel_change(&self) -> Self {
+        self.superseded.store(true, Ordering::Relaxed);
         Self::new(
             self.settings.clone(),
             self.can_install,
@@ -386,7 +399,7 @@ impl Updates {
     }
 
     fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
-        self.with_inner(|inner| {
+        self.with_live_inner(|inner| {
             let already = match &inner.phase {
                 Phase::Downloading { downloaded, .. } => *downloaded,
                 _ => 0,
@@ -408,7 +421,7 @@ impl Updates {
     }
 
     fn stage(&self, staged: Staged) {
-        self.with_inner(|inner| {
+        self.with_live_inner(|inner| {
             inner.phase = Phase::Ready {
                 version: staged.version.clone(),
             };
@@ -486,6 +499,9 @@ async fn check_and_download<R: Runtime>(
         updates.set_phase(Phase::UpToDate);
         return Ok(());
     };
+    if updates.superseded() {
+        return Ok(());
+    }
     if !updates.can_install {
         updates.set_phase(Phase::Available {
             version: update.version.clone(),
@@ -501,6 +517,9 @@ async fn check_and_download<R: Runtime>(
                 version,
                 payload: Payload::Files(prepared),
             });
+            return Ok(());
+        }
+        if updates.superseded() {
             return Ok(());
         }
         updates.restart_progress(&version, None);
@@ -689,12 +708,12 @@ mod tests {
         assert!(!updates.ready_notice_shown());
         updates.acknowledge_ready("0.2.0");
         assert!(updates.ready_notice_shown());
-        assert!(!updates.for_channel_change().ready_notice_shown());
         updates.set_phase(Phase::Installing {
             version: "0.2.0".into(),
         });
         assert!(!updates.ready_notice_shown());
         assert!(!updates.begin_check());
+        assert!(!updates.for_channel_change().ready_notice_shown());
     }
 
     #[test]
@@ -853,6 +872,22 @@ mod tests {
             "{keys:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_check_from_before_a_channel_change_cannot_stage_or_report() {
+        let old = enabled();
+        assert!(old.begin_check());
+        let current = old.for_channel_change();
+        assert!(old.superseded());
+        assert!(!current.superseded());
+        old.progress("0.4.0", 10, Some(20));
+        old.set_phase(Phase::Ready {
+            version: "0.4.0".into(),
+        });
+        assert!(!matches!(old.view().phase, Phase::Ready { .. }));
+        assert!(old.begin_install(false).is_err());
+        assert_eq!(current.view().phase, Phase::Idle);
     }
 
     #[test]

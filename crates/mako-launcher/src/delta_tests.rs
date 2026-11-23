@@ -96,6 +96,10 @@ fn file_url(path: &str) -> String {
 }
 
 fn list_body(files: &[(&str, &[u8])]) -> Vec<u8> {
+    list_body_for(VERSION, files)
+}
+
+fn list_body_for(version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     let files: Vec<Value> = files
         .iter()
         .map(|(path, data)| {
@@ -109,7 +113,7 @@ fn list_body(files: &[(&str, &[u8])]) -> Vec<u8> {
         .collect();
     serde_json::to_vec(&json!({
         "format": LIST_FORMAT,
-        "version": VERSION,
+        "version": version,
         "target": TARGET,
         "files": files,
     }))
@@ -599,4 +603,70 @@ fn a_journal_from_unrelated_versions_is_dropped_without_restoring() {
     fixture.assert_files(&NEW);
     assert!(!staging_root(fixture.dir.path()).join(BACKUP).exists());
     assert!(!staging_root(fixture.dir.path()).join(JOURNAL).exists());
+}
+
+const OTHER_CHANNEL: [(&str, &[u8]); 3] = [
+    ("mako-launcher.exe", b"launcher 0.3.5"),
+    ("mako-client.exe", b"client 0.3.5"),
+    ("resources/notices.txt", b"notices"),
+];
+
+fn prepare_other_channel(fixture: &Fixture) -> DeltaResult<Prepared> {
+    let version = "0.3.5";
+    let list_url = "https://updates.example.test/stable/0.3.5/files.json";
+    let body = list_body_for(version, &OTHER_CHANNEL);
+    let raw_json = json!({
+        "version": version,
+        "platforms": {
+            "windows-x86_64-nsis": {
+                "url": "https://updates.example.test/stable/0.3.5/setup.exe",
+                "signature": "full",
+                "files": { "url": list_url, "signature": fixture.keys.sign(&body) },
+            }
+        }
+    });
+    let mut fetch = FakeFetch::default();
+    fetch.serve(list_url, &body);
+    for (path, data) in OTHER_CHANNEL {
+        fetch.serve(
+            &format!("https://updates.example.test/stable/0.3.5/files/{path}"),
+            data,
+        );
+    }
+    let keys = vec![format!("{TARGET}-nsis"), TARGET.to_string()];
+    let pubkey = fixture.keys.pubkey();
+    let request = Request {
+        raw_json: &raw_json,
+        platform_keys: &keys,
+        target: TARGET,
+        version,
+        current_version: "0.3.0",
+        pubkey: &pubkey,
+        allow_insecure: false,
+        install_dir: fixture.dir.path(),
+    };
+    prepare(&request, &fetch, &mut |_, _| {})
+}
+
+#[test]
+fn a_download_for_another_channel_keeps_the_active_stage_and_rollback_files() {
+    let fixture = Fixture::new();
+    let active = fixture.prepare().expect("active channel");
+    prepare_other_channel(&fixture).expect("old channel");
+    active.apply().expect("apply");
+    fixture.assert_files(&NEW);
+
+    prepare_other_channel(&fixture).expect("old channel after the swap");
+    let root = staging_root(fixture.dir.path());
+    assert!(root.join(JOURNAL).is_file());
+    assert!(root.join(BACKUP).is_dir());
+    assert_eq!(
+        resume(fixture.dir.path(), VERSION).expect("first start"),
+        Resumed::Starting
+    );
+    assert!(matches!(
+        resume(fixture.dir.path(), VERSION).expect("second start"),
+        Resumed::RolledBack(_)
+    ));
+    fixture.assert_files(&OLD);
 }
