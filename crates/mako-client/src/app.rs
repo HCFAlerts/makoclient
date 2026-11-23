@@ -2353,6 +2353,9 @@ impl App {
     }
 
     fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
+        if self.survival.is_some() {
+            self.local_windows.client_packets(&packets);
+        }
         if let Some(net) = &mut self.net
             && let Err(error) = net.send_packets(packets)
         {
@@ -2971,7 +2974,11 @@ impl App {
                     }
                 }
             }
-            self.local_windows.sync_out(&mut self.containers, survival);
+            self.local_windows
+                .sync_out(&mut self.containers, &mut self.world, survival);
+            for (event, at, pitch) in self.local_windows.take_sounds() {
+                self.sounds.named(event, at, 1.0, pitch);
+            }
             let owed = self.local_windows.settle(
                 &mut self.containers,
                 &mut self.world,

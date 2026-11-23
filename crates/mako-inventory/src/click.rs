@@ -149,6 +149,9 @@ impl Window {
         mode: i32,
         creative: bool,
     ) -> Option<ItemStack> {
+        if self.locked.is_some() && self.locked == usize::try_from(slot).ok() && mode != 5 {
+            return None;
+        }
         if self.crafting_columns().is_none() {
             return self.slot_click_inner(inv, cursor, slot, button, mode, creative);
         }
@@ -760,6 +763,23 @@ mod tests {
 
     fn held(inv: &Inventory, index: usize) -> Option<ItemStack> {
         inv.slot(index).cloned()
+    }
+
+    #[test]
+    fn a_locked_slot_ignores_clicks() {
+        let mut window = Window::open(1, Layout::anvil());
+        let mut inv = Inventory::default();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 2, 276, 1);
+        window.locked = Some(2);
+        for mode in 0..=4 {
+            click(&mut window, &mut inv, &mut cursor, 2, 0, mode);
+        }
+        assert_eq!(cursor, None);
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(276, 1, 0)));
+        window.locked = None;
+        click(&mut window, &mut inv, &mut cursor, 2, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(276, 1, 0)));
     }
 
     fn seeded_table(item: u16, count: u8) -> (Window, Inventory, Option<ItemStack>) {
