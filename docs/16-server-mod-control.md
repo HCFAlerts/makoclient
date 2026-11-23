@@ -1,6 +1,6 @@
 # Server mod control (`mako:control`)
 
-Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako mods for their players (AGENTS.md hard rule 5). Code: `crates/mako-mods/src/control.rs` (parser and rules), `crates/mako-client/src/mods.rs` (client glue).
+Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako mods for their players (AGENTS.md hard rule 5). Code: `crates/mako-mods/src/control.rs` (parser and rules), `crates/mako-mods/src/features.rs` (every id a server can turn off), `crates/mako-client/src/mods.rs` (client glue). The public list of those ids, with names, descriptions and defaults, is [server-control-features.md](server-control-features.md) and `web/server-control.html`.
 
 ## Rules
 
@@ -10,6 +10,7 @@ Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako 
   1. `REGISTER` with the payload `mako:control` (so `Player#sendPluginMessage` works on Bukkit), and
   2. a `hello` message on `mako:control` (below).
 - Rules last for one connection. Disconnecting, a kick or joining another server clears them.
+- Every built-in mod is off for a new player and every one can be turned off by a server. The `mako-mods` test `every_mod_is_off_by_default_and_has_a_server_control_id` walks the whole mod registry and fails if a mod is on by default or a server cannot disable it. Players who already turned mods on keep their saved choices.
 - A mod a server turned off is never hidden. The mod menu shows it as "Disabled by server" with a lock and the server's reason. The player's own choice (enabled or disabled) is kept and comes back on the next server.
 
 ## Message format
@@ -50,10 +51,10 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime","toggle_sneak","hurt_cam","block_outline","fov_changer","hit_colour","reconnect"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","fly_boost","...","old_animations","reconnect","cosmetics"]}
 ```
 
-`mods` lists the ids the client knows, not which ones the player turned on.
+`mods` lists the ids the client knows, not which ones the player turned on: every built-in mod id in registry order, then `reconnect` and `cosmetics` (the example is shortened). The `mako-mods` test `hello_lists_every_feature` checks this.
 
 ## Built-in mod ids
 
@@ -78,6 +79,11 @@ Sent once, right after the client's `REGISTER`:
 | `health_indicator` | Health indicator | No. It reads the health the server already sends for players and mobs in entity metadata (index 6). It uses reported max health, player absorption and poison or wither when the server sends those values. Nothing is shown until the server sends health. |
 | `fullbright` | Fullbright | No. It brightens the drawn light levels like the night vision effect. A server that wants dark caves can turn it off. |
 | `cooldowns` | Cooldowns | No. It starts a local timer when you use an ender pearl or golden apple. It sends nothing and reads no server state. |
+| `stopwatch` | Stopwatch | No. It is a local timer on a key. |
+| `day_counter` | Day counter | No. It reads the world time the server already sends. |
+| `block_info` | Block info | No. It reads the block under the crosshair from the client's own world copy. |
+| `tnt_countdown` | TNT countdown | No. It counts down the vanilla 4-second fuse from when the client saw the lit TNT spawn. |
+| `environment` | Environment | No. It changes only the drawn time of day, weather, fog and clouds. The world time and weather the server sends are kept. |
 | `clock` | Clock | No |
 | `server_address` | Server address | No |
 | `memory` | Memory | No |
@@ -110,6 +116,7 @@ Registering the incoming channel makes Bukkit list `mako:control` in its `REGIST
 
 ## Tests
 
+- `mako-mods` `features` tests: every registry mod is off by default and a `disable` message turns it off, the `hello` lists every id, this page's id table lists every built-in mod, and [server-control-features.md](server-control-features.md) and `web/server-control.html` match the registry (`MAKO_UPDATE_FEATURE_LIST=1 cargo test -p mako-mods features` refreshes them).
 - `mako-mods` unit tests: parsing every message type, rejected messages, reason cleaning, rule order, and that nothing is sent before the server speaks.
 - `mako-client` `mods` tests: a disable message locks freelook, toggle sprint and toggle sneak, ends an active freelook and releases a latched sneak, and leaving the server clears the rules; plugin messages from vanilla servers get no reply. `app` tests: toggle sneak is released by a screen, a server lock and flight; freelook snap switches to the back view and back without changing yaw or pitch.
 - `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `toggle_sneak_matches_vanilla_held_sneak_key` does the same for the sneak key (23 scenarios); `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera. The toggle replays press on every change of the held key, as the sprint replay does, so they check that the latched input matches the held key; the press-once rule itself is covered by the `mako-mods` and `mako-client` unit tests.

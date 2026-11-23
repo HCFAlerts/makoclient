@@ -24,6 +24,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [peakstone-api.md](peakstone-api.md) | Contract v1 between Peakstone and the launcher: endpoints, snapshot, `.mpk` packages, permissions, signing |
 | [15-in-game-ui.md](15-in-game-ui.md) | In-game mod menu, HUD editor, profiles and themes |
 | [16-server-mod-control.md](16-server-mod-control.md) | `mako:control`: how servers turn Mako mods off |
+| [server-control-features.md](server-control-features.md) | Public list of every feature a server can turn off, generated from the mod registry |
 | [17-cosmetics-backend.md](17-cosmetics-backend.md) | Plan: how cosmetics sync between Mako players, accounts, shop |
 | [17-minecraft-1-21-11.md](17-minecraft-1-21-11.md) | Minecraft 1.21.11: what it needs, how versions are separated, slices |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |

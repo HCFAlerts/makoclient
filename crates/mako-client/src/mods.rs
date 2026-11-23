@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT,
-    ServerPolicy, SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
+    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, ServerPolicy,
+    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -195,8 +195,7 @@ impl Mods {
     }
 
     pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
-        let ids = BUILTIN.iter().map(|m| m.id).chain([RECONNECT, COSMETICS]);
-        let received = self.policy.receive(channel, data, ids);
+        let received = self.policy.receive(channel, data, mako_mods::control_ids());
         if let Some(error) = &received.error {
             log::warn!("ignoring {} message: {error}", control::CHANNEL);
         }
@@ -384,6 +383,30 @@ mod tests {
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));
+    }
+
+    #[test]
+    fn server_can_disable_every_registered_feature() {
+        let mut config = ModConfig::default();
+        for info in mako_mods::BUILTIN {
+            assert!(!config.enabled(info.id), "{} is on by default", info.id);
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        for id in mako_mods::control_ids() {
+            let message = format!(r#"{{"v":1,"type":"disable","mods":["{id}"]}}"#);
+            mods.receive(control::CHANNEL, message.as_bytes());
+            assert!(!mods.active(id), "{id} cannot be disabled");
+            assert!(mods.reason(id).is_some(), "{id} shows no lock");
+            mods.leave_server();
+        }
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["*"]}"#,
+        );
+        assert!(mako_mods::control_ids().all(|id| !mods.active(id)));
+        mods.leave_server();
+        assert!(mako_mods::BUILTIN.iter().all(|m| mods.active(m.id)));
     }
 
     #[test]

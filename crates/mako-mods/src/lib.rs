@@ -5,6 +5,7 @@ mod config;
 pub mod control;
 mod cooldown;
 mod crosshair;
+mod features;
 mod fly_boost;
 mod freelook;
 mod glint;
@@ -31,6 +32,7 @@ pub use config::{
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
+pub use features::{OTHER_FEATURES, ServerFeature, control_ids, server_features};
 pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
