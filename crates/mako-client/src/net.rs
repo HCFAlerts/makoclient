@@ -306,9 +306,6 @@ pub enum NetSound {
         event: &'static str,
         at: Option<[f64; 3]>,
     },
-    Explosion {
-        at: [f64; 3],
-    },
     Effect {
         id: i32,
         at: [i32; 3],
@@ -884,7 +881,9 @@ impl NetSession {
                 }
                 let event = match status {
                     STATUS_HURT => Some("game.player.hurt"),
-                    STATUS_DEATH => Some("game.player.die"),
+                    STATUS_DEATH if !(self.joined && id == self.entity_id) => {
+                        Some("game.player.die")
+                    }
                     _ => None,
                 };
                 if let Some(event) = event {
@@ -981,9 +980,6 @@ impl NetSession {
                     center,
                     radius,
                     blocks: blocks.clone(),
-                });
-                changes.sounds.push(NetSound::Explosion {
-                    at: center.map(f64::from),
                 });
                 for (x, y, z) in blocks {
                     world.set_block_lit(x, y, z, BlockState::AIR, &mut changes.dirty);

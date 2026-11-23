@@ -14,8 +14,6 @@ use crate::world_sounds;
 
 const ASSET_INDEX: &str = "1.8";
 const UI_CLICK_VOLUME: f32 = 0.25;
-const EXPLOSION_VOLUME: f32 = 4.0;
-const EXPLOSION_PITCH: f32 = 0.7;
 const PICKUP_VOLUME: f32 = 0.2;
 
 pub struct Rng(u64);
@@ -199,10 +197,6 @@ impl Sounds {
                     self.cue(cue);
                 }
             }
-            NetSound::Explosion { at } => {
-                let pitch = (1.0 + self.rng.spread(0.2)) * EXPLOSION_PITCH;
-                self.named("random.explode", *at, EXPLOSION_VOLUME, pitch);
-            }
             NetSound::Entity { event, at } => {
                 let pitch = 1.0 + self.rng.spread(0.2);
                 self.named(event, at.unwrap_or(own), 1.0, pitch);
@@ -265,6 +259,10 @@ impl Sounds {
                 if !online && let Some(cue) = place_cue(block, id) {
                     self.cue(cue);
                 }
+            }
+            ClickSound::ToolBroke => {
+                let pitch = 0.8 + self.rng.next_f32() * 0.4;
+                self.named("random.break", own, 0.8, pitch);
             }
             ClickSound::Eat => {
                 let volume = 0.5 + 0.5 * f32::from(self.rng.next_f32() >= 0.5);
