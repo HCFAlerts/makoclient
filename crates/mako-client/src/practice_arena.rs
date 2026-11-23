@@ -12,8 +12,10 @@ use mako_world::{
     SECTIONS_PER_COLUMN, SectionPos, World,
 };
 
+use crate::containers::ContainerUi;
 use crate::net::EntityEvent;
 use crate::sandbox::column_from_chunk;
+use crate::survival;
 
 const BOT_UUID: u128 = 0x6d61_6b6f_0000_0000_0000_0000_0000_0000;
 const OWN_ID: u32 = 0;
@@ -118,6 +120,13 @@ impl PracticeArena {
         })
     }
 
+    pub fn settle_windows(ui: &mut ContainerUi, world: &mut World) {
+        for stack in ui.take_returned() {
+            survival::store(&mut world.inventory, stack);
+        }
+        ui.take_dropped();
+    }
+
     pub fn fill_hotbar(&self, world: &mut World) {
         for (slot, item) in kit_hotbar(self.config.kit).into_iter().enumerate() {
             let stack = (item != 0).then(|| ItemStack::new(item, max_stack(item).max(1), 0));
@@ -215,7 +224,11 @@ fn angle(degrees: f32) -> i8 {
 
 #[cfg(test)]
 mod tests {
+    use mako_inventory::Key;
+    use mako_inventory::creative::KeyPress;
+
     use super::*;
+    use crate::chat::Translations;
 
     fn opened() -> (PracticeArena, World, ArenaUpdate, [f64; 3]) {
         let mut arena = PracticeArena::open(SandboxConfig::default()).expect("arena thread");
@@ -322,6 +335,24 @@ mod tests {
         assert_eq!(arena.sent.map(|input| input.sprinting), Some(true));
         arena.send_turn(&player, &[]).expect("send");
         assert_eq!(arena.sent.map(|input| input.sprinting), Some(false));
+    }
+
+    #[test]
+    fn closing_the_inventory_gives_the_cursor_stack_back() {
+        let (arena, mut world, _, _) = opened();
+        arena.fill_hotbar(&mut world);
+        let lang = Translations::default();
+        let mut ui = ContainerUi::new();
+        ui.set_local(true);
+        ui.open_inventory(&world.inventory);
+        ui.mouse_moved(141.0, 187.0);
+        ui.mouse_button(&mut world.inventory, 0, true, &lang);
+        ui.mouse_button(&mut world.inventory, 0, false, &lang);
+        assert!(world.inventory.slot(HOTBAR_START).is_none());
+        ui.key(&mut world.inventory, KeyPress::key(Key::Escape), &lang);
+        PracticeArena::settle_windows(&mut ui, &mut world);
+        assert!(!ui.is_open());
+        assert_eq!(world.inventory.count_item(276), 1);
     }
 
     #[test]

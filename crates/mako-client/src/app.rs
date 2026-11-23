@@ -1652,6 +1652,7 @@ impl App {
             return;
         };
         arena.fill_hotbar(&mut self.world);
+        self.containers.set_local(true);
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&update.dirty);
@@ -2422,6 +2423,9 @@ impl App {
             && let Err(error) = net.send_packets(packets)
         {
             log::warn!("{error:#}");
+        }
+        if self.arena.is_some() {
+            PracticeArena::settle_windows(&mut self.containers, &mut self.world);
         }
         self.sync_container_grab();
     }
