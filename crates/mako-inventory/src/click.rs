@@ -68,7 +68,9 @@ impl Window {
             .merge
             .as_ref()
             .is_none_or(|slots| slots.contains(&index));
-        allowed && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
+        allowed
+            && self.locked != Some(index)
+            && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
     fn take_from_slot(
@@ -780,6 +782,18 @@ mod tests {
         window.locked = None;
         click(&mut window, &mut inv, &mut cursor, 2, 0, 0);
         assert_eq!(cursor, Some(ItemStack::new(276, 1, 0)));
+    }
+
+    #[test]
+    fn double_click_does_not_gather_from_a_locked_slot() {
+        let mut window = Window::open(1, Layout::anvil());
+        let mut inv = Inventory::default();
+        let mut cursor = Some(ItemStack::new(4, 3, 0));
+        put(&mut window, &mut inv, 2, 4, 5);
+        window.locked = Some(2);
+        click(&mut window, &mut inv, &mut cursor, 3, 0, 6);
+        assert_eq!(cursor, Some(ItemStack::new(4, 3, 0)));
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(4, 5, 0)));
     }
 
     fn seeded_table(item: u16, count: u8) -> (Window, Inventory, Option<ItemStack>) {
