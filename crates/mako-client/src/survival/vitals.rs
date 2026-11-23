@@ -1,5 +1,7 @@
 use mako_integrated_server::SavedVitals;
 
+use super::difficulty::{PEACEFUL, starve_floor};
+
 const MAX_HEALTH: f32 = 20.0;
 const MAX_FOOD: i32 = 20;
 const MAX_AIR: i32 = 300;
@@ -19,6 +21,8 @@ const IN_LAVA_TICKS: i32 = 300;
 const BURN_INTERVAL: i32 = 20;
 const MAX_ARMOR: i32 = 20;
 const ARMOR_SCALE: f32 = 25.0;
+const PEACEFUL_HEAL_INTERVAL: u32 = 20;
+const PEACEFUL_FOOD_INTERVAL: u32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
@@ -96,6 +100,7 @@ pub struct Vitals {
     burning: i32,
     invulnerable: i32,
     last_damage: f32,
+    peace_timer: u32,
 }
 
 impl Default for Vitals {
@@ -110,6 +115,7 @@ impl Default for Vitals {
             burning: 0,
             invulnerable: 0,
             last_damage: 0.0,
+            peace_timer: 0,
         }
     }
 }
@@ -129,6 +135,10 @@ impl Vitals {
 
     pub fn air(&self) -> i32 {
         self.air
+    }
+
+    pub fn is_burning(&self) -> bool {
+        self.burning > 0
     }
 
     pub fn is_dead(&self) -> bool {
@@ -180,21 +190,36 @@ impl Vitals {
         true
     }
 
-    pub fn tick(&mut self, around: Surroundings, armor: i32) {
+    pub fn tick(&mut self, around: Surroundings, armor: i32, difficulty: u8) {
         if self.is_dead() {
             return;
         }
         self.invulnerable = (self.invulnerable - 1).max(0);
-        self.tick_food(armor);
+        self.tick_peaceful(difficulty);
+        self.tick_food(armor, difficulty);
         self.tick_environment(around, armor);
     }
 
-    fn tick_food(&mut self, armor: i32) {
+    fn tick_peaceful(&mut self, difficulty: u8) {
+        if difficulty != PEACEFUL {
+            self.peace_timer = 0;
+            return;
+        }
+        self.peace_timer = self.peace_timer.wrapping_add(1);
+        if self.peace_timer.is_multiple_of(PEACEFUL_HEAL_INTERVAL) && self.health < MAX_HEALTH {
+            self.heal(1.0);
+        }
+        if self.peace_timer.is_multiple_of(PEACEFUL_FOOD_INTERVAL) && self.food < MAX_FOOD {
+            self.food += 1;
+        }
+    }
+
+    fn tick_food(&mut self, armor: i32, difficulty: u8) {
         if self.exhaustion > EXHAUSTION_STEP {
             self.exhaustion -= EXHAUSTION_STEP;
             if self.saturation > 0.0 {
                 self.saturation = (self.saturation - 1.0).max(0.0);
-            } else {
+            } else if difficulty != PEACEFUL {
                 self.food = (self.food - 1).max(0);
             }
         }
@@ -208,7 +233,7 @@ impl Vitals {
         } else if self.food <= 0 {
             self.food_timer += 1;
             if self.food_timer >= STARVE_INTERVAL {
-                if self.health > 1.0 {
+                if self.health > starve_floor(difficulty) {
                     self.hurt(Damage::Starve, 1.0, armor);
                 }
                 self.food_timer = 0;
@@ -307,11 +332,16 @@ impl Vitals {
 
 #[cfg(test)]
 mod tests {
+    use super::super::difficulty::{EASY, HARD, NORMAL};
     use super::*;
 
     fn run(vitals: &mut Vitals, ticks: u32, around: Surroundings) {
+        run_at(vitals, ticks, around, NORMAL);
+    }
+
+    fn run_at(vitals: &mut Vitals, ticks: u32, around: Surroundings, difficulty: u8) {
         for _ in 0..ticks {
-            vitals.tick(around, 0);
+            vitals.tick(around, 0, difficulty);
         }
     }
 
@@ -328,7 +358,7 @@ mod tests {
     fn exhaustion_eats_saturation_before_food() {
         let mut vitals = Vitals::default();
         vitals.exhaust(4.5);
-        vitals.tick(Surroundings::default(), 0);
+        vitals.tick(Surroundings::default(), 0, NORMAL);
         assert_eq!(vitals.saturation(), 4.0);
         assert_eq!(vitals.food(), 20);
         let mut empty = Vitals {
@@ -336,7 +366,7 @@ mod tests {
             ..Vitals::default()
         };
         empty.exhaust(4.5);
-        empty.tick(Surroundings::default(), 0);
+        empty.tick(Surroundings::default(), 0, NORMAL);
         assert_eq!(empty.food(), 19);
     }
 
@@ -528,5 +558,46 @@ mod tests {
         assert!(vitals.is_dead());
         vitals.respawn();
         assert_eq!(vitals, Vitals::default());
+    }
+
+    fn starving() -> Vitals {
+        Vitals {
+            food: 0,
+            saturation: 0.0,
+            ..Vitals::default()
+        }
+    }
+
+    #[test]
+    fn starvation_stops_at_five_hearts_on_easy_and_kills_on_hard() {
+        let mut easy = starving();
+        run_at(&mut easy, 80 * 40, Surroundings::default(), EASY);
+        assert_eq!(easy.health(), 10.0);
+        let mut hard = starving();
+        run_at(&mut hard, 80 * 40, Surroundings::default(), HARD);
+        assert!(hard.is_dead());
+    }
+
+    #[test]
+    fn peaceful_heals_every_second_and_refills_food_without_draining_it() {
+        let mut vitals = Vitals {
+            health: 10.0,
+            food: 10,
+            saturation: 0.0,
+            ..Vitals::default()
+        };
+        run_at(&mut vitals, 19, Surroundings::default(), PEACEFUL);
+        assert_eq!(vitals.health(), 10.0);
+        assert_eq!(vitals.food(), 11);
+        run_at(&mut vitals, 1, Surroundings::default(), PEACEFUL);
+        assert_eq!(vitals.health(), 11.0);
+        assert_eq!(vitals.food(), 12);
+        let mut full = Vitals {
+            saturation: 0.0,
+            ..Vitals::default()
+        };
+        full.exhaust(30.0);
+        run_at(&mut full, 20, Surroundings::default(), PEACEFUL);
+        assert_eq!(full.food(), 20);
     }
 }

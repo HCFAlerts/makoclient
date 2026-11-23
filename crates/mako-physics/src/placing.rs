@@ -229,7 +229,7 @@ fn is_normal_cube(world: &World, at: [i32; 3]) -> bool {
     is_opaque_cube(block_at(world, at).id())
 }
 
-fn has_solid_top(world: &World, at: [i32; 3]) -> bool {
+pub fn has_solid_top(world: &World, at: [i32; 3]) -> bool {
     let state = block_at(world, at);
     let id = state.id();
     is_opaque_cube(id)
