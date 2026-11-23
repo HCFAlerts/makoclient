@@ -459,9 +459,12 @@ impl Particles {
         let hit = CriticalHit {
             entity,
             magic,
-            remaining: 2,
+            remaining: 1,
         };
-        if hit.emit(&mut self.system, world) && self.critical_hits.len() < CRITICAL_EMITTER_CAP {
+        if hit.emit(&mut self.system, world)
+            && hit.emit(&mut self.system, world)
+            && self.critical_hits.len() < CRITICAL_EMITTER_CAP
+        {
             self.critical_hits.push(hit);
         }
     }
@@ -715,8 +718,134 @@ mod tests {
         assert!(particles.system.is_empty());
     }
 
+    const CRIT_CENTRE: [f64; 3] = [0.5, 4.9, 3.0];
+    const CRIT_SPREAD: [f64; 3] = [0.15, 0.45, 0.15];
+
+    fn hex_f64(value: &Value) -> f64 {
+        f64::from_bits(
+            u64::from_str_radix(value.as_str().unwrap_or_default(), 16).unwrap_or_default(),
+        )
+    }
+
+    fn hex_f32(value: &Value) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(value.as_str().unwrap_or_default(), 16).unwrap_or_default(),
+        )
+    }
+
+    struct Recorded {
+        d: [f64; 3],
+        off: [f64; 3],
+        kind: usize,
+    }
+
+    fn recorded_spark(spark: &Value) -> Recorded {
+        let vel = [
+            hex_f64(&spark["vx"]),
+            hex_f64(&spark["vy"]),
+            hex_f64(&spark["vz"]),
+        ];
+        assert_eq!(spark["age"], 1);
+        assert!((4..=9).contains(&spark["maxAge"].as_i64().unwrap_or_default()));
+        let scale = hex_f32(&spark["scale"]);
+        assert!((0.74..=1.51).contains(&scale));
+        assert_eq!(hex_f32(&spark["alpha"]), 1.0);
+        assert_eq!(hex_f32(&spark["gravityStrength"]), 0.0);
+        assert!(!spark["on_ground"].as_bool().unwrap_or(true));
+        assert!(!spark["no_clip"].as_bool().unwrap_or(true));
+        let box_: Vec<f64> = spark["box"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(hex_f64)
+            .collect();
+        let pos = [
+            hex_f64(&spark["x"]),
+            hex_f64(&spark["y"]),
+            hex_f64(&spark["z"]),
+        ];
+        for (axis, half) in [(0, f64::from(0.1f32)), (1, 0.0), (2, f64::from(0.1f32))] {
+            assert!((box_[axis] - (pos[axis] - half)).abs() < 1e-12);
+            assert!(
+                (box_[axis + 3] - (pos[axis] + half + if axis == 1 { 0.2f32.into() } else { 0.0 }))
+                    .abs()
+                    < 1e-12
+            );
+        }
+        let (red, green, blue) = (
+            hex_f32(&spark["red"]),
+            hex_f32(&spark["green"]),
+            hex_f32(&spark["blue"]),
+        );
+        let (kind, expect) = match spark["field_5935"].as_u64() {
+            Some(1) => (0, (0.96, 0.9)),
+            Some(2) => (1, (2.56, 3.0)),
+            cell => panic!("unknown oracle hit particle cell {cell:?}"),
+        };
+        assert_eq!(spark["field_5936"], 4);
+        assert!((red * expect.0 as f32 - green).abs() < 0.01);
+        assert!((red * expect.1 as f32 - blue).abs() < 0.01);
+        assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
+        let vel0 = [vel[0] / 0.7, (vel[1] + 0.06) / 0.7, vel[2] / 0.7];
+        let d = [vel0[0] / 0.4, (vel0[1] - 0.2) / 0.4, vel0[2] / 0.4];
+        let off = [
+            pos[0] - vel0[0] - CRIT_CENTRE[0],
+            pos[1] - vel0[1] - CRIT_CENTRE[1],
+            pos[2] - vel0[2] - CRIT_CENTRE[2],
+        ];
+        Recorded { d, off, kind }
+    }
+
+    fn check_spread(d: [f64; 3], off: [f64; 3], norms: &mut Vec<f64>) {
+        for (axis, tolerance) in [(0, 0.01), (1, 0.03), (2, 0.01)] {
+            assert!(
+                (off[axis] - d[axis] * CRIT_SPREAD[axis]).abs() < tolerance,
+                "axis {axis}: offset {} vs d {}",
+                off[axis],
+                d[axis]
+            );
+        }
+        let norm = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        assert!(norm <= 1.12, "recovered sphere vector norm {norm}");
+        norms.push(norm);
+    }
+
+    fn own_sparks(particles: &Particles) -> Vec<Recorded> {
+        particles
+            .system
+            .particles()
+            .iter()
+            .filter(|spark| spark.age == 1)
+            .map(|spark| {
+                assert!((4..=9).contains(&spark.max_age));
+                assert!((0.74..=1.51).contains(&spark.scale));
+                let vel0 = [
+                    spark.vel[0] / 0.7,
+                    (spark.vel[1] + 0.06) / 0.7,
+                    spark.vel[2] / 0.7,
+                ];
+                let d = [vel0[0] / 0.4, (vel0[1] - 0.2) / 0.4, vel0[2] / 0.4];
+                let off = [
+                    spark.pos[0] - vel0[0] - CRIT_CENTRE[0],
+                    spark.pos[1] - vel0[1] - CRIT_CENTRE[1],
+                    spark.pos[2] - vel0[2] - CRIT_CENTRE[2],
+                ];
+                let (kind, expect) = match spark.sprite {
+                    Sprite::Sheet { cell: [1, 4] } => (0, (0.96, 0.9)),
+                    Sprite::Sheet { cell: [2, 4] } => (1, (2.56, 3.0)),
+                    sprite => panic!("unexpected hit particle sprite {sprite:?}"),
+                };
+                let [red, green, blue] = spark.colour;
+                assert!((red * expect.0 as f32 - green).abs() < 0.01);
+                assert!((red * expect.1 as f32 - blue).abs() < 0.01);
+                assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
+                Recorded { d, off, kind }
+            })
+            .collect()
+    }
+
     #[test]
-    fn hit_particle_kinds_and_ages_match_the_vanilla_recording() -> anyhow::Result<()> {
+    fn hit_particles_match_the_vanilla_recording() -> anyhow::Result<()> {
         for (trace, from_packet, enchanted) in [
             (
                 include_str!("../tests/fixtures/critical_animation.json"),
@@ -760,7 +889,6 @@ mod tests {
             let mut particles = Particles::new();
             for start in [1, 7] {
                 particles.clear();
-                let mut born = [0; 2];
                 if from_packet {
                     particles.apply(
                         &[ParticleEvent::Animation {
@@ -779,32 +907,62 @@ mod tests {
                     player.fall_distance = if player.on_ground { 0.0 } else { 2.0 };
                     particles.attack(&world, &player, 90000);
                 }
-                for wave in 0..4 {
-                    if wave > 0 {
+                let mut waves = Vec::new();
+                let mut norms = Vec::new();
+                let mut born = [0; 2];
+                for tick in 0..3 {
+                    if tick > 0 {
                         particles.tick(&world);
                     }
-                    for spark in particles.system.particles().iter().filter(|p| p.age == 1) {
-                        match spark.sprite {
-                            Sprite::Sheet { cell: [1, 4] } => born[0] += 1,
-                            Sprite::Sheet { cell: [2, 4] } => born[1] += 1,
-                            sprite => panic!("unexpected hit particle sprite {sprite:?}"),
-                        }
-                        assert!((4..=9).contains(&spark.max_age));
+                    let sparks = own_sparks(&particles);
+                    waves.push(sparks.len());
+                    for spark in sparks {
+                        check_spread(spark.d, spark.off, &mut norms);
+                        born[spark.kind] += 1;
                     }
                 }
-                let mut vanilla = [0; 2];
-                for tick in &ticks[start + 1..start + 5] {
+                let emitters = if from_packet {
+                    1
+                } else if start == 1 {
+                    usize::from(enchanted)
+                } else {
+                    1 + usize::from(enchanted)
+                };
+                let mut vanilla = [Vec::new(), Vec::new()];
+                let mut vanilla_waves = [0; 2];
+                for tick in ticks {
+                    if tick["tick"].as_i64() != Some(start)
+                        && tick["tick"].as_i64() != Some(start + 1)
+                    {
+                        continue;
+                    }
+                    let wave = usize::from(tick["tick"].as_i64() == Some(start + 1));
                     for spark in tick["hit_particles"].as_array().into_iter().flatten() {
-                        assert_eq!(spark["age"], 1);
-                        assert_eq!(spark["field_5936"], 4);
-                        match spark["field_5935"].as_u64() {
-                            Some(1) => vanilla[0] += 1,
-                            Some(2) => vanilla[1] += 1,
-                            cell => panic!("unknown oracle hit particle cell {cell:?}"),
-                        }
+                        let spark = recorded_spark(spark);
+                        vanilla[spark.kind].push((spark.d, spark.off));
+                        vanilla_waves[wave] += 1;
                     }
                 }
-                assert_eq!(born.map(|count| count > 0), vanilla.map(|count| count > 0));
+                if emitters == 0 {
+                    assert!(waves.iter().all(|n| *n == 0));
+                    assert!(vanilla_waves.iter().all(|n| *n == 0));
+                } else {
+                    assert_eq!(waves[2], 0);
+                    assert!((emitters * 2..=emitters * 32).contains(&waves[0]));
+                    assert!((emitters..=emitters * 16).contains(&waves[1]));
+                    assert!((emitters * 2..=emitters * 32).contains(&vanilla_waves[0]));
+                    assert!((emitters..=emitters * 16).contains(&vanilla_waves[1]));
+                }
+                let mean = |norms: &[f64]| norms.iter().sum::<f64>() / norms.len().max(1) as f64;
+                assert!(norms.is_empty() || (0.55..=0.95).contains(&mean(&norms)));
+                let mut vanilla_norms = Vec::new();
+                for sparks in &vanilla {
+                    for (d, off) in sparks {
+                        check_spread(*d, *off, &mut vanilla_norms);
+                    }
+                }
+                assert!(vanilla_norms.is_empty() || (0.55..=0.95).contains(&mean(&vanilla_norms)));
+                assert_eq!(born.map(|count| count > 0), vanilla.map(|k| !k.is_empty()));
             }
         }
         Ok(())

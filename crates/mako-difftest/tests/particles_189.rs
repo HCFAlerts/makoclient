@@ -107,7 +107,7 @@ fn behaviour(r: &Record) -> Result<Behaviour> {
             base: number(r, "textureIndex")?,
             lift: true,
         },
-        "DamageParticle" => Behaviour::Crit,
+        "DamageParticle" => Behaviour::Crit { gravity: 0.02 },
         "EmotionParticle" => Behaviour::Drift {
             drag: 0.86,
             animate: false,

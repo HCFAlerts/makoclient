@@ -34,7 +34,7 @@ pub enum Behaviour {
         base: i32,
         lift: bool,
     },
-    Crit,
+    Crit { gravity: f32 },
     Drift {
         drag: f32,
         animate: bool,
@@ -150,13 +150,13 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
             ground_friction(p);
             !dead
         }
-        Behaviour::Crit => {
+        Behaviour::Crit { gravity } => {
             let dead = aged_out(p);
             p.colour[1] = (f64::from(p.colour[1]) * 0.96) as f32;
             p.colour[2] = (f64::from(p.colour[2]) * 0.9) as f32;
             move_by(p, world, boxes);
             scale_velocity(p, f64::from(0.7f32));
-            p.vel[1] -= f64::from(0.02f32);
+            p.vel[1] -= f64::from(gravity);
             ground_friction(p);
             !dead
         }
