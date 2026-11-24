@@ -370,9 +370,9 @@ impl Accounts {
         .unwrap_or(false)
     }
 
-    fn signed_in(&self, attempt: u64, account: Account) -> bool {
+    fn signed_in(&self, attempt: u64, account: Account, migrate: bool) {
         if self.with(|inner| inner.attempt != attempt).unwrap_or(true) {
-            return false;
+            return;
         }
         let uuid = account.profile.uuid.clone();
         let listed = self
@@ -389,12 +389,14 @@ impl Accounts {
                     };
                 }
             });
-            return false;
+            return;
         }
         self.persist_roster();
-        let warning = self
-            .store
-            .save(Some(&uuid), &account.refresh_token)
+        let saved = self.store.save(Some(&uuid), &account.refresh_token);
+        if migrate && saved.is_ok() {
+            let _ = self.store.delete(None);
+        }
+        let warning = saved
             .err()
             .map(|_| "Your sign-in could not be saved in the system keychain, so you will need to sign in again next time.".to_string());
         let head = account
@@ -421,7 +423,6 @@ impl Accounts {
         if current && !self.dev_build {
             self.beta.start(session, false);
         }
-        true
     }
 
     fn failed(&self, attempt: u64, error: &AuthError, account: Option<&str>) {
@@ -494,7 +495,7 @@ impl Accounts {
             };
             match run() {
                 Ok(account) => {
-                    accounts.signed_in(attempt, account);
+                    accounts.signed_in(attempt, account, false);
                 }
                 Err(error) => accounts.failed(attempt, &error, None),
             }
@@ -666,9 +667,7 @@ impl Accounts {
                 .and_then(|auth| auth.refresh_account(&client_id, &token))
             {
                 Ok(account) => {
-                    if accounts.signed_in(attempt, account) && active.is_none() {
-                        let _ = accounts.store.delete(None);
-                    }
+                    accounts.signed_in(attempt, account, active.is_none());
                 }
                 Err(error) => {
                     if active.is_none() && error == AuthError::SignInExpired {
@@ -724,7 +723,7 @@ impl Accounts {
                     .flatten()
                     .is_none_or(|old| old != account.refresh_token);
                 if rotated {
-                    self.signed_in(attempt, account);
+                    self.signed_in(attempt, account, false);
                 } else {
                     self.with(|inner| {
                         if inner.attempt == attempt {
