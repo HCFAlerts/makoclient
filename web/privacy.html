@@ -98,20 +98,20 @@
   <section class="block">
     <p class="kicker">Launcher and game</p>
     <h2>What the software can send.</h2>
-    <p class="text">Each item below goes only to our own servers. Builds made for development never send crash reports, statistics or benchmark results.</p>
+    <p class="text">Everything below that comes to us goes only to our own servers. Builds made for development never send crash reports, usage statistics or benchmark results. They do send Quick setup results, and the Mako account requests for cosmetics when you play signed in.</p>
     <dl class="rows">
       <div class="row">
         <dt>Crash reports<small>On by default, you can turn it off</small></dt>
         <dd>
           <p>Sent automatically after a crash, unless you turn off <strong>Send crash reports automatically</strong> in the launcher: Settings, Privacy.</p>
-          <p><strong>What:</strong> client version, operating system, CPU type, graphics card and driver, the error message, where in the code it happened, the thread name and a backtrace. We remove tokens, your home folder and your user name from the text first. A report has no install ID. If the game ends in a way that leaves no error text, we get a report with no text at all.</p>
+          <p><strong>What:</strong> client version, operating system, CPU type, graphics card, graphics API and driver, the error message, where in the code it happened, the thread name and a backtrace. We remove tokens, your home folder and your user name from the text first. A report has no install ID. If the game ends in a way that leaves no error text, we get a report with no text at all.</p>
           <p><strong>Kept:</strong> 90 days.</p>
         </dd>
       </div>
       <div class="row">
         <dt>Usage statistics<small>Only if you allow it</small></dt>
         <dd>
-          <p>The launcher asks once, for usage statistics and benchmark results together. Nothing is ticked in advance and nothing is sent before you answer. You can change the answer later in Settings, Privacy.</p>
+          <p>The launcher asks once, for usage statistics and benchmark results together. The same answer covers Quick setup results. Nothing is ticked in advance and nothing is sent before you answer. You can change the answer later in Settings, Privacy.</p>
           <p><strong>What:</strong> one summary per play session: a random install ID, client version, operating system, CPU type, graphics card and driver, play time, number of frames, average FPS, 1% low FPS, render distance and window size. Turning statistics off deletes the install ID and any summaries not yet sent.</p>
           <p><strong>Kept:</strong> 90 days.</p>
         </dd>
@@ -128,20 +128,21 @@
         <dt>Quick setup results<small>Only if you allow it, sent after each Quick setup</small></dt>
         <dd>
           <p>If you allowed usage statistics and benchmark results, the launcher sends one report to telemetry.makoclient.com when Quick setup finishes. There is no second question. Unlike benchmark results, builds made for development send it too.</p>
-          <p><strong>What:</strong> client version, operating system, CPU type, CPU name and cores, RAM size, monitor refresh rate, whether the computer ran on battery and the target FPS. For each graphics API and setting that was tested: render distance, graphics quality, smooth lighting, the graphics card, backend and driver, whether the test worked, failed, crashed or timed out, average FPS and 1% low FPS. Then the settings Quick setup chose. No install ID, no nickname, no name or account. The database is at Cloudflare, in the EU.</p>
+          <p><strong>What:</strong> launcher version, operating system, CPU type, CPU name and cores, RAM size, monitor refresh rate, whether the computer ran on battery and the target FPS. For each graphics API and setting that was tested: render distance, graphics quality, smooth lighting, the graphics card, backend and driver, whether the test worked, failed, crashed or timed out, average FPS and 1% low FPS. Then the settings Quick setup chose. No install ID, no nickname, no name or account. The database is at Cloudflare, in the EU.</p>
           <p><strong>Kept:</strong> 90 days.</p>
         </dd>
       </div>
       <div class="row">
-        <dt>Published screenshots<small>Only when you click Publish</small></dt>
+        <dt>Published screenshots<small>Not active yet</small></dt>
         <dd>
+          <p>Publishing is not switched on yet: the game shows Coming soon and sends nothing. When it is on, a picture is sent only when you click Publish.</p>
           <p>We store the picture and nothing about you: no account, name or IP address. We remove hidden data (metadata) from the PNG first. Anyone with the link can see it.</p>
           <p><strong>Kept:</strong> deleted after 24 hours. A picture that someone reports is hidden at once and deleted within 14 days.</p>
         </dd>
       </div>
       <div class="row">
         <dt>Update checks</dt>
-        <dd><p>The launcher asks updates.makoclient.com for new versions. The request names the update channel, your operating system, CPU type and current version. We do not store it.</p></dd>
+        <dd><p>The launcher asks updates.makoclient.com for new versions. The request names the update channel, your operating system, CPU type and current version. An update is then downloaded, as a whole or only the changed files, with a normal download request. We do not store either.</p></dd>
       </div>
       <div class="row">
         <dt>Microsoft sign-in</dt>
