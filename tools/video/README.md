@@ -78,66 +78,36 @@ Without `--voices` it renders only the default voice. `--list-account` lists eve
 & $py tools/video/render.py tools/video/plans/01-who-made-this.yaml -o target/video/01-youtube.mp4
 ```
 
-## Footage to record
+## Footage
 
-OBS, 1920x1080, 60 fps, NVENC or AMF, CQP 16, game capture, Dev build from `main`, maxFps 260, VSync off. Keep HUD and crosshair near the middle. Hide names, chat and server addresses (Nick hider). Name files exactly as below and put them in `tools/video/footage/`. Longer is fine; the plan picks the part.
+The three teasers use only things vanilla Minecraft does not have: mod menu, HUD editor, crosshair editor, themes, a server locking a mod, and a real FPS counter. No gameplay, no server joins.
 
-### Founder recording checklist
+UI footage is not recorded from a live window. `uiclips.py` asks the Dev build to render the menus off-screen (`mako-client --screenshot ... --scene <name> --size 3840x2160`, no window opens), then builds smooth 1080x1920 60 fps clips from those stills: eased camera pans and zooms, crossfades between real UI states (Mako to Sakura, mods menu to a server lock, HUD editor to a resized FPS widget) and an eased cursor with click rings.
 
-The founder records the UI takes himself, with real hand movement (mouse, clicks, key presses).
+```powershell
+$f = "C:\Users\jan1k\Videos\mako-footage"
+& $py tools/video/uiclips.py --out "$f\ui" --shots "$f\shots"
+& $py tools/video/uiclips.py --out "$f\ui" --shots "$f\shots" themes
+```
 
-- Use only the newest Dev build from `main`. Update the launcher first.
-- OBS: 1920x1080, 60 fps, game capture. No overlays. Hide names, chat and server addresses.
-- Each take 10 to 30 seconds. Start with 1 to 2 calm seconds, do the action slowly and clearly, then hold 1 second at the end. A take may be longer; the plan picks the part.
-- Save into `C:\Users\jan1k\Videos\mako-footage\ui\` with the exact file name below. Copy the folder to `tools/video/footage/ui/` (or use `--root`).
+- Clips: `menu_tour`, `themes`, `title_theme`, `hud_editor`, `crosshair`, `fps_counter`.
+- Stills are rendered on first use and kept in `--shots`. Hover states use `--cursor X,Y` in GUI units (pixels divided by 4 at 3840x2160).
+- `shots/fps-counter.png` is the last frame of a real benchmark run on the render PC, with the client's own FPS counter:
 
-UI takes, in order:
+```powershell
+mako-client --benchmark --seconds 15 --warmup 5 --size 1920x1080 --render-distance 12 --graphics fancy --smooth-lighting max --view "0,0,20,14,9" --result bench.json
+```
 
-1. `join_server.mp4`: server list, click a server, loading, lobby (10 to 15 s).
-2. `menu_open.mp4`: open the mod menu, scroll once, close it (10 s).
-3. `themes.mp4`: switch Mako theme to Sakura and back, change the accent color (20 s).
-4. `hud_rightshift.mp4`: in a world, press Right Shift, the HUD editor opens (10 s).
-5. `hud_drag_keystrokes.mp4`: drag the keystrokes mod to a new place, drop it (15 s).
-6. `hud_scale_fps.mp4`: scale the FPS mod up and down (15 s).
-7. `hud_crosshair.mp4`: open the crosshair editor, draw a crosshair, apply (25 s).
-8. `title_screen.mp4`: title screen, slow idle, small mouse movement (10 s).
-9. `fps_slider.mp4`: Max Framerate slider through 60, 120, 240, Unlimited, FPS counter visible (20 s).
-10. `fps_counter_world.mp4`: FPS counter in a world at Unlimited, camera looking around (20 s).
+  The run writes `bench.png` (copy it to `shots/fps-counter.png`) and `bench.json` with the average FPS, the GPU and the real resolution. Only numbers from that file may appear in captions, together with `spec_line`.
+- The footage folder holds `ui/` and `music/`. Render with `--root`:
 
-For takes 9 and 10 write down the PC (CPU and GPU), resolution and render distance for `spec_line` in `plans/03-fps.yaml`.
+```powershell
+& $py tools/video/render.py tools/video/plans/03-fps.yaml --root $f --music-mode reference -o "C:\Users\jan1k\Videos\mako-videos\03-fps-tiktok.mp4"
+```
 
-Hypixel fight takes: the table below (`hypixel/fight_a.mp4` to `fight_fps.mp4`, 20 to 30 s each). Save them in `C:\Users\jan1k\Videos\mako-footage\hypixel\`.
+- The reference beat (about 140 bpm, own synthesis) is made with `mako_video.synth.make_music(path, bpm=140.0, seconds=40.0, drop_at=60/140*8)` and saved as `music/teaser-ref.wav`. It is the grid the cuts follow in TikTok mode and the placeholder track in the YouTube version.
 
-### UI takes (file reference)
-
-| File | What | Length |
-|---|---|---|
-| `ui/join_server.mp4` | Server list, click a server, loading, lobby | 8 s |
-| `ui/menu_open.mp4` | Open the mod menu, close it | 4 s |
-| `ui/themes.mp4` | Switch Mako theme to Sakura and back, change accent color | 10 s |
-| `ui/hud_rightshift.mp4` | Press Right Shift in game, HUD editor opens | 5 s |
-| `ui/hud_drag_keystrokes.mp4` | Drag the keystrokes mod to a new place | 6 s |
-| `ui/hud_scale_fps.mp4` | Scale the FPS mod up and down | 6 s |
-| `ui/hud_crosshair.mp4` | Open the crosshair editor, draw a crosshair, apply | 10 s |
-| `ui/title_screen.mp4` | Title screen, slow idle | 6 s |
-| `ui/fps_slider.mp4` | Max Framerate slider: 60, 120, 240, Unlimited, FPS counter visible, about 1.5 s each | 10 s |
-| `ui/fps_counter_world.mp4` | FPS counter in a world at Unlimited, camera looking around | 12 s |
-
-For `fps_slider` and `fps_counter_world` write down the PC (CPU and GPU), resolution and render distance and put them in `spec_line` of `plans/03-fps.yaml`.
-
-### Hypixel takes (recorded by the founder)
-
-| File | What | Length |
-|---|---|---|
-| `hypixel/fight_a.mp4` | Close fight, clean hits, crosshair near the middle | 20 s |
-| `hypixel/fight_b.mp4` | Fight with a big comeback or a kill at the end (gets the speed ramp) | 25 s |
-| `hypixel/fight_c.mp4` | Third fight, different map or moment | 20 s |
-| `hypixel/fight_hud.mp4` | Fight with the edited HUD visible (keystrokes, FPS, own crosshair); needs a calm part and a hit part | 30 s |
-| `hypixel/fight_fps.mp4` | Fast fight with the FPS counter visible at Unlimited | 25 s |
-
-### Music
-
-`music/teaser-01.wav`, `teaser-02.wav`, `teaser-03.wav` (or change the names in the plans): about 120 to 150 bpm, with a clear drop 5 to 8 seconds in. For TikTok this is only a local reference copy of the phonk the founder picks (never published). For YouTube it must be a licensed track; see Music modes.
+Never commit footage, stills, renders or music.
 
 ## Licenses
 

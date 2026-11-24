@@ -175,11 +175,12 @@ class Watermark:
 class SpecLine:
     def __init__(self, text, w, h, font_path):
         self.w, self.h = w, h
-        self.sprite = text_sprite(text, font_path, 30 * w / 1080, WHITE) if text else None
+        self.k = w / 1080
+        self.sprites = [text_sprite(line, font_path, 30 * self.k, WHITE) for line in text.split(chr(10)) if line.strip()] if text else []
 
     def draw(self, img):
-        if self.sprite is not None:
-            blit(img, self.sprite, (SAFE_LEFT + SAFE_RIGHT) / 2 * self.w, self.h * 0.145, 1.0, 0.9)
+        for i, sprite in enumerate(self.sprites):
+            blit(img, sprite, (SAFE_LEFT + SAFE_RIGHT) / 2 * self.w, self.h * 0.145 + i * 42 * self.k, 1.0, 0.9)
 
 
 class EndCard:
