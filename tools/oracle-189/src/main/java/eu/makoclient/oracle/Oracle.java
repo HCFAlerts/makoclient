@@ -894,7 +894,7 @@ public final class Oracle {
 			if (event.serverRespawn != null) {
 				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
 				buf.writeInt(event.serverRespawn);
-				buf.writeByte(mc.world.getGlobalDifficulty().getId());
+				buf.writeByte(1);
 				buf.writeByte(0);
 				buf.writeString("flat");
 				PlayerRespawnS2CPacket packet = new PlayerRespawnS2CPacket();
