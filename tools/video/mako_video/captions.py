@@ -167,10 +167,9 @@ class Watermark:
     def draw(self, img, t):
         if self.sprite is None:
             return
-        for phase in (0.0, math.pi):
-            x = self.w * (0.46 + 0.30 * math.sin(t * 0.41 + phase))
-            y = self.h * (0.45 + 0.27 * math.sin(t * 0.27 + phase * 0.7 + 1.1))
-            blit(img, self.sprite, x, y, 1.0, 0.42)
+        x = self.w * (0.5 + 0.34 * math.sin(t * 0.83))
+        y = self.h * (0.5 + 0.36 * math.sin(t * 0.57 + 1.1))
+        blit(img, self.sprite, x, y, 1.0, 0.42)
 
 
 class SpecLine:

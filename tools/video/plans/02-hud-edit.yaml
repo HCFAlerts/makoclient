@@ -5,7 +5,7 @@ music:
   file: music/teaser-02.wav
   gain_db: -9
 voice:
-  voice_id: ""
+  name: mako-teasing
   model: eleven_v3
 clips:
   - {id: fight, src: hypixel/fight_hud.mp4, in: 2.0, beats: 4, cut: hard, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}

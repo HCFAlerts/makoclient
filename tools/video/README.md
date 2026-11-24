@@ -47,30 +47,68 @@ See `plans/*.yaml`. Main keys:
 
 A claim check runs before every render. It rejects "fastest", rankings, "beats every client", competitor names, "never steal", "signed installer" and FPS numbers without a spec line (rules from #487).
 
-The moving `discord.gg/nRaSdfs26F` watermark is always drawn (two drifting copies, so a crop cannot remove both).
+The moving `discord.gg/nRaSdfs26F` watermark is always drawn: one copy per frame that sweeps over the whole picture, so a crop cannot remove it.
 
 ## Voice-over
 
 - Key: `~/.config/mako/elevenlabs-key` (Windows: `%USERPROFILE%\.config\mako\elevenlabs-key`). Never printed or logged. Missing key: voice and SFX are skipped with a message and captions use estimated timing.
-- `voice.voice_id` in the plan is empty on purpose: set it to the custom designed voice (Voice Design) once it exists. `voice.model` is `eleven_v3`.
+- Voices are saved in `voices.yaml` (IDs are not secrets): `mako-teasing` (default), `italian-guy`, `swedish-guy`, `swedish-girl`. A plan picks one with `voice: {name: mako-teasing}`. `voice.voice_id` or `MAKO_VOICE_ID` overrides it. `voice.model` is `eleven_v3`.
 - Write lines casual and lowercase, like a friend on a Discord call, with audio tags such as `[scoffs]`, `[laughs]`, `[sighs]`. Tags are removed from the captions.
 - Word timing: the timestamps endpoint first; if it fails or returns no words, the pipeline generates plain audio and uses `/v1/forced-alignment`.
 - Everything is cached by text, voice and model in `tools/video/.cache/`, so a re-render costs no credits. A render prints each line's length and characters; move `at` in the plan if a line runs into the next.
 - The music ducks under the voice (sidechain).
 
-Voice samples (prints the credit cost before it calls):
+Voice samples: one preview per voice, one line of about 100 characters (the Voice Design minimum). The credit estimate is printed before any call; cached lines cost nothing.
 
 ```powershell
 & $py tools/video/voice_samples.py --list
-& $py tools/video/voice_samples.py --voices "NameA,NameB" --dry-run
-& $py tools/video/voice_samples.py --voices "NameA,NameB" --text "[scoffs] java? seriously."
+& $py tools/video/voice_samples.py --voices "italian-guy,swedish-girl" --dry-run
+& $py tools/video/voice_samples.py --voices "italian-guy"
+```
+
+Without `--voices` it renders only the default voice. `--list-account` lists every voice of the account (no credits).
+
+## Music modes
+
+- TikTok (`--music-mode reference`): the file has no music (voice and game sound only). Cuts and drops still follow the local reference track in `music.file`. The founder adds the phonk in the TikTok app. Next to the video the render writes `<video>.txt` with the track name, the start offset to choose in TikTok and the BPM.
+- YouTube (`--music-mode with`, the default, or `music.mode` in the plan): the track is mixed in. Use a licensed track (for example from Pixabay) and set `music.source` (URL or licence) and `music.title` in the plan. They are written into `<video>.txt` next to the video.
+
+```powershell
+& $py tools/video/render.py tools/video/plans/01-who-made-this.yaml --music-mode reference -o target/video/01-tiktok.mp4
+& $py tools/video/render.py tools/video/plans/01-who-made-this.yaml -o target/video/01-youtube.mp4
 ```
 
 ## Footage to record
 
 OBS, 1920x1080, 60 fps, NVENC or AMF, CQP 16, game capture, Dev build from `main`, maxFps 260, VSync off. Keep HUD and crosshair near the middle. Hide names, chat and server addresses (Nick hider). Name files exactly as below and put them in `tools/video/footage/`. Longer is fine; the plan picks the part.
 
-### UI takes (recorded by the team)
+### Founder recording checklist
+
+The founder records the UI takes himself, with real hand movement (mouse, clicks, key presses).
+
+- Use only the newest Dev build from `main`. Update the launcher first.
+- OBS: 1920x1080, 60 fps, game capture. No overlays. Hide names, chat and server addresses.
+- Each take 10 to 30 seconds. Start with 1 to 2 calm seconds, do the action slowly and clearly, then hold 1 second at the end. A take may be longer; the plan picks the part.
+- Save into `C:\Users\jan1k\Videos\mako-footage\ui\` with the exact file name below. Copy the folder to `tools/video/footage/ui/` (or use `--root`).
+
+UI takes, in order:
+
+1. `join_server.mp4`: server list, click a server, loading, lobby (10 to 15 s).
+2. `menu_open.mp4`: open the mod menu, scroll once, close it (10 s).
+3. `themes.mp4`: switch Mako theme to Sakura and back, change the accent color (20 s).
+4. `hud_rightshift.mp4`: in a world, press Right Shift, the HUD editor opens (10 s).
+5. `hud_drag_keystrokes.mp4`: drag the keystrokes mod to a new place, drop it (15 s).
+6. `hud_scale_fps.mp4`: scale the FPS mod up and down (15 s).
+7. `hud_crosshair.mp4`: open the crosshair editor, draw a crosshair, apply (25 s).
+8. `title_screen.mp4`: title screen, slow idle, small mouse movement (10 s).
+9. `fps_slider.mp4`: Max Framerate slider through 60, 120, 240, Unlimited, FPS counter visible (20 s).
+10. `fps_counter_world.mp4`: FPS counter in a world at Unlimited, camera looking around (20 s).
+
+For takes 9 and 10 write down the PC (CPU and GPU), resolution and render distance for `spec_line` in `plans/03-fps.yaml`.
+
+Hypixel fight takes: the table below (`hypixel/fight_a.mp4` to `fight_fps.mp4`, 20 to 30 s each). Save them in `C:\Users\jan1k\Videos\mako-footage\hypixel\`.
+
+### UI takes (file reference)
 
 | File | What | Length |
 |---|---|---|
@@ -99,7 +137,7 @@ For `fps_slider` and `fps_counter_world` write down the PC (CPU and GPU), resolu
 
 ### Music
 
-`music/teaser-01.wav`, `teaser-02.wav`, `teaser-03.wav` (or change the names in the plans): a track with a licence for TikTok and YouTube, about 120 to 150 bpm, with a clear drop 5 to 8 seconds in. Write the source next to each file in a `.txt`.
+`music/teaser-01.wav`, `teaser-02.wav`, `teaser-03.wav` (or change the names in the plans): about 120 to 150 bpm, with a clear drop 5 to 8 seconds in. For TikTok this is only a local reference copy of the phonk the founder picks (never published). For YouTube it must be a licensed track; see Music modes.
 
 ## Licenses
 

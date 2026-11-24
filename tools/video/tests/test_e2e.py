@@ -86,3 +86,30 @@ def test_missing_footage_is_reported(assets, tmp_path):
     (tmp_path / "plan.yaml").write_text(PLAN, encoding="utf-8")
     with pytest.raises(PlanError, match="missing files"):
         render(tmp_path / "plan.yaml", tmp_path / "o.mp4", draft=True, use_tts=False, idle=False, log=lambda m: None)
+
+
+def test_reference_mode_has_no_music_and_writes_note(assets, tmp_path, monkeypatch):
+    peaks = []
+    real_mix = audio.mix
+
+    def spy(workdir, music, *rest, **kw):
+        peaks.append(float(np.abs(music).max()))
+        return real_mix(workdir, music, *rest, **kw)
+
+    monkeypatch.setattr(audio, "mix", spy)
+    with_music = tmp_path / "with.mp4"
+    reference = tmp_path / "ref.mp4"
+    render(assets / "plan.yaml", with_music, draft=True, max_seconds=2.0, use_tts=False, idle=False, log=lambda m: None)
+    render(assets / "plan.yaml", reference, draft=True, max_seconds=2.0, use_tts=False, idle=False, music_mode="reference", log=lambda m: None)
+    note = reference.with_suffix(".txt").read_text(encoding="utf-8")
+    assert "Track: music" in note and "Start in TikTok at:" in note and "BPM:" in note
+    text = with_music.with_suffix(".txt").read_text(encoding="utf-8")
+    assert "Source:" in text and "Start in TikTok" not in text
+    assert peaks[0] > 0.01 and peaks[1] == 0.0
+
+
+def test_bad_music_mode_is_rejected(assets, tmp_path):
+    from mako_video.plan import PlanError
+
+    with pytest.raises(PlanError, match="music mode"):
+        render(assets / "plan.yaml", tmp_path / "o.mp4", draft=True, use_tts=False, idle=False, music_mode="loud", log=lambda m: None)

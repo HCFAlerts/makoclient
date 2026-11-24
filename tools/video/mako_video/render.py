@@ -86,12 +86,12 @@ def prepare_voice(plan, timeline, seconds, cache_dir, use_tts, log):
         return track, words, False
     key = elevenlabs.load_key() if use_tts else None
     voice_id = elevenlabs.load_voice_id(plan.voice) if key else None
+    if voice_id:
+        log(f"voice: {plan.voice.get('name') or elevenlabs.load_voices()[0]} ({voice_id})")
     if not use_tts:
         log("voice-over skipped (--no-tts); captions use estimated timing")
     elif key is None:
         log(f"voice-over skipped: no key at {elevenlabs.KEY_FILE}; captions use estimated timing")
-    elif voice_id is None:
-        log("voice-over skipped: no voice id (voice.voice_id in the plan, MAKO_VOICE_ID, or ~/.config/mako/elevenlabs-voice)")
     for line in plan.voice_lines:
         at = resolve_time(line.at, timeline)
         if key and voice_id:
@@ -139,8 +139,34 @@ def clip_hits(plan, root, log):
     return hits
 
 
-def render(plan_path, out, draft=False, scale=None, max_seconds=None, use_tts=True, root=None, cache_dir=None, idle=True, log=print):
+def format_offset(seconds):
+    minutes, rest = divmod(seconds, 60)
+    return f"{int(minutes)}:{rest:04.1f}"
+
+
+def write_music_note(out, mode, plan, music_path, music_start, tempo):
+    title = str(plan.music.get("title") or music_path.stem)
+    lines = [f"Track: {title}"]
+    if mode == "reference":
+        lines.append(f"Start in TikTok at: {format_offset(music_start)} ({music_start:.2f} s into the track)")
+        lines.append(f"BPM: {tempo:.1f}")
+        lines.append("Music: none in this file. Add the track in the TikTok app.")
+    else:
+        lines.append(f"Source: {plan.music.get('source') or 'not recorded'}")
+        lines.append(f"Start in track: {music_start:.2f} s")
+        lines.append(f"BPM: {tempo:.1f}")
+    note = Path(out).with_suffix(".txt")
+    note.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return note
+
+
+def render(plan_path, out, draft=False, scale=None, max_seconds=None, use_tts=True, root=None, cache_dir=None, idle=True, music_mode=None, log=print):
     plan = load_plan(plan_path)
+    music_mode = music_mode or plan.music.get("mode", "with")
+    if music_mode not in ("with", "reference"):
+        raise PlanError(f"music mode must be 'with' or 'reference', not {music_mode!r}")
+    if music_mode == "reference" and not plan.music.get("file"):
+        raise PlanError("reference mode needs music.file (the local reference track)")
     problems = lint_claims(plan, allow_placeholder=draft)
     if problems:
         raise PlanError("claim check failed:\n  " + "\n  ".join(problems))
@@ -180,7 +206,10 @@ def render(plan_path, out, draft=False, scale=None, max_seconds=None, use_tts=Tr
     cache_dir.mkdir(parents=True, exist_ok=True)
     voice, voice_words, has_voice = prepare_voice(plan, timeline, seconds, cache_dir, use_tts, log)
     sfx = prepare_sfx(plan, timeline, seconds, cache_dir, use_tts, log)
-    music = audio.music_track(music_path, music_start, seconds, float(plan.music.get("gain_db", -8.0))) if music_path else np.zeros((int(seconds * audio.SR), 2), np.float32)
+    if music_path and music_mode == "with":
+        music = audio.music_track(music_path, music_start, seconds, float(plan.music.get("gain_db", -8.0)))
+    else:
+        music = np.zeros((int(seconds * audio.SR), 2), np.float32)
     game = audio.game_track(timeline, plan, root, seconds)
 
     font = find_font(plan.grade.get("font") or plan.voice.get("font"))
@@ -225,6 +254,9 @@ def render(plan_path, out, draft=False, scale=None, max_seconds=None, use_tts=Tr
         if done.returncode != 0:
             raise RuntimeError("mux failed: " + done.stderr[-300:])
     lufs = audio.measure_lufs(out)
+    if music_path:
+        note = write_music_note(out, music_mode, plan, music_path, music_start, info.tempo)
+        log(f"music note: {note}")
     log(f"done: {out} ({seconds:.2f}s, loudness {lufs} LUFS)")
     return {"seconds": seconds, "frames": total, "lufs": lufs, "size": [w, h]}
 

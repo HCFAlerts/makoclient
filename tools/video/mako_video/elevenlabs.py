@@ -6,7 +6,7 @@ from pathlib import Path
 
 API = "https://api.elevenlabs.io"
 KEY_FILE = Path.home() / ".config" / "mako" / "elevenlabs-key"
-VOICE_FILE = Path.home() / ".config" / "mako" / "elevenlabs-voice"
+VOICES_FILE = Path(__file__).resolve().parents[1] / "voices.yaml"
 DEFAULT_MODEL = "eleven_v3"
 OUTPUT_FORMAT = "mp3_44100_128"
 DEFAULT_SETTINGS = {"stability": 0.5, "similarity_boost": 0.8}
@@ -24,16 +24,30 @@ def load_key():
         return None
 
 
+def load_voices(path=VOICES_FILE):
+    import yaml
+
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return str(data.get("default", "")), {str(k): str(v) for k, v in (data.get("voices") or {}).items()}
+
+
+def voice_by_name(name, path=VOICES_FILE):
+    default, table = load_voices(path)
+    name = name or default
+    if name in table:
+        return table[name]
+    if name in table.values():
+        return name
+    raise ElevenLabsError(f"unknown voice '{name}'; saved voices: {', '.join(table)}")
+
+
 def load_voice_id(plan_voice):
     import os
 
     for candidate in (plan_voice.get("voice_id"), os.environ.get("MAKO_VOICE_ID")):
         if candidate:
             return str(candidate)
-    try:
-        return VOICE_FILE.read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
+    return voice_by_name(plan_voice.get("name"))
 
 
 def cache_key(*parts):

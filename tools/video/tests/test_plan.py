@@ -87,7 +87,7 @@ def test_shipped_plans_load():
     for path in files:
         plan = load_plan(path)
         assert lint_claims(plan, allow_placeholder=True) == []
-        assert plan.voice.get("voice_id", "") == ""
+        assert plan.voice["name"] == "mako-teasing"
         assert plan.voice["model"] == "eleven_v3"
         assert plan.end_card["logo"] == "brand/logo/mako-shark-on-dark.png"
 
