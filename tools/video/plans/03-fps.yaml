@@ -1,0 +1,37 @@
+name: 03-fps
+seed: 303
+footage_root: ../footage
+spec_line: "PC: <fill in CPU + GPU> · 1920x1080 · render distance <n> chunks"
+music:
+  file: music/teaser-03.wav
+  gain_db: -9
+voice:
+  voice_id: ""
+  model: eleven_v3
+clips:
+  - {id: hook, src: hypixel/fight_fps.mp4, in: 1.0, beats: 4, cut: hard, game_audio: 0.5, focus: [[0, 0.5, 0.48, 1.0]]}
+  - {id: engine, src: ui/title_screen.mp4, in: 0.5, beats: 4, cut: flash, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: slider, src: ui/fps_slider.mp4, in: 0.5, beats: 6, cut: whip, shake: false, focus: [[0, 0.5, 0.5, 1.0], [4.0, 0.5, 0.45, 1.2]]}
+  - {id: counter, src: ui/fps_counter_world.mp4, in: 1.0, beats: 6, cut: punch, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: fight, src: hypixel/fight_fps.mp4, in: 9.0, beats: 6, cut: whip, ramp: auto, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}
+voice_lines:
+  - {id: v_a, at: 0.1, text: "[scoffs] still stuck on 1.8.9 java? [pause] java? seriously?"}
+  - {id: v_b, at: engine+0.2, text: "[laughs] own engine. rust. no java."}
+  - {id: v_c, at: slider+0.3, text: "[chuckles] sixty. one twenty. two forty. unlimited."}
+  - {id: v_d, at: fight+1.5, text: "[exhales] waitlist is on discord."}
+captions:
+  - {text: "still stuck on 1.8.9 java?", at: 0.1, dur: 1.8, y: 0.40}
+  - {text: "java? seriously?", at: 1.9, dur: 1.0, y: 0.40}
+  - {text: "own engine. rust. no java.", at: engine+0.2, voice: v_b, y: 0.40}
+  - {text: "60fps", at: slider+0.3, dur: 0.7, style: single, y: 0.42}
+  - {text: "120fps", at: slider+1.0, dur: 0.7, style: single, y: 0.42}
+  - {text: "240fps", at: slider+1.7, dur: 0.7, style: single, y: 0.42}
+  - {text: "unlimited", at: slider+2.4, dur: 0.9, style: single, y: 0.42}
+end_card:
+  logo: brand/logo/mako-shark-on-dark.png
+  text: waitlist on discord
+  url: makoclient.com
+  dur: 1.8
+sfx:
+  - {prompt: "deep bass impact hit", at: engine, dur: 1.0, gain_db: -7}
+  - {prompt: "fast rising whoosh", at: slider, dur: 0.8, gain_db: -8}

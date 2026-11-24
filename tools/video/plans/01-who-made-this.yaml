@@ -1,0 +1,32 @@
+name: 01-who-made-this
+seed: 101
+footage_root: ../footage
+music:
+  file: music/teaser-01.wav
+  gain_db: -9
+voice:
+  voice_id: ""
+  model: eleven_v3
+clips:
+  - {id: fight_a, src: hypixel/fight_a.mp4, in: 5.0, beats: 4, cut: hard, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0], [2.0, 0.5, 0.48, 1.12]]}
+  - {id: join, src: ui/join_server.mp4, in: 1.0, beats: 4, cut: whip, game_audio: 0.0, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: fight_b, src: hypixel/fight_b.mp4, in: 8.0, beats: 6, cut: punch, ramp: auto, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}
+  - {id: menu, src: ui/menu_open.mp4, in: 0.5, beats: 2, cut: flash, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: fight_c, src: hypixel/fight_c.mp4, in: 3.0, beats: 6, cut: whip, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}
+  - {id: themes, src: ui/themes.mp4, in: 0.0, beats: 6, cut: flash, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+voice_lines:
+  - {id: v_a, at: 0.15, text: "[scoffs] ok, who made this"}
+  - {id: v_b, at: join+0.3, text: "[laughs] it's not java, btw. own engine. rust."}
+  - {id: v_c, at: themes+1.0, text: "[exhales] waitlist is on discord. go."}
+captions:
+  - {text: "who made this?", at: 0.15, voice: v_a, y: 0.40}
+  - {text: "own engine. rust.", at: join+0.3, voice: v_b, y: 0.40}
+  - {text: "no java.", at: fight_b+0.3, dur: 0.9, y: 0.40}
+end_card:
+  logo: brand/logo/mako-shark-on-dark.png
+  text: waitlist on discord
+  url: makoclient.com
+  dur: 1.8
+sfx:
+  - {prompt: "short deep cinematic whoosh", at: join, dur: 0.8, gain_db: -8}
+  - {prompt: "heavy bass impact hit", at: fight_b, dur: 1.0, gain_db: -7}

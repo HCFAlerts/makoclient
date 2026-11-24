@@ -1,0 +1,33 @@
+name: 02-hud-edit
+seed: 202
+footage_root: ../footage
+music:
+  file: music/teaser-02.wav
+  gain_db: -9
+voice:
+  voice_id: ""
+  model: eleven_v3
+clips:
+  - {id: fight, src: hypixel/fight_hud.mp4, in: 2.0, beats: 4, cut: hard, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}
+  - {id: menu_key, src: ui/hud_rightshift.mp4, in: 0.5, beats: 4, cut: flash, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: drag, src: ui/hud_drag_keystrokes.mp4, in: 0.5, beats: 4, cut: whip, shake: false, focus: [[0, 0.42, 0.55, 1.0], [2.5, 0.42, 0.55, 1.25]]}
+  - {id: scale, src: ui/hud_scale_fps.mp4, in: 0.5, beats: 4, cut: punch, shake: false, focus: [[0, 0.5, 0.5, 1.0]]}
+  - {id: cross, src: ui/hud_crosshair.mp4, in: 1.0, beats: 6, cut: whip, shake: false, focus: [[0, 0.5, 0.5, 1.0], [3.0, 0.5, 0.5, 1.3]]}
+  - {id: back, src: hypixel/fight_hud.mp4, in: 12.0, beats: 6, cut: flash, ramp: auto, game_audio: 0.6, focus: [[0, 0.5, 0.48, 1.0]]}
+voice_lines:
+  - {id: v_a, at: 0.2, text: "[sighs] every client just makes you live with their hud."}
+  - {id: v_b, at: drag+0.2, text: "[laughs] here you just... grab it. and move it."}
+  - {id: v_c, at: cross+0.4, text: "[chuckles] draw your own crosshair too. yeah."}
+  - {id: v_d, at: back+1.2, text: "waitlist is on discord."}
+captions:
+  - {text: "your hud. your rules.", at: 0.2, dur: 1.6, y: 0.40}
+  - {text: "just drag it", at: drag+0.2, voice: v_b, y: 0.40}
+  - {text: "draw your own crosshair", at: cross+0.4, voice: v_c, y: 0.40}
+end_card:
+  logo: brand/logo/mako-shark-on-dark.png
+  text: waitlist on discord
+  url: makoclient.com
+  dur: 1.8
+sfx:
+  - {prompt: "short soft click pop", at: menu_key, dur: 0.5, gain_db: -8}
+  - {prompt: "quick whoosh swipe", at: cross, dur: 0.6, gain_db: -8}
