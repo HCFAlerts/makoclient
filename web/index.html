@@ -69,10 +69,6 @@
   .phase li.done::before { background: #45d483; }
   .phase a { color: var(--blue-light); }
   .faq { display: grid; gap: 14px; margin-top: 36px; }
-  .shot { display: block; width: 100%; height: auto; border: 1px solid var(--edge); border-radius: 12px; }
-  #launcher picture { display: block; margin-top: 32px; }
-  .shots { margin: 20px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 20px; }
-  .shots span { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
   .faq div { padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
   .faq h3 { margin: 0; font-size: 17px; font-weight: 600; }
   .faq p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
@@ -252,22 +248,6 @@
       </div>
     </div>
     <p class="fine">A browser demo on our own art, not a game screenshot. FPS is your browser's. In a new install every mod is off until you turn it on.</p>
-  </section>
-
-  <section class="block" id="launcher">
-    <p class="kicker">The launcher</p>
-    <h2>One window. Press Play.</h2>
-    <p class="lead">It downloads Minecraft 1.8.9 from Mojang once, lists every mod, and can test your PC to pick the fastest settings.</p>
-    <picture>
-      <source srcset="assets/launcher/play.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
-      <img class="shot" src="assets/launcher/launcher.gif" alt="The Mako launcher: the Play page, the game download, the mods list and the PC test" width="960" height="600" loading="lazy" decoding="async">
-    </picture>
-    <ul class="shots">
-      <li><img class="shot" src="assets/launcher/download.webp" alt="The launcher downloading Minecraft 1.8.9, with the files and megabytes done" width="1280" height="800" loading="lazy" decoding="async"><span>See what is downloading and how far it is.</span></li>
-      <li><img class="shot" src="assets/launcher/mods.webp" alt="The launcher mods page with all 42 mods" width="1280" height="800" loading="lazy" decoding="async"><span>All 42 mods in one list. Every one starts off.</span></li>
-      <li><img class="shot" src="assets/launcher/quick.webp" alt="The Optimize for your PC window with three modes" width="1280" height="800" loading="lazy" decoding="async"><span>Pick a mode and it tests your PC.</span></li>
-    </ul>
-    <p class="fine">Pictures of the real launcher interface, with a sample account and sample download numbers.</p>
   </section>
 
   <section class="block" id="servers">
