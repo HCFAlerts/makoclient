@@ -558,6 +558,15 @@ impl Menu {
         self.worlds.as_ref().is_some_and(WorldScreen::editing)
     }
 
+    #[cfg(test)]
+    pub fn worlds_open(&self) -> bool {
+        self.worlds.is_some()
+    }
+
+    pub fn close_worlds(&mut self) {
+        self.worlds = None;
+    }
+
     pub fn refresh_worlds(&mut self) {
         if let Some(worlds) = &mut self.worlds {
             worlds.refresh();

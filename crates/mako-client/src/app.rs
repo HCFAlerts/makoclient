@@ -2125,6 +2125,7 @@ impl App {
         self.mod_menu.close();
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
+        self.menu.close_worlds();
         match page {
             Page::Servers { .. } if was_local => self.menu.page = Page::Title,
             Page::Servers { .. } if was_online => self.menu.open_servers(&self.lang),
@@ -8695,6 +8696,7 @@ mod tests {
         };
         let (folder, _) = saves.create("Hidden", 5, settings, 0).unwrap();
         let mut app = zoom_app();
+        app.menu.open_worlds();
         app.enter_world_in(&saves, &folder);
         assert!(app.hud.local);
         assert!(app.sky_state().flat);
@@ -8725,6 +8727,8 @@ mod tests {
         let (first, last) = (seen[0], *seen.last().unwrap());
         assert!(last < first - 1.0, "{first} {last}");
         assert!((app.loose_ahead - 1.0).abs() < 1e-3);
+        app.leave_game(Page::Title);
+        assert!(!app.menu.worlds_open());
     }
 
     #[test]
