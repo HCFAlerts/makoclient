@@ -410,7 +410,7 @@ impl Survival {
                 && persist::finite_in_range(&[f64::from(bed[0]), f64::from(bed[2])])
         });
         self.drops.restore(&mut world.entities, &data.drops);
-        if data.dead {
+        if data.dead && !self.keep_inventory {
             world.inventory.clear();
             return;
         }
@@ -2085,6 +2085,30 @@ mod tests {
         assert!(!loaded.vitals.is_dead());
         assert_eq!(loaded.vitals, Vitals::default());
         assert!(fresh.inventory.slot(20).is_none());
+    }
+
+    #[test]
+    fn saving_on_the_death_screen_keeps_the_items_with_keep_inventory() {
+        let mut world = world();
+        let mut survival = lived_in(&mut world);
+        survival.set_keep_inventory(true);
+        survival.xp.add_levels(7);
+        let experience = survival.xp.saved();
+        survival.vitals.hurt(Damage::Void, 100.0, 0);
+        assert!(survival.vitals.is_dead());
+        let data = survival.snapshot(&world, [0.0, 70.0, 0.0]);
+        let text = serde_json::to_string(&data).expect("json");
+        let data: PlayerData = serde_json::from_str(&text).expect("parse");
+        assert!(data.dead);
+
+        let mut fresh = self::world();
+        let mut loaded = Survival::new(Mode::Survival, SPAWN, None);
+        loaded.set_keep_inventory(true);
+        loaded.restore(&mut fresh, &data);
+        assert!(!loaded.vitals.is_dead());
+        assert_eq!(loaded.vitals, Vitals::default());
+        assert_eq!(fresh.inventory.slot(20).map(|s| s.count), Some(33));
+        assert_eq!(loaded.xp.saved(), experience);
     }
 
     #[test]
