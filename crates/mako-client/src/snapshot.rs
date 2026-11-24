@@ -2838,6 +2838,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         block: None,
         packs: &[],
         server_pack: None,
+        speed: None,
+        saturation: None,
         sample: false,
     };
     if let Some((mods, Some(menu))) = &mut mod_scene {

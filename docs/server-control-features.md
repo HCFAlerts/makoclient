@@ -47,6 +47,13 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
 | `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
 | `menu_blur` | Menu blur | Blurs the game behind menus and inventories and sets its colour strength. | Off |
+| `speedometer` | Speedometer | Shows how fast you move. | Off |
+| `saturation` | Saturation | Shows the saturation the server sent with your food level. | Off |
+| `compass` | Compass | A compass strip that turns with you. | Off |
+| `inventory_hud` | Inventory HUD | Shows the items of your inventory on the screen. | Off |
+| `low_fire` | Low fire | Lowers the flames on your screen while you burn. | Off |
+| `view_model` | View model | Moves and resizes your hand and the item in it. Drawing only. | Off |
+| `low_health` | Low health warning | Tints the edges of the screen red while your health is low. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
 | `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |

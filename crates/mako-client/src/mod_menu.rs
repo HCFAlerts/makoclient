@@ -1557,6 +1557,76 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line(p(-0.8, -0.2), p(0.0, -0.8), w * 1.4, color);
             ui.line(p(0.0, -0.8), p(0.8, -0.2), w * 1.4, color);
         }
+        mako_mods::SPEEDOMETER => {
+            ring(
+                ui,
+                (cx, cy + 0.2 * r),
+                0.82 * r,
+                w,
+                TAU * 0.46,
+                TAU * 1.04,
+                color,
+            );
+            ui.line((cx, cy + 0.2 * r), p(0.42, -0.3), w * 1.2, color);
+            dot(ui, p(0.0, 0.2), 0.1 * r);
+        }
+        mako_mods::SATURATION => {
+            ring(ui, p(-0.2, -0.2), 0.52 * r, w, 0.0, TAU, color);
+            ui.line(p(0.18, 0.18), p(0.6, 0.6), w * 1.6, color);
+            dot(ui, p(0.72, 0.56), 0.12 * r);
+            dot(ui, p(0.56, 0.72), 0.12 * r);
+        }
+        mako_mods::COMPASS => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            poly(
+                ui,
+                &[p(0.4, -0.4), p(0.12, 0.12), p(-0.4, 0.4), p(-0.12, -0.12)],
+                w,
+                color,
+            );
+            ui.line(p(-0.12, -0.12), p(0.4, -0.4), w, color);
+        }
+        mako_mods::INVENTORY_HUD => {
+            for row in 0..2 {
+                for column in 0..3 {
+                    let (x, y) = p(-0.86 + column as f32 * 0.6, -0.56 + row as f32 * 0.6);
+                    ui.stroke(x, y, 0.5 * r, 0.5 * r, color, 0.08 * r, w);
+                }
+            }
+        }
+        mako_mods::LOW_FIRE => {
+            poly(
+                ui,
+                &[
+                    p(-0.5, 0.8),
+                    p(-0.62, 0.24),
+                    p(-0.3, -0.2),
+                    p(-0.14, 0.12),
+                    p(0.1, -0.7),
+                    p(0.44, -0.06),
+                    p(0.6, 0.34),
+                    p(0.46, 0.8),
+                    p(-0.5, 0.8),
+                ],
+                w,
+                color,
+            );
+        }
+        mako_mods::VIEW_MODEL => {
+            ui.line(p(-0.7, 0.7), p(0.5, -0.5), w * 1.4, color);
+            ui.line(p(-0.56, 0.16), p(-0.16, 0.56), w, color);
+            poly(ui, &[p(0.5, -0.8), p(0.8, -0.8), p(0.8, -0.5)], w, color);
+        }
+        mako_mods::LOW_HEALTH => {
+            ui.line(p(0.0, 0.8), p(-0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.8), p(0.75, -0.05), w, color);
+            ui.line(p(-0.75, -0.05), p(-0.4, -0.6), w, color);
+            ui.line(p(-0.4, -0.6), p(0.0, -0.1), w, color);
+            ui.line(p(0.0, -0.1), p(0.4, -0.6), w, color);
+            ui.line(p(0.4, -0.6), p(0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.08), p(0.0, 0.3), w, color);
+            dot(ui, p(0.0, 0.5), 0.07 * r);
+        }
         mako_mods::CLOCK => {
             ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
             for (x, y) in [(0.0, -0.66), (0.66, 0.0), (0.0, 0.66), (-0.66, 0.0)] {
@@ -5665,6 +5735,8 @@ mod tests {
                 block: None,
                 packs: &[],
                 server_pack: None,
+                speed: None,
+                saturation: None,
                 sample: false,
             }
         }

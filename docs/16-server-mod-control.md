@@ -82,6 +82,13 @@ Sent once, right after the client's `REGISTER`:
 | `stopwatch` | Stopwatch | No. It is a local timer on a key. |
 | `day_counter` | Day counter | No. It reads the world time the server already sends. |
 | `block_info` | Block info | No. It reads the block under the crosshair from the client's own world copy. |
+| `speedometer` | Speedometer | No. It shows the speed of the own player from the positions the client already has. |
+| `saturation` | Saturation | No. It shows the saturation value the server sends with the food level. |
+| `compass` | Compass | No. It shows the own heading as a strip. |
+| `inventory_hud` | Inventory HUD | No. It shows the own inventory, which the client already has. |
+| `low_fire` | Low fire | No. Drawing only: the flames on the screen while the own player burns sit lower or are more transparent. |
+| `view_model` | View model | No. Drawing only: moves and resizes the hand and the held item. |
+| `low_health` | Low health warning | No. It tints the screen edges from the own health the server sends. |
 | `tnt_countdown` | TNT countdown | No. It counts down the vanilla 4-second fuse from when the client saw the lit TNT spawn. |
 | `environment` | Environment | No. It changes only the drawn time of day, weather, fog and clouds. The world time and weather the server sends are kept. |
 | `clock` | Clock | No |
