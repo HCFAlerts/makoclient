@@ -394,6 +394,7 @@ pub struct App {
     logic_limiter: FrameLimiter,
     window_activity: WindowActivity,
     background: bool,
+    loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -1211,6 +1212,7 @@ impl App {
             logic_limiter: FrameLimiter::default(),
             window_activity: WindowActivity::default(),
             background: false,
+            loose_ahead: 0.0,
             frame_stats: options
                 .benchmark
                 .as_ref()
@@ -2730,6 +2732,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
+        let day_time = self.gameplay_day_time();
         self.sim.player.set_fly_boost(self.mods.fly_boost());
         self.leave_bed |=
             self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
@@ -2816,7 +2819,6 @@ impl App {
         let view_hurt = &mut self.view_hurt;
         let needles = &mut self.needles;
         let overworld = self.dimension == Dimension::Overworld;
-        let day_time = self.day.time() as i64;
         let riding = self.sim.ride.is_some();
         let cinematic = &mut self.cinematic;
         let cinematic_sample_pending = &mut self.cinematic_sample_pending;
@@ -6909,6 +6911,40 @@ impl App {
         !logging && self.frame_stats.is_none() && self.options.benchmark.is_none()
     }
 
+    fn gameplay_day_time(&self) -> i64 {
+        self.survival.as_ref().map_or_else(
+            || self.day.time() as i64,
+            |survival| survival.time_of_day() as i64,
+        )
+    }
+
+    fn advance_loose(&mut self, dt: f32) {
+        let pulls = matches!(self.gamemode, 0 | 2);
+        let own_pull = (self.sim.is_active() && pulls).then(|| {
+            let p = &self.sim.player;
+            [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
+        });
+        let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
+            let p = &self.sim.player;
+            crate::projectiles::own_hit_box(
+                self.net.as_ref().and_then(|net| net.own_entity_id()),
+                [p.x, p.y, p.z],
+                self.gamemode == 1,
+            )
+        });
+        self.projectiles.advance(dt, &self.world, own_pull, own_box);
+        self.flights.advance(dt);
+    }
+
+    fn background_logic(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.last_logic).as_secs_f32();
+        let (world_paused, _) = self.step_logic(now);
+        if self.in_game && !world_paused {
+            self.advance_loose(elapsed);
+            self.loose_ahead += elapsed;
+        }
+    }
+
     fn background_frame(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -6934,7 +6970,7 @@ impl App {
             }
         } else if logic_wait.is_none() {
             event_loop.set_control_flow(ControlFlow::Poll);
-            self.step_logic(Instant::now());
+            self.background_logic(Instant::now());
         } else if let Some(wake) = next_wake(frame_wait, logic_wait) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
         }
@@ -7082,21 +7118,8 @@ impl App {
         };
         self.animator.advance(dt, &self.world.entities);
         self.finish_deaths();
-        let pulls = matches!(self.gamemode, 0 | 2);
-        let own_pull = (self.sim.is_active() && pulls).then(|| {
-            let p = &self.sim.player;
-            [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
-        });
-        let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
-            let p = &self.sim.player;
-            crate::projectiles::own_hit_box(
-                self.net.as_ref().and_then(|net| net.own_entity_id()),
-                [p.x, p.y, p.z],
-                self.gamemode == 1,
-            )
-        });
-        self.projectiles.advance(dt, &self.world, own_pull, own_box);
-        self.flights.advance(dt);
+        let ahead = std::mem::take(&mut self.loose_ahead);
+        self.advance_loose((elapsed - ahead).clamp(0.0, 0.1));
         let viewer = [self.sim.player.x, self.sim.player.y, self.sim.player.z];
         for (object, at) in self.projectiles.drain_impacts() {
             self.particles.thrown_impact(viewer, object, at);
@@ -8651,6 +8674,47 @@ mod tests {
         assert!(mako_import::list_backups(dir.path()).unwrap().is_empty());
         app.poll_launcher();
         assert_eq!(app.options.session, Some(session));
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_drops_falling_and_the_day_current() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            world_type: mako_integrated_server::WorldType::Flat,
+            generator_options: mako_integrated_server::CLASSIC_FLAT.into(),
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Hidden", 5, settings, 0).unwrap();
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        app.hud.screen = Screen::Chat(String::new());
+        app.day.set(1_000);
+        let survival = app.survival.as_mut().unwrap();
+        survival.set_time(14_000);
+        survival.drop_stack(
+            &mut app.world,
+            mako_world::ItemStack::new(1, 1, 0),
+            [6.5, 40.0, 6.5],
+        );
+        assert_eq!(app.gameplay_day_time(), 14_000);
+        let height = |app: &App| {
+            app.world
+                .entities
+                .iter()
+                .find_map(|(id, _)| app.projectiles.sample(*id))
+                .map(|sample| sample.position[1])
+        };
+        let mut now = app.last_logic;
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            now += Duration::from_millis(50);
+            app.background_logic(now);
+            seen.extend(height(&app));
+        }
+        let (first, last) = (seen[0], *seen.last().unwrap());
+        assert!(last < first - 1.0, "{first} {last}");
+        assert!((app.loose_ahead - 1.0).abs() < 1e-3);
     }
 
     #[test]
