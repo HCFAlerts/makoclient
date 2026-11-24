@@ -975,3 +975,23 @@ Founder's laptop (Ryzen 5 PRO 5650U, Vega 7, Fedora GNOME Wayland, 60 Hz), relea
 | 3 | Vulkan | render distance 16 | Mailbox | 183 | 61 |
 
 Result: Vulkan, render distance 16 (target 120 = 2× 60 Hz). The whole run took **18 s** including three world starts (about 1–1.5 s each). OpenGL on Wayland only offers Fifo, so it is capped at the refresh rate; that is what a player on OpenGL would get too, so the comparison is fair. The OpenGL run saves no screenshot, so the blank-screen check does not apply to it.
+
+## Laptop FPS at render distance 16 (2026-11-24)
+
+Founder laptop (Ryzen 5 PRO 5650U, Vega 7, GNOME Wayland 60 Hz, Mailbox, AC, `throughput-performance`), `--benchmark --backend vulkan --far 0`, singleplayer benchmark world with mobs. The founder's game was still open in the background (about 17 % GPU). Founder report: "1,000 FPS before, 350 in Quick setup now".
+
+| Build | Settings | Size | FPS | 1 % low | GPU frame |
+|---|---|---|---|---|---|
+| `77793802` (2026-11-21) | rd 16, Fancy, smooth max | 1280x720 | 393 | 110 | 2.11 ms |
+| `65e7f7d5` (2026-11-23), 3 runs | same | 1280x720 | 358-398 | 104-134 | 2.06-2.29 ms |
+| same | rd 16, Fast, smooth min | 1280x720 | 514 | 147 | 1.60 ms |
+| same | rd 8, Fast, smooth min | 1280x720 | 592 | 136 | 1.36 ms |
+| same | rd 8, Fast, smooth min | 1920x1080 | 307-353 | 136-152 | 2.45-2.78 ms |
+
+- No regression between the two builds (393 against 358-398, inside run-to-run noise). Older kept binaries write no `--result` file and were not compared.
+- The frame is GPU bound. GPU time at rd 8 Fast goes from 1.36 to 2.78 ms between 720p and 1080p, so pixels cost more than chunks there.
+- Heat: in a sampled run the GPU started at 1800 MHz and 95 C, then sat at 99-100 C and 1140-1340 MHz. The APU reads 85-91 C between runs.
+- The highest result saved on this laptop is 1,057 FPS (2026-11-18, render distance 2, 1280x720). No saved run near 1,000 FPS at render distance 16 was found.
+- Tried: reading the grass overlay texture only where it is used (explicit gradients). One interleaved round at 1080p: rd 16 Fancy 261 before, 247 after; rd 8 Fast 353 before, 345 after. No gain, not kept.
+- Quick setup now warms up 3 s instead of 1 s and says how the number was measured.
+- `tools/verify.sh` at the founder's own options (render distance 32, 3 s warm-up, no 1.8.9 assets) gives 50 FPS here; a direct comparison gave 43 and 35 for `77793802` against 40 and 37 for this branch, so the low value is not new. The 1000 FPS floor of the script is for the PC. The script read the far terrain draw calls instead of the world draw calls; fixed.
