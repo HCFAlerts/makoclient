@@ -1628,9 +1628,10 @@ fn import_lines(importer: &Importer) -> Vec<ImportLine> {
             lines.push(ImportLine::Empty);
         }
         lines.extend((0..importer.sources.len()).map(ImportLine::Source));
-        if !importer.backups.is_empty() {
+        let mut backups = importer.player_backups().peekable();
+        if backups.peek().is_some() {
             lines.push(ImportLine::Backups);
-            lines.extend((0..importer.backups.len()).map(ImportLine::Backup));
+            lines.extend(backups.map(ImportLine::Backup));
         }
         return lines;
     };
@@ -1826,10 +1827,13 @@ impl ModMenu {
         }
     }
 
-    pub fn poll_import(&mut self, mods: &mut Mods) {
+    pub fn poll_import(&mut self, mods: &mut Mods) -> bool {
         let Some(live) = self.importer.as_mut().and_then(Importer::poll) else {
-            return;
+            return false;
         };
+        if live.sound_changed {
+            self.pending_save = true;
+        }
         if let Some(text) = live.options {
             self.game = GameOptions::parse(&text);
             self.game_changed = true;
@@ -1839,6 +1843,13 @@ impl ModMenu {
             mods.config = config;
             mods.changed();
         }
+        live.servers_changed
+    }
+
+    pub fn reset_hud_history(&mut self) {
+        self.undo.clear();
+        self.wheeled = None;
+        self.wheel_rest = 0.0;
     }
 
     fn remember(&mut self, id: &'static str, before: Option<Placement>) {
@@ -6035,6 +6046,44 @@ mod tests {
     }
 
     #[test]
+    fn hud_undo_history_is_cleared_only_when_switching_profiles() {
+        let id = mako_mods::FPS;
+        let original = Placement {
+            x: 0.2,
+            y: 0.3,
+            scale: 1.0,
+        };
+        let updated = Placement { x: 0.5, ..original };
+        let mut first = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        menu.remember(id, Some(original));
+        first.config.set_placement(id, Some(updated));
+        menu.close();
+        menu.open(Page::HudEditor);
+        assert!(menu.undo(&mut first));
+        assert_eq!(first.config.placement(id), Some(original));
+
+        menu.remember(id, Some(original));
+        menu.wheeled = Some(id);
+        menu.wheel_rest = 0.5;
+        menu.close();
+        menu.reset_hud_history();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.json");
+        let mut config = ModConfig::default();
+        config.set_placement(id, Some(updated));
+        config.save(&path).unwrap();
+        let mut second = Mods::load(Some(path.clone()));
+        menu.open(Page::HudEditor);
+        assert!(!menu.undo(&mut second));
+        assert_eq!(ModConfig::load(&path).unwrap(), config);
+        assert_eq!(menu.wheeled, None);
+        assert_eq!(menu.wheel_rest, 0.0);
+    }
+
+    #[test]
     fn settings_tab_has_no_editor_or_options_shortcuts() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
@@ -6990,5 +7039,67 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         let (_, _, smallest) = menu.elements[0];
         assert_eq!(smallest, scale_bounds(g).0);
+    }
+
+    #[test]
+    fn wildcard_locks_all_mods_in_menu_and_leaving_server_restores_them() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut config = ModConfig::default();
+        for info in BUILTIN {
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        menu.show(Page::Mods);
+
+        mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Ranked lock."}]}"#,
+        );
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.visible.len(), BUILTIN.len());
+
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.visible.len(), BUILTIN.len());
+
+        let freelook = BUILTIN
+            .iter()
+            .position(|m| m.id == mako_mods::FREELOOK)
+            .unwrap();
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        assert!(!click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook)).click);
+        assert!(!mods.active(mako_mods::FREELOOK));
+        assert!(mods.config.enabled(mako_mods::FREELOOK));
+
+        let (x, y) = center_of(&menu, Hit::Card(freelook));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        assert_eq!(menu.help, Some(Help::Mod(freelook)));
+
+        menu.show(Page::Mod(freelook));
+        draw(&mut menu, &mods, &fixture);
+        assert!(!click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook)).click);
+        assert_eq!(mods.reason(mako_mods::FREELOOK), Some("Ranked lock."));
+
+        mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["fps"]}"#,
+        );
+        assert!(mods.active(mako_mods::FPS));
+        assert!(!mods.active(mako_mods::FREELOOK));
+
+        menu.show(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(!menu.visible.contains(&fps));
+        assert!(menu.visible.contains(&freelook));
+
+        mods.leave_server();
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.visible.is_empty());
+        for info in BUILTIN {
+            assert!(mods.active(info.id));
+        }
     }
 }

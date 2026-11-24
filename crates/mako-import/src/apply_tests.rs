@@ -6,6 +6,7 @@ use mako_mods::{ModConfig, Placement};
 use serde_json::json;
 
 use crate::apply::{apply_at, valid_backup_id};
+use crate::saved::SavedFiles;
 use crate::testutil::TempDir;
 use crate::{
     ApplyError, Client, Group, ImportReport, ItemValue, ModChange, Player, apply, detect, import,
@@ -36,6 +37,8 @@ fn report(lines: &[&str], mod_changes: Vec<ModChange>) -> ImportReport {
         minecraft_version: None,
         option_lines: lines.iter().map(|line| line.to_string()).collect(),
         mod_changes,
+        sounds: Vec::new(),
+        servers: Vec::new(),
         unmapped: Vec::new(),
     }
 }
@@ -507,4 +510,136 @@ fn unmapped_reasons_serialize_for_the_launcher() {
             {"item": "LIGHTING", "reason": {"kind": "needs_check", "mod": mako_mods::FULLBRIGHT}},
         ])
     );
+}
+
+fn saved_report() -> ImportReport {
+    let mut report = report(&["resourcePacks:[\"Top.zip\",\"Base\"]"], Vec::new());
+    report.sounds = vec![("master".into(), 0.5), ("music".into(), 0.25)];
+    report.servers = vec![
+        crate::ServerImport {
+            name: "Hypixel".into(),
+            address: "mc.hypixel.net".into(),
+            accept_textures: Some(true),
+        },
+        crate::ServerImport {
+            name: "Known".into(),
+            address: "known.net".into(),
+            accept_textures: None,
+        },
+    ];
+    report
+}
+
+const SETTINGS: &str = r#"{"sound":{"master":0.5,"music":1.0},"video":{"fov":90}}"#;
+const SERVERS: &str = r#"[{"name":"Mine","address":"KNOWN.net"}]"#;
+
+#[test]
+fn sounds_servers_and_packs_are_previewed_then_applied_and_undone() {
+    let tmp = TempDir::new();
+    tmp.write("options.txt", "resourcePacks:[]\n");
+    tmp.write("settings.json", SETTINGS);
+    tmp.write("servers.json", SERVERS);
+    let before = snapshot(&tmp.0);
+    let plan = preview(&saved_report(), &tmp.0, &player()).unwrap();
+    assert_eq!(snapshot(&tmp.0), before);
+    let groups: Vec<Group> = plan.groups.iter().map(|group| group.group).collect();
+    assert_eq!(groups, [Group::Sound, Group::Packs, Group::Servers]);
+    let item = |id: &str| plan.item(id).unwrap();
+    assert!(item("sound:master").unchanged);
+    assert!(!item("sound:music").unchanged);
+    assert_eq!(
+        item("sound:music").current,
+        Some(ItemValue::Text {
+            text: "1".into(),
+            shown: "100%".into()
+        })
+    );
+    assert_eq!(
+        item("option:resourcePacks").imported,
+        ItemValue::Text {
+            text: "[\"Top.zip\",\"Base\"]".into(),
+            shown: "Top.zip, Base".into()
+        }
+    );
+    assert!(!item("server:mc.hypixel.net").unchanged);
+    assert!(item("server:known.net").unchanged);
+
+    let applied = apply_at(&plan, &tmp.0, &player(), false, at(0)).unwrap();
+    assert_eq!(
+        applied.applied,
+        [
+            "sound:music",
+            "option:resourcePacks",
+            "server:mc.hypixel.net"
+        ]
+    );
+    let backup = applied.backup.unwrap();
+    assert_eq!(
+        backup.files,
+        ["options.txt", "settings.json", "servers.json"]
+    );
+    let options = String::from_utf8(read(&tmp.0.join("options.txt"))).unwrap();
+    assert_eq!(options, "resourcePacks:[\"Top.zip\",\"Base\"]\n");
+    let settings: serde_json::Value =
+        serde_json::from_slice(&read(&tmp.0.join("settings.json"))).unwrap();
+    assert_eq!(settings["sound"], json!({"master": 0.5, "music": 0.25}));
+    assert_eq!(settings["video"]["fov"], 90);
+    let servers: serde_json::Value =
+        serde_json::from_slice(&read(&tmp.0.join("servers.json"))).unwrap();
+    assert_eq!(
+        servers,
+        json!([
+            {"name": "Mine", "address": "KNOWN.net"},
+            {"name": "Hypixel", "address": "mc.hypixel.net", "packs": "enabled"}
+        ])
+    );
+
+    undo(&tmp.0, &backup.id, false).unwrap();
+    assert_eq!(snapshot(&tmp.0), before);
+}
+
+#[test]
+fn deselected_servers_and_sounds_are_not_written() {
+    let tmp = TempDir::new();
+    tmp.write("settings.json", SETTINGS);
+    tmp.write("servers.json", SERVERS);
+    let before = snapshot(&tmp.0);
+    let mut plan = preview(&saved_report(), &tmp.0, &player()).unwrap();
+    plan.select_only(&["sound:master", "server:known.net"]);
+    let applied = apply_at(&plan, &tmp.0, &player(), false, at(0)).unwrap();
+    assert_eq!(applied.applied, Vec::<String>::new());
+    assert!(applied.backup.is_none());
+    assert_eq!(snapshot(&tmp.0), before);
+}
+
+#[test]
+fn live_import_writes_servers_and_hands_sound_to_the_game() {
+    let tmp = TempDir::new();
+    tmp.write("settings.json", SETTINGS);
+    let mut saved = crate::read_saved(&tmp.0).unwrap();
+    saved.sound.insert("music".into(), 0.8);
+    let plan = crate::preview_live(&saved_report(), "", &ModConfig::default(), &saved);
+    let live = crate::apply::apply_live_at(
+        &plan,
+        &tmp.0,
+        &player(),
+        "",
+        &ModConfig::default(),
+        &saved,
+        at(0),
+    )
+    .unwrap();
+    assert_eq!(live.sound, [("music".to_string(), 0.25)]);
+    assert!(live.servers_changed);
+    assert!(live.options.is_some());
+    assert_eq!(read(&tmp.0.join("settings.json")), SETTINGS.as_bytes());
+    assert!(tmp.0.join("servers.json").is_file());
+    let backup = live.applied.backup.unwrap();
+    let restored = crate::undo_live(&tmp.0, &backup.id, &player()).unwrap();
+    assert!(restored.servers_changed);
+    assert!(!tmp.0.join("servers.json").exists());
+    let sound = restored.sound.unwrap();
+    assert_eq!(sound.get("music"), Some(&0.8));
+    assert_eq!(sound.get("master"), Some(&0.5));
+    let _: SavedFiles = saved;
 }

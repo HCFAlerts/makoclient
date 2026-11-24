@@ -113,10 +113,29 @@ Sent once, right after the client's `REGISTER`:
 
 ## Example: Bukkit or Spigot plugin
 
+A complete MIT-licensed example plugin for Spigot and Paper 1.8.8 lives in `tools/mako-control-plugin/`.
+
+Build the plugin jar with Maven:
+
+```sh
+mvn -f tools/mako-control-plugin/pom.xml package
+```
+
+Drop `tools/mako-control-plugin/target/mako-control-plugin-1.0.0.jar` into your server's `plugins/` folder and start the server once to generate `plugins/MakoControl/config.yml`:
+
+- **`config.yml`**: set `default-reason` and `disabled` (plain mod ids like `freelook`, objects with `id` and `reason`, or `*` to disable every mod). Use `allowed` to keep specific mods enabled when `*` is active.
+- **Commands** (requires `makocontrol.admin`, default `op`):
+  - `/makocontrol disable <id|*> [reason]` — disables a mod (or `*`) with an optional reason, updates `config.yml`, and pushes the rule to online Mako players.
+  - `/makocontrol enable <id|*>` — re-allows a mod (or resets all rules when `*` is passed), updates `config.yml`, and notifies online Mako players.
+  - `/makocontrol list` — prints active rules, allowed exceptions, and online Mako players with their reported mod count.
+- **Join & reply handling**: the plugin registers `mako:control` as both an incoming and outgoing plugin channel, sends the configured disable rules once the client registers `mako:control` (`PlayerRegisterChannelEvent`), and logs each player's `hello` payload (client name and mod id list).
+
+Minimal inline sketch of the Bukkit calls:
+
 ```java
 getServer().getMessenger().registerIncomingPluginChannel(this, "mako:control", (channel, player, data) -> {});
 getServer().getMessenger().registerOutgoingPluginChannel(this, "mako:control");
-// later, for example in PlayerJoinEvent (after the client registered the channel):
+// later, after the client registered mako:control (PlayerRegisterChannelEvent):
 byte[] rule = "{\"v\":1,\"type\":\"disable\",\"mods\":[{\"id\":\"freelook\",\"reason\":\"No freelook here.\"}]}"
         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
 player.sendPluginMessage(this, "mako:control", rule);
@@ -127,6 +146,7 @@ Registering the incoming channel makes Bukkit list `mako:control` in its `REGIST
 ## Tests
 
 - `mako-mods` `features` tests: every registry mod is off by default and a `disable` message turns it off, the `hello` lists every id, this page's id table lists every built-in mod, and [server-control-features.md](server-control-features.md) and `web/server-control.html` match the registry (`MAKO_UPDATE_FEATURE_LIST=1 cargo test -p mako-mods features` refreshes them).
+- `tools/mako-control-plugin` Maven tests (`mvn -f tools/mako-control-plugin/pom.xml test`): rule serialization/validation, `hello` parsing, `config.yml` round-trip, join/channel-register delivery, and `/makocontrol disable|enable|list`.
 - `mako-mods` unit tests: parsing every message type, rejected messages, reason cleaning, rule order, and that nothing is sent before the server speaks.
-- `mako-client` `mods` tests: a disable message locks freelook, toggle sprint and toggle sneak, ends an active freelook and releases a latched sneak, and leaving the server clears the rules; plugin messages from vanilla servers get no reply. `app` tests: toggle sneak is released by a screen, a server lock and flight; freelook snap switches to the back view and back without changing yaw or pitch.
+- `mako-client` `mods`, `mod_menu`, `net`, and `app` tests: every built-in mod plus `reconnect` and `cosmetics` can be disabled individually or with `*` and restored on disconnect; `ModMenu` keeps locked mods visible with `Locked` and the server's reason; real-TCP 1.8.9 handshake tests verify silent vanilla servers, `REGISTER`/`hello` reply, same-tick `nick_hider` un-masking, same-poll `disable` + `Disconnect`, and rule reset on leave.
 - `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `toggle_sneak_matches_vanilla_held_sneak_key` does the same for the sneak key (23 scenarios); `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera. The toggle replays press on every change of the held key, as the sprint replay does, so they check that the latched input matches the held key; the press-once rule itself is covered by the `mako-mods` and `mako-client` unit tests.

@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
+use mako_auth::channel::AccountInfo;
 use mako_auth::{Account, Auth, AuthError, Endpoints, GameSession};
 use serde::Serialize;
 
@@ -22,6 +23,8 @@ const BETA_REQUIRED: &str =
     "Beta access is needed to play right now. Choose Get beta access, or join the waitlist.";
 const BETA_CHECKING: &str = "Checking your beta access. Try again in a moment.";
 const KEYCHAIN_REMOVE: &str = "The saved sign-in could not be removed from the system keychain.";
+const NOT_LISTED: &str = "That account is not in the list.";
+const BETA_WAIT: Duration = Duration::from_secs(15);
 const SIGN_IN_TO_PLAY: &str =
     "Sign in with a Microsoft account that owns Minecraft: Java Edition to play.";
 
@@ -570,7 +573,7 @@ impl Accounts {
             })
             .unwrap_or((false, false));
         if !removed {
-            return Err("That account is not in the list.".into());
+            return Err(NOT_LISTED.into());
         }
         self.persist_roster();
         let deleted = self.store.delete(Some(uuid));
@@ -593,7 +596,7 @@ impl Accounts {
             .with(|inner| inner.roster.switch(uuid))
             .unwrap_or(false);
         if !switched {
-            return Err("That account is not in the list.".into());
+            return Err(NOT_LISTED.into());
         }
         self.persist_roster();
         self.beta.forget();
@@ -603,6 +606,46 @@ impl Accounts {
         });
         self.restore();
         Ok(())
+    }
+
+    pub fn session_for_game(&self, uuid: &str) -> Result<GameSession, String> {
+        if self.client_id.is_none() {
+            return Err(NO_SIGN_IN.into());
+        }
+        if self.active_id().as_deref() != Some(uuid) {
+            let switched = self
+                .with(|inner| inner.roster.switch(uuid))
+                .unwrap_or(false);
+            if !switched {
+                return Err(NOT_LISTED.into());
+            }
+            self.persist_roster();
+            self.beta.forget();
+            self.next_attempt(Phase::SignedOut);
+            self.with(|inner| {
+                inner.account = None;
+                inner.warning = None;
+            });
+        }
+        let session = self.session_for_launch()?;
+        if !self.dev_build {
+            self.wait_for_beta()?;
+        }
+        Ok(session)
+    }
+
+    fn wait_for_beta(&self) -> Result<(), String> {
+        let deadline = Instant::now() + BETA_WAIT;
+        loop {
+            match self.beta.view().state {
+                beta::State::Open => return Ok(()),
+                beta::State::Locked => return Err(BETA_REQUIRED.into()),
+                beta::State::Checking if Instant::now() >= deadline => {
+                    return Err(BETA_CHECKING.into());
+                }
+                beta::State::Checking => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
     }
 
     pub fn restore(self: &Arc<Self>) {
@@ -698,6 +741,24 @@ impl Accounts {
                 Err(error.to_string())
             }
         }
+    }
+}
+
+impl crate::link::Provider for Accounts {
+    fn accounts(&self) -> Vec<AccountInfo> {
+        self.view()
+            .accounts
+            .into_iter()
+            .map(|listed| AccountInfo {
+                uuid: listed.uuid,
+                name: listed.name,
+                active: listed.active,
+            })
+            .collect()
+    }
+
+    fn session(&self, uuid: &str) -> Result<GameSession, String> {
+        self.session_for_game(uuid)
     }
 }
 
@@ -1135,6 +1196,54 @@ mod tests {
         assert!(accounts.view().accounts.is_empty());
         assert_eq!(accounts.view().phase, Phase::SignedOut);
         assert!(Roster::load(&path).entries().is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_game_can_list_accounts_and_get_a_session_for_another_one() {
+        use crate::link::Provider;
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        let path = temp_roster("game-switch");
+        let mut roster = Roster::default();
+        roster.add(NOTCH, "Notch");
+        roster.add("853c80ef3c3749fdaa49938b674adae6", "jeb_");
+        roster.save(&path).unwrap();
+        items
+            .0
+            .lock()
+            .unwrap()
+            .insert(format!("microsoft-refresh-token.{NOTCH}"), b"R1".to_vec());
+        let accounts = Arc::new(Accounts::new(
+            Some(DEFAULT_CLIENT_ID.into()),
+            true,
+            Endpoints::local(&mock.base),
+            TokenStore::new(Box::new(items.clone())),
+            None,
+            Some(path.clone()),
+            None,
+        ));
+        let listed = Provider::accounts(&*accounts);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|a| (a.name.as_str(), a.active))
+                .collect::<Vec<_>>(),
+            [("Notch", false), ("jeb_", true)]
+        );
+        assert_eq!(
+            accounts.session_for_game("ffffffffffffffffffffffffffffffff"),
+            Err(NOT_LISTED.to_string())
+        );
+        let session = Provider::session(&*accounts, NOTCH).unwrap();
+        assert_eq!(
+            (session.name.as_str(), session.uuid.as_str()),
+            ("Notch", NOTCH)
+        );
+        assert_eq!(Roster::load(&path).active(), Some(NOTCH));
+        assert!(Provider::accounts(&*accounts)[0].active);
+        assert_eq!(accounts.session_for_game(NOTCH).unwrap().name, "Notch");
+        assert!(!format!("{session:?}").contains(session.access_token.expose()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

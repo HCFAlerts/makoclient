@@ -285,6 +285,7 @@ impl Potions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_mods::{BUILTIN, RECONNECT};
 
     #[test]
     fn server_rules_lock_mods_and_end_freelook() {
@@ -577,5 +578,58 @@ mod tests {
         assert!((158..=160).contains(&lines[0].ticks), "{}", lines[0].ticks);
         effects.remove(1);
         assert!(potions.update(&effects, later).is_empty());
+    }
+
+    #[test]
+    fn every_builtin_and_special_feature_can_be_disabled_via_id_and_wildcard() {
+        let mut config = ModConfig::default();
+        for info in BUILTIN {
+            assert!(!config.enabled(info.id), "{} should default off", info.id);
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        let replies = mods.receive(control::REGISTER, control::CHANNEL.as_bytes());
+        assert_eq!(replies.len(), 2);
+        let ClientPacket::PluginMessage(hello) = &replies[1] else {
+            panic!("expected hello plugin message");
+        };
+        let hello_json: serde_json::Value = serde_json::from_slice(&hello.data).unwrap();
+        let listed = hello_json["mods"].as_array().unwrap();
+        for info in BUILTIN {
+            assert!(listed.iter().any(|v| v == info.id), "missing {}", info.id);
+        }
+        assert!(listed.iter().any(|v| v == RECONNECT));
+        assert!(listed.iter().any(|v| v == COSMETICS));
+
+        for info in BUILTIN {
+            let msg = format!(r#"{{"v":1,"type":"disable","mods":["{}"]}}"#, info.id);
+            mods.receive(control::CHANNEL, msg.as_bytes());
+            assert!(!mods.active(info.id), "{} stayed active", info.id);
+            assert!(mods.reason(info.id).is_some(), "{} had no reason", info.id);
+            mods.leave_server();
+            assert!(mods.active(info.id), "{} was not restored", info.id);
+        }
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Lock all"}]}"#,
+        );
+        for info in BUILTIN {
+            assert!(!mods.active(info.id), "{} active under *", info.id);
+            assert_eq!(mods.reason(info.id), Some("Lock all"));
+        }
+        assert!(!mods.cosmetics_allowed());
+        assert_eq!(mods.reason(RECONNECT), Some("Lock all"));
+        assert_eq!(mods.fly_boost(), 1.0);
+        assert_eq!(mods.visual, Visual::default());
+        assert!(mods.crosshair.is_none());
+
+        mods.leave_server();
+        for info in BUILTIN {
+            assert!(mods.active(info.id), "{} not restored on leave", info.id);
+            assert_eq!(mods.reason(info.id), None);
+        }
+        assert!(mods.cosmetics_allowed());
+        assert_eq!(mods.reason(RECONNECT), None);
     }
 }

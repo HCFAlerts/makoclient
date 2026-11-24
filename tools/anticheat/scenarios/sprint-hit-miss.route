@@ -5,6 +5,8 @@
 # Targets: PacketOrderB, Simulation, sprint checks (sprint transition after attack, velocity after attack).
 chat /effect Bot clear
 3
+chat /effect Bot minecraft:saturation 1 19
+3
 chat /clear Bot
 3
 chat /tp Bot 218.5 131 -40.5 90 0

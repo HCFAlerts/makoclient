@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mako_render::Screenshot;
@@ -7,30 +8,73 @@ use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 
 use crate::links;
+use crate::screenshot_panel::Publisher;
 
-pub const UPLOAD_URL: Option<&str> = None;
-
-pub fn is_configured() -> bool {
-    UPLOAD_URL.is_some()
-}
+pub const UPLOAD_URL: Option<&str> = option_env!("MAKO_SHOTS_URL");
+pub const NOT_AVAILABLE: &str = "Publishing is not available yet";
 
 const MAX_PNG: usize = 8 * 1024 * 1024;
 const MAX_REPLY: u64 = 4096;
+const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const KEPT_CHUNKS: [[u8; 4]; 5] = [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"];
 
 #[derive(Deserialize)]
 struct Reply {
     url: String,
 }
 
-pub fn publish(shot: &Screenshot) -> Result<String, String> {
+pub fn endpoint(enabled: bool) -> Option<&'static str> {
+    endpoint_from(UPLOAD_URL, enabled)
+}
+
+fn endpoint_from(url: Option<&'static str>, enabled: bool) -> Option<&'static str> {
+    url.filter(|url| {
+        enabled && url.to_ascii_lowercase().starts_with("https://") && links::is_allowed(url)
+    })
+}
+
+pub fn publisher(endpoint: Option<&str>) -> Option<Publisher> {
+    let endpoint = endpoint?.to_owned();
+    Some(Arc::new(move |shot: &Screenshot| publish(&endpoint, shot)))
+}
+
+pub fn publish(endpoint: &str, shot: &Screenshot) -> Result<String, String> {
+    let prepare = || "Cannot prepare the picture".to_owned();
     let png = crate::screenshot::png_bytes(shot).map_err(|error| {
         log::warn!("cannot encode the screenshot: {error:#}");
-        "Cannot prepare the picture".to_owned()
+        prepare()
     })?;
-    let Some(endpoint) = UPLOAD_URL else {
-        return Err("Coming soon".to_owned());
-    };
+    let png = strip_metadata(&png).ok_or_else(prepare)?;
     upload(endpoint, png)
+}
+
+pub fn strip_metadata(png: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = png.strip_prefix(&SIGNATURE)?;
+    let mut out = Vec::with_capacity(png.len());
+    out.extend_from_slice(&SIGNATURE);
+    let mut first = true;
+    loop {
+        let (head, tail) = rest.split_first_chunk::<8>()?;
+        let (length, kind) = head.split_at(4);
+        let length = u32::from_be_bytes(length.try_into().ok()?);
+        let kind: [u8; 4] = kind.try_into().ok()?;
+        if length > i32::MAX as u32 || (first && kind != *b"IHDR") {
+            return None;
+        }
+        first = false;
+        let body = (length as usize).checked_add(4)?;
+        if tail.len() < body {
+            return None;
+        }
+        if KEPT_CHUNKS.contains(&kind) {
+            out.extend_from_slice(head);
+            out.extend_from_slice(&tail[..body]);
+        }
+        if kind == *b"IEND" {
+            return Some(out);
+        }
+        rest = &tail[body..];
+    }
 }
 
 pub fn upload(endpoint: &str, png: Vec<u8>) -> Result<String, String> {
@@ -240,7 +284,202 @@ mod tests {
     }
 
     #[test]
-    fn the_real_endpoint_is_https() {
-        assert!(UPLOAD_URL.is_none_or(|url| url.starts_with("https://")));
+    fn publishing_needs_both_the_setting_and_an_https_url() {
+        let url = Some("https://shots.example/upload");
+        assert_eq!(endpoint_from(url, true), url);
+        assert_eq!(endpoint_from(url, false), None);
+        assert_eq!(endpoint_from(None, true), None);
+        assert_eq!(
+            endpoint_from(Some("http://shots.example/upload"), true),
+            None
+        );
+        assert_eq!(endpoint_from(Some("https://a b/upload"), true), None);
+        assert_eq!(endpoint_from(Some(""), true), None);
+        assert!(publisher(None).is_none());
+        assert!(publisher(endpoint(false)).is_none());
+    }
+
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0; 4]);
+        out
+    }
+
+    fn chunk_kinds(png: &[u8]) -> Vec<[u8; 4]> {
+        let mut kinds = Vec::new();
+        let mut rest = &png[8..];
+        while rest.len() >= 12 {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let kind: [u8; 4] = rest[4..8].try_into().unwrap();
+            kinds.push(kind);
+            if kind == *b"IEND" {
+                break;
+            }
+            rest = &rest[12 + length..];
+        }
+        kinds
+    }
+
+    fn with_metadata(png: &[u8]) -> Vec<u8> {
+        let ihdr_end = 8 + 12 + 13;
+        let mut out = png[..ihdr_end].to_vec();
+        out.extend(chunk(b"tEXt", b"Author\0Steve"));
+        out.extend(chunk(b"iTXt", b"Comment\0\0\0\0\0token"));
+        out.extend(chunk(b"eXIf", b"MM\0*"));
+        out.extend(chunk(b"tIME", &[7, 234, 11, 23, 14, 2, 0]));
+        out.extend_from_slice(&png[ihdr_end..png.len() - 12]);
+        out.extend(chunk(b"zTXt", b"Software\0\0x"));
+        out.extend_from_slice(&png[png.len() - 12..]);
+        out.extend_from_slice(b"trailing bytes");
+        out
+    }
+
+    #[test]
+    fn metadata_chunks_are_removed_and_the_picture_stays_the_same() {
+        let clean = test_png();
+        assert_eq!(chunk_kinds(&clean), [*b"IHDR", *b"IDAT", *b"IEND"]);
+        let tagged = with_metadata(&clean);
+        assert_eq!(chunk_kinds(&tagged).len(), 8);
+        let stripped = strip_metadata(&tagged).unwrap();
+        assert_eq!(stripped, clean);
+        assert!(!stripped.windows(5).any(|w| w == b"Steve"));
+        let image = mako_assets::decode_png(&stripped).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(strip_metadata(&clean).unwrap(), clean);
+    }
+
+    #[test]
+    fn broken_pngs_are_refused() {
+        let clean = test_png();
+        let mut no_ihdr = SIGNATURE.to_vec();
+        no_ihdr.extend(chunk(b"tEXt", b"a\0b"));
+        no_ihdr.extend_from_slice(&clean[8..]);
+        let mut huge = SIGNATURE.to_vec();
+        huge.extend_from_slice(&u32::MAX.to_be_bytes());
+        huge.extend_from_slice(b"IHDR");
+        for bad in [
+            Vec::new(),
+            b"not a png".to_vec(),
+            clean[..clean.len() - 12].to_vec(),
+            clean[..clean.len() - 1].to_vec(),
+            SIGNATURE.to_vec(),
+            no_ihdr,
+            huge,
+        ] {
+            assert_eq!(strip_metadata(&bad), None);
+        }
+    }
+
+    #[test]
+    fn publish_sends_only_the_stripped_picture_without_identifying_headers() {
+        let shot = Screenshot {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
+        };
+        let (endpoint, server) = serve(
+            "201 Created",
+            r#"{"url":"https://shots.example/abcdefghijklmnopqrstuv","expires_in":86400}"#.into(),
+        );
+        let link = publish(&endpoint, &shot).unwrap();
+        assert_eq!(link, "https://shots.example/abcdefghijklmnopqrstuv");
+        let request = server.join().unwrap();
+        let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        let mut names: Vec<&str> = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "content-length", "content-type", "host"]);
+        let body = &request[end + 4..];
+        assert_eq!(chunk_kinds(body), [*b"IHDR", *b"IDAT", *b"IEND"]);
+        assert_eq!(body, test_png().as_slice());
+    }
+
+    fn accept_now(listener: &TcpListener) -> Option<TcpStream> {
+        match listener.accept() {
+            Ok((stream, _)) => Some(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_panel_sends_nothing_until_publish_is_clicked() {
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        use crate::image_clipboard::ImageClipboard;
+        use crate::screenshot_panel::{Outcome, ScreenshotPanel, layout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
+        let mut panel = ScreenshotPanel::new(
+            ImageClipboard::new(Box::new(|_| Ok(()))),
+            |_| Ok(()),
+            publisher(Some(&endpoint)),
+        );
+        let size = (427.0, 240.0);
+        let now = Instant::now();
+        panel.begin(
+            Screenshot {
+                width: 2,
+                height: 1,
+                rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
+            },
+            |_| Ok(PathBuf::from("/shots/a.png")),
+            now,
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while panel.update(now, Some(size)).is_none() {
+            assert!(Instant::now() < deadline, "the save never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let l = layout(size);
+        for rect in [l.copy, l.open, l.panel] {
+            panel.set_cursor(rect.x + 1.0, rect.y + 1.0);
+            panel.click(size, now);
+            panel.update(now, Some(size));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        panel.update(now, Some(size));
+        assert!(accept_now(&listener).is_none(), "something was sent");
+
+        panel.set_cursor(l.publish.x + 1.0, l.publish.y + 1.0);
+        assert!(panel.click(size, now));
+        let mut stream = loop {
+            if let Some(stream) = accept_now(&listener) {
+                break stream;
+            }
+            assert!(Instant::now() < deadline, "publish sent nothing");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
+        let request = read_request(&mut stream);
+        assert!(request.starts_with(b"POST /upload HTTP/1.1"));
+        let body = r#"{"url":"https://shots.example/abcdefghijklmnopqrstuv"}"#;
+        let reply = format!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+        drop(stream);
+        let outcome = loop {
+            if let Some(outcome) = panel.update(now, Some(size)) {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "no link arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            outcome,
+            Outcome::Published("https://shots.example/abcdefghijklmnopqrstuv".into())
+        );
+        assert!(accept_now(&listener).is_none());
     }
 }

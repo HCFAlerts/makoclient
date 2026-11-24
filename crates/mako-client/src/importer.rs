@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use mako_assets::Image;
+use mako_audio::{Category, Volumes};
 use mako_import::{
     Backup, Client, Env, Group, HintState, IconSearch, ImportPlan, ImportReport, ItemValue,
-    LiveApplied, Player, Reason, Restored, Support,
+    LiveApplied, Player, Reason, Restored, SavedFiles, Support,
 };
 use mako_mods::ModConfig;
 use mako_render::Renderer;
@@ -50,6 +52,7 @@ struct Scan {
     icons: Vec<(u16, Image)>,
     backups: Vec<Backup>,
     hint: HintState,
+    saved: SavedFiles,
 }
 
 enum Job {
@@ -70,11 +73,14 @@ pub enum Status {
 pub struct Live {
     pub options: Option<String>,
     pub config: Option<ModConfig>,
+    pub sound_changed: bool,
+    pub servers_changed: bool,
 }
 
 pub struct Importer {
     dir: Option<PathBuf>,
     player: Player,
+    player_file: String,
     pub sources: Vec<Source>,
     pub backups: Vec<Backup>,
     pub hint: HintState,
@@ -86,6 +92,8 @@ pub struct Importer {
     pub status: Status,
     pub last_backup: Option<Backup>,
     pub hud_changed: bool,
+    saved: SavedFiles,
+    volumes: Option<Arc<Volumes>>,
     pending_icons: Vec<(u16, Image)>,
     job: Option<Job>,
 }
@@ -94,6 +102,9 @@ pub fn group_name(group: Group) -> &'static str {
     match group {
         Group::Video => "Video",
         Group::Controls => "Controls",
+        Group::Sound => "Sound",
+        Group::Packs => "Resource packs",
+        Group::Servers => "Servers",
         Group::Mods => "Mods",
         Group::Hud => "HUD",
     }
@@ -374,6 +385,10 @@ fn scan(dir: Option<PathBuf>) -> Scan {
         icons,
         backups,
         hint,
+        saved: dir
+            .as_deref()
+            .and_then(|dir| mako_import::read_saved(dir).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -381,6 +396,7 @@ impl Importer {
     pub fn new(dir: Option<PathBuf>, player: Player) -> Self {
         Self {
             dir,
+            player_file: player.file_name(),
             player,
             sources: Vec::new(),
             backups: Vec::new(),
@@ -393,9 +409,35 @@ impl Importer {
             status: Status::Idle,
             last_backup: None,
             hud_changed: false,
+            saved: SavedFiles::default(),
+            volumes: None,
             pending_icons: Vec::new(),
             job: None,
         }
+    }
+
+    pub fn set_player(&mut self, player: Player) {
+        let player_file = player.file_name();
+        self.player = player;
+        if player_file == self.player_file {
+            return;
+        }
+        self.player_file = player_file;
+        self.plan = None;
+        self.selected.clear();
+        self.last_backup = None;
+        self.hud_changed = false;
+        if self.scanned || !self.busy() {
+            self.status = Status::Idle;
+        }
+    }
+
+    pub fn player_backups(&self) -> impl Iterator<Item = usize> {
+        self.backups
+            .iter()
+            .enumerate()
+            .filter(|(_, backup)| backup.matches_player_file(&self.player_file))
+            .map(|(index, _)| index)
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
@@ -404,8 +446,28 @@ impl Importer {
         }
     }
 
+    pub fn set_volumes(&mut self, volumes: Arc<Volumes>) {
+        self.volumes = Some(volumes);
+    }
+
+    fn live_saved(&self) -> SavedFiles {
+        let mut saved = self.saved.clone();
+        if let Some(volumes) = &self.volumes {
+            for category in Category::ALL {
+                saved
+                    .sound
+                    .insert(category.name().to_string(), volumes.get(category));
+            }
+        }
+        saved
+    }
+
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn applying_changes(&self) -> bool {
+        matches!(self.job, Some(Job::Apply(..) | Job::Undo(..)))
     }
 
     pub fn scan(&mut self) {
@@ -427,10 +489,11 @@ impl Importer {
         if !self.scanned || self.hint != HintState::Open {
             return None;
         }
+        let saved = self.live_saved();
         self.sources.iter().position(|source| {
             source.client != Client::Vanilla
                 && source.report.as_ref().is_some_and(|report| {
-                    let plan = mako_import::preview_live(report, options, config);
+                    let plan = mako_import::preview_live(report, options, config, &saved);
                     !changed_ids(&plan).is_empty()
                 })
         })
@@ -452,7 +515,12 @@ impl Importer {
 
     fn plan_for(&self, index: usize, options: &str, config: &ModConfig) -> Option<ImportPlan> {
         let report = self.sources.get(index)?.report.as_ref()?;
-        Some(mako_import::preview_live(report, options, config))
+        Some(mako_import::preview_live(
+            report,
+            options,
+            config,
+            &self.live_saved(),
+        ))
     }
 
     pub fn choose(&mut self, index: usize, options: &str, config: &ModConfig) {
@@ -558,8 +626,9 @@ impl Importer {
         let options = options.to_string();
         let config = config.clone();
         let work = plan.clone();
+        let saved = self.live_saved();
         std::thread::spawn(move || {
-            let result = mako_import::apply_live(&work, &dir, &player, &options, &config)
+            let result = mako_import::apply_live(&work, &dir, &player, &options, &config, &saved)
                 .map_err(|error| error.to_string());
             let _ = sender.send(result);
         });
@@ -586,6 +655,12 @@ impl Importer {
         self.job = Some(Job::Undo(receiver));
     }
 
+    fn set_volume(&self, name: &str, volume: f32) {
+        if let (Some(volumes), Some(category)) = (&self.volumes, Category::from_name(name)) {
+            volumes.set(category, volume);
+        }
+    }
+
     pub fn poll(&mut self) -> Option<Live> {
         let job = self.job.take()?;
         match job {
@@ -594,6 +669,7 @@ impl Importer {
                     self.sources = scan.sources;
                     self.pending_icons.extend(scan.icons);
                     self.backups = scan.backups;
+                    self.saved = scan.saved;
                     self.hint = self.hint.max(scan.hint);
                     if !self.scanned {
                         self.status = Status::Idle;
@@ -627,9 +703,18 @@ impl Importer {
                         self.mark_hint(HintState::Imported);
                     }
                     self.plan = None;
+                    let sound_changed = !live.sound.is_empty();
+                    for (name, volume) in &live.sound {
+                        self.set_volume(name, *volume);
+                    }
+                    if live.servers_changed {
+                        self.scan();
+                    }
                     Some(Live {
                         options: live.options,
                         config: live.config,
+                        sound_changed,
+                        servers_changed: live.servers_changed,
                     })
                 }
                 Ok(Err(error)) => {
@@ -658,9 +743,21 @@ impl Importer {
                     }
                     self.hud_changed = false;
                     self.status = Status::Done("Import undone. Your old settings are back.".into());
+                    let sound_changed = restored.sound.is_some();
+                    if let Some(sound) = &restored.sound {
+                        for category in Category::ALL {
+                            let volume = sound.get(category.name()).copied().unwrap_or(1.0);
+                            self.set_volume(category.name(), volume);
+                        }
+                    }
+                    if restored.servers_changed {
+                        self.scan();
+                    }
                     Some(Live {
                         options: Some(restored.options),
                         config: Some(restored.config),
+                        sound_changed,
+                        servers_changed: restored.servers_changed,
                     })
                 }
                 Ok(Err(error)) => {
@@ -719,6 +816,12 @@ impl Importer {
                     settings: Vec::new(),
                 },
             ],
+            sounds: vec![("music".into(), 0.25), ("hostile".into(), 0.8)],
+            servers: vec![mako_import::ServerImport {
+                name: "Hypixel".into(),
+                address: "mc.hypixel.net".into(),
+                accept_textures: None,
+            }],
             unmapped: vec![
                 Unmapped {
                     item: "Hitboxes".into(),
@@ -794,6 +897,81 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_import::ModChange;
+    use mako_mods::Placement;
+    use std::time::{Duration, Instant};
+
+    fn wait_for_settings(importer: &mut Importer) -> Live {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while importer.busy() && Instant::now() < deadline {
+            if let Some(live) = importer.poll() {
+                return live;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("expected changed settings, got {:?}", importer.status);
+    }
+
+    #[test]
+    fn import_undo_after_switching_only_restores_the_new_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let alex = Player {
+            uuid: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            name: "Alex".into(),
+        };
+        let steve = Player {
+            uuid: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            name: "Steve".into(),
+        };
+        let mods = dir.path().join("mods");
+        let alex_path = mods.join(alex.file_name());
+        let steve_path = mods.join(steve.file_name());
+        let mut alex_config = ModConfig::default();
+        alex_config.set_enabled(mako_mods::KEYSTROKES, true);
+        alex_config.save(&alex_path).unwrap();
+        let steve_config = ModConfig::default();
+        steve_config.save(&steve_path).unwrap();
+
+        let mut importer = Importer::new(Some(dir.path().to_path_buf()), alex);
+        importer.set_player(steve);
+        let report = ImportReport {
+            client: Client::Lunar,
+            profile: None,
+            minecraft_version: None,
+            option_lines: Vec::new(),
+            mod_changes: vec![ModChange {
+                id: mako_mods::FPS,
+                enabled: Some(true),
+                placement: Some(Placement {
+                    x: 0.5,
+                    y: 0.5,
+                    scale: 1.0,
+                }),
+                settings: Vec::new(),
+            }],
+            unmapped: Vec::new(),
+            sounds: Vec::new(),
+            servers: Vec::new(),
+        };
+        let plan = mako_import::preview_live(
+            &report,
+            "",
+            &steve_config,
+            &mako_import::SavedFiles::default(),
+        );
+        let ids = changed_ids(&plan);
+        importer.start_apply(plan, &ids, "", &steve_config);
+        let imported = wait_for_settings(&mut importer).config.unwrap();
+        assert_ne!(imported, steve_config);
+        imported.save(&steve_path).unwrap();
+
+        let backup_id = importer.last_backup.as_ref().unwrap().id.clone();
+        importer.undo(&backup_id);
+        let restored = wait_for_settings(&mut importer);
+        assert_eq!(ModConfig::load(&alex_path).unwrap(), alex_config);
+        assert_eq!(ModConfig::load(&steve_path).unwrap(), steve_config);
+        assert_eq!(restored.config, Some(steve_config));
+    }
 
     #[test]
     fn values_read_like_the_launcher() {

@@ -18,6 +18,7 @@ pub use blocks::{AIR, STONE, WOOL, encode_state, state_id, state_meta};
 pub use chunk::{ArenaGrid, BlockPos, BlockSink, BlockView, ChunkColumn, restore_cow};
 pub use combat::{ModernHit, attack_scale, knockback_121, knockback_189};
 pub use error::ServerError;
+pub use kits::kit_hotbar;
 pub use legacy_terrain::tree_shape;
 pub use messages::{
     BlockActionKind, BotCombatStats, BotMode, ClientMessage, EnvironmentControl, KitPreset,

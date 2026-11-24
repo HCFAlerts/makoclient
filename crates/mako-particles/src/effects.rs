@@ -340,9 +340,9 @@ pub fn critical_wave(
             continue;
         }
         let pos = [
-            centre[0] + v[0] * f64::from(width) / 2.0,
+            centre[0] + v[0] * f64::from(width) / 4.0,
             centre[1] + v[1] * f64::from(height) / 4.0,
-            centre[2] + v[2] * f64::from(width) / 2.0,
+            centre[2] + v[2] * f64::from(width) / 4.0,
         ];
         let vel = [v[0], v[1] + 0.2, v[2]];
         if let Some(mut particle) = make(id, pos, vel, None, &mut system.rng) {

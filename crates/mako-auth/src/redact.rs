@@ -65,7 +65,7 @@ fn secret_value(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
             )
         }
     };
-    (span.0 < span.1).then_some(span)
+    (span.0 < span.1 && !bytes[span.0..].starts_with(REDACTED.as_bytes())).then_some(span)
 }
 
 fn redact_runs(text: &str) -> String {
@@ -172,6 +172,14 @@ fn is_bearer_char(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacting_twice_changes_nothing() {
+        let once =
+            redact("refused access_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln code: 123");
+        assert_eq!(once, "refused access_token=[redacted] code: [redacted]");
+        assert_eq!(redact(&once), once);
+    }
 
     #[test]
     fn jwt_like_strings_are_redacted() {

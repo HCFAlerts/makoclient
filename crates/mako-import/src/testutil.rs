@@ -22,6 +22,12 @@ impl TempDir {
         std::fs::write(path, content).unwrap();
     }
 
+    pub fn write_bytes(&self, relative: &str, content: &[u8]) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
     pub fn env(&self) -> Env {
         Env {
             home: Some(self.0.clone()),

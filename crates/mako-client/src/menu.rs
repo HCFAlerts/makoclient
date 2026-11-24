@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
+use mako_auth::channel::AccountInfo;
 use mako_integrated_server::Saves;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,10 @@ const SAFE_LINE_H: f32 = 10.0;
 const SAFE_PAD: f32 = 8.0;
 const SAFE_PANEL_W: f32 = 260.0;
 const SAFE_BUTTON_W: f32 = 80.0;
+const ACCOUNT_ROWS_Y: f32 = 48.0;
+const ACCOUNT_ROW_STEP: f32 = BUTTON_H + 4.0;
+const ACCOUNT_FOOTER: f32 = 28.0;
+const ACCOUNT_STATUS_LINES: usize = 3;
 const YELLOW: u32 = 0xffff55;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +201,19 @@ pub enum Page {
         kind: DisconnectKind,
         reason: String,
     },
+    Accounts {
+        accounts: Vec<AccountInfo>,
+        status: AccountStatus,
+        page: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountStatus {
+    Loading,
+    Ready,
+    Switching(String),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +221,7 @@ pub enum MenuEvent {
     Connect(Target),
     PlayWorld(String),
     Copy(String),
+    Practice,
     Demo,
     Quit,
     CancelConnect,
@@ -211,6 +230,8 @@ pub enum MenuEvent {
     Mods,
     Import,
     ImportLater,
+    Accounts,
+    SwitchAccount(AccountInfo),
 }
 
 pub struct Menu {
@@ -245,6 +266,7 @@ pub struct Menu {
     default_icon: Option<u16>,
     import_offer: Option<String>,
     safe_mode_notice: bool,
+    accounts_available: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -338,6 +360,7 @@ struct Item {
 enum Action {
     Singleplayer,
     Multiplayer,
+    Practice,
     Demo,
     Options,
     Themes,
@@ -358,6 +381,9 @@ enum Action {
     ImportNow,
     ImportLater,
     DismissSafeMode,
+    Accounts,
+    PickAccount(usize),
+    AccountPage(usize),
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -426,6 +452,17 @@ impl Menu {
             default_icon: None,
             import_offer: None,
             safe_mode_notice: false,
+            accounts_available: false,
+        }
+    }
+
+    pub fn reload_servers(&mut self) {
+        self.servers = load_servers(self.path.as_deref());
+        self.sync_slots();
+        self.icons_dirty = true;
+        if matches!(self.page, Page::Servers { .. }) {
+            let lang = Arc::clone(&self.lang);
+            self.refresh(&lang);
         }
     }
 
@@ -472,14 +509,18 @@ impl Menu {
         self.reconnect_allowed = allowed;
     }
 
-    fn reconnect_shown(&self) -> bool {
+    pub fn set_connected_server(&mut self, address: &str) {
+        self.last_server = Some(address.to_string());
+        self.reconnect_allowed = true;
+    }
+
+    pub fn reconnect_shown(&self) -> bool {
         self.reconnect_allowed && self.last_server.is_some()
     }
 
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
         let target = self.target(&address)?;
-        self.last_server = Some(address.clone());
-        self.reconnect_allowed = true;
+        self.set_connected_server(&address);
         self.page = Page::Connecting { target: address };
         Some(MenuEvent::Connect(target))
     }
@@ -819,7 +860,15 @@ impl Menu {
                 )]
             }
             Page::Title => {
+                let options_offset = 108.0;
+                let account_offset = options_offset + BUTTON_H + 4.0;
+                let account_y = (h - ACCOUNT_FOOTER).max(account_offset);
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
+                let top = if self.accounts_available {
+                    top.min(account_y - account_offset)
+                } else {
+                    top
+                };
                 let mut items = vec![
                     item(
                         cx - 100.0,
@@ -838,11 +887,20 @@ impl Menu {
                         Action::Multiplayer,
                     ),
                 ];
+                let practice_width = if DEV_WORLD { 98.0 } else { 200.0 };
+                items.push(item(
+                    cx - 100.0,
+                    top + 48.0,
+                    practice_width,
+                    "Practice",
+                    true,
+                    Action::Practice,
+                ));
                 if DEV_WORLD {
                     items.push(item(
-                        cx - 100.0,
+                        cx + 2.0,
                         top + 48.0,
-                        200.0,
+                        98.0,
                         "Demo World",
                         true,
                         Action::Demo,
@@ -859,7 +917,7 @@ impl Menu {
                 items.push(item(cx + 2.0, top + 72.0, 98.0, "Mods", true, Action::Mods));
                 items.push(item(
                     cx - 100.0,
-                    top + 108.0,
+                    top + options_offset,
                     98.0,
                     "Options...",
                     true,
@@ -867,12 +925,20 @@ impl Menu {
                 ));
                 items.push(item(
                     cx + 2.0,
-                    top + 108.0,
+                    top + options_offset,
                     98.0,
                     "Quit Game",
                     true,
                     Action::Quit,
                 ));
+                if self.accounts_available {
+                    items.push(Item {
+                        rect: Rect::new(4.0, account_y, (w - 8.0).clamp(0.0, 150.0), BUTTON_H),
+                        label: Cow::Owned(format!("Account: {}", self.username)),
+                        enabled: true,
+                        id: Action::Accounts,
+                    });
+                }
                 if self.import_offer.is_some() {
                     let y = (OFFER_BANNER_H - BUTTON_H) / 2.0;
                     let (import_x, later_x) = Self::offer_buttons_x(w);
@@ -1031,6 +1097,73 @@ impl Menu {
                     Action::Back,
                 ),
             ],
+            Page::Accounts {
+                accounts,
+                status,
+                page,
+            } => {
+                let idle = matches!(status, AccountStatus::Ready | AccountStatus::Failed(_));
+                let rows = ((Self::account_status_y(h) - ACCOUNT_ROWS_Y) / ACCOUNT_ROW_STEP).floor()
+                    as usize;
+                let per_page = rows.max(1);
+                let pages = accounts.len().div_ceil(per_page).max(1);
+                let page = (*page).min(pages - 1);
+                let width = (w - 8.0).clamp(0.0, 200.0);
+                let left = cx - width / 2.0;
+                let mut items: Vec<Item> = accounts
+                    .iter()
+                    .enumerate()
+                    .skip(page * per_page)
+                    .take(rows)
+                    .enumerate()
+                    .map(|(row, (i, account))| Item {
+                        rect: Rect::new(
+                            left,
+                            ACCOUNT_ROWS_Y + row as f32 * ACCOUNT_ROW_STEP,
+                            width,
+                            BUTTON_H,
+                        ),
+                        label: if account.active {
+                            Cow::Owned(format!("{} (playing)", account.name))
+                        } else {
+                            Cow::Owned(account.name.clone())
+                        },
+                        enabled: idle && !account.active,
+                        id: Action::PickAccount(i),
+                    })
+                    .collect();
+                let footer_y = h - ACCOUNT_FOOTER;
+                let can_go_back = !matches!(status, AccountStatus::Switching(_));
+                let mut back_width = width;
+                if rows > 0 && pages > 1 {
+                    back_width = (width - 8.0).max(0.0) / 3.0;
+                    items.push(item(
+                        left,
+                        footer_y,
+                        back_width,
+                        "Previous",
+                        can_go_back && page > 0,
+                        Action::AccountPage(page.saturating_sub(1)),
+                    ));
+                    items.push(item(
+                        left + width - back_width,
+                        footer_y,
+                        back_width,
+                        "Next",
+                        can_go_back && page + 1 < pages,
+                        Action::AccountPage(page + 1),
+                    ));
+                }
+                items.push(item(
+                    cx - back_width / 2.0,
+                    footer_y,
+                    back_width,
+                    "Back",
+                    can_go_back,
+                    Action::Back,
+                ));
+                items
+            }
             Page::Connecting { .. } | Page::LoadingTerrain { .. } => vec![item(
                 cx - 100.0,
                 h / 4.0 + 120.0 + 12.0,
@@ -1062,6 +1195,52 @@ impl Menu {
                 ));
                 buttons
             }
+        }
+    }
+
+    fn account_status_y(h: f32) -> f32 {
+        h - ACCOUNT_FOOTER - ACCOUNT_STATUS_LINES as f32 * LINE - 6.0
+    }
+
+    pub fn set_accounts_available(&mut self, available: bool) {
+        self.accounts_available = available;
+        if !available && let Page::Accounts { status, .. } = &mut self.page {
+            *status = AccountStatus::Failed(crate::launcher_link::CLOSED.into());
+        }
+    }
+
+    pub fn set_username(&mut self, name: &str) {
+        self.username = name.to_string();
+    }
+
+    pub fn open_accounts(&mut self) {
+        self.page = Page::Accounts {
+            accounts: Vec::new(),
+            status: AccountStatus::Loading,
+            page: 0,
+        };
+    }
+
+    pub fn show_accounts(&mut self, list: Vec<AccountInfo>) {
+        if let Page::Accounts {
+            accounts, status, ..
+        } = &mut self.page
+        {
+            *accounts = list;
+            *status = AccountStatus::Ready;
+        }
+    }
+
+    pub fn account_failed(&mut self, message: String) {
+        if let Page::Accounts { status, .. } = &mut self.page {
+            *status = AccountStatus::Failed(message);
+        }
+    }
+
+    pub fn account_switched(&mut self, name: &str) {
+        self.set_username(name);
+        if matches!(self.page, Page::Accounts { .. }) {
+            self.page = Page::Title;
         }
     }
 
@@ -1097,6 +1276,7 @@ impl Menu {
         match (action, self.page.clone()) {
             (Action::Multiplayer, _) => self.open_servers(lang),
             (Action::Singleplayer, _) => self.open_worlds(),
+            (Action::Practice, _) => return Some(MenuEvent::Practice),
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
@@ -1107,6 +1287,37 @@ impl Menu {
                 return Some(MenuEvent::Import);
             }
             (Action::DismissSafeMode, _) => self.safe_mode_notice = false,
+            (Action::Accounts, _) if self.accounts_available => {
+                self.open_accounts();
+                return Some(MenuEvent::Accounts);
+            }
+            (Action::AccountPage(next), Page::Accounts { .. }) => {
+                if let Page::Accounts { page, .. } = &mut self.page {
+                    *page = next;
+                }
+            }
+            (
+                Action::PickAccount(i),
+                Page::Accounts {
+                    accounts,
+                    status: AccountStatus::Ready | AccountStatus::Failed(_),
+                    ..
+                },
+            ) => {
+                let account = accounts.get(i).filter(|account| !account.active)?.clone();
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Switching(account.name.clone());
+                }
+                return Some(MenuEvent::SwitchAccount(account));
+            }
+            (
+                Action::Back,
+                Page::Accounts {
+                    status: AccountStatus::Switching(_),
+                    ..
+                },
+            ) => {}
+            (Action::Back, Page::Accounts { .. }) => self.page = Page::Title,
             (Action::ImportLater, _) => {
                 self.import_offer = None;
                 return Some(MenuEvent::ImportLater);
@@ -1659,6 +1870,31 @@ impl Menu {
                 font.draw_centered(ui, w / 2.0, 70.0, question, rgb(WHITE));
                 font.draw_centered(ui, w / 2.0, 90.0, &warning, rgb(WHITE));
             }
+            Page::Accounts { status, .. } => {
+                font.draw_centered(ui, w / 2.0, 20.0, "Switch Account", rgb(WHITE));
+                let mut y = Self::account_status_y(h);
+                let (text, color) = match status {
+                    AccountStatus::Loading => (
+                        Cow::Borrowed("Asking Mako Launcher for your accounts..."),
+                        GRAY,
+                    ),
+                    AccountStatus::Ready => (
+                        Cow::Borrowed("Add or remove accounts in Mako Launcher."),
+                        GRAY,
+                    ),
+                    AccountStatus::Switching(name) => {
+                        (Cow::Owned(format!("Signing in as {name}...")), WHITE)
+                    }
+                    AccountStatus::Failed(message) => (Cow::Borrowed(message.as_str()), RED),
+                };
+                for line in wrap(ui, font, &text, w - 16.0)
+                    .into_iter()
+                    .take(ACCOUNT_STATUS_LINES)
+                {
+                    font.draw_centered(ui, w / 2.0, y, &line, rgb(color));
+                    y += LINE;
+                }
+            }
             Page::Connecting { target } | Page::LoadingTerrain { target } => {
                 let dots = ".".repeat((elapsed / 400 % 4) as usize);
                 let message = if matches!(self.page, Page::LoadingTerrain { .. }) {
@@ -2149,6 +2385,130 @@ mod tests {
         assert!(m.servers.is_empty());
     }
 
+    fn accounts() -> Vec<AccountInfo> {
+        vec![
+            AccountInfo {
+                uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                name: "Tester".into(),
+                active: true,
+            },
+            AccountInfo {
+                uuid: "853c80ef3c3749fdaa49938b674adae6".into(),
+                name: "jeb_".into(),
+                active: false,
+            },
+        ]
+    }
+
+    fn eight_accounts() -> Vec<AccountInfo> {
+        (0..8)
+            .map(|i| AccountInfo {
+                uuid: format!("{i:032x}"),
+                name: format!("Player{i}"),
+                active: i == 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn account_picker_back_does_not_switch_the_last_account() {
+        let scale = crate::hud::gui_scale(1280, 720);
+        let size = (1280.0 / scale, 720.0 / scale);
+        let mut m = menu();
+        m.open_accounts();
+        m.show_accounts(eight_accounts());
+        m.set_cursor(size.0 / 2.0, size.1 - 18.0);
+        assert_eq!(m.click(size, &Arc::new(Translations::default())), None);
+        assert_eq!(m.page, Page::Title);
+    }
+
+    #[test]
+    fn account_picker_can_reach_the_last_account_on_another_page() {
+        let size = (1280.0 / 3.0, 240.0);
+        let mut m = menu();
+        m.open_accounts();
+        m.show_accounts(eight_accounts());
+        assert!(!has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Next"), None);
+        assert!(has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Previous"), None);
+        assert!(!has_label(&m, size, "Player7"));
+        assert_eq!(click_label(&mut m, size, "Next"), None);
+        assert_eq!(
+            click_label(&mut m, size, "Player7"),
+            Some(MenuEvent::SwitchAccount(eight_accounts().pop().unwrap()))
+        );
+    }
+
+    #[test]
+    fn title_account_button_does_not_open_options_at_a_narrow_gui_size() {
+        let scale = crate::hud::gui_scale(1024, 768);
+        let lang = Arc::new(Translations::default());
+        for size in [(1024.0 / scale, 768.0 / scale), (320.0, 184.0)] {
+            let mut m = menu();
+            m.set_accounts_available(true);
+            let button = m
+                .items(size)
+                .into_iter()
+                .find(|item| item.id == Action::Accounts)
+                .unwrap()
+                .rect;
+            m.set_cursor(button.x + button.w / 2.0, button.y + button.h / 2.0);
+            assert_eq!(m.click(size, &lang), Some(MenuEvent::Accounts), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn the_account_button_needs_the_launcher_and_lists_its_accounts() {
+        let size = (427.0, 240.0);
+        let mut m = menu();
+        assert!(!has_label(&m, size, "Account: Tester"));
+        m.set_accounts_available(true);
+        assert!(matches!(
+            click_label(&mut m, size, "Account: Tester"),
+            Some(MenuEvent::Accounts)
+        ));
+        assert!(matches!(
+            m.page,
+            Page::Accounts {
+                status: AccountStatus::Loading,
+                ..
+            }
+        ));
+        m.show_accounts(accounts());
+        assert_eq!(click_label(&mut m, size, "Tester (playing)"), None);
+        let Some(MenuEvent::SwitchAccount(picked)) = click_label(&mut m, size, "jeb_") else {
+            panic!("expected a switch");
+        };
+        assert_eq!(picked.name, "jeb_");
+        assert_eq!(click_label(&mut m, size, "Back"), None);
+        assert!(matches!(m.page, Page::Accounts { .. }));
+        m.account_failed("Sign-in expired".into());
+        assert!(matches!(
+            click_label(&mut m, size, "jeb_"),
+            Some(MenuEvent::SwitchAccount(_))
+        ));
+        m.account_switched("jeb_");
+        assert!(matches!(m.page, Page::Title));
+        assert!(has_label(&m, size, "Account: jeb_"));
+    }
+
+    #[test]
+    fn a_closed_launcher_hides_the_button_and_fails_the_open_list() {
+        let size = (427.0, 240.0);
+        let mut m = menu();
+        m.set_accounts_available(true);
+        m.open_accounts();
+        m.set_accounts_available(false);
+        assert!(matches!(
+            &m.page,
+            Page::Accounts { status: AccountStatus::Failed(message), .. }
+                if message == crate::launcher_link::CLOSED
+        ));
+        click_label(&mut m, size, "Back");
+        assert!(!has_label(&m, size, "Account: Tester"));
+    }
+
     #[test]
     fn every_page_draws() {
         let mut ui = Ui::new();
@@ -2174,6 +2534,16 @@ mod tests {
             Page::Disconnected {
                 kind: DisconnectKind::Lost,
                 reason: "Kicked for flying ".repeat(20),
+            },
+            Page::Accounts {
+                accounts: accounts(),
+                status: AccountStatus::Failed("launcher is busy".into()),
+                page: 0,
+            },
+            Page::Accounts {
+                accounts: Vec::new(),
+                status: AccountStatus::Loading,
+                page: 0,
             },
         ];
         for page in pages {
@@ -2201,6 +2571,25 @@ mod tests {
         assert_eq!(labels[0], "Singleplayer");
         assert_eq!(labels[1], "Multiplayer");
         assert_eq!(labels.iter().any(|l| l == "Demo World"), DEV_WORLD);
+    }
+
+    #[test]
+    fn the_practice_button_opens_the_practice_arena() {
+        let mut m = menu();
+        let size = (427.0, 240.0);
+        assert_eq!(
+            click_label(&mut m, size, "Practice"),
+            Some(MenuEvent::Practice)
+        );
+        let items = m.items(size);
+        let practice = items
+            .iter()
+            .find(|i| i.label == "Practice")
+            .expect("practice");
+        assert!(items.iter().filter(|i| i.label != "Practice").all(|i| {
+            let (a, b) = (&i.rect, &practice.rect);
+            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+        }));
     }
 
     #[test]
@@ -2241,16 +2630,18 @@ mod tests {
             [
                 "Singleplayer",
                 "Multiplayer",
+                "Practice",
                 "Themes",
                 "Mods",
                 "Options...",
                 "Quit Game"
             ]
         );
-        assert_eq!(all[2].rect.y, all[3].rect.y);
-        assert_eq!(all[4].rect.y, all[5].rect.y);
-        assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
-        assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
+        assert_eq!(all[2].rect.y - all[1].rect.y, 24.0);
+        assert_eq!(all[3].rect.y, all[4].rect.y);
+        assert_eq!(all[5].rect.y, all[6].rect.y);
+        assert_eq!(all[5].rect.y - all[3].rect.y, 36.0);
+        assert!(all[6].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

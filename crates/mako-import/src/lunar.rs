@@ -8,6 +8,7 @@ use crate::mods::{Column, RawMod, map_mods};
 use crate::options::{self, KeyMode};
 use crate::reader::{Scan, valid_name};
 use crate::report::{ImportReport, Install, ModChange, Reason, Unmapped, change_for, note};
+use crate::servers;
 
 const MOD_KEYS: &[(&str, &str)] = &[
     ("Zoom Key", mako_mods::ZOOM),
@@ -42,7 +43,13 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     }
     let mapped = options::map_options(&pairs, KeyMode::Names);
     report.option_lines = mapped.lines;
+    report.sounds = mapped.sounds;
     scan.unmapped.extend(mapped.unmapped);
+    let mut places = vec![(options_dir.as_path(), "profiles/1.8/servers.dat")];
+    if let Some(shared) = &install.shared_dir {
+        places.push((shared.as_path(), ".minecraft/servers.dat"));
+    }
+    report.servers = servers::read_first(&mut scan, &places);
     apply_mod_keys(&pairs, &mut report.mod_changes, &mut scan.unmapped);
     report.unmapped.extend(scan.unmapped);
 }

@@ -48,6 +48,11 @@ pub(crate) fn valid_name(name: &str) -> bool {
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String, ReadError> {
+    let bytes = read_bytes(path, MAX_FILE_BYTES)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, ReadError> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -66,17 +71,17 @@ pub(crate) fn read_text(path: &Path) -> Result<String, ReadError> {
     if !meta.is_file() {
         return Err(ReadError::Unreadable);
     }
-    if meta.len() > MAX_FILE_BYTES {
+    if meta.len() > limit {
         return Err(ReadError::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Unreadable)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(ReadError::TooLarge);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
 }
 
 #[derive(Debug, Default)]
@@ -88,6 +93,17 @@ impl Scan {
     pub fn text(&mut self, path: &Path, label: &str) -> Option<String> {
         match read_text(path) {
             Ok(text) => Some(text),
+            Err(ReadError::Missing) => None,
+            Err(error) => {
+                self.unmapped.push(note(label, error.reason()));
+                None
+            }
+        }
+    }
+
+    pub fn bytes(&mut self, path: &Path, label: &str, limit: u64) -> Option<Vec<u8>> {
+        match read_bytes(path, limit) {
+            Ok(bytes) => Some(bytes),
             Err(ReadError::Missing) => None,
             Err(error) => {
                 self.unmapped.push(note(label, error.reason()));
