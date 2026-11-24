@@ -53,8 +53,12 @@ pub struct MapArms {
 }
 
 pub fn hand_projection(aspect: f32) -> Mat4 {
+    hand_projection_fov(aspect, HAND_FOV_DEGREES)
+}
+
+pub fn hand_projection_fov(aspect: f32, fov_degrees: f32) -> Mat4 {
     Mat4::perspective_rh(
-        HAND_FOV_DEGREES.to_radians(),
+        fov_degrees.to_radians(),
         aspect.max(0.01),
         HAND_NEAR,
         HAND_FAR,
@@ -211,7 +215,7 @@ fn bow_pose(drawn: f32, old: bool) -> Mat4 {
 
 fn map_tilt(pitch: f32) -> f32 {
     let t = (1.0 - pitch / 45.0 + 0.1).clamp(0.0, 1.0);
-    -(t * PI).cos() * 0.5 + 0.5
+    -cos(t * PI) * 0.5 + 0.5
 }
 
 impl HandPose {
@@ -259,14 +263,14 @@ impl HandPose {
         let (curve, arc, _) = swing_terms(self.swing);
         self.map_frame()
             * rot_y(curve * -20.0)
-            * rot_z(arc * -20.0)
-            * rot_x(arc * -80.0)
+            * rot_x(arc * -20.0)
+            * rot_z(arc * 80.0)
             * Mat4::from_scale(Vec3::splat(MAP_SCALE / 64.0))
             * shift(-64.0, -64.0, 0.0)
     }
 
     pub fn map_arms(&self) -> MapArms {
-        let frame = self.map_hold() * rot_y(90.0);
+        let frame = self.map_frame() * rot_y(90.0);
         MapArms {
             right: frame * rot_y(54.0) * rot_x(64.0) * rot_z(-62.0) * shift(0.25, -0.85, 0.75),
             left: frame * rot_y(92.0) * rot_x(45.0) * rot_z(41.0) * shift(-0.3, -1.1, 0.45),
@@ -408,8 +412,11 @@ mod tests {
 
     #[test]
     fn the_map_is_held_with_both_arms_in_front_of_the_camera() {
-        let rest = HandPose::default();
-        let arms = rest.map_arms();
+        let looking_down = HandPose {
+            pitch: 60.0,
+            ..HandPose::default()
+        };
+        let arms = looking_down.map_arms();
         let right = at(arms.right, Vec3::ZERO);
         let left = at(arms.left, Vec3::ZERO);
         assert!(right.z < 0.0 && left.z < 0.0, "{right} {left}");
@@ -815,5 +822,37 @@ mod tests {
         assert!(near.z > 0.0 && near.z < 1.0);
         let top = p.project_point3(Vec3::new(0.0, 0.7, -1.0));
         assert!((top.y - 0.7 / 35f32.to_radians().tan()).abs() < 1e-3);
+        let underwater = hand_projection_fov(2.0, 60.0);
+        assert!((underwater.y_axis.y - 1.0 / 30f32.to_radians().tan()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn map_arms_tilt_with_pitch_alongside_the_card() {
+        let level = HandPose {
+            pitch: 0.0,
+            ..HandPose::default()
+        };
+        let down = HandPose {
+            pitch: 60.0,
+            ..HandPose::default()
+        };
+        let delta = level.map_arms().right * down.map_arms().right.inverse();
+        let expected_tilt = rot_x(-85.0);
+        let up = delta.transform_vector3(Vec3::Y);
+        let expected_up = expected_tilt.transform_vector3(Vec3::Y);
+        assert!((up - expected_up).length() < 1e-4, "{up} vs {expected_up}");
+    }
+
+    #[test]
+    fn map_swing_rolls_the_card_without_turning_it_edge_on() {
+        let swung = HandPose {
+            pitch: 60.0,
+            swing: 1.0 / 3.0,
+            ..HandPose::default()
+        };
+        let normal = swung.map().transform_vector3(Vec3::Z).normalize();
+        assert!(normal.z > 0.9, "{normal}");
+        let up = swung.map().transform_vector3(Vec3::Y).normalize();
+        assert!(up.x < -0.9, "{up}");
     }
 }

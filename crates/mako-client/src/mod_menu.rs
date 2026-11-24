@@ -3210,7 +3210,7 @@ impl ModMenu {
             let shade = rgba(0x05070a, 0.5 * shown);
             ui.rect(p.x, p.y, p.w, p.h, shade, PANEL_RADIUS);
         } else {
-            ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.6), PANEL_RADIUS);
+            ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.96), PANEL_RADIUS);
         }
         ui.rect(p.x, p.y, p.w, p.h, self.palette.scrim, PANEL_RADIUS);
         let glass = alpha(self.palette.panel, mods.config.panel_opacity / 0.72);

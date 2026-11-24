@@ -33,6 +33,11 @@ loom {
 			} else if (project.hasProperty("particlePort")) {
 				vmArg "-Dmako.particles.out=${project.particleOut}"
 				programArgs "--server", "127.0.0.1", "--port", "${project.particlePort}", "--width", "854", "--height", "480"
+			} else if (project.hasProperty("handProbePort")) {
+				vmArg "-Dmako.hand.out=${project.handProbeOut}"
+				vmArg "-Dmako.hand.fast=${project.findProperty('handProbeFast') ?: 'false'}"
+				vmArg "-Dmako.hand.slim=${project.findProperty('handProbeSlim') ?: 'false'}"
+				programArgs "--server", "127.0.0.1", "--port", "${project.handProbePort}", "--width", "1280", "--height", "720"
 			} else if (project.hasProperty("shotPort")) {
 				if (project.hasProperty("shotDir")) {
 					vmArg "-Dmako.shot.dir=${project.shotDir}"

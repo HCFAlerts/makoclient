@@ -4,7 +4,6 @@ use mako_render::first_person::{Bobbing, HandPose, HandStyle, HandUse};
 use mako_world::Worn;
 use mako_world::item_data::{ITEM_BOW, is_sword, max_damage};
 
-const TICK: f32 = 0.05;
 const EQUIP_STEP: f32 = 0.4;
 const EQUIP_SWAP: f32 = 0.1;
 const CONTINUOUS_USE_LIMIT: i32 = 1000;
@@ -36,7 +35,6 @@ pub struct HandState {
     shown: Option<Carried>,
     previous: f32,
     current: f32,
-    pending: f32,
     look: [f32; 2],
     arm: [[f32; 2]; 2],
     arm_ready: bool,
@@ -55,23 +53,19 @@ impl HandState {
         }
     }
 
-    pub fn advance(&mut self, dt: f32, carried: Option<Carried>) {
-        self.pending += dt.clamp(0.0, 1.0);
-        while self.pending >= TICK {
-            self.pending -= TICK;
-            self.previous = self.current;
-            self.arm[0] = self.arm[1];
-            self.arm[1][0] += wrap_degrees(self.look[0] - self.arm[1][0]) * SWAY_CHASE;
-            self.arm[1][1] += (self.look[1] - self.arm[1][1]) * SWAY_CHASE;
-            let target = if same_item(&self.shown, &carried) {
-                1.0
-            } else {
-                0.0
-            };
-            self.current += (target - self.current).clamp(-EQUIP_STEP, EQUIP_STEP);
-            if self.current < EQUIP_SWAP {
-                self.shown = carried;
-            }
+    pub fn tick(&mut self, carried: Option<Carried>) {
+        self.previous = self.current;
+        self.arm[0] = self.arm[1];
+        self.arm[1][0] += wrap_degrees(self.look[0] - self.arm[1][0]) * SWAY_CHASE;
+        self.arm[1][1] += (self.look[1] - self.arm[1][1]) * SWAY_CHASE;
+        let target = if same_item(&self.shown, &carried) {
+            1.0
+        } else {
+            0.0
+        };
+        self.current += (target - self.current).clamp(-EQUIP_STEP, EQUIP_STEP);
+        if self.current < EQUIP_SWAP {
+            self.shown = carried;
         }
     }
 
@@ -79,23 +73,18 @@ impl HandState {
         *self = Self::default();
     }
 
-    pub fn partial(&self) -> f32 {
-        self.pending / TICK
-    }
-
     pub fn pitch(&self) -> f32 {
         self.look[1]
     }
 
-    pub fn sway(&self) -> [f32; 2] {
-        let partial = self.partial();
+    pub fn sway(&self, partial: f32) -> [f32; 2] {
         let yaw = self.arm[0][0] + wrap_degrees(self.arm[1][0] - self.arm[0][0]) * partial;
         let pitch = self.arm[0][1] + (self.arm[1][1] - self.arm[0][1]) * partial;
         [self.look[1] - pitch, wrap_degrees(self.look[0] - yaw)]
     }
 
-    pub fn lowered(&self) -> f32 {
-        1.0 - (self.previous + (self.current - self.previous) * self.partial())
+    pub fn lowered(&self, partial: f32) -> f32 {
+        1.0 - (self.previous + (self.current - self.previous) * partial)
     }
 
     pub fn shown(&self) -> Option<&Worn> {
@@ -151,14 +140,15 @@ pub fn pose(
     bobbing: Bobbing,
     ticks: Option<UseTicks>,
     old: OldAnimations,
+    partial: f32,
 ) -> HandPose {
     HandPose {
         style: hand_style(old, state.shown()),
-        lowered: state.lowered(),
+        lowered: state.lowered(partial),
         swing,
         bobbing,
-        using: hand_use(state.shown(), ticks, state.partial()),
-        sway: state.sway(),
+        using: hand_use(state.shown(), ticks, partial),
+        sway: state.sway(partial),
         pitch: state.pitch(),
     }
 }
@@ -176,7 +166,7 @@ mod tests {
 
     fn run(state: &mut HandState, ticks: u32, carried: Option<Carried>) {
         for _ in 0..ticks {
-            state.advance(TICK, carried);
+            state.tick(carried);
         }
     }
 
@@ -231,29 +221,29 @@ mod tests {
     #[test]
     fn a_new_hand_raises_the_item_in_three_ticks() {
         let mut state = HandState::default();
-        state.advance(TICK, carried(0, 276));
+        state.tick(carried(0, 276));
         assert_eq!(state.shown().map(|w| w.item), Some(276));
         run(&mut state, 3, carried(0, 276));
         assert!((state.current - 1.0).abs() < 1e-5, "{}", state.current);
         run(&mut state, 1, carried(0, 276));
-        assert!(state.lowered().abs() < 1e-5, "{}", state.lowered());
+        assert!(state.lowered(0.0).abs() < 1e-5, "{}", state.lowered(0.0));
     }
 
     #[test]
     fn changing_the_item_lowers_it_before_the_new_one_shows() {
         let mut state = HandState::default();
         run(&mut state, 10, carried(0, 276));
-        assert!(state.lowered().abs() < 1e-5);
-        state.advance(TICK, carried(1, 261));
+        assert!(state.lowered(0.0).abs() < 1e-5);
+        state.tick(carried(1, 261));
         assert_eq!(state.shown().map(|w| w.item), Some(276));
         assert!((state.current - 0.6).abs() < 1e-5);
-        state.advance(TICK, carried(1, 261));
+        state.tick(carried(1, 261));
         assert!((state.current - 0.2).abs() < 1e-5);
         assert_eq!(state.shown().map(|w| w.item), Some(276));
-        state.advance(TICK, carried(1, 261));
+        state.tick(carried(1, 261));
         assert_eq!(state.shown().map(|w| w.item), Some(261));
         run(&mut state, 5, carried(1, 261));
-        assert!(state.lowered().abs() < 1e-5);
+        assert!(state.lowered(0.0).abs() < 1e-5);
     }
 
     #[test]
@@ -261,27 +251,25 @@ mod tests {
         let mut state = HandState::default();
         run(&mut state, 1, carried(0, 276));
         run(&mut state, 1, carried(0, 276));
-        state.advance(TICK / 2.0, carried(0, 276));
-        let lowered = state.lowered();
-        assert!(lowered > 0.0 && lowered < 1.0, "{lowered}");
-        assert!((state.partial() - 0.5).abs() < 1e-4);
+        let lowered = state.lowered(0.5);
+        assert!((lowered - 0.8).abs() < 1e-5, "{lowered}");
     }
 
     #[test]
     fn an_empty_hand_stays_raised_and_damage_alone_does_not_re_equip() {
         let mut state = HandState::default();
         run(&mut state, 5, None);
-        assert!(state.lowered().abs() < 1e-5);
+        assert!(state.lowered(0.0).abs() < 1e-5);
         assert!(state.shown().is_none());
         let mut worn = carried(0, 276);
         run(&mut state, 6, worn);
         worn.as_mut().unwrap().worn.damage = 40;
-        state.advance(TICK, worn);
+        state.tick(worn);
         assert!((state.current - 1.0).abs() < 1e-5);
         let mut block = carried(0, 35);
         run(&mut state, 6, block);
         block.as_mut().unwrap().worn.damage = 3;
-        state.advance(TICK, block);
+        state.tick(block);
         assert!(state.current < 1.0);
     }
 
@@ -320,14 +308,17 @@ mod tests {
         let mut state = HandState::default();
         state.set_look(10.0, 0.0);
         run(&mut state, 3, None);
-        assert_eq!(state.sway(), [0.0, 0.0]);
+        assert_eq!(state.sway(0.0), [0.0, 0.0]);
         state.set_look(50.0, 20.0);
-        state.advance(TICK, None);
-        let [pitch, yaw] = state.sway();
+        state.tick(None);
+        let [pitch, yaw] = state.sway(0.0);
         assert!((yaw - 40.0).abs() < 1e-3, "{yaw}");
         assert!((pitch - 20.0).abs() < 1e-3, "{pitch}");
+        let [pitch_half, yaw_half] = state.sway(0.5);
+        assert!((yaw_half - 30.0).abs() < 1e-3, "{yaw_half}");
+        assert!((pitch_half - 15.0).abs() < 1e-3, "{pitch_half}");
         run(&mut state, 20, None);
-        let [pitch, yaw] = state.sway();
+        let [pitch, yaw] = state.sway(0.0);
         assert!(pitch.abs() < 1e-3 && yaw.abs() < 1e-3);
     }
 
@@ -337,8 +328,8 @@ mod tests {
         state.set_look(179.0, 0.0);
         run(&mut state, 2, None);
         state.set_look(-179.0, 0.0);
-        state.advance(TICK, None);
-        let [_, yaw] = state.sway();
+        state.tick(None);
+        let [_, yaw] = state.sway(0.0);
         assert!((yaw - 2.0).abs() < 1e-3, "{yaw}");
     }
 
