@@ -1,0 +1,96 @@
+{
+ "name": "speed2_server_flags_and_speed_on_sneak",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 8,
+   "keys": "WR"
+  },
+  {
+   "ticks": 8,
+   "keys": "SN"
+  },
+  {
+   "ticks": 4,
+   "keys": ""
+  },
+  {
+   "ticks": 8,
+   "keys": "WR"
+  },
+  {
+   "ticks": 8,
+   "keys": "SN"
+  },
+  {
+   "ticks": 4,
+   "keys": ""
+  }
+ ],
+ "effects": [
+  {
+   "id": 1,
+   "amplifier": 1,
+   "duration": 1000000
+  }
+ ],
+ "events": [
+  {
+   "tick": 8,
+   "server_flags": 0
+  },
+  {
+   "tick": 8,
+   "server_speed": {
+    "base": 0.1,
+    "modifiers": [
+     {
+      "uuid": "91aeaa56-376b-4498-935b-2f7f68070635",
+      "amount": 0.4,
+      "operation": 2
+     }
+    ]
+   }
+  },
+  {
+   "tick": 28,
+   "server_flags": 0
+  },
+  {
+   "tick": 29,
+   "server_speed": {
+    "base": 0.1,
+    "modifiers": [
+     {
+      "uuid": "91aeaa56-376b-4498-935b-2f7f68070635",
+      "amount": 0.4,
+      "operation": 2
+     }
+    ]
+   }
+  }
+ ]
+}

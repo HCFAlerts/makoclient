@@ -1,0 +1,67 @@
+{
+ "name": "sprint_hit_server_reset_sneak",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 5,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRC"
+  },
+  {
+   "ticks": 4,
+   "keys": "WR"
+  },
+  {
+   "ticks": 8,
+   "keys": "SN"
+  },
+  {
+   "ticks": 4,
+   "keys": ""
+  }
+ ],
+ "entities": [
+  {
+   "type": "player",
+   "x": 0.5,
+   "y": 4.0,
+   "z": 3.5
+  }
+ ],
+ "events": [
+  {
+   "tick": 5,
+   "server_sprint": false
+  },
+  {
+   "tick": 10,
+   "server_flags": 0
+  }
+ ]
+}
