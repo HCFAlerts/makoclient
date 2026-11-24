@@ -69,6 +69,14 @@
   .phase li.done::before { background: #45d483; }
   .phase a { color: var(--blue-light); }
   .faq { display: grid; gap: 14px; margin-top: 36px; }
+  .shot { display: block; width: 100%; height: auto; border: 1px solid var(--edge); border-radius: 12px; }
+  .anim { margin-top: 32px; }
+  .pause { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+  .pause:hover { color: var(--text); }
+  .sub { margin: 56px 0 0; font-size: 24px; font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { .pause { display: none; } }
+  .shots { margin: 20px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 20px; }
+  .shots span { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
   .faq div { padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
   .faq h3 { margin: 0; font-size: 17px; font-weight: 600; }
   .faq p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
@@ -250,6 +258,48 @@
     <p class="fine">A browser demo on our own art, not a game screenshot. FPS is your browser's. In a new install every mod is off until you turn it on.</p>
   </section>
 
+  <section class="block" id="menu">
+    <p class="kicker">In game</p>
+    <h2>Press Right Shift.</h2>
+    <p class="lead">All 42 mods live in one menu. Search, turn one on, and change how it looks without leaving the game.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/tour.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/tour.gif" alt="A tour of the in-game menu: turning mods on, the crosshair editor, the zoom key and the settings" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
+    </div>
+    <ul class="shots">
+      <li><img class="shot" src="assets/menu/mods-mixed.webp" alt="The in-game mods menu with Keystrokes, FPS and Coordinates turned on" width="1280" height="725" loading="lazy" decoding="async"><span>Search, favorite and switch mods on.</span></li>
+      <li><img class="shot" src="assets/menu/crosshair-editor.webp" alt="The custom crosshair editor with a pixel grid and a preview" width="1280" height="725" loading="lazy" decoding="async"><span>Draw your own crosshair, pixel by pixel.</span></li>
+      <li><img class="shot" src="assets/menu/zoom.webp" alt="The zoom settings while a new key is being chosen" width="1280" height="725" loading="lazy" decoding="async"><span>Put each key where you want it.</span></li>
+      <li><img class="shot" src="assets/menu/mods-server.webp" alt="The mods menu on a server that locked Coordinates and Freelook" width="1280" height="725" loading="lazy" decoding="async"><span>When a server turns a mod off, you see it is locked.</span></li>
+    </ul>
+    <h3 class="sub">Mako or Sakura.</h3>
+    <p class="lead">Two themes come with the client. Switch between them in the menu settings.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/theme.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/theme.gif" alt="The menu settings switching from the Mako theme to the Sakura theme" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
+    </div>
+    <ul class="shots">
+      <li><img class="shot" src="assets/menu/title-mako.webp" alt="The title screen in the Mako theme, dark mountains by a lake" width="1280" height="720" loading="lazy" decoding="async"><span>Mako, the default theme.</span></li>
+      <li><img class="shot" src="assets/menu/title-sakura.webp" alt="The title screen in the Sakura theme, cherry blossoms by a lake" width="1280" height="720" loading="lazy" decoding="async"><span>Sakura.</span></li>
+    </ul>
+    <h3 class="sub">Your color.</h3>
+    <p class="lead">Pick one of eight accent colors, or any color you like.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/accent.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/accent.gif" alt="The same menu in eight accent colors" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
+    </div>
+    <p class="fine">The real in-game menus, put together from still frames. Button text on the title screen uses your Minecraft font in the game. In a new install every mod is off until you turn it on.</p>
+  </section>
+
   <section class="block" id="servers">
     <p class="kicker">For servers</p>
     <h2>Your server, your rules.</h2>
@@ -400,6 +450,7 @@
 </footer>
 <script src="scene.js"></script>
 <script src="showcase.js"></script>
+<script src="preview.js"></script>
 <script>
   (function () {
     const canvas = document.getElementById("sky");
