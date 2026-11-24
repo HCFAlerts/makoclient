@@ -540,6 +540,12 @@ impl Survival {
         if pulse.heal > 0.0 {
             self.vitals.heal(pulse.heal);
         }
+        if pulse.exhaustion > 0.0 {
+            self.vitals.exhaust(pulse.exhaustion);
+        }
+        if pulse.food > 0 {
+            self.vitals.eat(pulse.food, pulse.food as f32 * 2.0);
+        }
         if pulse.poison > 0.0 && self.vitals.health() > 1.0 {
             self.vitals.hurt(Damage::Magic, pulse.poison, 0);
         }
@@ -717,7 +723,7 @@ impl Survival {
         else {
             return false;
         };
-        let Some(meal) = meal_of(item) else {
+        let Some(meal) = meal_of(item, damage) else {
             return false;
         };
         clicker.finish_use();
@@ -727,7 +733,18 @@ impl Survival {
                 self.give_effect(world, effect);
             }
         }
+        if let Some((chance, list)) = food::side_effects(item, damage)
+            && self.rng.unit() < chance
+        {
+            for effect in list {
+                self.give_effect(world, effect);
+            }
+        }
         let emptied = world.inventory.held_mut().is_some_and(|stack| {
+            if let Some(left) = food::leftover_of(item) {
+                *stack = ItemStack::new(left, 1, 0);
+                return false;
+            }
             stack.count = stack.count.saturating_sub(1);
             stack.count == 0
         });
@@ -1774,6 +1791,42 @@ mod tests {
         live(&mut survival, &mut world, &mut player, 2400);
         assert!(world.effects.is_empty());
         assert_eq!(survival.vitals().absorption(), 0.0);
+    }
+
+    #[test]
+    fn hunger_drains_food_and_saturation_fills_it() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut player = standing(70.0);
+        survival.give_effect(&mut world, effect(17, 9, 600));
+        live(&mut survival, &mut world, &mut player, 200);
+        let drained = survival.vitals().food();
+        assert!((8..=14).contains(&drained), "{drained}");
+        survival.clear_effects(&mut world);
+        survival.give_effect(&mut world, effect(23, 0, 20));
+        live(&mut survival, &mut world, &mut player, 20);
+        assert_eq!(survival.vitals().food(), 20);
+    }
+
+    #[test]
+    fn stew_leaves_the_bowl() {
+        let mut world = world();
+        hold_with(&mut world, 282, 0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.vitals.exhaust(40.0);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(world.inventory.held().map(|stack| stack.item), Some(281));
+    }
+
+    #[test]
+    fn a_spider_eye_poisons() {
+        let mut world = world();
+        hold_with(&mut world, 375, 0);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert_eq!(world.effects.get(effects::POISON), Some(effect(19, 0, 100)));
     }
 
     #[test]

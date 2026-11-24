@@ -13,8 +13,10 @@ import net.minecraft.network.packet.s2c.play.EntityAttachS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAttributesS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusEffectS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
 import net.minecraft.network.packet.s2c.play.RemoveEntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
@@ -171,5 +173,20 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onGameStateChange", at = @At("HEAD"))
 	private void makoOracleGameState(GameStateChangeS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedWire(0x2B, packet);
+	}
+
+	@Inject(method = "onPlayerPositionLook", at = @At("HEAD"))
+	private void makoOracleTeleport(PlayerPositionLookS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x08, packet);
+	}
+
+	@Inject(method = "onPlayerPositionLook", at = @At("RETURN"))
+	private void makoOracleAfterTeleport(PlayerPositionLookS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().afterTeleport();
+	}
+
+	@Inject(method = "onEntityTrackerUpdate", at = @At("HEAD"))
+	private void makoOracleTracker(EntityTrackerUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x1C, packet);
 	}
 }

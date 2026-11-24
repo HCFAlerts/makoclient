@@ -46,6 +46,7 @@ pub struct SkyState {
     pub look: [f32; 3],
     pub fog_brightness: f32,
     pub eye_y: f32,
+    pub flat: bool,
     pub fog_start: f32,
 }
 
@@ -63,6 +64,7 @@ impl Default for SkyState {
             look: [0.0, 0.0, -1.0],
             fog_brightness: 1.0,
             eye_y: 64.0,
+            flat: false,
             fog_start: FOG_START_FRACTION,
         }
     }
@@ -82,6 +84,7 @@ const FLUID_SKY_RANGE: f32 = 16.0;
 const WATER_BREATHING_FOG_SCALE: f32 = 0.3;
 const WATER_BREATHING_FOG_LIFT: f32 = 0.6;
 const VOID_FOG_FACTOR: f32 = 0.031_25;
+const FLAT_VOID_FOG_FACTOR: f32 = 1.0;
 const SUNRISE_FOG_MIN_CHUNKS: u32 = 4;
 const SKYLIGHT_SUBTRACT_MAX: f32 = 11.0;
 const EYE_FOG_CHASE: f32 = 0.1;
@@ -444,7 +447,12 @@ impl Environment {
         }
         let dim = state.fog_brightness.clamp(0.0, 1.0);
         fog = fog.map(|c| c * dim);
-        let mut void = state.eye_y * VOID_FOG_FACTOR;
+        let mut void = state.eye_y
+            * if state.flat {
+                FLAT_VOID_FOG_FACTOR
+            } else {
+                VOID_FOG_FACTOR
+            };
         if state.blindness > 0 {
             void *= blindness_fog_scale(state.blindness);
             if density.is_none() {
@@ -823,6 +831,23 @@ mod tests {
             Some(12),
         );
         assert!(close(env.fog[0], 0.62) && close(env.fog[2], 0.8));
+    }
+
+    #[test]
+    fn a_flat_world_has_no_void_fog_on_the_classic_surface() {
+        let at = |flat| {
+            Environment::new(
+                SkyState {
+                    eye_y: 4.0,
+                    flat,
+                    ..SkyState::default()
+                },
+                Some(4),
+            )
+        };
+        let high = Environment::new(SkyState::default(), Some(4));
+        assert_eq!(at(true).fog, high.fog);
+        assert!(at(false).fog[2] < high.fog[2] * 0.02);
     }
 
     #[test]
