@@ -1,4 +1,5 @@
 import { decorate } from "./icons.js";
+import { filesView, rate } from "./files-ui.js";
 import { startScene } from "./scene.js";
 import {
   changedIds,
@@ -23,6 +24,7 @@ const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 const PAGES = ["play", "servers", "mods", "settings"];
 const LOG_POLL = 1000;
 const STATE_POLL = 1500;
+const IMPORT_WAIT = 4000;
 let state;
 let pending = null;
 let settingsWrites = Promise.resolve();
@@ -39,6 +41,7 @@ let shownCrash = null;
 let launchAfterSignIn = false;
 let startAfterSignIn = "launch_client";
 let startAfterDownload = null;
+let fileSamples = [];
 
 const defaults = {
   player_name: "MakoDev",
@@ -271,22 +274,27 @@ function filesFailed() {
   return !gameFiles().ready && gameFiles().progress.state === "failed";
 }
 
-function filesText() {
-  const progress = gameFiles().progress;
-  if (progress.state === "failed")
-    return `Could not download the Minecraft files. ${progress.message}`;
-  if (progress.state !== "running") return "";
-  const head = "Downloading Minecraft 1.8.9 files";
-  return progress.phase === "asset_objects"
-    ? `${head}… ${progress.percent}%`
-    : `${head}…`;
+function fileSpeed() {
+  const { state: step, phase, bytes_done: bytes } = gameFiles().progress;
+  const now = performance.now();
+  if (step !== "running" || phase !== "asset_objects") {
+    fileSamples = [];
+    return 0;
+  }
+  if (fileSamples.at(-1)?.bytes !== bytes) fileSamples.push({ at: now, bytes });
+  fileSamples = fileSamples.slice(-20);
+  return rate(fileSamples, now);
 }
 
 function renderGameFiles() {
   const running = filesRunning();
   const failed = filesFailed() && !state.session.running;
   $("#files-status").hidden = !(running || failed);
-  $("#files-text").textContent = filesText();
+  const view = filesView(gameFiles().progress, fileSpeed());
+  $("#files-text").textContent = view?.title ?? "";
+  $("#files-detail").textContent = view?.detail ?? "";
+  $("#files-bar").hidden = view?.percent == null;
+  $("#files-fill").style.width = `${view?.percent ?? 0}%`;
   $("#files-retry").hidden = !failed;
   $("#files-cancel").hidden = !running;
 }
@@ -439,8 +447,33 @@ function renderUpdate() {
   }
 }
 
+const BUSY_BUTTONS = {
+  check: "#check-updates",
+  install: "#restart-update",
+  stop: "#stop",
+  cancel: "#files-cancel",
+};
+
+function setBusy(button, busy) {
+  if (!button) return;
+  if (busy) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+}
+
+async function busyWhile(button, action) {
+  if (button.getAttribute("aria-busy") === "true") return;
+  setBusy(button, true);
+  try {
+    await action();
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 async function run(name, command, args, done) {
   if (preview || actionBusy()) return;
+  const button = BUSY_BUTTONS[name] && $(BUSY_BUTTONS[name]);
+  setBusy(button, true);
   pending = name;
   updateSession();
   try {
@@ -450,6 +483,7 @@ async function run(name, command, args, done) {
   } catch (error) {
     notice(errorText(error), true);
   } finally {
+    setBusy(button, false);
     pending = null;
     renderAccount();
     updateSession();
@@ -965,7 +999,7 @@ $("#files-retry").addEventListener("click", () =>
 );
 $("#files-cancel").addEventListener("click", () => {
   startAfterDownload = null;
-  run("cancel", "cancel_download");
+  run("cancel", "cancel_download", undefined, () => notify("Download cancelled."));
 });
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
@@ -986,16 +1020,19 @@ async function openBetaPage(target) {
 
 $("#beta-buy").addEventListener("click", () => openBetaPage("beta"));
 $("#beta-waitlist").addEventListener("click", () => openBetaPage("waitlist"));
-$("#beta-recheck").addEventListener("click", async () => {
+$("#beta-recheck").addEventListener("click", (event) => {
   if (preview) {
     notify("The browser preview has no beta server.");
     return;
   }
-  try {
-    await invoke("recheck_beta");
-  } catch (error) {
-    notice(errorText(error), true);
-  }
+  busyWhile(event.currentTarget, async () => {
+    try {
+      await invoke("recheck_beta");
+      notify("Checking your beta access again.");
+    } catch (error) {
+      notice(errorText(error), true);
+    }
+  });
 });
 
 $("#stop").addEventListener("click", async () => {
@@ -1047,7 +1084,9 @@ $("#view-log").addEventListener("click", () => {
 });
 $("#log-dialog").addEventListener("close", stopLogPolling);
 $("#close-log").addEventListener("click", () => $("#log-dialog").close());
-$("#refresh-log").addEventListener("click", () => readLog(true));
+$("#refresh-log").addEventListener("click", (event) =>
+  busyWhile(event.currentTarget, () => readLog(true)),
+);
 
 const previewCrash = {
   name: "crash-2026-11-18_12.00.00-client.txt",
@@ -1117,7 +1156,7 @@ $("#crash-open").addEventListener("click", async () => {
   }
   try {
     await invoke("open_crash_report");
-    crashStatus("");
+    crashStatus("Crash report opened.");
   } catch (error) {
     crashStatus(errorText(error));
   }
@@ -1164,8 +1203,10 @@ const MODS = [
   ["Stopwatch", "PvP HUD", "A stopwatch on a key: press to start, again to stop, again to reset."],
   ["Combo counter", "PvP HUD", "Counts your hits on players in a row without taking damage."],
   ["Health indicator", "PvP HUD", "Shows the health of other players under their name tag and above mobs."],
+  ["Block info", "PvP HUD", "Shows the name of the block you are looking at and the tool it needs."],
   ["Cooldowns", "PvP HUD", "Shows a timer after you throw an ender pearl or eat a golden apple."],
   ["Clock", "PvP HUD", "Shows the local time."],
+  ["Pack display", "PvP HUD", "Lists your active resource packs and opens the pack organizer in game."],
   ["Server address", "PvP HUD", "Shows the address of the server you joined."],
   ["Memory", "Performance", "Shows how much memory the game process uses."],
   ["Toggle sneak", "PvP HUD", "Press sneak once to keep sneaking."],
@@ -1174,10 +1215,17 @@ const MODS = [
   ["FOV changer", "Visual", "Stops sprinting and speed effects from changing your field of view."],
   ["Hit colour", "Visual", "Changes the colour and strength of the red flash on hurt entities."],
   ["Nick hider", "Visual", "Replaces your own name with a custom text on your screen. Servers never see it."],
-  ["Glint color", "Visual", "Changes the color of the enchantment glint."],
+  ["Glint color", "Visual", "Changes the color and speed of the enchantment glint."],
   ["Motion blur", "Visual", "Blends each frame of the world with the one before it."],
+  ["Particle changer", "Visual", "Shows more or bigger crit and sharpness particles when hits land."],
+  ["Menu blur", "Visual", "Blurs the game behind menus and inventories and sets its colour strength."],
+  ["TNT countdown", "Visual", "Shows the seconds left above lit TNT."],
+  ["Chunk borders", "Visual", "Draws lines on the edges of the chunk you stand in, like F3+G."],
+  ["Scrollable tooltips", "Visual", "Scroll item tooltips that are taller than the screen with the mouse wheel."],
+  ["Environment", "Visual", "Sets your own time of day, weather, fog and clouds. Only you see it."],
   ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],
-  ["1.7 animations", "Visual", "Brings back the 1.7 look of blocking, held items and eating. Drawing only."],
+  ["Waypoints", "Visual", "Marks places you save yourself, with a name, a color, the distance and a beacon line. Saved per server and per world."],
+  ["1.7 animations", "Visual", "Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only."],
 ];
 const modGrid = $("#mod-grid");
 const modFilters = document.querySelectorAll(".filter-button");
@@ -1213,6 +1261,12 @@ for (const button of modFilters) {
   });
 }
 renderMods("all");
+modGrid.addEventListener("click", (event) => {
+  const card = event.target.closest(".mod-card");
+  if (!card) return;
+  const name = card.querySelector("h3").textContent;
+  notify(`${name}: turn it on in the game. Press Right Shift.`);
+});
 
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));
@@ -1238,8 +1292,7 @@ const consent = $("#consent-dialog");
 function answerConsent(analytics) {
   consent.close();
   saveSetting("analytics", analytics, "usage statistics and benchmark results");
-  if (!state.preferences.quick_setup_offered && state.client_available)
-    openQuickSetup();
+  continueFirstRun();
 }
 $("#consent-allow").addEventListener("click", () => answerConsent(true));
 $("#consent-decline").addEventListener("click", () => answerConsent(false));
@@ -1557,9 +1610,9 @@ function previewGameFiles(mode) {
         version: "1.8.9",
         phase: "asset_objects",
         done: 420,
-        total: 1000,
-        bytes_done: 42,
-        bytes_total: 100,
+        total: 726,
+        bytes_done: 44040192,
+        bytes_total: 104857600,
         percent: 45,
       },
     };
@@ -1645,7 +1698,8 @@ const previewImport = {
     if (previewOptions.get("import") === "none") return [];
     return [
       { source: "lunar", label: "Lunar Client", profile: "default", minecraft_version: "1.8.9", supported: true, icon: previewLogo },
-      { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: null, supported: false },
+      { source: "badlion", label: "Badlion Client", profile: null, minecraft_version: "1.8.9", supported: true },
+      { source: "labymod", label: "LabyMod", profile: null, minecraft_version: null, supported: true },
       { source: "vanilla", label: "Minecraft", profile: null, minecraft_version: "1.8.9", supported: true },
     ];
   },
@@ -1673,6 +1727,15 @@ const previewImport = {
         item("key:key.jump", "controls", "key.jump", key(57), key(57)),
         item("option:mouseSensitivity", "controls", "Mouse sensitivity", text("0.5", "100%"), text("0.42", "84%")),
         item("mod:zoom:key", "controls", "Zoom: Key", key(46), key(29)),
+      ]],
+      ["sound", [
+        item("sound:music", "sound", "Music", text("1", "100%"), text("0.25", "25%")),
+      ]],
+      ["packs", [
+        item("option:resourcePacks", "packs", "Resource pack order", text("[]", "Default only"), text('["Faithful.zip"]', "Faithful.zip")),
+      ]],
+      ["servers", [
+        item("server:mc.hypixel.net", "servers", "Hypixel", null, text("mc.hypixel.net", "mc.hypixel.net")),
       ]],
       ["mods", [
         item("mod:keystrokes", "mods", "Keystrokes", { kind: "switch", on: false }, { kind: "switch", on: true }),
@@ -1772,7 +1835,9 @@ function importStatus(message, tone = "") {
 }
 
 function syncImportBusy() {
-  for (const control of document.querySelectorAll("#import-section button"))
+  for (const control of document.querySelectorAll(
+    "#import-section button, #import-welcome button",
+  ))
     control.disabled = importView.busy;
 }
 
@@ -1842,10 +1907,53 @@ function setImportEntry(source, entry) {
 function renderImportSources() {
   const offers = visibleOffers();
   $("#import-empty").hidden = importView.sources === null || offers.length > 0;
-  $("#import-sources").replaceChildren(...offers.map(sourceRow));
-  decorate($("#import-sources"));
+  for (const list of [$("#import-sources"), $("#import-welcome-sources")]) {
+    list.replaceChildren(...offers.map(sourceRow));
+    decorate(list);
+  }
+  const imported = offers.some(
+    (source) => importView.entries.get(source.source)?.kind === "done",
+  );
+  $("#import-welcome-done").textContent = imported ? "Continue" : "Not now";
+  $("#import-welcome-done").classList.toggle("accent", imported);
   syncImportBusy();
 }
+
+const importWelcome = $("#import-welcome");
+
+async function continueFirstRun() {
+  await importReady;
+  const offer =
+    state.preferences.import_hint === "open" &&
+    (await savedImportHint()) === "open" &&
+    visibleOffers().length > 0;
+  if (offer && !document.querySelector("dialog[open]")) {
+    importHint.closed = true;
+    importWelcome.showModal();
+  } else continueToQuickSetup();
+}
+
+function continueToQuickSetup() {
+  if (!state.preferences.quick_setup_offered && state.client_available)
+    openQuickSetup();
+}
+
+async function savedImportHint() {
+  try {
+    return await importCall("import_hint");
+  } catch {
+    return null;
+  }
+}
+
+$("#import-welcome-done").addEventListener("click", () => importWelcome.close());
+importWelcome.addEventListener("cancel", (event) => {
+  if (importView.busy) event.preventDefault();
+});
+importWelcome.addEventListener("close", () => {
+  markImportHint("dismissed");
+  continueToQuickSetup();
+});
 
 const importHint = {
   result: null,
@@ -2033,7 +2141,7 @@ async function runImportUndo(backup, source = null) {
   return { message, error };
 }
 
-$("#import-sources").addEventListener("click", (event) => {
+function importClick(event) {
   const control = event.target.closest("[data-act]");
   if (!control || control.disabled) return;
   const source = control.dataset.source;
@@ -2051,9 +2159,13 @@ $("#import-sources").addEventListener("click", (event) => {
       importView.dismissed.add(source);
       markImportHint("dismissed");
       renderImportSources();
+      if (importWelcome.open && visibleOffers().length === 0)
+        importWelcome.close();
       break;
   }
-});
+}
+for (const list of [$("#import-sources"), $("#import-welcome-sources")])
+  list.addEventListener("click", importClick);
 
 function showHintResult(result, backup = null) {
   importHint.result = result;
@@ -2106,8 +2218,12 @@ for (const dialog of document.querySelectorAll("dialog"))
 for (const button of document.querySelectorAll('[data-page="play"]'))
   button.addEventListener("click", () => setTimeout(renderImportHint));
 
+let importReady = Promise.resolve();
 function startImport() {
-  loadImportSources();
+  importReady = Promise.race([
+    loadImportSources(),
+    new Promise((resolve) => setTimeout(resolve, IMPORT_WAIT)),
+  ]);
   setInterval(() => {
     if (document.hidden) return;
     renderImportHint();
@@ -2126,8 +2242,7 @@ try {
   renderQuickSetup();
   startImport();
   if (state.preferences.analytics == null) consent.showModal();
-  else if (!state.preferences.quick_setup_offered && state.client_available)
-    openQuickSetup();
+  else continueFirstRun();
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";

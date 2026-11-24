@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -54,15 +54,9 @@ impl GameSession {
         out.flush()
     }
 
-    pub fn read_from(input: impl Read) -> Result<Self, HandoffError> {
-        let mut bytes = Zeroizing::new(Vec::new());
-        input
-            .take(MAX_HANDOFF_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_HANDOFF_BYTES {
-            return Err(HandoffError::TooLarge);
-        }
-        let line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
+    pub fn read_from(input: &mut impl BufRead) -> Result<Self, HandoffError> {
+        let bytes = crate::channel::next_line(input)?.ok_or(HandoffError::Invalid)?;
+        let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         let session: Self = serde_json::from_slice(line).map_err(|_| HandoffError::Invalid)?;
         if !session.is_valid() {
             return Err(HandoffError::Invalid);
@@ -124,7 +118,7 @@ mod tests {
         session().write_to(&mut pipe).unwrap();
         assert!(pipe.ends_with(b"\n"));
         pipe.extend_from_slice(b"ignored second line");
-        assert_eq!(GameSession::read_from(&pipe[..]).unwrap(), session());
+        assert_eq!(GameSession::read_from(&mut &pipe[..]).unwrap(), session());
         assert!(!format!("{:?}", session()).contains("MC-TOKEN"));
     }
 
@@ -132,7 +126,7 @@ mod tests {
     fn handoff_rejects_bad_or_oversized_input() {
         let too_large = vec![b' '; MAX_HANDOFF_BYTES + 1];
         assert!(matches!(
-            GameSession::read_from(&too_large[..]),
+            GameSession::read_from(&mut &too_large[..]),
             Err(HandoffError::TooLarge)
         ));
         for text in [
@@ -147,7 +141,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    GameSession::read_from(text.as_bytes()),
+                    GameSession::read_from(&mut text.as_bytes()),
                     Err(HandoffError::Invalid)
                 ),
                 "{text}"

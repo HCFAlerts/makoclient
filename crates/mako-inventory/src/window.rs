@@ -296,6 +296,8 @@ pub struct Window {
     pub(crate) dropped: Vec<ItemStack>,
     action: i16,
     pub(crate) merge: Option<std::ops::Range<usize>>,
+    pub locked: Option<usize>,
+    pub take_whole: Option<usize>,
 }
 
 impl Window {
@@ -309,6 +311,8 @@ impl Window {
             dropped: Vec::new(),
             action: 0,
             merge: None,
+            locked: None,
+            take_whole: None,
         }
     }
 
@@ -323,6 +327,8 @@ impl Window {
             dropped: Vec::new(),
             action: 0,
             merge: None,
+            locked: None,
+            take_whole: None,
         }
     }
 

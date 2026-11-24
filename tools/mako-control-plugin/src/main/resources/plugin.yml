@@ -1,0 +1,17 @@
+name: MakoControl
+version: 1.0.0
+main: eu.makoclient.control.MakoControlPlugin
+description: Example server plugin for controlling Mako Client mods over mako:control
+authors:
+  - Mako Client
+
+commands:
+  makocontrol:
+    description: Manage disabled Mako Client mods
+    usage: /makocontrol <disable <id|*> [reason]|enable <id|*>|list>
+    permission: makocontrol.admin
+
+permissions:
+  makocontrol.admin:
+    description: Allows managing Mako Client mod rules
+    default: op

@@ -121,18 +121,21 @@ test("success row has a check, the count, the summary and Undo", () => {
         groups: [
           { group: "video", items: [item("a"), item("b"), item("c")] },
           { group: "controls", items: [item("d")] },
+          { group: "sound", items: [item("g")] },
+          { group: "packs", items: [item("h")] },
+          { group: "servers", items: [item("i"), item("j")] },
           { group: "mods", items: [] },
           { group: "hud", items: [item("e"), item("f")] },
         ],
       },
-      ["a", "b", "c", "d", "e", "f"],
+      ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
     ),
     backup: { id: "x" },
   });
   assert.equal(model.state, "done");
   assert.equal(model.icon, "check");
   assert.equal(model.text, "Imported 23 settings from Lunar Client");
-  assert.equal(model.summary, "Video 3 · Controls 1 · HUD 2");
+  assert.equal(model.summary, "Video 3 · Controls 1 · Sound 1 · Resource packs 1 · Servers 2 · HUD 2");
   assert.deepEqual(labels(model), ["Undo"]);
 });
 

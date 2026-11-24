@@ -68,7 +68,9 @@ impl Window {
             .merge
             .as_ref()
             .is_none_or(|slots| slots.contains(&index));
-        allowed && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
+        allowed
+            && self.locked != Some(index)
+            && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
     fn take_from_slot(
@@ -149,6 +151,12 @@ impl Window {
         mode: i32,
         creative: bool,
     ) -> Option<ItemStack> {
+        if self.locked.is_some() && self.locked == usize::try_from(slot).ok() && mode != 5 {
+            return None;
+        }
+        if self.take_whole.is_some() && self.take_whole == usize::try_from(slot).ok() {
+            return self.whole_click(inv, cursor, slot, button, mode, creative);
+        }
         if self.crafting_columns().is_none() {
             return self.slot_click_inner(inv, cursor, slot, button, mode, creative);
         }
@@ -165,6 +173,40 @@ impl Window {
             self.predict_crafting(inv);
         }
         result
+    }
+
+    fn whole_click(
+        &mut self,
+        inv: &mut Inventory,
+        cursor: &mut Option<ItemStack>,
+        slot: i32,
+        button: i32,
+        mode: i32,
+        creative: bool,
+    ) -> Option<ItemStack> {
+        let button = match (mode, button) {
+            (0, 1) => 0,
+            (4, 0) => 1,
+            _ => button,
+        };
+        if mode == 1 {
+            let mut trial = self.clone();
+            let mut trial_inv = inv.clone();
+            let mut trial_cursor = cursor.clone();
+            trial.slot_click_inner(
+                &mut trial_inv,
+                &mut trial_cursor,
+                slot,
+                button,
+                mode,
+                creative,
+            );
+            let index = usize::try_from(slot).ok()?;
+            if trial.stack(&trial_inv, index).is_some() {
+                return None;
+            }
+        }
+        self.slot_click_inner(inv, cursor, slot, button, mode, creative)
     }
 
     fn slot_click_inner(
@@ -405,13 +447,15 @@ impl Window {
                     continue;
                 };
                 let full = candidate.count == max_stack(candidate.item);
+                let take = (max - held.count).min(candidate.count);
+                let whole = self.take_whole != Some(i) || take == candidate.count;
                 let eligible = self.can_add(inv, i, &held, true)
                     && self.can_merge_slot(i)
+                    && whole
                     && (pass != 0 || !full);
                 if !eligible {
                     continue;
                 }
-                let take = (max - held.count).min(candidate.count);
                 if let Some(part) = self.take_from_slot(inv, i, take) {
                     held.count += part.count;
                 }
@@ -760,6 +804,68 @@ mod tests {
 
     fn held(inv: &Inventory, index: usize) -> Option<ItemStack> {
         inv.slot(index).cloned()
+    }
+
+    #[test]
+    fn a_locked_slot_ignores_clicks() {
+        let mut window = Window::open(1, Layout::anvil());
+        let mut inv = Inventory::default();
+        let mut cursor = None;
+        put(&mut window, &mut inv, 2, 276, 1);
+        window.locked = Some(2);
+        for mode in 0..=4 {
+            click(&mut window, &mut inv, &mut cursor, 2, 0, mode);
+        }
+        assert_eq!(cursor, None);
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(276, 1, 0)));
+        window.locked = None;
+        click(&mut window, &mut inv, &mut cursor, 2, 0, 0);
+        assert_eq!(cursor, Some(ItemStack::new(276, 1, 0)));
+    }
+
+    #[test]
+    fn double_click_does_not_gather_from_a_locked_slot() {
+        let mut window = Window::open(1, Layout::anvil());
+        let mut inv = Inventory::default();
+        let mut cursor = Some(ItemStack::new(4, 3, 0));
+        put(&mut window, &mut inv, 2, 4, 5);
+        window.locked = Some(2);
+        click(&mut window, &mut inv, &mut cursor, 3, 0, 6);
+        assert_eq!(cursor, Some(ItemStack::new(4, 3, 0)));
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(4, 5, 0)));
+    }
+
+    #[test]
+    fn a_take_whole_slot_gives_up_its_stack_only_in_full() {
+        let mut window = Window::open(1, Layout::anvil());
+        let mut inv = Inventory::default();
+        window.take_whole = Some(2);
+        let mut cursor = None;
+        put(&mut window, &mut inv, 2, 4, 16);
+        click(&mut window, &mut inv, &mut cursor, 2, 1, 0);
+        assert_eq!(cursor.take(), Some(ItemStack::new(4, 16, 0)));
+        assert_eq!(at(&window, &inv, 2), None);
+        put(&mut window, &mut inv, 2, 4, 16);
+        click(&mut window, &mut inv, &mut cursor, 2, 0, 4);
+        assert_eq!(window.dropped, vec![ItemStack::new(4, 16, 0)]);
+        assert_eq!(at(&window, &inv, 2), None);
+        for slot in 4..39 {
+            put(&mut window, &mut inv, slot, 1, 64);
+        }
+        put(&mut window, &mut inv, 3, 4, 56);
+        put(&mut window, &mut inv, 2, 4, 16);
+        click(&mut window, &mut inv, &mut cursor, 2, 0, 1);
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(4, 16, 0)));
+        assert_eq!(at(&window, &inv, 3), Some(ItemStack::new(4, 56, 0)));
+        window.set_stack(&mut inv, 3, None);
+        cursor = Some(ItemStack::new(4, 56, 0));
+        click(&mut window, &mut inv, &mut cursor, 3, 0, 6);
+        assert_eq!(cursor, Some(ItemStack::new(4, 56, 0)));
+        assert_eq!(at(&window, &inv, 2), Some(ItemStack::new(4, 16, 0)));
+        cursor = Some(ItemStack::new(4, 40, 0));
+        click(&mut window, &mut inv, &mut cursor, 3, 0, 6);
+        assert_eq!(cursor, Some(ItemStack::new(4, 56, 0)));
+        assert_eq!(at(&window, &inv, 2), None);
     }
 
     fn seeded_table(item: u16, count: u8) -> (Window, Inventory, Option<ItemStack>) {

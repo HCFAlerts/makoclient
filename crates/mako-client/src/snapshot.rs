@@ -9,8 +9,8 @@ use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, HandArm,
-    INVENTORY_MODEL_SCALE, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, FrameContent,
+    HandArm, INVENTORY_MODEL_SCALE, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
     PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
 };
 
@@ -1887,13 +1887,23 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                         slot: row * MAP_WALL.0 + column,
                         icons: &[],
                     };
-                    mesh.item_frame(at, 2, None, Some(&card), 0, day);
+                    mesh.item_frame(at, 2, FrameContent::Map(Some(&card)), 0, day);
                 }
             }
             let sword = held(276);
             let beside = wall + Vec3::new(2.0, 0.0, 0.0);
-            mesh.item_frame(beside, 2, sword.as_ref(), None, 0, day);
-            mesh.item_frame(beside + Vec3::NEG_Y, 2, None, None, 0, day);
+            let sword = sword
+                .as_ref()
+                .map_or(FrameContent::Empty, FrameContent::Item);
+            mesh.item_frame(beside, 2, sword, 0, day);
+            mesh.item_frame(beside + Vec3::NEG_Y, 2, FrameContent::Empty, 0, day);
+            mesh.item_frame(
+                beside + Vec3::NEG_Y * 2.0,
+                2,
+                FrameContent::Map(None),
+                0,
+                day,
+            );
         }
         "objects-hanging" => {
             for (i, motive) in [0u8, 7, 12, 14, 20, 24].into_iter().enumerate() {
@@ -1909,7 +1919,8 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 } else {
                     apple.as_ref()
                 };
-                mesh.item_frame(at, 2, item, None, i * 2, day);
+                let item = item.map_or(FrameContent::Empty, FrameContent::Item);
+                mesh.item_frame(at, 2, item, i * 2, day);
             }
         }
         "objects-vehicles" => {
@@ -2994,7 +3005,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("screenshot-panel") {
         let now = Instant::now();
-        let mut panel = crate::screenshot_panel::ScreenshotPanel::system();
+        let mut panel = crate::screenshot_panel::ScreenshotPanel::system(None);
         let shot = mako_render::Screenshot {
             width: 1,
             height: 1,
@@ -3129,6 +3140,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some((mods, Some(menu))) = &mod_scene {
         renderer.set_background_blur(menu.blur_background(mods));
+        renderer.set_background_look(mako_render::BlurLook::MODS_MENU);
     }
     if scene.name == Some("mods-glass") {
         renderer.set_region_blur(true);

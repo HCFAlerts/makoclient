@@ -2,7 +2,8 @@ use mako_mods::{ModConfig, Placement, SettingKind, SettingValue, format_color};
 use serde::Serialize;
 
 use crate::merge::{option_value, same_value};
-use crate::report::{Client, ImportReport, Unmapped};
+use crate::report::{Client, ImportReport, ServerImport, Unmapped};
+use crate::saved::SavedFiles;
 
 const CONTROL_OPTIONS: &[&str] = &["mouseSensitivity", "invertYMouse"];
 
@@ -30,19 +31,45 @@ const LABELS: &[(&str, &str)] = &[
     ("chatWidth", "Chat width"),
     ("chatHeightFocused", "Chat height (open)"),
     ("chatHeightUnfocused", "Chat height (closed)"),
+    ("resourcePacks", "Resource pack order"),
 ];
+
+const SOUND_LABELS: &[(&str, &str)] = &[
+    ("master", "Master volume"),
+    ("music", "Music"),
+    ("record", "Jukebox/Note blocks"),
+    ("weather", "Weather"),
+    ("block", "Blocks"),
+    ("hostile", "Hostile creatures"),
+    ("neutral", "Friendly creatures"),
+    ("player", "Players"),
+    ("ambient", "Ambient/Environment"),
+];
+
+const VOLUME_STEP: f32 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     Video,
     Controls,
+    Sound,
+    Packs,
+    Servers,
     Mods,
     Hud,
 }
 
 impl Group {
-    pub const ALL: [Self; 4] = [Self::Video, Self::Controls, Self::Mods, Self::Hud];
+    pub const ALL: [Self; 7] = [
+        Self::Video,
+        Self::Controls,
+        Self::Sound,
+        Self::Packs,
+        Self::Servers,
+        Self::Mods,
+        Self::Hud,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -94,12 +121,17 @@ pub(crate) enum Action {
         id: &'static str,
         placement: Placement,
     },
+    Sound {
+        category: String,
+        volume: f32,
+    },
+    Server(ServerImport),
 }
 
 impl Action {
     pub(crate) fn apply(&self, config: &mut ModConfig) {
         match self {
-            Self::Option { .. } => {}
+            Self::Option { .. } | Self::Sound { .. } | Self::Server(_) => {}
             Self::Enable { id, on } => config.set_enabled(id, *on),
             Self::Setting { id, key, value } => {
                 config.set_value(id, key, *value);
@@ -222,6 +254,11 @@ fn option_shown(key: &str, value: &str) -> String {
             _ => "Auto",
         }
         .into(),
+        ("resourcePacks", _, _) => match serde_json::from_str::<Vec<String>>(value) {
+            Ok(packs) if packs.is_empty() => "Default only".into(),
+            Ok(packs) => packs.join(", "),
+            Err(_) => value.to_string(),
+        },
         ("fancyGraphics", _, "true") => "Fancy".into(),
         ("fancyGraphics", _, "false") => "Fast".into(),
         (_, _, "true") => "On".into(),
@@ -270,6 +307,9 @@ fn option_items(report: &ImportReport, options: &str, items: &mut Vec<PlanItem>)
             None if CONTROL_OPTIONS.contains(&key) => {
                 (format!("option:{key}"), Group::Controls, label_for(key))
             }
+            None if key == "resourcePacks" => {
+                (format!("option:{key}"), Group::Packs, label_for(key))
+            }
             None => (format!("option:{key}"), Group::Video, label_for(key)),
         };
         items.push(PlanItem {
@@ -286,6 +326,57 @@ fn option_items(report: &ImportReport, options: &str, items: &mut Vec<PlanItem>)
                 value: value.to_string(),
             },
         });
+    }
+}
+
+fn volume_value(volume: f32) -> ItemValue {
+    ItemValue::Text {
+        text: volume.to_string(),
+        shown: format!("{}%", (volume * 100.0).round() as i32),
+    }
+}
+
+fn saved_items(report: &ImportReport, saved: &SavedFiles, items: &mut Vec<PlanItem>) {
+    for (category, volume) in &report.sounds {
+        let Some((_, label)) = SOUND_LABELS.iter().find(|(name, _)| name == category) else {
+            continue;
+        };
+        let current = saved.volume(category);
+        items.push(PlanItem {
+            id: format!("sound:{category}"),
+            group: Group::Sound,
+            label: (*label).to_string(),
+            current: Some(volume_value(current)),
+            imported: volume_value(*volume),
+            selected: true,
+            unchanged: (current - volume).abs() < VOLUME_STEP,
+            best_effort: false,
+            action: Action::Sound {
+                category: category.clone(),
+                volume: *volume,
+            },
+        });
+    }
+    for server in &report.servers {
+        let known = saved.knows_server(&server.address);
+        items.push(PlanItem {
+            id: format!("server:{}", server.address.to_ascii_lowercase()),
+            group: Group::Servers,
+            label: server.name.clone(),
+            current: known.then(|| server_value(&server.address)),
+            imported: server_value(&server.address),
+            selected: true,
+            unchanged: known,
+            best_effort: false,
+            action: Action::Server(server.clone()),
+        });
+    }
+}
+
+fn server_value(address: &str) -> ItemValue {
+    ItemValue::Text {
+        text: address.to_string(),
+        shown: address.to_string(),
     }
 }
 
@@ -373,9 +464,15 @@ fn mod_items(report: &ImportReport, config: &ModConfig, items: &mut Vec<PlanItem
     }
 }
 
-pub(crate) fn build(report: &ImportReport, options: &str, config: &ModConfig) -> ImportPlan {
+pub(crate) fn build(
+    report: &ImportReport,
+    options: &str,
+    config: &ModConfig,
+    saved: &SavedFiles,
+) -> ImportPlan {
     let mut items = Vec::new();
     option_items(report, options, &mut items);
+    saved_items(report, saved, &mut items);
     mod_items(report, config, &mut items);
     let groups = Group::ALL
         .into_iter()

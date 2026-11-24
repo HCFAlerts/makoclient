@@ -10,6 +10,7 @@ mod delta;
 mod download;
 mod import;
 mod keychain;
+mod link;
 mod mods;
 mod preferences;
 mod process;
@@ -385,12 +386,14 @@ async fn start_client(
             ),
         };
         let args = process::arguments(&launcher.preferences, session.as_ref(), start)?;
+        let provider: Arc<dyn link::Provider> = launcher.accounts.clone();
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
             &args,
             session.as_ref(),
             minecraft_dir.as_deref(),
+            provider,
         )?;
         launcher.snapshot()
     })?;

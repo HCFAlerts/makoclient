@@ -1,0 +1,12 @@
+# Reason shown in Mako Client when a disabled mod has no custom reason.
+default-reason: "Disabled by this server."
+
+# Mods disabled for Mako Client players on join.
+# Entries can be plain ids ("freelook"), maps with id and reason, or "*" for all mods:
+#   - freelook
+#   - id: zoom
+#     reason: "Zoom is disabled here."
+disabled: []
+
+# Exceptions re-allowed when "*" is in disabled.
+allowed: []

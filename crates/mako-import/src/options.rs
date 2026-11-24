@@ -93,8 +93,17 @@ const ACTION_IDS: &[&str] = &[
 #[derive(Debug, Default)]
 pub(crate) struct Mapped {
     pub lines: Vec<String>,
+    pub sounds: Vec<(String, f32)>,
     pub unmapped: Vec<Unmapped>,
 }
+
+pub(crate) const SOUND_CATEGORIES: &[&str] = &[
+    "master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient",
+];
+const MODERN_SOUND_CATEGORIES: &[&str] = &["voice", "ui"];
+const MAX_PACKS: usize = 64;
+const MAX_PACK_CHARS: usize = 128;
+const BUILTIN_PACKS: &[&str] = &["vanilla", "fabric", "programmer_art", "high_contrast"];
 
 enum KeyOutcome {
     Code(i32),
@@ -190,6 +199,42 @@ fn video(key: &str, value: &str) -> Option<(String, String)> {
     }
 }
 
+fn valid_pack(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_PACK_CHARS
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+}
+
+fn resource_packs(value: &str) -> Option<String> {
+    let names: Vec<String> = serde_json::from_str(value.trim()).ok()?;
+    let modern = names
+        .iter()
+        .any(|name| name.starts_with("file/") || BUILTIN_PACKS.contains(&name.as_str()));
+    let mut packs: Vec<String> = Vec::new();
+    for name in names.iter().take(MAX_PACKS * 2) {
+        let name = if modern {
+            match name.strip_prefix("file/") {
+                Some(file) => file,
+                None => continue,
+            }
+        } else {
+            name.as_str()
+        };
+        if valid_pack(name) && !packs.iter().any(|known| known == name) {
+            packs.push(name.to_string());
+        }
+    }
+    if modern {
+        packs.reverse();
+    }
+    packs.truncate(MAX_PACKS);
+    serde_json::to_string(&packs).ok()
+}
+
 fn is_bound(value: &str) -> bool {
     let text = plain(value);
     !text.is_empty() && text != "0" && text != "key.keyboard.unknown"
@@ -240,9 +285,25 @@ pub(crate) fn json_pairs(map: &Map<String, Value>) -> Vec<(String, String)> {
 pub(crate) fn map_options(pairs: &[(String, String)], mode: KeyMode) -> Mapped {
     let mut entries = Vec::new();
     let mut unmapped = Vec::new();
+    let mut sounds: Vec<(String, f32)> = Vec::new();
     let mut keys_skipped = false;
     for (key, value) in pairs {
-        if let Some(id) = key.strip_prefix("key_") {
+        if let Some(category) = key.strip_prefix("soundCategory_") {
+            if SOUND_CATEGORIES.contains(&category) {
+                if let Some(volume) = unit(value) {
+                    match sounds.iter_mut().find(|(name, _)| name == category) {
+                        Some(entry) => entry.1 = volume,
+                        None => sounds.push((category.to_string(), volume)),
+                    }
+                }
+            } else if MODERN_SOUND_CATEGORIES.contains(&category) {
+                unmapped.push(note(key, Reason::NoEquivalent));
+            }
+        } else if key == "resourcePacks" {
+            if let Some(packs) = resource_packs(value) {
+                set(&mut entries, key.clone(), packs);
+            }
+        } else if let Some(id) = key.strip_prefix("key_") {
             if !id.starts_with("key.") {
                 continue;
             }
@@ -276,6 +337,7 @@ pub(crate) fn map_options(pairs: &[(String, String)], mode: KeyMode) -> Mapped {
             .into_iter()
             .map(|(key, value)| format!("{key}:{value}"))
             .collect(),
+        sounds,
         unmapped,
     }
 }
@@ -323,6 +385,66 @@ mod tests {
         assert_eq!(fov("fov:0.5"), ["fov:90"]);
         assert_eq!(fov("fov:70"), ["fov:70"]);
         assert_eq!(fov("fov:\"110\""), ["fov:110"]);
+    }
+
+    #[test]
+    fn sound_categories_become_volumes() {
+        let mapped = map(
+            "soundCategory_master:0.5\nsoundCategory_music:0\nsoundCategory_record:1.0\n\
+             soundCategory_hostile:2\nsoundCategory_voice:1\nsoundCategory_ui:0.3\n\
+             soundCategory_weird:1\nsoundCategory_master:0.75\n",
+            KeyMode::Names,
+        );
+        assert!(mapped.lines.is_empty());
+        assert_eq!(
+            mapped.sounds,
+            [
+                ("master".to_string(), 0.75),
+                ("music".to_string(), 0.0),
+                ("record".to_string(), 1.0)
+            ]
+        );
+        assert_eq!(
+            mapped.unmapped,
+            [
+                note("soundCategory_voice", Reason::NoEquivalent),
+                note("soundCategory_ui", Reason::NoEquivalent)
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_resource_pack_order_is_kept() {
+        let mapped = map(
+            "resourcePacks:[\"Top.zip\",\"Bottom Pack\",\"../evil\",\"a/b.zip\",\"Top.zip\"]\n",
+            KeyMode::Names,
+        );
+        assert_eq!(
+            mapped.lines,
+            ["resourcePacks:[\"Top.zip\",\"Bottom Pack\"]"]
+        );
+        assert_eq!(
+            map("resourcePacks:[]\n", KeyMode::Names).lines,
+            ["resourcePacks:[]"]
+        );
+        assert!(
+            map("resourcePacks:Top.zip\n", KeyMode::Names)
+                .lines
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn modern_resource_packs_are_reversed_and_lose_builtins() {
+        let mapped = map(
+            "resourcePacks:[\"vanilla\",\"fabric\",\"file/Bottom.zip\",\"programmer_art\",\"file/Top\"]\n",
+            KeyMode::Names,
+        );
+        assert_eq!(mapped.lines, ["resourcePacks:[\"Top\",\"Bottom.zip\"]"]);
+        assert_eq!(
+            map("resourcePacks:[\"vanilla\"]\n", KeyMode::Names).lines,
+            ["resourcePacks:[]"]
+        );
     }
 
     #[test]

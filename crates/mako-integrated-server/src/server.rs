@@ -19,8 +19,8 @@ use crate::messages::{
     LocalMessage, PlayerInput, ProtocolVersion, SandboxConfig, WeatherState,
 };
 use crate::physics::{
-    MoveQuery, STAND_EYE, STAND_HEIGHT, STEP_HEIGHT, body_box, body_height, eye_height,
-    eye_position, move_body, overlaps_blocks, reach_to_box, sprint_horizontal_scale,
+    MoveQuery, PICK_BORDER, STAND_EYE, STAND_HEIGHT, STEP_HEIGHT, body_box, body_height,
+    eye_height, eye_position, move_body, overlaps_blocks, reach_to_box, sprint_horizontal_scale,
 };
 
 const TICK: Duration = Duration::from_millis(50);
@@ -409,7 +409,9 @@ impl ServerState {
         );
         let bot_pos = self.bots[index].pos;
         let bot_vel = self.bots[index].vel;
-        let reach = reach_to_box(eye, body_box(bot_pos, STAND_HEIGHT));
+        let border = if self.modern() { 0.0 } else { PICK_BORDER };
+        let target = body_box(bot_pos, STAND_HEIGHT).expand(border, border, border);
+        let reach = reach_to_box(eye, target);
         let limit = f64::from(client_reach).clamp(0.0, VANILLA_REACH);
         if reach > limit + 1.0e-4 {
             self.combo = 0;

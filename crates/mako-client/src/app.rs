@@ -27,10 +27,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
-    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections, name_tag_anchor,
-    rgb, rgba,
+    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard,
+    MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
+    Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
+    name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -167,6 +167,8 @@ const STAND_FLAGS_META: usize = 10;
 const STAND_SMALL: i32 = 1;
 const STAND_MARKER: i32 = 16;
 const STAND_HEIGHT: f32 = 1.975;
+const OBJECT_LABEL_HEIGHT: f32 = 0.25;
+const XP_ORB_HEIGHT: f32 = 0.5;
 const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
@@ -241,6 +243,8 @@ const PLAYER_LIGHT_HEIGHT: f32 = 1.62;
 const PLAYER_EYE_HEIGHT: f32 = 1.62;
 const SLEEPING_EYE_HEIGHT: f32 = 0.2;
 const BED_BLOCK: u16 = 26;
+const RAINING_STRENGTH: f32 = 0.2;
+const THUNDERING_STRENGTH: f32 = 0.9;
 const SNEAKING_EYE_HEIGHT: f32 = 1.54;
 const MOB_EYE_SCALE: f32 = 0.85;
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
@@ -307,6 +311,7 @@ pub struct App {
     container_shown: bool,
     item_icons: Arc<ItemIcons>,
     menu: Menu,
+    launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
     connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
@@ -337,6 +342,7 @@ pub struct App {
     vehicle: Option<i32>,
     camera_entity: Option<i32>,
     sleeping: Option<[i32; 3]>,
+    leave_bed: bool,
     shift: bool,
     ctrl: bool,
     perspective: Perspective,
@@ -1011,6 +1017,7 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
         let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
             crate::cosmetics_sync::CosmeticsSync::start(
                 mako_auth::Endpoints::default(),
@@ -1054,6 +1061,7 @@ impl App {
         if !options.smoke && options.benchmark.is_none() {
             importer.scan();
         }
+        importer.set_volumes(Arc::clone(sounds.volumes()));
         mod_menu.set_importer(importer);
         Self {
             options: options.clone(),
@@ -1146,16 +1154,21 @@ impl App {
             vehicle: None,
             camera_entity: None,
             sleeping: None,
+            leave_bed: false,
             shift: false,
             ctrl: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
+            launcher: options
+                .session
+                .is_some()
+                .then(crate::launcher_link::LauncherLink::stdio),
             game_frames: 0,
             capture_requested: false,
             benchmark_shot_wait: None,
-            screenshot_panel: ScreenshotPanel::system(),
-            screenshot_actions: ScreenshotActions::system(),
+            screenshot_panel: ScreenshotPanel::system(publish_endpoint),
+            screenshot_actions: ScreenshotActions::system(publish_endpoint),
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -1408,9 +1421,9 @@ impl App {
         );
         self.panorama_loaded = load_panorama_textures(&mut renderer);
         if let Some(target) = self.options.connect.clone() {
-            self.menu.page = Page::Connecting {
-                target: format!("{}:{}", target.host, target.port),
-            };
+            let address = format!("{}:{}", target.host, target.port);
+            self.menu.set_connected_server(&address);
+            self.menu.page = Page::Connecting { target: address };
             self.start_connect(target);
         }
         let mut gfx = Gfx { window, renderer };
@@ -1627,6 +1640,7 @@ impl App {
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
+        self.hud.server_ui.set_nick(self.mods.nick());
         if self.net.is_none() {
             self.world
                 .players
@@ -1832,7 +1846,11 @@ impl App {
         for chunk in loaded {
             self.mobs.populate(&self.world, chunk);
         }
-        self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
+        let mut ticks = BlockTicks::new(&mut self.world, meta.generator);
+        for (pos, _) in self.world.columns() {
+            ticks.adopt_column(&self.world, *pos);
+        }
+        self.block_ticks = Some(ticks);
         self.set_local_gamemode(mode);
         if view.is_some_and(|view| view.lift > 0.0) {
             self.sim.player.abilities.flying = true;
@@ -1913,6 +1931,16 @@ impl App {
     fn close_world_save(&mut self) {
         if self.world_save.is_none() {
             return;
+        }
+        if let Some(survival) = self.survival.as_mut() {
+            let owed = self.local_windows.close_for_save(
+                &mut self.containers,
+                &mut self.world,
+                survival,
+                &self.sim.player,
+            );
+            let p = &self.sim.player;
+            survival.award_fraction(&mut self.world, [p.x, p.y + 0.5, p.z], owed);
         }
         self.save_world(true);
         if let Some(save) = self.world_save.take() {
@@ -2067,7 +2095,6 @@ impl App {
                 }
                 self.start_connect(target)
             }
-            MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Copy(text) => {
                 mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &text);
@@ -2087,6 +2114,16 @@ impl App {
                     self.mod_menu.set_options(&self.game_options);
                     self.mod_menu.quick_import(source, &self.mods);
                     self.mod_menu.open_import();
+                }
+            }
+            MenuEvent::Accounts => self.request_accounts(),
+            MenuEvent::SwitchAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.switch(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
                 }
             }
             MenuEvent::ImportLater => {
@@ -2149,6 +2186,10 @@ impl App {
             {
                 log::warn!("{error:#}");
             }
+        }
+        self.hud.server_ui.set_nick(self.mods.nick());
+        if let Some(reason) = changes.disconnected {
+            return Err(anyhow::anyhow!(reason));
         }
         self.animator.track(&self.world.entities);
         self.projectiles.sync(&self.world.entities);
@@ -2376,6 +2417,7 @@ impl App {
         self.experience = Some(experience);
         self.containers.set_level(experience.1);
         self.saturation = vitals.saturation();
+        self.absorption = vitals.absorption();
         self.air = vitals.air() as i16;
         if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
             self.containers.reset();
@@ -2387,7 +2429,19 @@ impl App {
         let Some(survival) = self.survival.as_mut() else {
             return;
         };
-        let spawn = survival.respawn(&mut self.world);
+        let bed_surroundings = survival
+            .bed()
+            .map(|head| (head[0].div_euclid(16), head[2].div_euclid(16)))
+            .filter(|&(cx, cz)| {
+                (cz - 1..=cz + 1).any(|z| {
+                    (cx - 1..=cx + 1).any(|x| self.world.column(ColumnPos { x, z }).is_none())
+                })
+            })
+            .zip(self.sandbox.as_ref())
+            .map(|((cx, cz), session)| session.columns_around(cx, cz));
+        let spawn = survival.respawn(&mut self.world, bed_surroundings.as_ref());
+        let bed_missing = survival.take_bed_missing();
+        self.sleeping = None;
         self.sim.respawn();
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
@@ -2397,6 +2451,64 @@ impl App {
         self.saturation = 5.0;
         self.air = MAX_AIR;
         self.open_screen(Screen::Playing);
+        if bed_missing {
+            self.local_notice(survival::bed::MISSING);
+        }
+    }
+
+    fn local_notice(&mut self, (key, fallback): (&str, &str)) {
+        let text = self.lang.get(key).unwrap_or(fallback).to_string();
+        let line = commands::render(&commands::Reply::Plain(text), &self.lang);
+        self.hud.push_chat(line, 1, Instant::now());
+    }
+
+    fn use_local_bed(&mut self, at: [i32; 3]) {
+        let Some(survival) = self.survival.as_mut() else {
+            return;
+        };
+        let Some(head) = survival::bed::head_of(&self.world, at) else {
+            return;
+        };
+        let centre = head.map(|v| f64::from(v) + 0.5);
+        let monsters = self.mobs.hostile_near(
+            centre,
+            survival::bed::MONSTER_REACH,
+            survival::bed::MONSTER_HEIGHT,
+        );
+        match survival.try_sleep(&self.world, &self.sim.player, at, monsters) {
+            Ok([x, y, z]) => {
+                let (yaw, pitch) = (self.sim.player.yaw, self.sim.player.pitch);
+                self.sleeping = Some(head);
+                self.sim.spawn(x, y, z, yaw, pitch);
+                self.sim.sync_camera(&mut self.camera);
+            }
+            Err(refusal) => {
+                if let Some(message) = refusal.message() {
+                    self.local_notice(message);
+                }
+            }
+        }
+    }
+
+    fn settle_local_sleep(&mut self) {
+        let Some(survival) = self.survival.as_mut() else {
+            return;
+        };
+        if survival.sleeping_in().is_some() && self.leave_bed {
+            survival.leave_bed(&self.world);
+        }
+        self.leave_bed = false;
+        let Some(wake) = survival.take_wake() else {
+            return;
+        };
+        self.sleeping = None;
+        let [x, y, z] = wake.at;
+        let (yaw, pitch) = (self.sim.player.yaw, self.sim.player.pitch);
+        self.sim.spawn(x, y, z, yaw, pitch);
+        self.sim.sync_camera(&mut self.camera);
+        if wake.skipped_night {
+            clear_weather(&mut self.weather);
+        }
     }
 
     fn sync_container_grab(&mut self) {
@@ -2413,6 +2525,14 @@ impl App {
     }
 
     fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
+        if let Some(survival) = self.survival.as_mut() {
+            self.local_windows.client_packets(
+                &packets,
+                &mut self.containers,
+                &mut self.world,
+                survival,
+            );
+        }
         if let Some(net) = &mut self.net
             && let Err(error) = net.send_packets(packets)
         {
@@ -2569,6 +2689,8 @@ impl App {
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
         self.sim.player.set_fly_boost(self.mods.fly_boost());
+        self.leave_bed |=
+            self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -2635,6 +2757,7 @@ impl App {
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
+        let thundering = self.weather.view().thunder > THUNDERING_STRENGTH;
         let fancy = self.game_options.fancy_graphics;
         let in_game = self.in_game;
         let ambient = &mut self.ambient;
@@ -2762,12 +2885,17 @@ impl App {
                         }
                         let mut blasted = Vec::new();
                         mobs.set_difficulty(difficulty);
+                        survival.set_difficulty(difficulty);
+                        survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
                             sections_affected_by(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
+                        ticks.set_difficulty(difficulty);
+                        ticks.set_raining(rain > RAINING_STRENGTH);
+                        ticks.set_player_box((!spectator).then_some(player.bb));
                         ticks.tick(
                             world,
                             [player.x, player.z],
@@ -2775,6 +2903,9 @@ impl App {
                         );
                         let out = ticks.output();
                         broken.append(&mut out.dirty);
+                        for cue in out.sounds.drain(..) {
+                            sounds.named(cue.name, cue.at, cue.volume, cue.pitch);
+                        }
                         for (at, state) in out.broken.drain(..) {
                             if let Some(survival) = survival {
                                 survival.world_broke(world, at, state);
@@ -2845,6 +2976,7 @@ impl App {
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
                         survival.after_clicks(world, clicker, &mut changed);
+                        survival.finish_drink(world, player, clicker);
                         if survival.finish_meal(world, clicker) {
                             sounds.named(
                                 "random.burp",
@@ -2906,6 +3038,7 @@ impl App {
                                     let damage = mobs::player_damage(
                                         held.as_ref(),
                                         mobs::is_critical(player),
+                                        &world.effects,
                                     );
                                     let from = [player.x, player.y, player.z];
                                     if mobs.attack(id, damage, from, player.yaw, player.sprinting) {
@@ -2961,6 +3094,9 @@ impl App {
                             }
                             ClickAction::UseItem { stack } => {
                                 if let Some(stack) = &stack {
+                                    if local && let Some(survival) = survival {
+                                        survival.throw_potion(world, player, stack);
+                                    }
                                     cooldowns.use_item(stack.item, Instant::now());
                                     if stack.item == crate::book::WRITABLE_BOOK
                                         || (local && stack.item == crate::book::WRITTEN_BOOK)
@@ -3015,20 +3151,34 @@ impl App {
             self.open_held_book();
         }
         let mut placed_sign = None;
+        let mut bed_use = None;
         if let Some(survival) = self.survival.as_mut() {
             if let Some((at, face, bypass)) = self.local_use.take() {
-                let opened = !bypass
-                    && self.local_windows.open(
-                        at,
-                        &mut self.containers,
-                        &mut self.world,
-                        survival,
-                        &self.lang,
-                    );
-                if !opened {
+                let switched = !bypass
+                    && self
+                        .block_ticks
+                        .as_mut()
+                        .is_some_and(|ticks| ticks.use_block(&mut self.world, at));
+                if switched && let Some(ticks) = self.block_ticks.as_mut() {
+                    self.broken.append(&mut ticks.output().dirty);
+                }
+                let opened = switched
+                    || !bypass
+                        && self.local_windows.open(
+                            at,
+                            &mut self.containers,
+                            &mut self.world,
+                            survival,
+                            &self.lang,
+                        );
+                if !opened && !bypass && survival::bed::is_bed(&self.world, at) {
+                    bed_use = Some(at);
+                } else if !opened {
                     placed_sign =
                         survival.place_held_sign(&mut self.world, at, face, self.sim.player.yaw);
-                    if placed_sign.is_none() {
+                    if placed_sign.is_none()
+                        && !survival.place_held_bed(&mut self.world, at, face, self.sim.player.yaw)
+                    {
                         mobs::use_on_block(
                             &mut self.mobs,
                             survival,
@@ -3041,7 +3191,11 @@ impl App {
                     }
                 }
             }
-            self.local_windows.sync_out(&mut self.containers, survival);
+            self.local_windows
+                .sync_out(&mut self.containers, &mut self.world, survival);
+            for (event, at, pitch) in self.local_windows.take_sounds() {
+                self.sounds.named(event, at, 1.0, pitch);
+            }
             let owed = self.local_windows.settle(
                 &mut self.containers,
                 &mut self.world,
@@ -3055,6 +3209,10 @@ impl App {
         if let Some(at) = placed_sign {
             self.open_sign_editor(at);
         }
+        if let Some(at) = bed_use {
+            self.use_local_bed(at);
+        }
+        self.settle_local_sleep();
         for [x, y, z] in self.sim.cleared.drain(..) {
             sections_affected_by(x, y, z, &mut self.broken);
         }
@@ -3169,6 +3327,9 @@ impl App {
             }
             self.mesh_queue.push(&relit);
             relit.clear();
+            if let Some(ticks) = &mut self.block_ticks {
+                ticks.adopt_column(&self.world, mako_world::ColumnPos { x: cx, z: cz });
+            }
             self.mobs.populate(&self.world, (cx, cz));
         });
     }
@@ -3398,6 +3559,13 @@ impl App {
         if outcome.save {
             self.save_options();
         }
+        if let Some(difficulty) = outcome
+            .difficulty
+            .and_then(mako_integrated_server::Difficulty::from_id)
+        {
+            self.apply_command(Change::Difficulty(difficulty));
+            self.save_world(true);
+        }
         if outcome.closed && outcome.resume && self.in_game {
             self.open_screen(Screen::Playing);
         }
@@ -3415,6 +3583,14 @@ impl App {
         }
         self.pack_menu = Some(menu);
         self.pack_icons_dirty = true;
+    }
+
+    fn apply_selected_packs(&mut self) {
+        let local = selected_packs(&pack_inventory(), &self.game_options.resource_packs);
+        match self.reload_packs(pack_stack(&local, self.server_pack.as_ref())) {
+            Ok(()) => self.local_packs = local,
+            Err(error) => log::warn!("cannot apply resource packs: {error:#}"),
+        }
     }
 
     fn finish_pack_menu(&mut self) {
@@ -3849,7 +4025,12 @@ impl App {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
             MenuAction::SignDone => self.close_sign_editor(),
             MenuAction::Book(action) => self.book_action(action),
-            MenuAction::Options => self.options_menu.open(true, self.difficulty),
+            MenuAction::Options => {
+                self.options_menu.open(true, self.difficulty);
+                if self.survival.is_some() && self.world_save.is_some() {
+                    self.options_menu.allow_difficulty_change();
+                }
+            }
             MenuAction::Achievements | MenuAction::Statistics => {
                 use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
                 let mut requested = false;
@@ -3895,7 +4076,96 @@ impl App {
             }
             MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
             MenuAction::QuitToTitle => self.leave_game(Page::Title),
+            MenuAction::ConfirmAccountSwitch => self.open_screen(Screen::ConfirmAccountSwitch),
+            MenuAction::SwitchAccount => {
+                self.leave_game(Page::Title);
+                self.menu.open_accounts();
+                self.request_accounts();
+            }
         }
+    }
+
+    fn request_accounts(&mut self) {
+        let sent = match &mut self.launcher {
+            Some(link) => link.request_accounts(),
+            None => Err(crate::launcher_link::CLOSED.into()),
+        };
+        if let Err(message) = sent {
+            self.menu.account_failed(message);
+        }
+    }
+
+    fn poll_launcher(&mut self) {
+        let open = self
+            .launcher
+            .as_ref()
+            .is_some_and(crate::launcher_link::LauncherLink::is_open);
+        self.hud.account_switch = open;
+        self.menu.set_accounts_available(open);
+        let Some(link) = &mut self.launcher else {
+            return;
+        };
+        if self
+            .mod_menu
+            .importer_mut()
+            .is_some_and(|importer| importer.applying_changes())
+        {
+            return;
+        }
+        let Some(event) = link.poll() else {
+            return;
+        };
+        use crate::launcher_link::LinkEvent;
+        match event {
+            LinkEvent::Accounts(mut accounts) => {
+                let playing = self.options.session.as_ref().map(|session| &session.uuid);
+                for account in &mut accounts {
+                    account.active =
+                        playing.is_some_and(|uuid| uuid.eq_ignore_ascii_case(&account.uuid));
+                }
+                self.menu.show_accounts(accounts);
+            }
+            LinkEvent::Session(session) if self.in_game => {
+                log::warn!("ignored a new session for {} while in game", session.name);
+            }
+            LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Failed(message) => self.menu.account_failed(message),
+            LinkEvent::Closed => {
+                self.hud.account_switch = false;
+                self.menu.set_accounts_available(false);
+            }
+        }
+    }
+
+    fn apply_session(&mut self, session: mako_auth::GameSession) {
+        self.mods.save();
+        if !crate::safe_mode::active() {
+            self.mods = Mods::load(mods_path(Some(&session.uuid), &session.name));
+        }
+        if self
+            .options
+            .session
+            .as_ref()
+            .is_none_or(|previous| !previous.uuid.eq_ignore_ascii_case(&session.uuid))
+        {
+            self.mod_menu.reset_hud_history();
+        }
+        if let Some(importer) = self.mod_menu.importer_mut() {
+            importer.set_player(mako_import::Player {
+                uuid: Some(session.uuid.clone()),
+                name: session.name.clone(),
+            });
+        }
+        if self.options.benchmark.is_none() && !self.options.smoke {
+            self.cosmetics_sync = crate::cosmetics_sync::CosmeticsSync::start(
+                mako_auth::Endpoints::default(),
+                Some(session.clone()),
+            );
+        }
+        self.options.name = session.name.clone();
+        self.player_name = session.name.clone();
+        self.menu.account_switched(&session.name);
+        self.options.session = Some(session);
     }
 
     fn chat_clicked(&mut self, click: &Click) {
@@ -4288,7 +4558,11 @@ impl App {
         if let Some(options) = self.mod_menu.take_options() {
             let record = options.record_packets;
             let toggled = record != self.game_options.record_packets;
+            let packs_changed = options.resource_packs != self.game_options.resource_packs;
             self.game_options = options;
+            if packs_changed {
+                self.apply_selected_packs();
+            }
             if toggled
                 && let Some(note) = self.net.as_mut().and_then(|net| net.set_recording(record))
             {
@@ -5040,7 +5314,7 @@ impl App {
         }
     }
 
-    fn push_stand_label(
+    fn push_object_label(
         &self,
         mesh: &mut EntityMesh,
         id: i32,
@@ -5048,24 +5322,18 @@ impl App {
         pos: Vec3,
         camera: &Camera,
     ) {
-        if entity.meta_int(META_ALWAYS_NAME) != 1 {
+        if self.hud.hidden || entity.meta_int(META_ALWAYS_NAME) == 0 {
             return;
         }
+        let Some(height) = object_label_height(entity) else {
+            return;
+        };
         let Some(name) = self.world.entities.custom_name(id) else {
             return;
         };
         if pos.distance_squared(self.label_viewer(camera)) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
             return;
         }
-        let flags = entity.meta_int(STAND_FLAGS_META);
-        let full = object_size(OBJECT_ARMOR_STAND).map_or(STAND_HEIGHT, |size| size.height);
-        let height = if flags & STAND_MARKER != 0 {
-            0.0
-        } else if flags & STAND_SMALL != 0 {
-            full * 0.5
-        } else {
-            full
-        };
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
@@ -5304,14 +5572,15 @@ impl App {
                                     slot: map.slot,
                                     icons: &map.icons,
                                 });
-                        mesh.item_frame(
-                            block,
-                            (data & 3) as u8,
-                            held.as_ref(),
-                            card.as_ref(),
-                            rotation,
-                            lamp,
-                        );
+                        let framed_map = entity.equipment[SLOT_HELD]
+                            .is_some_and(|worn| worn.item == ITEM_FILLED_MAP);
+                        let content = if framed_map {
+                            FrameContent::Map(card.as_ref())
+                        } else {
+                            held.as_ref()
+                                .map_or(FrameContent::Empty, FrameContent::Item)
+                        };
+                        mesh.item_frame(block, (data & 3) as u8, content, rotation, lamp);
                     }
                     OBJECT_ARMOR_STAND => {
                         let flags = entity.meta_int(10);
@@ -5333,12 +5602,12 @@ impl App {
                             crown.as_ref(),
                             lamp_at(pos + Vec3::Y),
                         );
-                        self.push_stand_label(mesh, *id, entity, pos, camera);
                     }
                     _ => {}
                 },
                 _ => {}
             }
+            self.push_object_label(mesh, *id, entity, pos, camera);
         }
         if self.flights.is_empty() || !self.sim.is_active() {
             return;
@@ -6355,7 +6624,7 @@ impl App {
                     .lang
                     .get("screenshot.success")
                     .unwrap_or("Saved screenshot as %s");
-                let upload = crate::screenshot_upload::is_configured();
+                let upload = self.screenshot_actions.upload_enabled();
                 let pieces = screenshot_actions::line(pattern, &path, upload);
                 self.hud.push_chat_styled(&pieces, 1, now);
                 log::info!("saved screenshot {}", path.display());
@@ -6539,8 +6808,11 @@ impl App {
             self.poll_connect();
             self.reap_saves();
         }
-        self.mod_menu.poll_import(&mut self.mods);
+        if self.mod_menu.poll_import(&mut self.mods) {
+            self.menu.reload_servers();
+        }
         self.apply_mod_menu_options();
+        self.poll_launcher();
         self.offer_import();
 
         self.hud.stats.advance(Instant::now());
@@ -6552,7 +6824,10 @@ impl App {
         let world_paused = self.sandbox.is_some()
             && matches!(
                 self.hud.screen,
-                Screen::Paused | Screen::Achievements | Screen::Statistics
+                Screen::Paused
+                    | Screen::Achievements
+                    | Screen::Statistics
+                    | Screen::ConfirmAccountSwitch
             );
         if self.world_save.is_some() && self.in_game {
             if world_paused != self.world_pause_saved {
@@ -7035,7 +7310,12 @@ impl App {
         let backdrop = self
             .mods
             .visual
-            .menu_backdrop(self.mods.config.hud_editor.blur, legacy_menu, any_menu)
+            .menu_backdrop(
+                self.mods.config.hud_editor.blur,
+                legacy_menu,
+                self.mod_menu.is_open(),
+                any_menu,
+            )
             .filter(|_| self.in_game && self.waiting_for_spawn.is_none());
         gfx.renderer.set_background_blur(backdrop.is_some());
         if let Some(look) = backdrop {
@@ -7413,7 +7693,8 @@ impl ApplicationHandler for App {
                 | Screen::Dead { .. }
                 | Screen::Sign(_)
                 | Screen::Book(_)
-                | Screen::ConfirmDeathQuit => {
+                | Screen::ConfirmDeathQuit
+                | Screen::ConfirmAccountSwitch => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -7542,7 +7823,7 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Achievements | Screen::Statistics => {
+                    Screen::Achievements | Screen::Statistics | Screen::ConfirmAccountSwitch => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Paused);
                         }
@@ -7767,6 +8048,12 @@ fn finish_benchmark(
     };
     crate::benchmark::print(&run, path.as_deref());
     crate::benchmark::upload(&run);
+}
+
+fn clear_weather(weather: &mut WeatherState) {
+    weather.apply_game_state(2, 0.0);
+    weather.apply_game_state(7, 0.0);
+    weather.apply_game_state(8, 0.0);
 }
 
 fn change_dimension(
@@ -7998,6 +8285,19 @@ mod music_tests {
     }
 
     #[test]
+    fn clearing_the_weather_ends_the_rain_at_once() {
+        let mut weather = WeatherState::default();
+        weather.apply_game_state(1, 0.0);
+        weather.apply_game_state(7, 1.0);
+        weather.apply_game_state(8, 1.0);
+        clear_weather(&mut weather);
+        assert_eq!(weather.view().rain, 0.0);
+        assert_eq!(weather.view().thunder, 0.0);
+        weather.advance(0.5);
+        assert_eq!(weather.view().rain, 0.0);
+    }
+
+    #[test]
     fn a_dimension_change_clears_weather_and_rain() {
         let mut weather = WeatherState::default();
         weather.set_raining(true);
@@ -8022,12 +8322,106 @@ mod music_tests {
     }
 }
 
+fn object_label_height(entity: &Entity) -> Option<f32> {
+    match entity.kind {
+        EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            ..
+        } => {
+            let flags = entity.meta_int(STAND_FLAGS_META);
+            let full = object_size(OBJECT_ARMOR_STAND).map_or(STAND_HEIGHT, |size| size.height);
+            Some(if flags & STAND_MARKER != 0 {
+                0.0
+            } else if flags & STAND_SMALL != 0 {
+                full * 0.5
+            } else {
+                full
+            })
+        }
+        EntityKind::Object {
+            kind: OBJECT_ITEM_FRAME,
+            ..
+        }
+        | EntityKind::Painting { .. }
+        | EntityKind::Player { .. }
+        | EntityKind::Mob { .. } => None,
+        EntityKind::Object { kind, .. } => {
+            Some(object_size(kind).map_or(OBJECT_LABEL_HEIGHT, |size| size.height))
+        }
+        EntityKind::XpOrb { .. } => Some(XP_ORB_HEIGHT),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    fn lobby_entity(kind: EntityKind, metadata: &[u8]) -> (Entities, Entity) {
+        let mut entities = Entities::default();
+        let flags = mako_protocol::play::players::metadata_flags(metadata)
+            .unwrap()
+            .unwrap_or(0);
+        let mut entity = Entity::new(kind, mako_world::FixedPos { x: 0, y: 0, z: 0 }, 0, 0);
+        entity.flags = flags;
+        entities.spawn(1, entity);
+        for (index, value) in mako_protocol::play::players::metadata_entries(metadata).unwrap() {
+            entities.apply_meta(1, index, value);
+        }
+        let entity = *entities.get(1).unwrap();
+        (entities, entity)
+    }
+
+    #[test]
+    fn hologram_stands_put_their_name_where_vanilla_does() {
+        let stand = EntityKind::Object {
+            kind: OBJECT_ARMOR_STAND,
+            data: 0,
+        };
+        let hologram = |flags: u8| {
+            lobby_entity(
+                stand,
+                &[0x00, 0x20, 0x82, 2, b'S', b'G', 0x03, 1, 0x0a, flags, 0x7f],
+            )
+        };
+        let (entities, normal) = hologram(0);
+        assert!(normal.is_invisible());
+        assert_eq!(entities.custom_name(1), Some("SG"));
+        assert_eq!(normal.meta_int(META_ALWAYS_NAME), 1);
+        assert_eq!(object_label_height(&normal), Some(STAND_HEIGHT));
+        let (_, small) = hologram(0x01);
+        assert_eq!(object_label_height(&small), Some(STAND_HEIGHT * 0.5));
+        let (_, marker) = hologram(0x10 | 0x01);
+        assert_eq!(object_label_height(&marker), Some(0.0));
+    }
+
+    #[test]
+    fn named_objects_get_labels_but_frames_and_mobs_do_not() {
+        let named = [0x82, 2, b'S', b'G', 0x03, 1, 0x7f];
+        let (entities, item) = lobby_entity(
+            EntityKind::Object {
+                kind: OBJECT_ITEM,
+                data: 1,
+            },
+            &named,
+        );
+        assert_eq!(entities.custom_name(1), Some("SG"));
+        assert_eq!(object_label_height(&item), Some(OBJECT_LABEL_HEIGHT));
+        let (_, frame) = lobby_entity(
+            EntityKind::Object {
+                kind: OBJECT_ITEM_FRAME,
+                data: 2,
+            },
+            &named,
+        );
+        assert_eq!(object_label_height(&frame), None);
+        let (_, giant) = lobby_entity(EntityKind::Mob { kind: 53 }, &[0x00, 0x20, 0x7f]);
+        assert!(giant.is_invisible());
+        assert_eq!(object_label_height(&giant), None);
+        assert!(mako_render::mob_model::holds_items(MobKind::Giant));
+    }
 
     #[test]
     fn adventure_outlines_need_the_block_in_a_held_list() {
@@ -8083,6 +8477,63 @@ mod tests {
     }
 
     #[test]
+    fn account_picker_marks_the_running_session_independently_of_the_launcher() {
+        use mako_auth::channel::{AccountInfo, Reply};
+
+        let mut app = zoom_app();
+        app.in_game = false;
+        let playing = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: playing.to_ascii_uppercase(),
+            name: app.options.name.clone(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        });
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            Reply::Accounts {
+                id: 1,
+                accounts: vec![
+                    AccountInfo {
+                        uuid: playing.into(),
+                        name: app.options.name.clone(),
+                        active: false,
+                    },
+                    AccountInfo {
+                        uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        name: "Other".into(),
+                        active: true,
+                    },
+                ],
+            },
+        ));
+        app.poll_launcher();
+
+        let Page::Accounts { accounts, .. } = &app.menu.page else {
+            panic!("expected the account picker");
+        };
+        assert!(accounts[0].active);
+        assert!(!accounts[1].active);
+    }
+
+    #[test]
+    fn account_switch_confirmation_keeps_singleplayer_paused() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let (folder, _) = saves.create("Paused", 1, GameMode::Survival, 0).unwrap();
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        app.open_screen(Screen::Paused);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        app.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(app.step_logic(Instant::now()), (true, false));
+
+        let mut remote = zoom_app();
+        remote.open_screen(Screen::ConfirmAccountSwitch);
+        assert_eq!(remote.step_logic(Instant::now()), (false, true));
+    }
+
+    #[test]
     fn a_world_with_unreadable_player_or_tile_files_stays_closed_and_untouched() {
         for file in ["player.json", "tiles.json"] {
             let root = tempfile::tempdir().unwrap();
@@ -8097,6 +8548,55 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn account_switch_waits_for_pending_import_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = zoom_app();
+        app.in_game = false;
+        let player = mako_import::Player {
+            uuid: None,
+            name: app.options.name.clone(),
+        };
+        let mut plan = Importer::scene("import-plan").plan.unwrap();
+        plan.select_only(&["mod:fps"]);
+        let live = mako_import::apply_live(
+            &plan,
+            dir.path(),
+            &player,
+            "",
+            &app.mods.config,
+            &mako_import::SavedFiles::default(),
+        )
+        .unwrap();
+        let backup = live.applied.backup.unwrap();
+        let mut importer = Importer::new(Some(dir.path().to_path_buf()), player);
+        importer.undo(&backup.id);
+        app.mod_menu.set_importer(importer);
+        let session = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Other".into(),
+            access_token: mako_auth::Secret::new("test-session".into()),
+        };
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: session.clone(),
+            },
+        ));
+        app.poll_launcher();
+        assert!(app.options.session.is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.mod_menu.importer_mut().unwrap().busy() {
+            assert!(Instant::now() < deadline, "the import undo did not finish");
+            app.mod_menu.poll_import(&mut app.mods);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(mako_import::list_backups(dir.path()).unwrap().is_empty());
+        app.poll_launcher();
+        assert_eq!(app.options.session, Some(session));
     }
 
     #[test]
@@ -8998,5 +9498,250 @@ mod tests {
         app.run_physics(0.05).unwrap();
         assert!((app.fov_ease.factor(0.0) - 1.0).abs() < 1e-6);
         assert!((app.fov_ease.factor(1.0) - 1.075).abs() < 1e-6);
+    }
+
+    struct FakeServer {
+        stream: std::net::TcpStream,
+        reader: std::io::BufReader<std::net::TcpStream>,
+        codec: mako_protocol::FrameCodec,
+    }
+
+    impl FakeServer {
+        fn accept(listener: &std::net::TcpListener, name: &str) -> Self {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            stream.set_nodelay(true).unwrap();
+            let mut server = Self {
+                reader: std::io::BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: mako_protocol::FrameCodec::new(),
+            };
+            let handshake = server.read();
+            assert_eq!(handshake[0], 0x00);
+            let login_start = server.read();
+            assert_eq!(login_start[0], 0x00);
+            server.send(&mako_protocol::packet::LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: name.into(),
+            });
+            server.send(&mako_protocol::play::clientbound::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            server
+        }
+
+        fn send<P: mako_protocol::Packet>(&mut self, packet: &P) {
+            self.codec
+                .write_frame(&mut self.stream, &packet.encode().unwrap())
+                .unwrap();
+        }
+
+        fn read(&mut self) -> Vec<u8> {
+            self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn read_plugin(&mut self) -> mako_protocol::play::serverbound::PluginMessage {
+            use mako_protocol::Packet;
+            loop {
+                let frame = self.read();
+                if frame[0] == mako_protocol::play::serverbound::PluginMessage::ID as u8 {
+                    return mako_protocol::play::serverbound::PluginMessage::decode(&frame)
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vanilla_server_gets_no_control_packets_over_real_tcp() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut s = FakeServer::accept(&listener, "VanillaTest");
+            s.send(&mako_protocol::play::clientbound::PluginMessage {
+                channel: "REGISTER".into(),
+                data: b"BungeeCord\0WECUI".to_vec(),
+            });
+            let brand = s.read_plugin();
+            assert_eq!(brand.channel, "MC|Brand");
+            s.stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(150)))
+                .unwrap();
+            assert!(s.codec.read_frame(&mut s.reader).is_err());
+            let _ = done_rx.recv();
+        });
+
+        let mut app = zoom_app();
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "VanillaTest").unwrap();
+        app.net = Some(NetSession::connect(&target).unwrap());
+        app.enter_game();
+        for _ in 0..20 {
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.mods.policy.is_empty());
+        done_tx.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn server_control_handshake_disables_all_mods_with_wildcard_and_restores_on_leave() {
+        use mako_protocol::play::clientbound as cb;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (step1_tx, step1_rx) = std::sync::mpsc::channel::<()>();
+        let (step2_tx, step2_rx) = std::sync::mpsc::channel::<()>();
+        let (step3_tx, step3_rx) = std::sync::mpsc::channel::<()>();
+
+        let server = std::thread::spawn(move || {
+            let mut s = FakeServer::accept(&listener, "ControlTest");
+            s.send(&cb::PluginMessage {
+                channel: "REGISTER".into(),
+                data: b"BungeeCord\0mako:control".to_vec(),
+            });
+            let brand = s.read_plugin();
+            assert_eq!(brand.channel, "MC|Brand");
+            let reg = s.read_plugin();
+            assert_eq!(reg.channel, "REGISTER");
+            assert_eq!(reg.data, b"mako:control");
+            let hello = s.read_plugin();
+            assert_eq!(hello.channel, mako_mods::control::CHANNEL);
+            let parsed: serde_json::Value = serde_json::from_slice(&hello.data).unwrap();
+            assert_eq!(parsed["type"], "hello");
+            assert_eq!(parsed["client"], "mako");
+            let mods = parsed["mods"].as_array().unwrap();
+            for info in mako_mods::BUILTIN {
+                assert!(mods.iter().any(|v| v == info.id), "missing {}", info.id);
+            }
+            assert!(mods.iter().any(|v| v == mako_mods::RECONNECT));
+            assert!(mods.iter().any(|v| v == mako_mods::COSMETICS));
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"No freelook."},{"id":"nick_hider","reason":"Show names."},"toggle_sprint","toggle_sneak","zoom","custom_crosshair","fly_boost","cosmetics"]}"#.to_vec(),
+            });
+            s.send(&cb::ChatMessage {
+                json: r#"{"text":"<ControlTest> hello"}"#.into(),
+                position: 0,
+            });
+            step1_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data:
+                    br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Tournament mode."}]}"#
+                        .to_vec(),
+            });
+            step2_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"allow","mods":["fps","nick_hider"]}"#.to_vec(),
+            });
+            step3_rx.recv().unwrap();
+
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":["reconnect"]}"#.to_vec(),
+            });
+            s.send(&cb::Disconnect {
+                reason: r#"{"text":"Match ended"}"#.into(),
+            });
+        });
+
+        let mut config = ModConfig::default();
+        for info in mako_mods::BUILTIN {
+            config.set_enabled(info.id, true);
+        }
+        config.set_nick_text("MaskedName");
+
+        let mut app = zoom_app();
+        app.mods = Mods::new(config, None);
+        app.player_name = "ControlTest".into();
+        let address = format!("127.0.0.1:{port}");
+        app.menu.set_connected_server(&address);
+        let target = Target::parse(&address, "ControlTest").unwrap();
+        app.net = Some(NetSession::connect(&target).unwrap());
+        app.enter_game();
+        app.mods.freelook.begin(0.0, 0.0);
+        app.mods.sprint.press();
+        app.mods.sneak.press();
+        app.mods.zoom.set_held(true);
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while app.mods.reason(mako_mods::FREELOOK).is_none()
+            || app.hud.chat_message_texts().is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        assert_eq!(app.mods.reason(mako_mods::FREELOOK), Some("No freelook."));
+        assert!(!app.mods.active(mako_mods::FREELOOK));
+        assert!(!app.mods.freelook.is_active());
+        assert!(!app.mods.sprint.is_enabled() && !app.mods.sprint.is_latched());
+        assert!(!app.mods.sneak.is_enabled() && !app.mods.sneak.is_latched());
+        assert!(!app.mods.active(mako_mods::ZOOM));
+        assert_eq!(app.mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert!(app.mods.crosshair.is_none());
+        assert_eq!(app.mods.fly_boost(), 1.0);
+        assert!(!app.mods.cosmetics_allowed());
+        assert_eq!(app.mods.nick(), None);
+        assert!(app.mods.active(mako_mods::FPS));
+        let chats = app.hud.chat_message_texts();
+        let last_chat = chats.last().unwrap();
+        assert!(last_chat.contains("ControlTest"), "{last_chat}");
+
+        step1_tx.send(()).unwrap();
+        while app.mods.reason(mako_mods::FPS).is_none() {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for info in mako_mods::BUILTIN {
+            assert!(!app.mods.active(info.id), "{} active under *", info.id);
+            assert_eq!(app.mods.reason(info.id), Some("Tournament mode."));
+            assert!(!app.mods.toggle(info.id));
+        }
+        assert_eq!(app.mods.visual, crate::visual::Visual::default());
+        assert!(!app.mods.cosmetics_allowed());
+
+        step2_tx.send(()).unwrap();
+        while !app.mods.active(mako_mods::FPS) {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.mods.active(mako_mods::NICK_HIDER));
+        assert!(!app.mods.active(mako_mods::FREELOOK));
+
+        step3_tx.send(()).unwrap();
+        while app.in_game {
+            assert!(Instant::now() < deadline);
+            app.step_logic(Instant::now());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(matches!(app.menu.page, Page::Disconnected { .. }));
+        assert!(!app.menu.reconnect_shown());
+        assert!(app.mods.policy.is_empty());
+        for info in mako_mods::BUILTIN {
+            assert!(app.mods.active(info.id), "{} not restored", info.id);
+            assert_eq!(app.mods.reason(info.id), None);
+        }
+        assert!(app.mods.cosmetics_allowed());
+        assert!(app.mods.crosshair.is_some());
+        assert_eq!(app.mods.nick(), Some("MaskedName"));
+        server.join().unwrap();
     }
 }
