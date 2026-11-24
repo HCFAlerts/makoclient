@@ -2,7 +2,7 @@
 
 Draft: not published until the founder approves the text.
 
-Checked against the code on 2026-11-23 (`main` at `5c63150a`). If we change what we collect, we change this list first.
+Checked against the code on 2026-11-23 (`main` at `5c63150a`); hosts in the code and delta updates checked again on 2026-11-24. If we change what we collect, we change this list first.
 
 ## Our pledge
 
@@ -22,7 +22,7 @@ All hosts are under `makoclient.com`. Each Worker is documented in `services/<na
 
 | # | What | Host | What is sent | When | Your choice | Code |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Update check | `updates.makoclient.com` | Channel (Stable or Experimental), OS, CPU type, current launcher version. Not stored by us. | When the launcher starts, then every 6 hours, only with Automatic updates on. Also when you press Check for updates. | Settings, Automatic updates. Only builds made with an update address and key check at all. Dev builds never check. | `crates/mako-launcher/src/main.rs:651`, `:710`, `:767`, `crates/mako-launcher/src/update.rs:388`, `tools/package-launcher-windows.ps1:41` |
+| 1 | Update check | `updates.makoclient.com` | Channel (Stable or Experimental), OS, CPU type, current launcher version. Not stored by us. Update files, whole or only the changed ones (Windows delta updates, `crates/mako-launcher/src/delta.rs`), are downloaded with the user agent `MakoLauncher/<version>`. | When the launcher starts, then every 6 hours, only with Automatic updates on. Also when you press Check for updates. | Settings, Automatic updates. Only builds made with an update address and key check at all. Dev builds never check. | `crates/mako-launcher/src/main.rs:651`, `:710`, `:767`, `crates/mako-launcher/src/update.rs:388`, `tools/package-launcher-windows.ps1:41` |
 | 2 | Crash report | `telemetry.makoclient.com/v1/crash` | Client version, OS, CPU type, graphics card name, graphics API and driver, error text, place in the code, thread name, backtrace. Home folder, user name and tokens are removed first. No install ID. If the game ended without an error text, a report with no text is sent. | Queued when the game crashes or ends unexpectedly. Sent on the next start of the game. Release builds only. | **Sent automatically, with an off switch** (founder decision 2026-11-18). Turn off in Settings, Privacy, Send crash reports. | `crates/mako-client/src/telemetry.rs:53`, `:103`, `:353`, `crates/mako-client/src/main.rs:153`, `crates/mako-launcher/src/preferences.rs:80` |
 | 3 | Usage statistics | `telemetry.makoclient.com/v1/session` | One summary per play session: a random install ID, client version, OS, CPU type, graphics card and driver, seconds played, number of frames, average FPS, 1% low FPS, render distance, window size. | Queued at a clean exit, sent on the next start. Release builds only. | Off until you allow it (Settings, Privacy). Turning it off deletes the install ID and unsent summaries. | `crates/mako-client/src/telemetry.rs:88`, `:257`, `:328` |
 | 4 | Benchmark result | `bench.makoclient.com/v1/result` | Client version, OS, CPU name and cores, RAM size, graphics card and driver, resolution, refresh rate, FPS average and lows, frame times, GPU time, time to a full view, render distance. No install ID, no name. | After each finished benchmark run. Release builds only. The test runs inside Quick setup do not send it (row 5 covers them). | Same switch as usage statistics. | `crates/mako-client/src/benchmark.rs:301`, `:502`, `:519` |
