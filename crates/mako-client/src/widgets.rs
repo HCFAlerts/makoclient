@@ -1,7 +1,10 @@
 use mako_assets::{GUI_BACKGROUND, GUI_WIDGETS};
+use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::font::BitmapFont;
+use crate::text_field::{self, FieldView};
+use winit::keyboard::KeyCode;
 
 const TEXT: u32 = 0xe0e0e0;
 const DISABLED: u32 = 0xa0a0a0;
@@ -330,30 +333,59 @@ pub fn dim(ui: &mut Ui) {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Field {
-    pub text: String,
-    pub max: usize,
+    edit: TextEdit,
+    max: usize,
 }
 
 impl Field {
     pub fn new(text: &str, max: usize) -> Self {
-        let mut field = Self {
-            text: String::new(),
-            max,
-        };
-        field.type_text(text);
-        field
+        let mut edit = TextEdit::new(max.max(text.encode_utf16().count()));
+        edit.set(text);
+        Self { edit, max }
+    }
+
+    pub fn text(&self) -> String {
+        self.edit.text()
+    }
+
+    pub fn before_cursor(&self) -> String {
+        self.edit.before_cursor()
+    }
+
+    pub fn after_cursor(&self) -> String {
+        self.edit.slice(self.edit.cursor(), self.edit.len())
+    }
+
+    pub fn place_cursor(&mut self, at: usize) {
+        self.edit.place_cursor(at, false);
     }
 
     pub fn type_text(&mut self, text: &str) {
-        for c in text.chars().filter(|c| !c.is_control()) {
-            if self.text.chars().count() < self.max {
-                self.text.push(c);
-            }
+        if !text.is_empty() && !text.chars().all(char::is_control) {
+            self.edit.insert(text);
         }
     }
 
     pub fn backspace(&mut self) {
-        self.text.pop();
+        self.edit.backspace(false);
+    }
+
+    pub fn press(
+        &mut self,
+        code: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        let key = match code {
+            KeyCode::Backspace => EditKey::Backspace,
+            _ => match text_field::edit_key(code, ctrl) {
+                Some(key) => key,
+                None => return false,
+            },
+        };
+        self.edit.apply(key, ctrl, shift, clipboard);
+        true
     }
 
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, rect: Rect, focused: bool, blink: bool) {
@@ -366,19 +398,28 @@ impl Field {
             0.0,
         );
         ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(0), 0.0);
-        let mut start = 0;
-        while font.rendered_width(ui, &self.text[start..]) > rect.w - 10.0 {
-            match self.text[start..].chars().next() {
-                Some(c) => start += c.len_utf8(),
-                None => break,
-            }
-        }
-        let shown = &self.text[start..];
-        let ty = rect.y + (rect.h - 8.0) / 2.0;
-        let tw = font.draw(ui, rect.x + 4.0, ty, shown, rgb(TEXT));
-        if focused && blink {
-            font.draw(ui, rect.x + 4.0 + tw, ty, "_", rgb(TEXT));
-        }
+        let at = (rect.x + 4.0, rect.y + (rect.h - 8.0) / 2.0, rect.w - 10.0);
+        self.draw_line(ui, font, at, TEXT, focused && blink);
+    }
+
+    pub fn draw_line(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        at: (f32, f32, f32),
+        color: u32,
+        show_cursor: bool,
+    ) {
+        text_field::draw(
+            ui,
+            font,
+            &self.edit,
+            &mut FieldView::default(),
+            at,
+            color,
+            show_cursor,
+            self.max,
+        );
     }
 }
 
@@ -397,11 +438,48 @@ mod tests {
     #[test]
     fn fields_limit_and_filter_input() {
         let mut f = Field::new("abc\n", 5);
-        assert_eq!(f.text, "abc");
+        assert_eq!(f.text(), "abc");
         f.type_text("defgh");
-        assert_eq!(f.text, "abcde");
+        assert_eq!(f.text(), "abcde");
         f.backspace();
-        assert_eq!(f.text, "abcd");
+        assert_eq!(f.text(), "abcd");
+    }
+
+    #[test]
+    fn a_saved_text_is_never_cut() {
+        let name = format!("{}A", "\u{1f600}".repeat(16));
+        let mut f = Field::new(&name, 32);
+        assert_eq!(f.text(), name);
+        f.type_text("x");
+        assert_eq!(f.text(), name);
+    }
+
+    #[test]
+    fn fields_support_paste_selection_and_the_cursor() {
+        struct Board(Option<String>);
+        impl Clipboard for Board {
+            fn get(&mut self) -> Option<String> {
+                self.0.clone()
+            }
+            fn set(&mut self, text: &str) {
+                self.0 = Some(text.to_string());
+            }
+        }
+        let mut board = Board(Some("mc.example.net\n".into()));
+        let mut f = Field::new("old", 32);
+        assert!(f.press(KeyCode::KeyA, true, false, &mut board));
+        assert!(f.press(KeyCode::KeyV, true, false, &mut board));
+        assert_eq!(f.text(), "mc.example.net");
+        assert!(!f.press(KeyCode::KeyV, false, false, &mut board));
+        f.press(KeyCode::Home, false, false, &mut board);
+        f.type_text("x");
+        assert_eq!(f.text(), "xmc.example.net");
+        f.press(KeyCode::End, false, true, &mut board);
+        f.press(KeyCode::KeyX, true, false, &mut board);
+        assert_eq!(f.text(), "x");
+        assert_eq!(board.0.as_deref(), Some("mc.example.net"));
+        f.press(KeyCode::Backspace, true, false, &mut board);
+        assert_eq!(f.text(), "");
     }
 
     #[test]

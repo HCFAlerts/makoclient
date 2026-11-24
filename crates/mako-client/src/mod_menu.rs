@@ -1921,7 +1921,7 @@ impl ModMenu {
         let Some(field) = self.nick_edit.take() else {
             return;
         };
-        mods.config.set_nick_text(&field.text);
+        mods.config.set_nick_text(&field.text());
         mods.changed();
     }
 
@@ -5184,7 +5184,7 @@ impl ModMenu {
         let rect = Self::right_control(row, 84.0, 12.0);
         let editing = self.nick_edit.is_some();
         let text = match &self.nick_edit {
-            Some(field) => format!("{}|", field.text),
+            Some(field) => format!("{}|", field.text()),
             None => codes_to_ampersand(mods.config.nick_text()),
         };
         let fill = if editing {
@@ -6395,13 +6395,13 @@ mod tests {
         menu.show(Page::Mod(nick));
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::NickField);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "You");
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text(), "You");
         for _ in 0..3 {
             menu.key(KeyCode::Backspace, None, false, &mut mods);
         }
         menu.key(KeyCode::KeyA, Some("&c"), false, &mut mods);
         menu.key(KeyCode::KeyB, Some("Notch"), false, &mut mods);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "&cNotch");
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text(), "&cNotch");
         menu.key(KeyCode::Enter, None, false, &mut mods);
         assert!(menu.nick_edit.is_none());
         assert_eq!(mods.config.nick_text(), "§cNotch");
@@ -6411,7 +6411,7 @@ mod tests {
             menu.key(KeyCode::Backspace, None, false, &mut mods);
         }
         menu.key(KeyCode::KeyC, Some("0123456789abcdefXYZ"), false, &mut mods);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text.chars().count(), 16);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text().chars().count(), 16);
         menu.key(KeyCode::Escape, None, false, &mut mods);
         assert_eq!(mods.config.nick_text(), "0123456789abcdef");
         assert_eq!(menu.page, Page::Mod(nick));

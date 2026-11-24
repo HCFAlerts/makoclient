@@ -11,6 +11,7 @@ use winit::keyboard::KeyCode;
 
 use crate::font::BitmapFont;
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect};
+use mako_inventory::text_edit::Clipboard;
 
 const ROW_H: f32 = 36.0;
 const LIST_W: f32 = 305.0;
@@ -296,7 +297,7 @@ impl WorldScreen {
                     cx - 155.0,
                     h - 52.0,
                     150.0,
-                    format!("Preset: {}", preset_name(&code.text)),
+                    format!("Preset: {}", preset_name(&code.text())),
                     true,
                     Action::NextPreset,
                 ),
@@ -405,7 +406,7 @@ impl WorldScreen {
                     h - 28.0,
                     150.0,
                     "Create New World".into(),
-                    !name.text.trim().is_empty(),
+                    !name.text().trim().is_empty(),
                     Action::Confirm,
                 ));
                 items.push(item(
@@ -456,7 +457,7 @@ impl WorldScreen {
                     h - 52.0,
                     200.0,
                     "Save".into(),
-                    !name.text.trim().is_empty(),
+                    !name.text().trim().is_empty(),
                     Action::Confirm,
                 ),
                 item(
@@ -564,6 +565,17 @@ impl WorldScreen {
         None
     }
 
+    pub fn edit(
+        &mut self,
+        code: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        self.focused_field()
+            .is_some_and(|field| field.press(code, ctrl, shift, clipboard))
+    }
+
     fn focused_field(&mut self) -> Option<&mut Field> {
         match &mut self.mode {
             Mode::Create {
@@ -590,7 +602,7 @@ impl WorldScreen {
                     ..
                 },
             ) => {
-                settings.generator_options = FlatTerrain::normalized(&code.text);
+                settings.generator_options = FlatTerrain::normalized(&code.text());
                 if let Mode::Create { flat, .. } = &mut self.mode {
                     *flat = None;
                 }
@@ -603,7 +615,7 @@ impl WorldScreen {
             ) => {
                 let next = FLAT_PRESETS
                     .iter()
-                    .position(|(_, preset)| *preset == code.text.trim())
+                    .position(|(_, preset)| *preset == code.text().trim())
                     .map_or(0, |at| (at + 1) % FLAT_PRESETS.len());
                 *code = Field::new(FLAT_PRESETS[next].1, MAX_PRESET_CHARS);
             }
@@ -738,11 +750,11 @@ impl WorldScreen {
                     settings,
                     ..
                 },
-            ) if !name.text.trim().is_empty() => {
-                let seed = seed_from_text(&seed.text).unwrap_or_else(random_seed);
+            ) if !name.text().trim().is_empty() => {
+                let seed = seed_from_text(&seed.text()).unwrap_or_else(random_seed);
                 let created = self
                     .saves
-                    .create(&name.text, seed, settings.clone(), now_ms());
+                    .create(&name.text(), seed, settings.clone(), now_ms());
                 match created {
                     Ok((folder, _)) => {
                         self.mode = Mode::List;
@@ -761,8 +773,8 @@ impl WorldScreen {
                     settings,
                     ..
                 },
-            ) if !name.text.trim().is_empty() => {
-                let result = self.saves.edit(folder, &name.text, settings.clone());
+            ) if !name.text().trim().is_empty() => {
+                let result = self.saves.edit(folder, &name.text(), settings.clone());
                 let folder = folder.clone();
                 self.mode = Mode::List;
                 match result {
@@ -854,7 +866,7 @@ impl WorldScreen {
                 let field = Self::fields(size, &self.mode)[0];
                 font.draw(ui, field.x, 28.0, "Preset code", rgb(GRAY));
                 code.draw(ui, font, field, true, blink);
-                draw_layers(ui, font, &code.text, field, h - 60.0);
+                draw_layers(ui, font, &code.text(), field, h - 60.0);
             }
             Mode::Create {
                 name,
@@ -882,7 +894,7 @@ impl WorldScreen {
                 } else {
                     font.draw(ui, x, 47.0, "World Name", rgb(GRAY));
                     name.draw(ui, font, field, true, blink);
-                    let folder = self.saves.folder_for(&name.text);
+                    let folder = self.saves.folder_for(&name.text());
                     let saved = fit(ui, font, &format!("Will be saved in: {folder}"), 200.0);
                     font.draw(ui, x, 85.0, &saved, rgb(GRAY));
                     let [first, second] = mode_note(settings.game_mode);
@@ -1138,8 +1150,8 @@ mod tests {
         else {
             panic!("expected the create screen");
         };
-        assert_eq!(name.text, "Copy of Hills");
-        assert_eq!(seed.text, "12345");
+        assert_eq!(name.text(), "Copy of Hills");
+        assert_eq!(seed.text(), "12345");
         assert_eq!(settings.game_mode, GameMode::Creative);
         assert!(!settings.cheats);
         press(&mut screen, "Game Mode: Creative");

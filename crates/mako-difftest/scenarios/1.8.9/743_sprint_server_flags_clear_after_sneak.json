@@ -1,0 +1,47 @@
+{
+ "name": "sprint_server_flags_clear_after_sneak",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 8,
+   "keys": "WR"
+  },
+  {
+   "ticks": 8,
+   "keys": "SN"
+  },
+  {
+   "ticks": 4,
+   "keys": ""
+  }
+ ],
+ "events": [
+  {
+   "tick": 9,
+   "server_flags": 0
+  }
+ ]
+}

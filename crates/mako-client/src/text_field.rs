@@ -1,5 +1,7 @@
-use mako_inventory::text_edit::TextEdit;
+use mako_inventory::text_edit::{EditKey, TextEdit};
 use mako_render::{Ui, rgb, rgba};
+
+use winit::keyboard::KeyCode;
 
 use crate::font::BitmapFont;
 
@@ -27,6 +29,21 @@ impl FieldView {
     pub fn reset(&mut self) {
         self.scroll = 0;
         self.edges.clear();
+    }
+}
+
+pub fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
+    match code {
+        KeyCode::ArrowLeft => Some(EditKey::Left),
+        KeyCode::ArrowRight => Some(EditKey::Right),
+        KeyCode::Home => Some(EditKey::Home),
+        KeyCode::End => Some(EditKey::End),
+        KeyCode::Delete => Some(EditKey::Delete),
+        KeyCode::KeyA if ctrl => Some(EditKey::SelectAll),
+        KeyCode::KeyC if ctrl => Some(EditKey::Copy),
+        KeyCode::KeyX if ctrl => Some(EditKey::Cut),
+        KeyCode::KeyV if ctrl => Some(EditKey::Paste),
+        _ => None,
     }
 }
 

@@ -25,6 +25,13 @@ PLAIN = "--plain" in sys.argv
 MEASURE = "--measure" in sys.argv
 
 
+def text_option(name, default):
+    for i, arg in enumerate(sys.argv):
+        if arg == name and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
 def option(name, default):
     for i, arg in enumerate(sys.argv):
         if arg == name and i + 1 < len(sys.argv):
@@ -32,6 +39,7 @@ def option(name, default):
     return default
 
 
+LEVEL_TYPE = text_option("--level-type", "flat")
 TITLE_AT = option("--title-at", 99999.0)
 BAR_AT = option("--bar-at", 99999.0)
 BOSS_AWAY_AT = option("--boss-away-at", 99999.0)
@@ -103,7 +111,7 @@ def chat(component, position=0):
 
 
 def join_game():
-    body = struct.pack(">iBbBB", 1, 0, 0, 0, 20) + string("flat") + b"\x00"
+    body = struct.pack(">iBbBB", 1, 0, 0, 0, 20) + string(LEVEL_TYPE) + b"\x00"
     return frame(0x01, body)
 
 
