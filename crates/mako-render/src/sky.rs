@@ -13,8 +13,6 @@ const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
 const BODY_DISTANCE: f32 = 100.0;
 const SUN_HALF: f32 = 15.0;
 const MOON_HALF: f32 = 10.0;
-const PLANE_HEIGHT: f32 = 16.0;
-const PLANE_EXTENT: f32 = 1500.0;
 const GLOW_SEGMENTS: usize = 16;
 const GLOW_RADIUS: f32 = 120.0;
 const GLOW_BULGE: f32 = 40.0;
@@ -22,7 +20,7 @@ const MOON_COLUMNS: u32 = 4;
 const MOON_ROWS: u32 = 2;
 
 const PLANE_START: usize = 0;
-const PLANE_VERTICES: usize = 12;
+const PLANE_VERTICES: usize = 3;
 const STAR_START: usize = PLANE_START + PLANE_VERTICES;
 const STAR_VERTICES: usize = STAR_COUNT * 6;
 const SUN_START: usize = STAR_START + STAR_VERTICES;
@@ -45,6 +43,7 @@ const VERTEX_SIZE: u64 = std::mem::size_of::<SkyVertex>() as u64;
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct SkyUniform {
     view_proj: [[f32; 4]; 4],
+    inverse_view_proj: [[f32; 4]; 4],
     celestial: [[f32; 4]; 4],
     sky: [f32; 4],
     fog: [f32; 4],
@@ -68,20 +67,12 @@ fn quad(points: [[f32; 3]; 4], uvs: [[f32; 2]; 4], color: [f32; 4]) -> [SkyVerte
 }
 
 fn plane_vertices() -> [SkyVertex; PLANE_VERTICES] {
-    let e = PLANE_EXTENT;
-    let at = |y: f32, kind: f32| {
-        quad(
-            [[-e, y, -e], [e, y, -e], [e, y, e], [-e, y, e]],
-            [[0.0; 2]; 4],
-            [kind, 0.0, 0.0, 1.0],
-        )
+    let corner = |x: f32, y: f32| SkyVertex {
+        pos: [x, y, 0.0],
+        uv: [0.0; 2],
+        color: [0.0; 4],
     };
-    let up = at(PLANE_HEIGHT, 0.0);
-    let down = at(-PLANE_HEIGHT, 1.0);
-    let mut out = [BLANK; PLANE_VERTICES];
-    out[..6].copy_from_slice(&up);
-    out[6..].copy_from_slice(&down);
-    out
+    [corner(-1.0, -1.0), corner(3.0, -1.0), corner(-1.0, 3.0)]
 }
 
 struct SplitMix(u64);
@@ -402,7 +393,7 @@ impl SkyRenderer {
             alpha: wgpu::BlendComponent::OVER,
         };
         let pipelines = |compare| Pipelines {
-            plane: make("sky plane", "vs_flat", "fs_plane", None, compare),
+            plane: make("sky plane", "vs_plane", "fs_plane", None, compare),
             glow: make(
                 "sky glow",
                 "vs_flat",
@@ -514,6 +505,7 @@ impl SkyRenderer {
         let stars = star_brightness(env.angle);
         let uniform = SkyUniform {
             view_proj: sky_view_proj.to_cols_array_2d(),
+            inverse_view_proj: sky_view_proj.inverse().to_cols_array_2d(),
             celestial: Mat4::from_rotation_z(TAU * env.angle).to_cols_array_2d(),
             sky: [env.sky[0], env.sky[1], env.sky[2], 1.0],
             fog: [env.fog[0], env.fog[1], env.fog[2], 1.0],
@@ -590,6 +582,55 @@ impl SkyRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::Camera;
+
+    #[test]
+    fn the_plane_triangle_covers_the_whole_screen() {
+        let c: Vec<[f32; 2]> = plane_vertices()
+            .iter()
+            .map(|v| [v.pos[0], v.pos[1]])
+            .collect();
+        let [a, b, d] = [c[0], c[1], c[2]];
+        let det = (b[1] - d[1]) * (a[0] - d[0]) + (d[0] - b[0]) * (a[1] - d[1]);
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let l1 = ((b[1] - d[1]) * (x - d[0]) + (d[0] - b[0]) * (y - d[1])) / det;
+            let l2 = ((d[1] - a[1]) * (x - d[0]) + (a[0] - d[0]) * (y - d[1])) / det;
+            assert!(l1 >= 0.0 && l2 >= 0.0 && 1.0 - l1 - l2 >= 0.0);
+        }
+    }
+
+    #[test]
+    fn every_pixel_unprojects_to_a_finite_ray_for_any_camera() {
+        let bob = Mat4::from_translation(Vec3::new(0.02, -0.03, 0.0));
+        let mut yaw = -3.0_f32;
+        while yaw < 3.0 {
+            let mut pitch = -1.5_f32;
+            while pitch < 1.5 {
+                let camera = Camera::new(Vec3::ZERO, yaw, pitch);
+                let view_proj = camera.sky_view_proj_with(16.0 / 9.0, 0.1, 4000.0, bob);
+                let inverse = view_proj.inverse();
+                for (x, y) in [
+                    (0.0, 0.0),
+                    (-1.0, -1.0),
+                    (1.0, 1.0),
+                    (1.0, -1.0),
+                    (-1.0, 1.0),
+                ] {
+                    let near = inverse.project_point3(Vec3::new(x, y, 0.0));
+                    let far = inverse.project_point3(Vec3::new(x, y, 1.0));
+                    assert!(near.is_finite() && far.is_finite());
+                    assert!((far - near).length() > 1.0);
+                }
+                let near = inverse.project_point3(Vec3::new(0.0, 0.0, 0.0));
+                let far = inverse.project_point3(Vec3::new(0.0, 0.0, 1.0));
+                let ray = (far - near).normalize();
+                let forward = bob.inverse().transform_vector3(camera.forward());
+                assert!((ray - forward).length() < 1e-3);
+                pitch += 0.37;
+            }
+            yaw += 0.41;
+        }
+    }
 
     #[test]
     fn stars_are_deterministic_and_on_the_sphere() {

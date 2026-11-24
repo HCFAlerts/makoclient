@@ -23,6 +23,7 @@ mappings/
 *.log
 .env
 .env.*
+!.env.example
 
 # OS and editors
 .DS_Store
