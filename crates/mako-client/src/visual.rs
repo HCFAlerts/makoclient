@@ -1,8 +1,10 @@
 use mako_mods::{
     BLOCK_OUTLINE, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM,
-    MOTION_BLUR, ModConfig, OLD_ANIMATIONS, OldAnimations, SettingValue,
+    HitParticles, MENU_BLUR, MOTION_BLUR, MenuBlur, ModConfig, OLD_ANIMATIONS, OldAnimations,
+    PARTICLE_CHANGER, SettingValue,
 };
 use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
+use mako_render::BlurLook;
 use mako_render::daylight::VANILLA_HURT_FLASH;
 use mako_render::outline::OutlineStyle;
 
@@ -18,6 +20,8 @@ pub struct Visual {
     pub motion_blur: Option<f32>,
     pub old: OldAnimations,
     pub fullbright: f32,
+    pub hit_particles: HitParticles,
+    pub menu_blur: Option<MenuBlur>,
 }
 
 impl Default for Visual {
@@ -33,6 +37,8 @@ impl Default for Visual {
             motion_blur: None,
             old: OldAnimations::default(),
             fullbright: 0.0,
+            hit_particles: HitParticles::default(),
+            menu_blur: None,
         }
     }
 }
@@ -64,10 +70,31 @@ impl Visual {
         visual.glint = GlintStyle::resolve(config, active(GLINT_COLOR));
         visual.old = OldAnimations::resolve(config, active(OLD_ANIMATIONS));
         visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
+        visual.hit_particles = HitParticles::resolve(config, active(PARTICLE_CHANGER));
+        visual.menu_blur = MenuBlur::resolve(config, active(MENU_BLUR));
         if active(FULLBRIGHT) {
             visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;
         }
         visual
+    }
+
+    pub fn menu_backdrop(
+        &self,
+        legacy_blur: bool,
+        legacy_menu: bool,
+        mods_menu: bool,
+        any_menu: bool,
+    ) -> Option<BlurLook> {
+        match self.menu_blur {
+            Some(blur) if any_menu => Some(BlurLook {
+                radius: blur.radius,
+                saturation: blur.saturation,
+                ..BlurLook::default()
+            }),
+            _ if legacy_blur && mods_menu => Some(BlurLook::MODS_MENU),
+            _ if legacy_blur && legacy_menu => Some(BlurLook::default()),
+            _ => None,
+        }
     }
 
     pub fn suppresses_fov(&self, uuid: u128) -> bool {
@@ -117,6 +144,43 @@ mod tests {
         assert_eq!(visual.hit_colour, [1.0, 0.0, 0.0]);
         assert!((visual.hit_strength - VANILLA_HURT_FLASH).abs() < 1e-6);
         assert!(visual.no_sprint_fov && visual.no_effects_fov);
+    }
+
+    #[test]
+    fn particle_changer_and_menu_blur_resolve_only_while_active() {
+        let config = configured(
+            PARTICLE_CHANGER,
+            &[
+                ("crit_multiplier", SettingValue::Number(4.0)),
+                ("size", SettingValue::Number(200.0)),
+            ],
+        );
+        let off = Visual::from_config(&config, |_| false);
+        assert_eq!(off.hit_particles, HitParticles::default());
+        assert_eq!(off.menu_blur, None);
+        let on = Visual::from_config(&config, |id| id == PARTICLE_CHANGER || id == MENU_BLUR);
+        assert_eq!((on.hit_particles.crits, on.hit_particles.size), (4, 2.0));
+        assert!(on.menu_blur.is_some());
+    }
+
+    #[test]
+    fn menu_backdrop_keeps_the_old_blur_and_lets_the_mod_cover_every_menu() {
+        let vanilla = Visual::default();
+        assert_eq!(vanilla.menu_backdrop(false, true, true, true), None);
+        assert_eq!(
+            vanilla.menu_backdrop(true, true, false, true),
+            Some(BlurLook::default())
+        );
+        assert_eq!(vanilla.menu_backdrop(true, false, false, true), None);
+        let mods = vanilla.menu_backdrop(true, true, true, true).unwrap();
+        assert!(mods.radius > BlurLook::default().radius);
+        assert!(mods.brightness < BlurLook::default().brightness);
+        let config = configured(MENU_BLUR, &[("saturation", SettingValue::Number(0.0))]);
+        let modded = Visual::from_config(&config, |id| id == MENU_BLUR);
+        let look = modded.menu_backdrop(false, false, true, true);
+        assert_eq!(look.map(|look| look.saturation), Some(0.0));
+        assert_eq!(look.map(|look| look.radius), Some(1.0));
+        assert_eq!(modded.menu_backdrop(true, false, false, false), None);
     }
 
     #[test]

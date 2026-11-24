@@ -5,7 +5,9 @@ use super::hud::{
     SoundHolder, bounded_count, check_len, read_opt_nbt, write_opt_nbt, write_plus_one,
 };
 use super::login::{ProfileProperty, read_properties_bounded, write_properties_bounded};
-use super::nbt::{Nbt, read_network_nbt, write_network_nbt};
+use super::nbt::{
+    Nbt, read_network_nbt, read_optional_network_nbt, write_network_nbt, write_optional_network_nbt,
+};
 use super::play::GlobalPos;
 use crate::codec::{
     MAX_STRING_CHARS, read_bool, read_f32, read_f64, read_i16, read_i32, read_string, read_u8,
@@ -199,8 +201,8 @@ pub struct PaintingVariantData {
 impl PaintingVariantData {
     pub fn read(r: &mut &[u8]) -> Result<Self> {
         Ok(Self {
-            width: read_var_int(r)?,
-            height: read_var_int(r)?,
+            width: read_i32(r)?,
+            height: read_i32(r)?,
             asset_id: read_string(r, MAX_STRING_CHARS)?,
             title: read_opt_nbt(r)?,
             author: read_opt_nbt(r)?,
@@ -208,8 +210,8 @@ impl PaintingVariantData {
     }
 
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
-        write_var_int(out, self.width);
-        write_var_int(out, self.height);
+        write_i32(out, self.width);
+        write_i32(out, self.height);
         write_string(out, &self.asset_id, MAX_STRING_CHARS)?;
         write_opt_nbt(out, self.title.as_ref())?;
         write_opt_nbt(out, self.author.as_ref())
@@ -640,10 +642,7 @@ impl KineticCondition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyValue {
     Exact(String),
-    Range {
-        min: Option<String>,
-        max: Option<String>,
-    },
+    Range { min: String, max: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,7 +653,6 @@ pub struct PropertyMatcher {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartialMatcher {
-    pub is_predicate: bool,
     pub id: i32,
     pub value: Nbt,
 }
@@ -670,7 +668,6 @@ impl DataComponentMatchers {
         let exact = read_vec(r, MAX_COMPONENTS, |s| DataComponent::read_depth(s, depth))?;
         let partial = read_vec(r, MAX_COMPONENTS, |s| {
             Ok(PartialMatcher {
-                is_predicate: read_bool(s)?,
                 id: read_var_int(s)?,
                 value: read_network_nbt(s)?,
             })
@@ -683,7 +680,6 @@ impl DataComponentMatchers {
             c.write_depth(o, depth)
         })?;
         write_vec(out, &self.partial, MAX_COMPONENTS, |p, o| {
-            write_bool(o, p.is_predicate);
             write_var_int(o, p.id);
             write_network_nbt(o, &p.value)
         })
@@ -708,14 +704,14 @@ impl BlockPredicate {
                     PropertyValue::Exact(read_string(s, MAX_STRING_CHARS)?)
                 } else {
                     PropertyValue::Range {
-                        min: read_opt(s, |s| read_string(s, MAX_STRING_CHARS))?,
-                        max: read_opt(s, |s| read_string(s, MAX_STRING_CHARS))?,
+                        min: read_string(s, MAX_STRING_CHARS)?,
+                        max: read_string(s, MAX_STRING_CHARS)?,
                     }
                 };
                 Ok(PropertyMatcher { name, value })
             })
         })?;
-        let nbt = read_opt_nbt(r)?;
+        let nbt = read_optional_network_nbt(r)?;
         let components = DataComponentMatchers::read_depth(r, depth)?;
         Ok(Self {
             blocks,
@@ -737,13 +733,13 @@ impl BlockPredicate {
                     }
                     PropertyValue::Range { min, max } => {
                         write_bool(o, false);
-                        write_opt(o, min.as_ref(), |v, o| write_string(o, v, MAX_STRING_CHARS))?;
-                        write_opt(o, max.as_ref(), |v, o| write_string(o, v, MAX_STRING_CHARS))
+                        write_string(o, min, MAX_STRING_CHARS)?;
+                        write_string(o, max, MAX_STRING_CHARS)
                     }
                 }
             })
         })?;
-        write_opt_nbt(out, self.nbt.as_ref())?;
+        write_optional_network_nbt(out, self.nbt.as_ref())?;
         self.components.write_depth(out, depth)
     }
 }
@@ -982,7 +978,7 @@ pub struct Fireworks {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeehiveOccupant {
-    pub entity_data: TypedEntityData,
+    pub entity_data: Nbt,
     pub ticks_in_hive: i32,
     pub min_ticks_in_hive: i32,
 }
@@ -1367,7 +1363,7 @@ impl DataComponent {
                 pages: read_vec(r, MAX_LIST_ITEMS, |s| {
                     Ok(FilterableNbt {
                         raw: read_network_nbt(s)?,
-                        filtered: read_opt_nbt(s)?,
+                        filtered: read_optional_network_nbt(s)?,
                     })
                 })?,
                 resolved: read_bool(r)?,
@@ -1438,7 +1434,7 @@ impl DataComponent {
             })?)),
             75 => Ok(Self::Bees(read_vec(r, MAX_LIST_ITEMS, |s| {
                 Ok(BeehiveOccupant {
-                    entity_data: TypedEntityData::read(s)?,
+                    entity_data: read_network_nbt(s)?,
                     ticks_in_hive: read_var_int(s)?,
                     min_ticks_in_hive: read_var_int(s)?,
                 })
@@ -1710,7 +1706,7 @@ impl DataComponent {
                 write_var_int(out, book.generation);
                 write_vec(out, &book.pages, MAX_LIST_ITEMS, |p, o| {
                     write_network_nbt(o, &p.raw)?;
-                    write_opt_nbt(o, p.filtered.as_ref())
+                    write_optional_network_nbt(o, p.filtered.as_ref())
                 })?;
                 write_bool(out, book.resolved);
                 Ok(())
@@ -1757,7 +1753,7 @@ impl DataComponent {
                 write_string(o, v, MAX_STRING_CHARS)
             }),
             Self::Bees(bees) => write_vec(out, bees, MAX_LIST_ITEMS, |b, o| {
-                b.entity_data.write(o)?;
+                write_network_nbt(o, &b.entity_data)?;
                 write_var_int(o, b.ticks_in_hive);
                 write_var_int(o, b.min_ticks_in_hive);
                 Ok(())
@@ -2366,8 +2362,8 @@ mod tests {
                 PropertyMatcher {
                     name: "stage".into(),
                     value: PropertyValue::Range {
-                        min: Some("0".into()),
-                        max: None,
+                        min: "0".into(),
+                        max: "5".into(),
                     },
                 },
             ]),
@@ -2375,7 +2371,6 @@ mod tests {
             components: DataComponentMatchers {
                 exact: vec![DataComponent::Unbreakable],
                 partial: vec![PartialMatcher {
-                    is_predicate: true,
                     id: 2,
                     value: Nbt::Compound(Vec::new()),
                 }],
@@ -2668,10 +2663,10 @@ mod tests {
             DataComponent::Container(vec![sample_slot(), Slot::empty()]),
             DataComponent::BlockState(vec![("lit".into(), "true".into())]),
             DataComponent::Bees(vec![BeehiveOccupant {
-                entity_data: TypedEntityData {
-                    kind: 7,
-                    data: Nbt::Compound(Vec::new()),
-                },
+                entity_data: Nbt::Compound(vec![(
+                    "id".into(),
+                    Nbt::String("minecraft:bee".into()),
+                )]),
                 ticks_in_hive: 120,
                 min_ticks_in_hive: 2400,
             }]),
@@ -2733,6 +2728,71 @@ mod tests {
         assert_eq!(decoded.damage(), Some(10));
         assert_eq!(decoded.max_damage(), Some(250));
         assert_eq!(decoded.enchantments(), Some(&[(16, 5), (20, 2)][..]));
+    }
+
+    #[test]
+    fn codec_fixes_match_wire_layout() {
+        let painting = PaintingVariantData {
+            width: 2,
+            height: 3,
+            asset_id: "a".into(),
+            title: None,
+            author: None,
+        };
+        let mut out = Vec::new();
+        painting.write(&mut out).unwrap();
+        assert_eq!(out, [0, 0, 0, 2, 0, 0, 0, 3, 1, b'a', 0, 0]);
+        assert_eq!(PaintingVariantData::read(&mut &out[..]).unwrap(), painting);
+
+        let predicate = BlockPredicate {
+            blocks: None,
+            properties: Some(vec![PropertyMatcher {
+                name: "p".into(),
+                value: PropertyValue::Range {
+                    min: "1".into(),
+                    max: "2".into(),
+                },
+            }]),
+            nbt: Some(Nbt::Compound(Vec::new())),
+            components: DataComponentMatchers {
+                exact: Vec::new(),
+                partial: vec![PartialMatcher {
+                    id: 4,
+                    value: Nbt::Compound(Vec::new()),
+                }],
+            },
+        };
+        let mut out = Vec::new();
+        predicate.write_depth(&mut out, 0).unwrap();
+        assert_eq!(
+            out,
+            [0, 1, 1, 1, b'p', 0, 1, b'1', 1, b'2', 10, 0, 0, 1, 4, 10, 0]
+        );
+        let mut r = &out[..];
+        assert_eq!(BlockPredicate::read_depth(&mut r, 0).unwrap(), predicate);
+        assert!(r.is_empty());
+
+        let absent = BlockPredicate {
+            nbt: None,
+            ..predicate
+        };
+        let mut out = Vec::new();
+        absent.write_depth(&mut out, 0).unwrap();
+        assert_eq!(out[10], 0);
+        assert_eq!(
+            BlockPredicate::read_depth(&mut &out[..], 0).unwrap(),
+            absent
+        );
+
+        let bees = DataComponent::Bees(vec![BeehiveOccupant {
+            entity_data: Nbt::Compound(Vec::new()),
+            ticks_in_hive: 1,
+            min_ticks_in_hive: 2,
+        }]);
+        let mut out = Vec::new();
+        bees.write_depth(&mut out, 0).unwrap();
+        assert_eq!(out, [75, 1, 10, 0, 1, 2]);
+        assert_eq!(DataComponent::read_depth(&mut &out[..], 0).unwrap(), bees);
     }
 
     #[test]

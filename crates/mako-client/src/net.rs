@@ -53,6 +53,7 @@ const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
 const MAX_PARTICLE_EVENTS: usize = 4096;
 const HARDCORE_FLAG: u8 = 8;
+const FLAG_SPRINTING: u8 = 0x08;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -187,6 +188,7 @@ pub enum PlayerUpdate {
     SetMotion([f64; 3]),
     AddMotion([f64; 3]),
     Abilities(Abilities),
+    SprintFlag(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +290,7 @@ pub struct Changes {
     pub book_open: bool,
     pub camera: Option<i32>,
     pub bed: Option<Option<[i32; 3]>>,
+    pub disconnected: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -305,9 +308,6 @@ pub enum NetSound {
     Entity {
         event: &'static str,
         at: Option<[f64; 3]>,
-    },
-    Explosion {
-        at: [f64; 3],
     },
     Effect {
         id: i32,
@@ -458,9 +458,18 @@ impl NetSession {
             let event = match self.connection.try_recv() {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Err(anyhow!("connection closed")),
+                Err(TryRecvError::Disconnected) => {
+                    if changes.plugin.is_empty() {
+                        return Err(anyhow!("connection closed"));
+                    }
+                    changes.disconnected = Some("connection closed".into());
+                    break;
+                }
             };
             self.handle(event, world, &mut changes)?;
+            if changes.disconnected.is_some() {
+                break;
+            }
         }
         changes.dirty.sort_unstable_by_key(|p| (p.x, p.z, p.y));
         changes.dirty.dedup();
@@ -809,6 +818,9 @@ impl NetSession {
             ServerEvent::EntityFlags { id, flags } => {
                 if self.joined && id == self.entity_id {
                     changes.own_flags = Some(flags);
+                    changes
+                        .player
+                        .push(PlayerUpdate::SprintFlag(flags & FLAG_SPRINTING != 0));
                 }
                 world.entities.set_flags(id, flags)
             }
@@ -884,7 +896,9 @@ impl NetSession {
                 }
                 let event = match status {
                     STATUS_HURT => Some("game.player.hurt"),
-                    STATUS_DEATH => Some("game.player.die"),
+                    STATUS_DEATH if !(self.joined && id == self.entity_id) => {
+                        Some("game.player.die")
+                    }
                     _ => None,
                 };
                 if let Some(event) = event {
@@ -982,9 +996,6 @@ impl NetSession {
                     radius,
                     blocks: blocks.clone(),
                 });
-                changes.sounds.push(NetSound::Explosion {
-                    at: center.map(f64::from),
-                });
                 for (x, y, z) in blocks {
                     world.set_block_lit(x, y, z, BlockState::AIR, &mut changes.dirty);
                 }
@@ -1037,7 +1048,9 @@ impl NetSession {
             ServerEvent::BossData { id, name, health } => {
                 changes.ui.push(UiEvent::BossData { id, name, health });
             }
-            ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
+            ServerEvent::Disconnected(reason) => {
+                changes.disconnected = Some(format!("disconnected: {reason}"));
+            }
             _ => {}
         }
         Ok(())
@@ -1557,7 +1570,7 @@ fn push_object_up(world: &mut World, id: i32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mako_protocol::FrameCodec;
     use mako_protocol::Packet;
@@ -1568,20 +1581,57 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
-    struct Server {
+    pub(crate) struct Server {
         stream: TcpStream,
         reader: BufReader<TcpStream>,
         codec: FrameCodec,
     }
 
     impl Server {
-        fn send<P: Packet>(&mut self, packet: &P) {
+        pub(crate) fn connect(entity_id: i32) -> (NetSession, Self) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream.set_nodelay(true).unwrap();
+                let mut server = Self {
+                    reader: BufReader::new(stream.try_clone().unwrap()),
+                    stream,
+                    codec: FrameCodec::new(),
+                };
+                server.read();
+                server.read();
+                server.send(&LoginSuccess {
+                    uuid: "11111111-2222-3333-4444-555555555555".into(),
+                    name: "Tester".into(),
+                });
+                server.send(&cb::JoinGame {
+                    entity_id,
+                    gamemode: 0,
+                    dimension: 0,
+                    difficulty: 0,
+                    max_players: 20,
+                    level_type: "flat".into(),
+                    reduced_debug_info: false,
+                });
+                assert_eq!([server.read_id(), server.read_id()], [0x15, 0x17]);
+                server
+            });
+            let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+            let net = NetSession::connect(&target).unwrap();
+            (net, server.join().unwrap())
+        }
+
+        pub(crate) fn send<P: Packet>(&mut self, packet: &P) {
             self.codec
                 .write_frame(&mut self.stream, &packet.encode().unwrap())
                 .unwrap();
         }
 
-        fn read(&mut self) -> Vec<u8> {
+        pub(crate) fn read(&mut self) -> Vec<u8> {
             self.codec.read_frame(&mut self.reader).unwrap()
         }
 
@@ -1864,6 +1914,24 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_hand_encoded_partial_map_packet_keeps_the_rest_of_the_picture() {
+        let mut full = vec![0x34, 7, 0, 0, 128, 128, 0, 0, 0x80, 0x80, 0x01];
+        full.extend(std::iter::repeat_n(30u8, 128 * 128));
+        let mut world = World::new();
+        apply_map(&mut world, Map::decode(&full).unwrap());
+        apply_map(
+            &mut world,
+            Map::decode(&[0x34, 7, 0, 0, 2, 1, 5, 3, 2, 34, 35]).unwrap(),
+        );
+        apply_map(&mut world, Map::decode(&[0x34, 7, 0, 0, 0]).unwrap());
+        let colors = world.maps.get(7).unwrap().colors();
+        assert_eq!(colors[3 * 128 + 4..3 * 128 + 8], [30, 34, 35, 30]);
+        assert_eq!(colors[2 * 128 + 5], 30);
+        assert_eq!(colors[4 * 128 + 5], 30);
+        assert_eq!(colors.iter().filter(|&&c| c != 30).count(), 2);
     }
 
     #[test]
@@ -2182,5 +2250,63 @@ mod tests {
             drop_packets(1, true, false)[0].encode().unwrap(),
             vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn plugin_messages_before_disconnect_in_one_poll_are_kept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut s = Server {
+                reader: BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: FrameCodec::new(),
+            };
+            s.read();
+            s.read();
+            s.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+            s.send(&cb::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PluginMessage {
+                channel: mako_mods::control::CHANNEL.into(),
+                data: br#"{"v":1,"type":"disable","mods":["reconnect"]}"#.to_vec(),
+            });
+            s.send(&cb::Disconnect {
+                reason: "{\"text\":\"Bye\"}".into(),
+            });
+            let _ = s.read();
+            let _ = s.read();
+        });
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+        let mut net = NetSession::connect(&target).unwrap();
+        let mut world = World::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut seen_plugin = Vec::new();
+        let mut disconnected = None;
+        while disconnected.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            let changes = net.poll(&mut world).unwrap();
+            seen_plugin.extend(changes.plugin);
+            disconnected = changes.disconnected;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(seen_plugin.len(), 1);
+        assert_eq!(seen_plugin[0].0, mako_mods::control::CHANNEL);
+        assert!(disconnected.unwrap().contains("Bye"));
+        let _ = server.join();
     }
 }

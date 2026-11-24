@@ -26,6 +26,12 @@ impl fmt::Debug for Secret {
     }
 }
 
+impl fmt::Display for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)
@@ -65,6 +71,12 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
+impl fmt::Display for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +85,7 @@ mod tests {
     fn debug_output_never_shows_the_value() {
         let secret = Secret::new("eyJ.token.value".into());
         assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
+        assert_eq!(format!("{secret} {secret:>20}"), "<redacted> <redacted>");
         assert_eq!(secret.expose(), "eyJ.token.value");
         assert_eq!(
             serde_json::from_str::<Secret>("\"abc\"").unwrap().expose(),
@@ -109,6 +122,35 @@ mod tests {
                 }
             ),
             format!(
+                "{:?} {:#?}",
+                crate::channel::Reply::Session {
+                    id: 1,
+                    session: GameSession {
+                        name: "Steve".into(),
+                        uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                        access_token: Secret::new(value.into()),
+                    },
+                },
+                crate::channel::Reply::Session {
+                    id: 2,
+                    session: GameSession {
+                        name: "Steve".into(),
+                        uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                        access_token: Secret::new(value.into()),
+                    },
+                }
+            ),
+            format!(
+                "{} {}",
+                Secret::new(value.into()),
+                GameSession {
+                    name: "Steve".into(),
+                    uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                    access_token: Secret::new(value.into()),
+                }
+                .access_token
+            ),
+            format!(
                 "{:?}",
                 Account {
                     profile: Profile {
@@ -139,6 +181,7 @@ mod tests {
     fn secret_bytes_debug_never_shows_the_value() {
         let bytes = SecretBytes::new(vec![0xca, 0xfe, 0xba, 0xbe]);
         assert_eq!(format!("{bytes:?}"), "SecretBytes(<redacted>)");
+        assert_eq!(format!("{bytes}"), "<redacted>");
         assert_eq!(bytes.expose(), &[0xca, 0xfe, 0xba, 0xbe]);
         assert_eq!(bytes.len(), 4);
         assert!(!bytes.is_empty());

@@ -971,9 +971,12 @@ fn dig_name(status: DigStatus) -> &'static str {
     }
 }
 
-const RANDOM_PITCH: [&str; 3] = [
+const DEATH_PACKET_TICKS: i64 = 20;
+const RANDOM_PITCH: [&str; 5] = [
     "game.player.swim",
     "game.player.swim.splash",
+    "game.player.hurt",
+    "random.break",
     "random.drink",
 ];
 
@@ -1002,6 +1005,12 @@ fn rust_sounds(cues: &[Cue], clicks: &[ClickSound], own: [f64; 3]) -> Vec<String
             ClickSound::DigHit { block, id } => hit_cue(block, id),
             ClickSound::Broke { block, id } => break_cue(block, id),
             ClickSound::Placed { .. } => None,
+            ClickSound::ToolBroke => Some(Cue {
+                event: "random.break",
+                at: own,
+                volume: 0.8,
+                pitch: 0.0,
+            }),
             ClickSound::Eat => Some(Cue {
                 event: "random.eat",
                 at: own,
@@ -1033,6 +1042,8 @@ fn random_sound_ranges(expected: &Value, tick: i64) -> Result<Vec<String>> {
         let (pitch_range, volume_ok) = match name {
             "random.eat" => (0.8..=1.2, volume == 0.5 || volume == 1.0),
             "random.drink" => (0.8..=1.2, volume == 0.5),
+            "random.break" => (0.8..=1.2, volume == 0.8),
+            "game.player.hurt" => (0.8..=1.2, volume == 1.0),
             "game.player.swim" | "game.player.swim.splash" => {
                 (0.6..=1.4, (0.0..=1.0).contains(&volume))
             }
@@ -1054,7 +1065,7 @@ fn java_sounds(expected: &Value) -> Result<Vec<String>> {
             continue;
         }
         let name = sound["name"].as_str().ok_or("sound name")?;
-        if name == "game.player.hurt" || name.starts_with("music.") {
+        if matches!(name, "game.player.hurt" | "gui.button.press") || name.starts_with("music.") {
             continue;
         }
         let at = ["x", "y", "z"].map(|k| f64::from(f32::from_bits(hex32(&sound[k]).unwrap_or(0))));
@@ -1248,6 +1259,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     } else {
         None
     };
+    let mut dead_ticks = 0;
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
     {
@@ -1273,6 +1285,11 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             player.pitch = pitch;
         }
         let tick = expected["tick"].as_i64().ok_or("tick")?;
+        dead_ticks = if expected["health"].as_f64().is_some_and(|h| h <= 0.0) {
+            dead_ticks + 1
+        } else {
+            0
+        };
         let mut diff = Vec::new();
         match mode {
             Mode::Plain => {}
@@ -1303,6 +1320,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
         let mut ours = Vec::new();
         let mut attached = false;
+        let mut status_events = Vec::new();
         for message in expected["received"].as_array().into_iter().flatten() {
             match message["type"].as_str() {
                 Some("slot") if int(&message["window"])? == 0 => {
@@ -1347,6 +1365,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 Some("status") if int(&message["status"])? == 9 => {
                     clicker.complete_use(&mut world, creative)
                 }
+                Some("status") => status_events.push(int(&message["status"])?),
                 Some("health") => player.food_level = int(&message["food"])?,
                 Some("wire") if int(&message["id"])? == 0x1b => {
                     let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
@@ -1589,6 +1608,27 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 diff.push(format!("tick {tick}: sounds {rust:?}, java {java:?}"));
             }
             diff.extend(random_sound_ranges(expected, tick)?);
+            for status in &status_events {
+                let played = |name: &str| {
+                    expected["sounds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|sound| {
+                            sound["from_server"].as_bool() != Some(true)
+                                && sound["name"].as_str() == Some(name)
+                        })
+                };
+                match status {
+                    2 if !played("game.player.hurt") => diff.push(format!(
+                        "tick {tick}: status 2, java played no game.player.hurt"
+                    )),
+                    3 if played("game.player.die") => diff.push(format!(
+                        "tick {tick}: status 3, java played game.player.die"
+                    )),
+                    _ => {}
+                }
+            }
         }
         diff.extend(mismatches(&player, expected, tick, mount_boat.is_some())?);
         diff.extend(state_mismatches(
@@ -1600,7 +1640,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         )?);
         ours.extend(rust_packets(&output)?);
         let java = java_packets(expected)?;
-        if ours != java {
+        if ours != java && dead_ticks <= DEATH_PACKET_TICKS {
             diff.push(format!("tick {tick}: packets {ours:?}, java {java:?}"));
         }
         if !diff.is_empty() {

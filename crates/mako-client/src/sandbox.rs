@@ -78,6 +78,7 @@ impl Shared {
 }
 
 pub struct Practice {
+    terrain: Terrain,
     spawn: [f64; 3],
     saved: ChunkStore,
     center: (i32, i32),
@@ -99,9 +100,14 @@ pub struct Practice {
     look: Option<Look>,
     ranked: Option<(Look, Instant)>,
     shared: Arc<Shared>,
+    paused: bool,
 }
 
 impl Practice {
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
     pub fn spawn(&self) -> [f64; 3] {
         self.spawn
     }
@@ -123,6 +129,17 @@ impl Practice {
         u32::try_from(self.full_radius)
             .unwrap_or(0)
             .max(LOD_NEAR_CHUNKS)
+    }
+
+    pub fn columns_around(&self, cx: i32, cz: i32) -> World {
+        let mut world = World::new();
+        for z in (cz - 1)..=(cz + 1) {
+            for x in (cx - 1)..=(cx + 1) {
+                let column = column_at(&self.terrain, self.saved.get(x, z), x, z);
+                world.insert_column(ColumnPos { x, z }, column);
+            }
+        }
+        world
     }
 
     pub fn saved_mut(&mut self) -> &mut ChunkStore {
@@ -263,6 +280,7 @@ pub fn open(
     shared.ram().set_cap(ram_cap);
     spawn_workers(terrain, &shared);
     let session = Practice {
+        terrain,
         spawn,
         saved,
         center: near,
@@ -284,6 +302,7 @@ pub fn open(
         look: None,
         ranked: None,
         shared,
+        paused: false,
     };
     (session, world, start)
 }
@@ -439,6 +458,9 @@ impl Practice {
     }
 
     pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32)> {
+        if self.paused {
+            return Vec::new();
+        }
         let cx = chunk_of(x);
         let cz = chunk_of(z);
         let mut removed = Vec::new();
@@ -472,6 +494,9 @@ impl Practice {
     }
 
     pub fn deliver(&mut self, mut insert: impl FnMut(Delivery)) {
+        if self.paused {
+            return;
+        }
         let started = Instant::now();
         while started.elapsed() < INTAKE_BUDGET {
             let Some(delivery) = self.next_arrival() else {
@@ -714,6 +739,22 @@ mod tests {
         assert!(moved.len() >= 2);
     }
 
+    #[test]
+    fn the_columns_around_a_cell_come_from_the_saved_edits() {
+        let mut column = Column::empty();
+        column.sections[4] = Some(Section::empty());
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 40, z: -40 }, column);
+        world.set_block(640, 70, -640, BlockState::new(26, 8));
+        let edited = world.column(ColumnPos { x: 40, z: -40 }).unwrap();
+        let mut saved = ChunkStore::default();
+        saved.insert(40, -40, crate::saves::saved_chunk(edited));
+        let (session, _world, _spawn) = open(Terrain::new(0), saved, None);
+        let around = session.columns_around(40, -40);
+        assert_eq!(around.block(640, 70, -640), BlockState::new(26, 8));
+        assert!(around.column(ColumnPos { x: 41, z: -41 }).is_some());
+    }
+
     fn arrivals(session: &mut Practice) -> Vec<Delivery> {
         std::iter::from_fn(|| session.next_arrival()).collect()
     }
@@ -728,6 +769,25 @@ mod tests {
         assert!(order(center, Some(&look), 0, -30) > order(center, Some(&look), 0, 20));
         assert!(order(center, Some(&look), 0, 5) > order(center, Some(&look), 0, -30));
         assert!(order(center, None, 0, 20) > order(center, None, 0, -30));
+    }
+
+    #[test]
+    fn a_paused_world_streams_no_chunks_until_it_resumes() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(5);
+        session.set_paused(true);
+        let before = world.columns().count();
+        for _ in 0..20 {
+            assert!(session.grow(spawn[0] + 500.0, spawn[2]).is_empty());
+            session.deliver(|_| panic!("nothing arrives while paused"));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.outstanding, 0);
+        assert!(session.arrived.is_empty());
+        assert_eq!(world.columns().count(), before);
+        session.set_paused(false);
+        deliver_all(&mut session, &mut world, spawn);
+        assert!(world.columns().count() > before);
     }
 
     #[test]

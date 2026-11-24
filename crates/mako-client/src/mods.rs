@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT,
-    ServerPolicy, SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
+    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, ServerPolicy,
+    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
 
+use crate::chunk_borders::ChunkBorders;
 use crate::crosshair::Crosshair;
 use crate::debug_screen;
 use crate::hud_mods::{POTION_IDS, PotionLine};
@@ -38,6 +39,8 @@ pub struct Mods {
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
     pub visual: Visual,
+    pub chunk_borders: Option<ChunkBorders>,
+    pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
 }
 
@@ -87,6 +90,8 @@ impl Mods {
             memory: ProcessMemory::default(),
             crosshair: None,
             visual: Visual::default(),
+            chunk_borders: None,
+            tooltip_scroll: None,
             path,
         };
         mods.sync();
@@ -173,6 +178,17 @@ impl Mods {
         }
         let visual = Visual::from_config(&self.config, |id| self.active(id));
         self.visual = visual;
+        self.chunk_borders = self
+            .active(mako_mods::CHUNK_BORDERS)
+            .then(|| ChunkBorders::from_config(&self.config));
+        self.tooltip_scroll = self.active(mako_mods::SCROLL_TOOLTIPS).then(|| {
+            match self.config.value(mako_mods::SCROLL_TOOLTIPS, "lines") {
+                Some(mako_mods::SettingValue::Number(lines)) if lines.is_finite() => {
+                    lines.clamp(1.0, 5.0) as u32
+                }
+                _ => 1,
+            }
+        });
     }
 
     pub fn leave_server(&mut self) {
@@ -195,8 +211,7 @@ impl Mods {
     }
 
     pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
-        let ids = BUILTIN.iter().map(|m| m.id).chain([RECONNECT, COSMETICS]);
-        let received = self.policy.receive(channel, data, ids);
+        let received = self.policy.receive(channel, data, mako_mods::control_ids());
         if let Some(error) = &received.error {
             log::warn!("ignoring {} message: {error}", control::CHANNEL);
         }
@@ -270,6 +285,7 @@ impl Potions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_mods::{BUILTIN, RECONNECT};
 
     #[test]
     fn server_rules_lock_mods_and_end_freelook() {
@@ -371,6 +387,11 @@ mod tests {
             mako_mods::TNT_COUNTDOWN,
             mako_mods::ENVIRONMENT,
             mako_mods::BLOCK_INFO,
+            mako_mods::CHUNK_BORDERS,
+            mako_mods::SCROLL_TOOLTIPS,
+            mako_mods::GLINT_COLOR,
+            mako_mods::PARTICLE_CHANGER,
+            mako_mods::MENU_BLUR,
         ];
         for id in ids {
             assert!(!mods.active(id));
@@ -379,11 +400,37 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
+        assert_eq!(mods.chunk_borders, None);
+        assert_eq!(mods.tooltip_scroll, None);
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));
+    }
+
+    #[test]
+    fn server_can_disable_every_registered_feature() {
+        let mut config = ModConfig::default();
+        for info in mako_mods::BUILTIN {
+            assert!(!config.enabled(info.id), "{} is on by default", info.id);
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        for id in mako_mods::control_ids() {
+            let message = format!(r#"{{"v":1,"type":"disable","mods":["{id}"]}}"#);
+            mods.receive(control::CHANNEL, message.as_bytes());
+            assert!(!mods.active(id), "{id} cannot be disabled");
+            assert!(mods.reason(id).is_some(), "{id} shows no lock");
+            mods.leave_server();
+        }
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["*"]}"#,
+        );
+        assert!(mako_mods::control_ids().all(|id| !mods.active(id)));
+        mods.leave_server();
+        assert!(mako_mods::BUILTIN.iter().all(|m| mods.active(m.id)));
     }
 
     #[test]
@@ -531,5 +578,58 @@ mod tests {
         assert!((158..=160).contains(&lines[0].ticks), "{}", lines[0].ticks);
         effects.remove(1);
         assert!(potions.update(&effects, later).is_empty());
+    }
+
+    #[test]
+    fn every_builtin_and_special_feature_can_be_disabled_via_id_and_wildcard() {
+        let mut config = ModConfig::default();
+        for info in BUILTIN {
+            assert!(!config.enabled(info.id), "{} should default off", info.id);
+            config.set_enabled(info.id, true);
+        }
+        let mut mods = Mods::new(config, None);
+        let replies = mods.receive(control::REGISTER, control::CHANNEL.as_bytes());
+        assert_eq!(replies.len(), 2);
+        let ClientPacket::PluginMessage(hello) = &replies[1] else {
+            panic!("expected hello plugin message");
+        };
+        let hello_json: serde_json::Value = serde_json::from_slice(&hello.data).unwrap();
+        let listed = hello_json["mods"].as_array().unwrap();
+        for info in BUILTIN {
+            assert!(listed.iter().any(|v| v == info.id), "missing {}", info.id);
+        }
+        assert!(listed.iter().any(|v| v == RECONNECT));
+        assert!(listed.iter().any(|v| v == COSMETICS));
+
+        for info in BUILTIN {
+            let msg = format!(r#"{{"v":1,"type":"disable","mods":["{}"]}}"#, info.id);
+            mods.receive(control::CHANNEL, msg.as_bytes());
+            assert!(!mods.active(info.id), "{} stayed active", info.id);
+            assert!(mods.reason(info.id).is_some(), "{} had no reason", info.id);
+            mods.leave_server();
+            assert!(mods.active(info.id), "{} was not restored", info.id);
+        }
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Lock all"}]}"#,
+        );
+        for info in BUILTIN {
+            assert!(!mods.active(info.id), "{} active under *", info.id);
+            assert_eq!(mods.reason(info.id), Some("Lock all"));
+        }
+        assert!(!mods.cosmetics_allowed());
+        assert_eq!(mods.reason(RECONNECT), Some("Lock all"));
+        assert_eq!(mods.fly_boost(), 1.0);
+        assert_eq!(mods.visual, Visual::default());
+        assert!(mods.crosshair.is_none());
+
+        mods.leave_server();
+        for info in BUILTIN {
+            assert!(mods.active(info.id), "{} not restored on leave", info.id);
+            assert_eq!(mods.reason(info.id), None);
+        }
+        assert!(mods.cosmetics_allowed());
+        assert_eq!(mods.reason(RECONNECT), None);
     }
 }

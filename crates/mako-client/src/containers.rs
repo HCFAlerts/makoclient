@@ -22,7 +22,7 @@ use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
 use crate::text_field::{self, FieldView};
-use crate::tooltip;
+use crate::tooltip::{self, TooltipScroll};
 
 const TEXT: u32 = 0x404040;
 const WHITE: u32 = 0xffffff;
@@ -84,6 +84,7 @@ pub struct ContainerUi {
     dragging: bool,
     anvil: AnvilField,
     search_view: FieldView,
+    tooltip_scroll: TooltipScroll,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -118,6 +119,7 @@ impl ContainerUi {
             dragging: false,
             anvil: AnvilField::new(),
             search_view: FieldView::default(),
+            tooltip_scroll: TooltipScroll::default(),
         }
     }
 
@@ -285,6 +287,11 @@ impl ContainerUi {
 
     pub fn set_window_property(&mut self, window_id: u8, property: i16, value: i16) {
         self.session.server_property(window_id, property, value);
+    }
+
+    #[cfg(test)]
+    pub fn property(&self, index: usize) -> i16 {
+        self.session.property(index)
     }
 
     pub fn take_dropped(&mut self) -> Vec<ItemStack> {
@@ -472,7 +479,13 @@ impl ContainerUi {
     }
 
     pub fn wheel(&mut self, notches: i32) {
-        self.creative.wheel(notches);
+        if !self.tooltip_scroll.wheel(notches) {
+            self.creative.wheel(notches);
+        }
+    }
+
+    pub fn set_tooltip_scroll(&mut self, lines_per_notch: Option<u32>) {
+        self.tooltip_scroll.configure(lines_per_notch);
     }
 
     pub fn wants_text(&self) -> bool {
@@ -496,6 +509,21 @@ impl ContainerUi {
     }
 
     pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        inv: &Inventory,
+        icons: &ItemIcons,
+        lang: &Translations,
+        effects: &Effects,
+    ) -> Option<PlayerPreview> {
+        self.tooltip_scroll.begin_frame();
+        let preview = self.draw_screen(ui, font, inv, icons, lang, effects);
+        self.tooltip_scroll.end_frame();
+        preview
+    }
+
+    fn draw_screen(
         &mut self,
         ui: &mut Ui,
         font: &BitmapFont,
@@ -606,8 +634,16 @@ impl ContainerUi {
         let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
         if let Some(stack) = &self.session.cursor {
             draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
-        } else if let Some(stack) = hover.and_then(|i| window.stack(inv, i)) {
-            Self::tooltip(ui, font, lang, stack, mx, my);
+        } else if let Some((i, stack)) = hover.and_then(|i| Some((i, window.stack(inv, i)?))) {
+            let target = scroll_target(i, stack);
+            Self::tooltip(
+                ui,
+                font,
+                lang,
+                stack,
+                (mx, my),
+                (&mut self.tooltip_scroll, target),
+            );
         }
         if let Some(lines) = self.enchant_hint(inv, lang) {
             tooltip::draw_lines(ui, font, &lines, mx, my);
@@ -946,8 +982,16 @@ impl ContainerUi {
         let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
         if let Some(stack) = self.creative.cursor() {
             draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
-        } else if let Some(stack) = hover.and_then(|i| slots.get(i)).and_then(|s| s.as_ref()) {
-            Self::tooltip(ui, font, lang, stack, mx, my);
+        } else if let Some((i, stack)) = hover.and_then(|i| Some((i, slots.get(i)?.as_ref()?))) {
+            let target = scroll_target(i, stack) | 1 << 63;
+            Self::tooltip(
+                ui,
+                font,
+                lang,
+                stack,
+                (mx, my),
+                (&mut self.tooltip_scroll, target),
+            );
         } else if let Some(i) = self.creative.tab_at(rx, ry)
             && TABS[i].tooltip
         {
@@ -963,12 +1007,19 @@ impl ContainerUi {
         font: &BitmapFont,
         lang: &Translations,
         stack: &ItemStack,
-        x: f32,
-        y: f32,
+        at: (f32, f32),
+        (scroll, target): (&mut TooltipScroll, u64),
     ) {
         let lines = tooltip::lines(stack, lang);
-        tooltip::draw_lines(ui, font, &lines, x, y);
+        tooltip::draw_lines_scrolled(ui, font, &lines, at, Some((scroll, target)));
     }
+}
+
+fn scroll_target(slot: usize, stack: &ItemStack) -> u64 {
+    (slot as u64 & 0xffff) << 48
+        | u64::from(stack.item) << 32
+        | u64::from(stack.damage as u16) << 16
+        | stack.tag_hash & 0xffff
 }
 
 fn cost_text(lang: &Translations, cost: i32) -> String {

@@ -61,6 +61,23 @@ foreach ($other in @("stable", "experimental") | Where-Object { $_ -ne $Channel 
       New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
       Invoke-WebRequest $url -OutFile $file -TimeoutSec 600
     }
+    $files = $platform.Value.files
+    if ($files) {
+      if (-not $files.url.StartsWith("$BaseUrl/")) { throw "Unexpected file list URL in the live $other channel: $($files.url)" }
+      $listFile = Join-Path $site ($files.url.Substring($BaseUrl.Length + 1).Replace("/", "\"))
+      if (-not (Test-Path $listFile)) {
+        New-Item -ItemType Directory -Force (Split-Path $listFile) | Out-Null
+        Invoke-WebRequest $files.url -OutFile $listFile -TimeoutSec 60
+      }
+      foreach ($entry in (Get-Content $listFile -Raw | ConvertFrom-Json).files) {
+        if ($entry.url -notmatch "^file-[0-9a-f]{64}$") { throw "Unexpected file URL in $($files.url): $($entry.url)" }
+        $entryFile = Join-Path (Split-Path $listFile) $entry.url
+        if (-not (Test-Path $entryFile)) {
+          $entryUrl = $files.url.Substring(0, $files.url.LastIndexOf("/") + 1) + $entry.url
+          Invoke-WebRequest $entryUrl -OutFile $entryFile -TimeoutSec 600
+        }
+      }
+    }
   }
 }
 

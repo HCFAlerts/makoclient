@@ -110,6 +110,7 @@ impl Writer {
 }
 
 pub struct WorldSave {
+    dir: PathBuf,
     meta: WorldMeta,
     last: Option<(PlayerSample, PlayerData, SavedTiles)>,
     next_autosave: Instant,
@@ -125,9 +126,9 @@ impl WorldSave {
         now: Instant,
     ) -> std::io::Result<Self> {
         let (sender, receiver) = channel::<Job>();
-        let terrain = Terrain::with_generator(meta.seed, meta.generator);
+        let terrain = meta.terrain();
         let mut writer = Writer {
-            dir,
+            dir: dir.clone(),
             terrain,
             store,
             unsaved: false,
@@ -143,6 +144,7 @@ impl WorldSave {
                 }
             })?;
         Ok(Self {
+            dir,
             meta,
             last: None,
             next_autosave: now + AUTOSAVE_EVERY,
@@ -153,6 +155,10 @@ impl WorldSave {
 
     pub fn meta(&self) -> &WorldMeta {
         &self.meta
+    }
+
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
     }
 
     pub fn meta_mut(&mut self) -> &mut WorldMeta {
@@ -304,11 +310,7 @@ mod tests {
         assert_eq!(meta.time_of_day, 6000);
         assert_eq!(meta.player.map(|p| p.x), Some(8.5));
         assert_eq!(store.len(), 1);
-        let (_, loaded, _) = sandbox::open(
-            Terrain::with_generator(meta.seed, meta.generator),
-            store,
-            None,
-        );
+        let (_, loaded, _) = sandbox::open(meta.terrain(), store, None);
         assert_eq!(
             (
                 loaded.block(x, 120, z),

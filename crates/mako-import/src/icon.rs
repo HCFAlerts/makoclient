@@ -63,6 +63,7 @@ fn keyword(client: Client) -> Option<&'static str> {
         Client::Feather => Some("feather"),
         Client::Dawn => Some("dawn"),
         Client::Badlion => Some("badlion"),
+        Client::Labymod => Some("labymod"),
         Client::Vanilla => None,
     }
 }

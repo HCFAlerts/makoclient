@@ -56,7 +56,7 @@ fi
 visible="$(num visible_sections)"
 occluded="$(num occluded_sections)"
 quads="$(num drawn_quads)"
-draws="$(num draw_calls)"
+draws="$(sed -n '/^ *"world": *{/,/^ *}/s/^ *"draw_calls": *\([0-9]*\).*/\1/p' "$json" | head -n 1)"
 fps="$(num fps)"
 varied="$(num screenshot_varied_percent)"
 shot="$(sed -n 's/^ *"screenshot": *"\(.*\)",\{0,1\}$/\1/p' "$json" | head -n 1)"

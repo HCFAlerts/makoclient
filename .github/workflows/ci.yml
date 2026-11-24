@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - 'docs/**'
+      - 'web/**'
+      - '**/*.md'
+      - 'brand/**'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,6 +21,7 @@ env:
 
 jobs:
   linux:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: [self-hosted, mako]
     steps:
       - uses: actions/checkout@v4
@@ -34,17 +41,18 @@ jobs:
           node-version: '22'
       - run: node --check launcher/app.js
       - run: node --check launcher/icons.js
+      - run: node --check launcher/files-ui.js
       - run: node --check launcher/import-ui.js
       - run: node --check launcher/quick-setup-ui.js
       - run: node --test
         working-directory: launcher
+      - run: node --test tools/release-files.test.mjs
       - run: node --test
         working-directory: services/waitlist-worker
       - run: node --test
         working-directory: services/bench-worker
       - run: node --test
         working-directory: services/account-worker
-      - run: cargo build --workspace
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:
@@ -54,7 +62,26 @@ jobs:
       - run: cargo deny check
       - run: cargo machete
 
+  windows-cross:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: [self-hosted, mako]
+    env:
+      CARGO_TARGET_DIR: target/windows-cross
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      - run: tools/mingw-w64.sh >> "$GITHUB_PATH"
+      - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
+
   windows:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

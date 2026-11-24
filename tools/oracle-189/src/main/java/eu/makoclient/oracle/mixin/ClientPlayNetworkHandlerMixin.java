@@ -20,6 +20,7 @@ import net.minecraft.network.packet.s2c.play.EntityS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ExplosionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
@@ -52,6 +53,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onEntityStatus", at = @At("HEAD"))
 	private void makoOracleStatus(EntityStatusS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedStatus(packet);
+	}
+
+	@Inject(method = "onExplosion", at = @At("HEAD"))
+	private void makoOracleExplosion(ExplosionS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedExplosion(packet);
 	}
 
 	@Inject(method = "onVelocityUpdate", at = @At("HEAD"))

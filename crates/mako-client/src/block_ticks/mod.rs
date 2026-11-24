@@ -7,13 +7,18 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::survival::rng::Rng;
 
 mod falling;
+mod fire;
 mod growth;
 mod leaves;
 mod liquid;
+mod pistons;
+mod redstone;
 
 type Pos = [i32; 3];
 
 const RANDOM_RADIUS: i32 = 4;
+const MIN_RADIUS: i32 = 2;
+const MAX_RADIUS: i32 = 64;
 const RANDOM_PICKS: usize = 3;
 const MAX_SCHEDULED_PER_TICK: usize = 1000;
 const RANDOM_BLOCKS: &[u16] = &[2, 6, 18, 161, 59, 60, 81, 83, 141, 142];
@@ -31,6 +36,15 @@ const NEIGHBOURS: [Pos; 7] = [
 pub struct Output {
     pub dirty: Vec<SectionPos>,
     pub broken: Vec<(Pos, BlockState)>,
+    pub sounds: Vec<Sound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sound {
+    pub name: &'static str,
+    pub at: [f64; 3],
+    pub volume: f32,
+    pub pitch: f32,
 }
 
 pub struct BlockTicks {
@@ -40,9 +54,13 @@ pub struct BlockTicks {
     moving: FxHashSet<Pos>,
     rng: Rng,
     generator: u32,
+    raining: bool,
+    difficulty: u8,
     changes: Vec<Pos>,
     picks: Vec<Pos>,
     out: Output,
+    redstone: redstone::Redstone,
+    radius: i32,
 }
 
 impl BlockTicks {
@@ -59,10 +77,26 @@ impl BlockTicks {
             moving: FxHashSet::default(),
             rng,
             generator,
+            raining: false,
+            difficulty: 2,
             changes: Vec::new(),
             picks: Vec::new(),
             out: Output::default(),
+            redstone: redstone::Redstone::default(),
+            radius: RANDOM_RADIUS,
         }
+    }
+
+    pub fn set_raining(&mut self, raining: bool) {
+        self.raining = raining;
+    }
+
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.difficulty = difficulty;
+    }
+
+    pub fn set_radius(&mut self, chunks: u8) {
+        self.radius = i32::from(chunks).clamp(MIN_RADIUS, MAX_RADIUS);
     }
 
     pub fn output(&mut self) -> &mut Output {
@@ -72,19 +106,32 @@ impl BlockTicks {
     pub fn tick(&mut self, world: &mut World, around: [f64; 2], sky_dim: u8) {
         self.now += 1;
         self.react_to_changes(world);
+        self.press_plates(world);
+        self.redstone_flush(world);
         self.run_scheduled(world);
+        self.redstone_flush(world);
         let centre = ColumnPos {
             x: floor_double(around[0]) >> 4,
             z: floor_double(around[1]) >> 4,
         };
-        sample_random_blocks(world, centre, &mut self.rng, &mut self.picks, |id| {
-            RANDOM_BLOCKS.contains(&id)
-        });
+        let radius = self.radius;
+        sample_random_blocks(
+            world,
+            centre,
+            radius,
+            &mut self.rng,
+            &mut self.picks,
+            |id| RANDOM_BLOCKS.contains(&id),
+        );
         let mut picks = std::mem::take(&mut self.picks);
         for pos in picks.drain(..) {
             self.random_tick(world, pos, sky_dim);
         }
         self.picks = picks;
+    }
+
+    pub fn adopt_column(&mut self, world: &World, column: ColumnPos) {
+        self.adopt_fires(world, column);
     }
 
     pub fn schedule(&mut self, pos: Pos, delay: u64) {
@@ -100,6 +147,7 @@ impl BlockTicks {
         let mut changes = std::mem::take(&mut self.changes);
         world.take_changes(&mut changes);
         for at in changes.drain(..) {
+            self.redstone_around(at);
             for offset in NEIGHBOURS {
                 let near = [at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]];
                 self.neighbour_changed(world, near);
@@ -115,6 +163,7 @@ impl BlockTicks {
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_changed(world, at, state),
             id if falling::falls(id) => self.falling_changed(at),
+            fire::FIRE => self.fire_changed(world, at),
             _ => {}
         }
     }
@@ -149,6 +198,8 @@ impl BlockTicks {
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_tick(world, at, state),
             id if falling::falls(id) => self.falling_tick(world, at, state),
+            fire::FIRE => self.fire_tick(world, at, state),
+            id if redstone::ticks(id) => self.redstone_tick(world, at, state),
             _ => {}
         }
     }
@@ -203,13 +254,14 @@ fn state_at(world: &World, at: Pos) -> Option<BlockState> {
 fn sample_random_blocks(
     world: &World,
     centre: ColumnPos,
+    radius: i32,
     rng: &mut Rng,
     picks: &mut Vec<Pos>,
     wanted: impl Fn(u16) -> bool,
 ) {
     picks.clear();
-    for dz in -RANDOM_RADIUS..=RANDOM_RADIUS {
-        for dx in -RANDOM_RADIUS..=RANDOM_RADIUS {
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
             let column = ColumnPos {
                 x: centre.x + dx,
                 z: centre.z + dz,
@@ -312,6 +364,33 @@ mod tests {
     }
 
     #[test]
+    fn random_ticks_reach_as_far_as_the_view_distance() {
+        let world = flat_world(60, 10);
+        let mut ticks = BlockTicks::with_rng(Rng::new(5), 2);
+        assert_eq!(ticks.radius, RANDOM_RADIUS);
+        ticks.set_radius(8);
+        assert_eq!(ticks.radius, 8);
+        let mut picks = Vec::new();
+        sample_random_blocks(
+            &world,
+            ColumnPos { x: 0, z: 0 },
+            ticks.radius,
+            &mut ticks.rng,
+            &mut picks,
+            |_| true,
+        );
+        let reach = picks
+            .iter()
+            .map(|pos| (pos[0] >> 4).abs().max((pos[2] >> 4).abs()))
+            .max();
+        assert_eq!(reach, Some(8));
+        ticks.set_radius(0);
+        assert_eq!(ticks.radius, MIN_RADIUS);
+        ticks.set_radius(200);
+        assert_eq!(ticks.radius, MAX_RADIUS);
+    }
+
+    #[test]
     fn random_picks_cover_three_cells_per_filled_section_near_the_centre_only() {
         let world = flat_world(60, 6);
         let mut rng = Rng::new(3);
@@ -319,6 +398,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |_| true,
@@ -333,6 +413,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |id| id == 1,
@@ -341,6 +422,7 @@ mod tests {
         sample_random_blocks(
             &world,
             ColumnPos { x: 0, z: 0 },
+            RANDOM_RADIUS,
             &mut rng,
             &mut picks,
             |id| id == 2,

@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import com.mojang.authlib.GameProfile;
 import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
 import eu.makoclient.oracle.mixin.ClientPlayerInteractionManagerAccessor;
 import eu.makoclient.oracle.mixin.HandledScreenAccessor;
+import eu.makoclient.oracle.mixin.ScreenAccessor;
 import eu.makoclient.oracle.mixin.ScreenHandlerAccessor;
 import net.minecraft.block.Block;
 import net.minecraft.block.AnvilBlock;
@@ -30,6 +32,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.SignEditScreen;
+import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
@@ -45,6 +48,7 @@ import net.minecraft.entity.mob.GuardianEntity;
 import net.minecraft.util.math.Direction;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.attribute.AttributeModifier;
 import net.minecraft.entity.attribute.EntityAttribute;
 import net.minecraft.entity.attribute.EntityAttributeInstance;
@@ -93,6 +97,7 @@ import net.minecraft.network.packet.s2c.play.EntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
+import net.minecraft.network.packet.s2c.play.ExplosionS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
@@ -109,6 +114,8 @@ import net.minecraft.text.TranslatableText;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.explosion.Explosion;
 import net.minecraft.world.level.LevelGeneratorType;
 import net.minecraft.world.level.LevelInfo;
 
@@ -238,7 +245,6 @@ public final class Oracle {
 					mc.focused = true;
 					boxes = targetBoxes();
 				}
-				sounds = new ArrayList<>();
 				capturing = true;
 				break;
 			default:
@@ -314,6 +320,7 @@ public final class Oracle {
 					spawned.clear();
 					births = new ArrayList<>();
 					received = new ArrayList<>();
+					sounds = new ArrayList<>();
 					velocityUpdates = new ArrayList<>();
 					packets = new ArrayList<>();
 					capturing = true;
@@ -321,7 +328,7 @@ public final class Oracle {
 				}
 				break;
 			case RUN:
-				if (!mc.player.isAlive()) {
+				if (!mc.player.isAlive() && !scenario.allowDeath) {
 					fail(mc, "player died");
 					break;
 				}
@@ -333,6 +340,7 @@ public final class Oracle {
 				}
 				if (scenario.sounds) {
 					state.put("sounds", sounds);
+					sounds = new ArrayList<>();
 				}
 				if (scenario.fall) {
 					state.put("velocity_updates", velocityUpdates);
@@ -349,6 +357,8 @@ public final class Oracle {
 				}
 				if (scenario.windows()) {
 					state.put("ui", uiState(mc));
+				}
+				if (scenario.windows() || scenario.sounds) {
 					state.put("received", received);
 					received = new ArrayList<>();
 				}
@@ -609,6 +619,10 @@ public final class Oracle {
 
 	private void setup(MinecraftClient mc) {
 		IntegratedServer server = mc.getServer();
+		if (!mc.player.isAlive()) {
+			mc.player.requestRespawn();
+			return;
+		}
 		Scenario clear = previous;
 		Scenario target = scenario;
 		phase = Phase.WAIT_SETUP;
@@ -721,6 +735,25 @@ public final class Oracle {
 				mc.player.fallDistance = event.fallingHit ? 2.0F : 0.0F;
 				mc.player.onGround = !event.fallingHit;
 				mc.interactionManager.attackEntity(mc.player, targets.get(0));
+			}
+			if (event.damage != null) {
+				float amount = event.damage;
+				server.submit(() -> serverPlayer(mc).damage(DamageSource.MAGIC, amount));
+			}
+			if (event.explosion != null) {
+				Scenario.Blast blast = event.explosion;
+				mc.getNetworkHandler().onExplosion(new ExplosionS2CPacket(blast.at[0], blast.at[1], blast.at[2],
+						blast.radius, Collections.emptyList(), new Vec3d(0.0, 0.0, 0.0)));
+				server.submit(() -> new Explosion(server.getWorld(0), serverPlayer(mc), blast.at[0], blast.at[1],
+						blast.at[2], blast.radius, Collections.emptyList()).affectWorld(true));
+			}
+			if (event.ui != null && "button".equals(event.ui.open) && mc.currentScreen != null) {
+				for (ButtonWidget button : ((ScreenAccessor) mc.currentScreen).makoButtons()) {
+					if (button.visible && button.active) {
+						button.playDownSound(mc.getSoundManager());
+						break;
+					}
+				}
 			}
 			if (event.replace != null) {
 				Scenario.Stack spec = event.replace;
@@ -1418,6 +1451,7 @@ public final class Oracle {
 		s.put("y", Integer.toHexString(Float.floatToRawIntBits(sound.getY())));
 		s.put("z", Integer.toHexString(Float.floatToRawIntBits(sound.getZ())));
 		s.put("from_server", inSoundPacket);
+		s.put("at_tick", tick);
 		sounds.add(s);
 	}
 
@@ -1432,6 +1466,21 @@ public final class Oracle {
 		Map<String, Object> r = new LinkedHashMap<>();
 		r.put("type", "status");
 		r.put("status", (int) packet.getStatus());
+		r.put("at_tick", tick);
+		received.add(r);
+	}
+
+	public void receivedExplosion(ExplosionS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "explosion");
+		r.put("x", Double.toHexString(packet.getX()));
+		r.put("y", Double.toHexString(packet.getY()));
+		r.put("z", Double.toHexString(packet.getZ()));
+		r.put("radius", Integer.toHexString(Float.floatToRawIntBits(packet.getRadius())));
+		r.put("at_tick", tick);
 		received.add(r);
 	}
 
@@ -1487,6 +1536,7 @@ public final class Oracle {
 		Map<String, Object> r = new LinkedHashMap<>();
 		r.put("type", "health");
 		r.put("food", packet.getFood());
+		r.put("at_tick", tick);
 		received.add(r);
 	}
 
@@ -1655,9 +1705,9 @@ public final class Oracle {
 		s.put("sprinting", p.isSprinting());
 		s.put("sneaking", p.isSneaking());
 		s.put("collided_horizontally", p.horizontalCollision);
+		s.put("health", p.getHealth());
 		if (fall) {
 			s.put("fall_distance", Integer.toHexString(Float.floatToRawIntBits(p.fallDistance)));
-			s.put("health", p.getHealth());
 		}
 		return s;
 	}

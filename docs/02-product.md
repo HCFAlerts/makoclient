@@ -51,7 +51,7 @@ We still need exact movement, interaction, rendering and server state.
 
 ## Server API
 
-Servers can disable features (for example freelook or a minimap), like Lunar's Apollo. Servers trust us and do not ban us.
+Servers can disable features (for example freelook or a minimap), like Lunar's Apollo. Servers trust us and do not ban us. Every feature a server can turn off is listed in [server-control-features.md](server-control-features.md).
 
 ## Mods
 

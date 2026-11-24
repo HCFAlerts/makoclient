@@ -14,6 +14,8 @@ final class Scenario {
 	boolean wire;
 	boolean sounds;
 	boolean fall;
+	@SerializedName("allow_death")
+	boolean allowDeath;
 	@SerializedName("hit_particles")
 	boolean hitParticles;
 	boolean projectiles;
@@ -90,6 +92,13 @@ final class Scenario {
 		Boolean fallingHit;
 		@SerializedName("server_sprint")
 		Boolean serverSprint;
+		Float damage;
+		Blast explosion;
+	}
+
+	static final class Blast {
+		double[] at;
+		float radius = 3;
 	}
 
 	static final class Abilities {
@@ -221,6 +230,9 @@ final class Scenario {
 			}
 			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
 				throw new IllegalStateException(file + ": event held slot needs 0..8");
+			}
+			if (event.explosion != null && (event.explosion.at == null || event.explosion.at.length != 3)) {
+				throw new IllegalStateException(file + ": explosion needs at [x, y, z]");
 			}
 		}
 		for (Target target : entities) {

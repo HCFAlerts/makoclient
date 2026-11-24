@@ -768,7 +768,82 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
     out
 }
 
+const LINE_STEP: f32 = 10.0;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TooltipScroll {
+    lines_per_notch: u32,
+    offset: u32,
+    max: u32,
+    target: Option<u64>,
+    shown: bool,
+}
+
+impl TooltipScroll {
+    pub fn configure(&mut self, lines_per_notch: Option<u32>) {
+        self.lines_per_notch = lines_per_notch.unwrap_or(0);
+        if self.lines_per_notch == 0 {
+            self.offset = 0;
+        }
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.shown = false;
+    }
+
+    pub fn end_frame(&mut self) {
+        if !self.shown {
+            self.target = None;
+            self.offset = 0;
+            self.max = 0;
+        }
+    }
+
+    pub fn show(&mut self, target: u64, overflow: f32) -> f32 {
+        if self.target != Some(target) {
+            self.target = Some(target);
+            self.offset = 0;
+        }
+        self.shown = true;
+        let overflow = if overflow.is_finite() {
+            overflow.max(0.0)
+        } else {
+            0.0
+        };
+        self.max = if self.lines_per_notch == 0 {
+            0
+        } else {
+            (overflow / LINE_STEP).ceil() as u32
+        };
+        self.offset = self.offset.min(self.max);
+        (self.offset as f32 * LINE_STEP).min(overflow)
+    }
+
+    pub fn wheel(&mut self, notches: i32) -> bool {
+        if self.lines_per_notch == 0 || self.max == 0 || self.target.is_none() || notches == 0 {
+            return false;
+        }
+        let lines = notches.unsigned_abs().saturating_mul(self.lines_per_notch);
+        self.offset = if notches < 0 {
+            self.offset.saturating_add(lines).min(self.max)
+        } else {
+            self.offset.saturating_sub(lines)
+        };
+        true
+    }
+}
+
 pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32) {
+    draw_lines_scrolled(ui, font, lines, (x, y), None);
+}
+
+pub fn draw_lines_scrolled(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    lines: &[Line],
+    (x, y): (f32, f32),
+    scroll: Option<(&mut TooltipScroll, u64)>,
+) {
     let (w, h) = ui.size();
     let width = lines
         .iter()
@@ -781,6 +856,10 @@ pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32
     }
     let left = left.max(4.0);
     let top = (y - 12.0).clamp(4.0, (h - height - 4.0).max(4.0));
+    let top = match scroll {
+        Some((scroll, target)) => top - scroll.show(target, height + 8.0 - h),
+        None => top,
+    };
     ui.rect(
         left - 3.0,
         top - 4.0,
@@ -815,6 +894,47 @@ pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_scrolls_only_tooltips_taller_than_the_screen() {
+        let mut scroll = TooltipScroll::default();
+        scroll.configure(Some(1));
+        scroll.begin_frame();
+        assert_eq!(scroll.show(7, -20.0), 0.0);
+        scroll.end_frame();
+        assert!(!scroll.wheel(-1));
+        scroll.begin_frame();
+        assert_eq!(scroll.show(7, 25.0), 0.0);
+        scroll.end_frame();
+        assert!(scroll.wheel(-1));
+        scroll.begin_frame();
+        assert_eq!(scroll.show(7, 25.0), 10.0);
+        assert!(scroll.wheel(-5));
+        assert_eq!(scroll.show(7, 25.0), 25.0);
+        assert!(scroll.wheel(1));
+        assert_eq!(scroll.show(7, 25.0), 20.0);
+        assert!(scroll.wheel(9));
+        assert_eq!(scroll.show(7, 25.0), 0.0);
+    }
+
+    #[test]
+    fn scroll_resets_for_a_new_item_when_hidden_or_when_disabled() {
+        let mut scroll = TooltipScroll::default();
+        scroll.configure(Some(2));
+        scroll.show(1, 100.0);
+        assert!(scroll.wheel(-1));
+        assert_eq!(scroll.show(1, 100.0), 20.0);
+        assert_eq!(scroll.show(2, 100.0), 0.0);
+        assert!(scroll.wheel(-1));
+        scroll.begin_frame();
+        scroll.end_frame();
+        assert!(!scroll.wheel(-1));
+        assert_eq!(scroll.show(2, 100.0), 0.0);
+        assert!(scroll.wheel(-1));
+        scroll.configure(None);
+        assert_eq!(scroll.show(2, 100.0), 0.0);
+        assert!(!scroll.wheel(-1));
+    }
     use mako_protocol::nbt::write_root;
 
     fn lang() -> Translations {

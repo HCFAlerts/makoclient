@@ -1,0 +1,3 @@
+[[profile.default.overrides]]
+filter = "test(many_saved_chunks_are_read_quickly)"
+threads-required = "num-test-threads"

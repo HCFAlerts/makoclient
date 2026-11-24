@@ -10,6 +10,7 @@ publish.workspace = true
 crossbeam-channel = "0.5"
 lz4_flex = "0.11"
 mako-physics.workspace = true
+mako-world.workspace = true
 rkyv = { version = "0.8", features = ["bytecheck"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -18,7 +19,6 @@ thiserror.workspace = true
 [dev-dependencies]
 divan.workspace = true
 tempfile = "3"
-mako-world.workspace = true
 
 [[bench]]
 name = "reset"

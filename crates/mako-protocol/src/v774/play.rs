@@ -2776,14 +2776,14 @@ pub mod serverbound {
         }
     }
 
-    pub const RESOURCE_PACK_LOADED: i32 = 0;
+    pub const RESOURCE_PACK_SUCCESSFULLY_LOADED: i32 = 0;
     pub const RESOURCE_PACK_DECLINED: i32 = 1;
-    pub const RESOURCE_PACK_DISK_FAILED: i32 = 2;
-    pub const RESOURCE_PACK_INVALID_URL: i32 = 3;
-    pub const RESOURCE_PACK_RELOAD_FAILED: i32 = 4;
-    pub const RESOURCE_PACK_ACCEPTED: i32 = 5;
-    pub const RESOURCE_PACK_DOWNLOADED: i32 = 6;
-    pub const RESOURCE_PACK_FAILED: i32 = 7;
+    pub const RESOURCE_PACK_FAILED_DOWNLOAD: i32 = 2;
+    pub const RESOURCE_PACK_ACCEPTED: i32 = 3;
+    pub const RESOURCE_PACK_DOWNLOADED: i32 = 4;
+    pub const RESOURCE_PACK_INVALID_URL: i32 = 5;
+    pub const RESOURCE_PACK_FAILED_RELOAD: i32 = 6;
+    pub const RESOURCE_PACK_DISCARDED: i32 = 7;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ResourcePackResponse {
@@ -3627,13 +3627,26 @@ pub(crate) mod tests {
         write_var_int(&mut big_value, (MAX_COOKIE_BYTES + 1) as i32);
         assert!(sb::CookieResponse::decode(&big_value).is_err());
 
+        assert_eq!(
+            [
+                sb::RESOURCE_PACK_SUCCESSFULLY_LOADED,
+                sb::RESOURCE_PACK_DECLINED,
+                sb::RESOURCE_PACK_FAILED_DOWNLOAD,
+                sb::RESOURCE_PACK_ACCEPTED,
+                sb::RESOURCE_PACK_DOWNLOADED,
+                sb::RESOURCE_PACK_INVALID_URL,
+                sb::RESOURCE_PACK_FAILED_RELOAD,
+                sb::RESOURCE_PACK_DISCARDED,
+            ],
+            [0, 1, 2, 3, 4, 5, 6, 7]
+        );
         for result in [
             sb::RESOURCE_PACK_ACCEPTED,
             sb::RESOURCE_PACK_DOWNLOADED,
-            sb::RESOURCE_PACK_FAILED,
+            sb::RESOURCE_PACK_DISCARDED,
             sb::RESOURCE_PACK_INVALID_URL,
-            sb::RESOURCE_PACK_RELOAD_FAILED,
-            sb::RESOURCE_PACK_LOADED,
+            sb::RESOURCE_PACK_FAILED_RELOAD,
+            sb::RESOURCE_PACK_SUCCESSFULLY_LOADED,
             sb::RESOURCE_PACK_DECLINED,
         ] {
             let rp = sb::ResourcePackResponse {

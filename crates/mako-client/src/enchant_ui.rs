@@ -97,6 +97,10 @@ impl JavaRandom {
         (self.state >> (48 - bits)) as i32
     }
 
+    pub fn next_float(&mut self) -> f32 {
+        self.next(24) as f32 / (1 << 24) as f32
+    }
+
     pub fn next_int(&mut self, bound: i32) -> i32 {
         if bound <= 0 {
             return 0;
