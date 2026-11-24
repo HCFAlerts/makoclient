@@ -384,4 +384,12 @@ Validation: browser preview at 1180x780 and 1920x1080 with sample servers; real 
 - The arrow next to PLAY opens a centred dialog ("Choose a version", dark blurred backdrop, close button, Esc closes) with a grid of version cards that wraps for many versions (replaced the small panel above the button the same day). One card per version, like the version grid on Lunar Client: our own pixel art on top (1.8.9: `breach`, 1.21.11: `isle`, others `dusk`; Lunar's official Minecraft key art cannot be used), then "Mako <version>", the summary and a check (selected) or play icon. Versions that are not available yet are dimmed with a "Coming soon" tag. Art height follows the window (`clamp(7rem, 26vh, 12.5rem)`).
 - The tabs in the top bar have no frame around them any more; only the active tab keeps its filled pill.
 - PLAY and the version line inside the button are aligned to the left.
-- The version dialog is a solid box (`--surface`, 18 px corners) over the dark backdrop. The catalogue lists 1.20.6, 1.16.5, 1.12.2 and 1.7.10 as well, all unavailable: their cards are grey with "COMING SOON" in the middle of the picture. Art: 1.20.6 and 1.7.10 `dusk`, 1.16.5 `storm`, 1.12.2 `ocean`. Official Minecraft version art stays out of the launcher (no Mojang assets).
+- The version dialog is a solid box (`--surface`, 18 px corners) over the dark backdrop.
+
+### Every release and exact versions (2026-11-24)
+
+- The catalogue lists all 84 releases from 1.7.2 to 26.3, taken from Mojang's public version manifest. Only 1.8.9 is available. `protocol` is optional: releases without a verified number have none, and the earlier unverified numbers and summaries for 1.20.6, 1.16.5, 1.12.2 and 1.7.10 are gone.
+- The dialog has two steps. First one card per version line (1.8, 26, 1.21 and so on; lines with a playable version first), grey with "Coming soon" when nothing in the line is playable. A card opens the exact versions of that line; unavailable ones cannot be selected. The heading with Back and Close stays visible while scrolling.
+- Cards use our own art only. Official Minecraft version art stays out of the launcher (no Mojang assets).
+
+Validation: `cargo clippy -p mako-launcher --all-targets -- -D warnings`, `cargo test -p mako-launcher` (45 passed, 1 ignored), browser preview at 1280x800 and 1024x640 (both steps, arrow keys, Back, Close, unavailable versions stay unselected). `tools/test-launcher.py` follows the new markup but was not run (Linux only).

@@ -37,51 +37,25 @@ const defaults = {
   enabled_mods: [],
 };
 
+const previewReleases = `
+  26.3 26.2 26.1.2 26.1.1 26.1 1.21.11 1.21.10 1.21.9 1.21.8 1.21.7 1.21.6
+  1.21.5 1.21.4 1.21.3 1.21.2 1.21.1 1.21 1.20.6 1.20.5 1.20.4 1.20.3
+  1.20.2 1.20.1 1.20 1.19.4 1.19.3 1.19.2 1.19.1 1.19 1.18.2 1.18.1 1.18
+  1.17.1 1.17 1.16.5 1.16.4 1.16.3 1.16.2 1.16.1 1.16 1.15.2 1.15.1 1.15
+  1.14.4 1.14.3 1.14.2 1.14.1 1.14 1.13.2 1.13.1 1.13 1.12.2 1.12.1 1.12
+  1.11.2 1.11.1 1.11 1.10.2 1.10.1 1.10 1.9.4 1.9.3 1.9.2 1.9.1 1.9 1.8.9
+  1.8.8 1.8.7 1.8.6 1.8.5 1.8.4 1.8.3 1.8.2 1.8.1 1.8 1.7.10 1.7.9 1.7.8
+  1.7.7 1.7.6 1.7.5 1.7.4 1.7.3 1.7.2
+`
+  .trim()
+  .split(/\s+/);
 const previewCatalogue = {
-  versions: [
-    {
-      id: "1.8.9",
-      name: "Minecraft 1.8.9",
-      summary: "Legacy PvP",
-      protocol: 47,
-      available: true,
-    },
-    {
-      id: "1.21.11",
-      name: "Minecraft 1.21.11",
-      summary: "Modern SMP",
-      protocol: 774,
-      available: false,
-    },
-    {
-      id: "1.20.6",
-      name: "Minecraft 1.20.6",
-      summary: "Modern",
-      protocol: 766,
-      available: false,
-    },
-    {
-      id: "1.16.5",
-      name: "Minecraft 1.16.5",
-      summary: "Modern PvP",
-      protocol: 754,
-      available: false,
-    },
-    {
-      id: "1.12.2",
-      name: "Minecraft 1.12.2",
-      summary: "Classic",
-      protocol: 340,
-      available: false,
-    },
-    {
-      id: "1.7.10",
-      name: "Minecraft 1.7.10",
-      summary: "Old-school PvP",
-      protocol: 5,
-      available: false,
-    },
-  ],
+  versions: previewReleases.map((id) => ({
+    id,
+    name: `Minecraft ${id}`,
+    summary: { "1.8.9": "Legacy PvP", "1.21.11": "Modern SMP" }[id] ?? "",
+    available: id === "1.8.9",
+  })),
 };
 
 decorate();
@@ -468,79 +442,109 @@ function popover(button, panel, allowed = () => true) {
 
 const versionDialog = $("#version-dialog");
 $("#game-version").addEventListener("click", () => {
-  if ($("#game-version").disabled) return;
+  showVersionLine(null);
   versionDialog.showModal();
-  (
-    $("#version-list [aria-selected=true]") ??
-    $("#version-list [role=option]")
-  )?.focus();
+  $("#version-list [aria-current=true]")?.focus();
 });
 $("#close-versions").addEventListener("click", () => versionDialog.close());
-$("#version-list").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  event.preventDefault();
-  document.activeElement?.closest("[role=option]")?.click();
+$("#version-back").addEventListener("click", () => {
+  const line = $("#version-exact").dataset.line;
+  showVersionLine(null);
+  $(`#version-list [data-line="${line}"]`)?.focus();
 });
 
-const VERSION_ART = {
-  "1.8.9": ["breach", "128,62"],
-  "1.21.11": ["isle", "124,70"],
-  "1.20.6": ["dusk", "70,80"],
-  "1.16.5": ["storm", "120,70"],
-  "1.12.2": ["ocean", "100,120"],
-  "1.7.10": ["dusk", "190,80"],
-};
+const VERSION_ART = [
+  ["isle", "124,70"],
+  ["dusk", "70,80"],
+  ["storm", "120,70"],
+  ["ocean", "100,120"],
+  ["dusk", "190,80"],
+  ["ocean", "374,90"],
+];
+
+function versionLine(id) {
+  const [major, minor] = id.split(".");
+  return major === "1" ? `1.${minor}` : major;
+}
+
+function versionLines() {
+  const lines = new Map();
+  for (const version of state.catalogue.versions) {
+    const line = versionLine(version.id);
+    if (!lines.has(line)) lines.set(line, []);
+    lines.get(line).push(version);
+  }
+  const ready = ([, versions]) => versions.some(({ available }) => available);
+  return new Map([...lines].sort((a, b) => ready(b) - ready(a)));
+}
+
+function span(className, textContent = "") {
+  return Object.assign(document.createElement("span"), {
+    className,
+    textContent,
+  });
+}
+
+function versionCard(line, versions, index, selected) {
+  const ready = versions.some((version) => version.available);
+  const item = document.createElement("li");
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "version-card";
+  card.dataset.line = line;
+  card.classList.toggle("soon", !ready);
+  card.setAttribute("aria-current", String(versionLine(selected) === line));
+  const picture = span("version-art");
+  [picture.dataset.art, picture.dataset.focus] = ready
+    ? ["breach", "128,62"]
+    : VERSION_ART[index % VERSION_ART.length];
+  const count = `${versions.length} ${versions.length === 1 ? "version" : "versions"}`;
+  const info = span("version-info");
+  info.append(span("option-name", `Mako ${line}`), span("option-summary", count));
+  card.append(picture, info);
+  if (!ready) card.append(span("version-soon", "Coming soon"));
+  item.append(card);
+  return item;
+}
 
 function versionOption(version, selected) {
   const item = document.createElement("li");
-  item.className = "menu-item version-option";
+  item.className = "exact-option";
   item.setAttribute("role", "option");
   item.tabIndex = 0;
   item.dataset.value = version.id;
   item.setAttribute("aria-selected", String(version.id === selected));
   if (!version.available) item.setAttribute("aria-disabled", "true");
-  const [art, focus] = VERSION_ART[version.id] ?? ["dusk", "120,70"];
-  const picture = document.createElement("span");
-  picture.className = "version-art";
-  picture.dataset.art = art;
-  picture.dataset.focus = focus;
-  const info = document.createElement("span");
-  info.className = "version-info";
-  const text = document.createElement("span");
-  text.className = "option-text";
-  text.append(
-    Object.assign(document.createElement("span"), {
-      className: "option-name",
-      textContent: `Mako ${version.id}`,
-    }),
-    Object.assign(document.createElement("span"), {
-      className: "option-summary",
-      textContent: version.summary,
-    }),
-  );
-  const mark = document.createElement("span");
-  mark.className = "option-state";
+  const mark = span("option-state", version.available ? "" : "Coming soon");
   if (version.available)
     mark.dataset.icon = version.id === selected ? "check" : "play";
-  info.append(text, mark);
-  item.append(picture, info);
-  if (!version.available) {
-    const soon = document.createElement("span");
-    soon.className = "version-soon";
-    soon.textContent = "Coming soon";
-    item.append(soon);
-  }
+  item.append(span("option-name", version.id), mark);
   return item;
+}
+
+function showVersionLine(line) {
+  const exact = $("#version-exact");
+  $("#version-title").textContent = line ? `Mako ${line}` : "Choose a version";
+  $("#version-back").hidden = !line;
+  $("#version-list").hidden = Boolean(line);
+  exact.hidden = !line;
+  if (!line) return;
+  exact.dataset.line = line;
+  exact.replaceChildren(
+    ...(versionLines().get(line) ?? []).map((version) =>
+      versionOption(version, state.preferences.game_version),
+    ),
+  );
+  decorate(exact);
 }
 
 function renderVersions() {
   const selected = state.preferences.game_version;
   $("#version-list").replaceChildren(
-    ...state.catalogue.versions.map((version) =>
-      versionOption(version, selected),
+    ...[...versionLines()].map(([line, versions], index) =>
+      versionCard(line, versions, index, selected),
     ),
   );
-  decorate($("#version-list"));
   document
     .querySelectorAll("#version-list [data-art]")
     .forEach((art) => artObserver.observe(art));
@@ -551,13 +555,37 @@ function renderVersions() {
   $("#about-game").textContent = selected;
 }
 
-$("#version-list").addEventListener("click", async (event) => {
-  const item = event.target.closest("[role=option]");
-  if (!item) return;
-  if (item.getAttribute("aria-disabled") === "true") {
-    notify(`${item.querySelector(".option-name").textContent} is coming soon.`);
+$("#version-list").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-line]");
+  if (!card) return;
+  showVersionLine(card.dataset.line);
+  (
+    $("#version-exact [aria-selected=true]") ??
+    $("#version-exact [role=option]")
+  )?.focus();
+});
+
+$("#version-exact").addEventListener("keydown", (event) => {
+  const options = [...$("#version-exact").children];
+  const at = options.indexOf(document.activeElement);
+  if (at < 0) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    options[at].click();
     return;
   }
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[
+    event.key
+  ];
+  if (!step) return;
+  event.preventDefault();
+  options[(at + step + options.length) % options.length].focus();
+});
+
+$("#version-exact").addEventListener("click", async (event) => {
+  const item = event.target.closest("[role=option]");
+  if (!item) return;
+  if (item.getAttribute("aria-disabled") === "true") return;
   versionDialog.close();
   if (actionBusy() || item.dataset.value === state.preferences.game_version)
     return;
