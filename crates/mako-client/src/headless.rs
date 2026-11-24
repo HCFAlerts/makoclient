@@ -19,6 +19,7 @@ const ROUTE_TAIL_TICKS: u64 = 40;
 const AIM_HEIGHT: f64 = 1.3;
 const TRACE_TICKS: u64 = 20;
 const KNOCKBACK_TRACE_TICKS: u32 = 6;
+const DEATH_SCREEN_TICKS: u32 = 20;
 
 pub struct Config<'a> {
     pub target: Option<&'a Target>,
@@ -318,6 +319,7 @@ pub fn run(config: &Config) -> Result<()> {
     let mut quads = 0usize;
     let mut mesh_time = Duration::ZERO;
     let mut knockback_trace = 0u32;
+    let mut death_screen: Option<u32> = None;
     while Instant::now() < deadline {
         if let Some(route) = config.route
             && tick_number >= route.len() + ROUTE_TAIL_TICKS
@@ -332,13 +334,14 @@ pub fn run(config: &Config) -> Result<()> {
             }
             if changes.respawned {
                 sim.respawn();
+                death_screen = None;
             }
             if trace {
                 log_received(tick_number, &changes);
             }
             apply_windows(&mut world, std::mem::take(&mut changes.windows));
-            if changes.health.is_some_and(|health| health <= 0.0) {
-                net.send_respawn()?;
+            if changes.health.is_some_and(|health| health <= 0.0) && death_screen.is_none() {
+                death_screen = Some(0);
             }
             if let Some(gamemode) = changes.gamemode {
                 sim.set_gamemode(gamemode);
@@ -376,7 +379,27 @@ pub fn run(config: &Config) -> Result<()> {
             if next_tick < now {
                 next_tick = now + TICK;
             }
-            if let Some(route) = config.route {
+            if let Some(shown) = death_screen.as_mut() {
+                if let Some(output) = sim.tick(&world, &mako_physics::Input::default()) {
+                    if let Some(net) = &mut net {
+                        net.send_tick(&output)?;
+                    }
+                    if trace {
+                        log::info!(
+                            "tick trace {tick_number} dead {shown} sprint {} sent {:?} {:?}",
+                            sim.player.sprinting,
+                            output.sprint_action,
+                            output.packet
+                        );
+                    }
+                }
+                *shown += 1;
+                if *shown == DEATH_SCREEN_TICKS
+                    && let Some(net) = &mut net
+                {
+                    net.send_respawn()?;
+                }
+            } else if let Some(route) = config.route {
                 if let Some(frame) = route.frame(tick_number).filter(|_| sim.ready(&world)) {
                     let before = (sim.player.x, sim.player.z);
                     if let Some(output) =
