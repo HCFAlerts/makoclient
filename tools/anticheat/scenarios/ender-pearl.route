@@ -1,0 +1,17 @@
+# Throw ender pearls, wait until they land (the Bot is teleported), then walk. Resistance cancels the fall damage.
+chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
+3
+chat /clear Bot
+3
+chat /give Bot ender_pearl 8
+10
+repeat 5
+chat /tp Bot 212.5 131 -90.5 90 0
+30
+1 slot=0 pitch=-30 rclick
+50
+20 forward sprint
+10 forward sprint jump
+end

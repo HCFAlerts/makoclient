@@ -90,6 +90,8 @@ final class Scenario {
 		Integer hitAnimation;
 		@SerializedName("falling_hit")
 		Boolean fallingHit;
+		@SerializedName("server_sprint")
+		Boolean serverSprint;
 		Float damage;
 		Blast explosion;
 		@SerializedName("server_flags")

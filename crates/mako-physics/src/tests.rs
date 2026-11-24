@@ -1370,3 +1370,34 @@ fn fly_toggle_window_closes_after_seven_ticks() {
         assert_eq!(p.abilities.flying, flies, "gap {gap}");
     }
 }
+
+#[test]
+fn a_server_sprint_reset_restarts_sprint_with_the_modifier_while_the_key_is_held() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    run(&mut p, &world, &sprint(), 3);
+    p.movement_speed.replace(0.10000000149011612, []);
+    p.apply_server_flags(0);
+    assert!(!p.sprinting);
+    run(&mut p, &world, &sprint(), 1);
+    assert!(p.sprinting);
+    assert_eq!(
+        p.ai_move_speed(),
+        (0.10000000149011612 * (1.0 + 0.30000001192092896)) as f32
+    );
+}
+
+#[test]
+fn a_server_sprint_reset_keeps_the_modifier_until_sprint_is_set_again() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    run(&mut p, &world, &sprint(), 3);
+    p.apply_server_flags(0);
+    run(&mut p, &world, &walk(), 1);
+    assert!(!p.sprinting);
+    assert!(
+        p.movement_speed
+            .get(crate::attribute::SPRINT_UUID)
+            .is_some()
+    );
+}

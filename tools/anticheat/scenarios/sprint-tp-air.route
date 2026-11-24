@@ -1,0 +1,11 @@
+# Teleport high while sprinting, then keep sprinting in the air.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 6
+5 forward sprint
+chat /tp Bot 212.5 150 -40.5 90 0
+25 forward sprint
+15
+end

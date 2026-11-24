@@ -21,6 +21,7 @@ import net.minecraft.network.packet.s2c.play.RemoveEntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ExplosionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
@@ -158,6 +159,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onPlayerAbilities", at = @At("HEAD"))
 	private void makoOracleAbilities(PlayerAbilitiesS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedWire(0x39, packet);
+	}
+
+	@Inject(method = "onEntityTrackerUpdate", at = @At("HEAD"))
+	private void makoOracleTracker(EntityTrackerUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x1C, packet);
 	}
 
 	@Inject(method = "onEntityAttributes", at = @At("HEAD"))

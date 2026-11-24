@@ -1,0 +1,27 @@
+# target: follow
+# Draw a bow and shoot at the Target: full draws, short draws and drawing while walking.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot bow 1
+3
+chat /give Bot arrow 64
+10
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+1 slot=0 aim=player
+repeat 6
+1 aim=player rclick rhold
+24 aim=player rhold
+1 aim=player
+10 aim=player
+1 aim=player rclick rhold
+6 aim=player rhold
+1 aim=player
+10 aim=player
+1 aim=player rclick rhold forward
+20 aim=player rhold forward
+1 aim=player
+10 aim=player
+end

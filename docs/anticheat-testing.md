@@ -147,3 +147,92 @@ Mako matches vanilla here: velocity replaces motion before the tick, the web fla
 ### Known false positive allowance (2026-11-20)
 
 `tools/anticheat-test.sh` prints `kb-web` as `KNOWN (Grim #522)` instead of `FLAGGED` only while all of these hold: no Target flags, only Simulation (at most 6) and AntiKB (at most 1) flags on the Bot, and every Simulation and AntiKB offset is 0.03 or less (read from the `simulation offset` and `antikb offset` lines of `tools/grim-report.sh`). Any other flag type, a higher count, a bigger offset, or a flag in another scenario fails the job as before. The job log still prints the flag lines for a KNOWN row. Remove `known_false_positive` from the script when Grim fixes #522. Decision: `docs/decisions.md`, 2026-11-20.
+
+## PvP, item and movement scenarios (PR #451, 2026-11-23)
+
+36 more route scenarios for real 1.8.9 PvP and normal play (part of #447). New Target routes: `follow-edge`, `follow-pool`, `follow-slab`, `follow-stairs` (walk at the Bot on that part of the world), `attack-corner`, `attack-ladder` (hit the Bot there) and `attack-east` (a second attacker, `Target2`). A route can start a second Target with a `# target2: <name>` header; its flags count as Target flags.
+
+| Scenario | What the Bot does | Target |
+| --- | --- | --- |
+| blockhit-cps10 | block-hit spam at about 10 cps, uneven gaps, wooden sword | follow |
+| blockhit-cps14 | block-hit spam at about 14 cps | follow |
+| bow-shoot | full and short bow draws, also while walking | follow |
+| break-tool-vs-hand | breaks stone and dirt by hand and with the right tool, switches tool mid-dig | |
+| combo-corner | comboed into a corner with walls on three sides, holds forward, jumps and hits back | attack-corner |
+| crit-chain | 15 jump crits in a row with forward held | follow |
+| death-respawn | dies, respawns and sprints, jumps and strafes at once, three times | |
+| drink-potion-moving | drinks swiftness potions standing, walking, holding sprint and jump | |
+| eat-gapple-moving | eats golden apples standing, walking, strafing, holding sprint and jump | |
+| ender-pearl | throws pearls, is teleported on landing, walks on | |
+| fight-edge | fight on the edge platform: knocked over the edge, sneaks back | follow-edge |
+| fight-long | one minute of sprint hits, strafes, jump hits and back steps | follow |
+| fight-pool | fight while swimming | follow-pool |
+| fight-slabs | fight on the slab lane | follow-slab |
+| fight-stairs | fight on the stairs lane | follow-stairs |
+| fishing-cast | casts and reels in a rod standing, walking and sprinting | |
+| fishing-pull | pulls the Target with the rod between sword hits | follow |
+| hotbar-fast-fight | changes hotbar slot every tick or two while fighting | follow |
+| ice-soul-sprint | sprint-jumps from ice onto soul sand and back | |
+| jump-boost | Jump Boost II and IV jumps and landings | |
+| ladder-hit | climbs a ladder while the Target hits from below | attack-ladder |
+| lava-bucket | places and picks up lava and water in front, standing and walking | |
+| long-sprint-chunks | long sprint and sprint-jumps across many chunk borders | |
+| place-slab-side | places slabs against a slab side, the server removes them, places again | |
+| place-sprint-jump | places blocks while sprint-jumping (bridging) | |
+| slowness | Slowness II movement, the effect ends while moving | |
+| sneak-slab-edge | sneaks off the edge onto a half block lower slab | |
+| speed2-sprint-jump | Speed II movement, the effect ends while moving | |
+| splash-heal | instant damage, then a splash healing potion at the own feet | |
+| sprint-reset-sneak | hits, sneaks 2 ticks to drop sprint, sprints again | follow |
+| stap-jump-reset | jump reset and S-tap while the Target sprint-hits it | attack |
+| strafe-circle-fight | circles the Target with sprint, jumps and hits | follow |
+| tp-then-move | server teleports (far, high, close, new angles) followed by movement | |
+| two-attackers | two players hit it from both sides, it hits back and moves | attack + attack-east |
+| water-bucket-mlg | water bucket MLG from about 20 blocks | |
+| wtap-combo | 14 W-tap hits in a row | follow |
+
+Not expressible yet: inventory clicks while walking (needs window click and close commands, see rank 6 above).
+
+### First run (run 45160919746, Paper 1.8.8 + GrimAC 2.3.74)
+
+28 of 35 scenarios clean (two-attackers did not exist yet). Every flag was Simulation, on the Bot, none on a Target.
+
+| Scenario | Bot flags | Cause |
+| --- | --- | --- |
+| fight-long | 93 | our bug: server sprint reset (below) |
+| fight-slabs | 30 | our bug: server sprint reset |
+| fight-edge | 22 | our bug: server sprint reset |
+| fight-stairs | 8 | our bug: server sprint reset |
+| strafe-circle-fight | 4 | our bug: server sprint reset |
+| lava-bucket | 3 | open, offsets 0.0019 to 0.0012 |
+| tp-then-move | 1 | open, offset 0.0059 |
+| all other 28 | 0 | |
+
+Server sprint reset: every fight burst started with an offset of 0.0294 (0.03 for diagonal input), the difference between walk and sprint acceleration times 0.98, then decayed with ground friction. It came once per sprint segment with more than one hit. After the first sprint hit the server clears its sprint flag and sends the own entity metadata (sprint bit off) and a movement speed snapshot without the sprint modifier. Vanilla 1.8.9 sets its sprint flag from the metadata; with the sprint key held it sprints again in the next tick and adds the modifier back. Mako ignored the flag, applied the snapshot, stayed "sprinting" without the modifier and walked for a tick or two. Fixed: `Player::apply_server_flags`, used by the client and the headless bot, and by the movement difftest for recorded metadata. The oracle records own entity metadata (`wire` scenarios) and a `server_sprint` event clears the sprint flag on the integrated server; the `sprint_reset_*` scenarios cover holding the key, W only, strafing, backing off, jumping and diagonal input.
+
+### Run with the sprint reset fix (run 45206629480, 2026-11-23)
+
+All 9 basic and 67 route scenarios plus 10 extra `hit-stand` runs (two-attackers was added after this run). 73 of 76 scenarios clean, `kb-web` KNOWN (Grim #522, Simulation 5, AntiKB 1).
+
+| Scenario | Bot flags | First run | Status |
+| --- | --- | --- | --- |
+| fight-long | 0 | 93 | fixed |
+| fight-slabs | 0 | 30 | fixed |
+| fight-stairs | 0 | 8 | fixed |
+| strafe-circle-fight | 0 | 4 | fixed |
+| lava-bucket | 0 | 3 | clean this run; the first-run flags decayed by 0.8 per tick (water drag), not repeated yet |
+| fight-edge | 15 (max 0.0143) | 22 | open, #475: starts at 0.0088 = 0.0294 x 0.3, a sneaking tick with a different speed modifier |
+| tp-then-move | 1 (0.00588) | 1 | open, #476: 0.00588 = 0.006 x 0.98, sprint vs walk air speed in one tick |
+| stap-jump-reset | 1 (0.00588) | 0 | open, #476: same signature |
+
+### Second run with the fix (run 45218728672, 2026-11-23)
+
+All 9 basic and 68 route scenarios (with two-attackers) plus 10 extra `hit-stand` runs. Only `tp-then-move` flagged: Simulation 1, offset 0.00588 (#476, third run in a row). `kb-web` KNOWN (Simulation 1, AntiKB 1). `fight-edge` and `stap-jump-reset` were clean, so #475 and the `stap-jump-reset` part of #476 do not repeat every run. `two-attackers`: 40 Bot hits, 0 flags on the Bot and both Targets. In `combo-corner` the Bot landed no hits in both runs (the Target keeps it out of reach); the scenario still covers being comboed into the walls.
+
+### Death screen fix (#476, #475, 2026-11-24)
+
+Custom runs (a non-empty `scenarios` input) now set `MAKO_TICK_TRACE`: the headless client logs every tick (input, sprint, sneak, ground, movement speed attribute, air speed, position, motion, sent actions and packet) and every own-player packet it applies, and the script prints this trace plus the Grim flag lines for each flagged scenario.
+
+The trace of run 45397666288 showed the cause of the `tp-then-move` flag: the 19-block fall after `/tp ... 150 ...` killed the Bot. The bot sent the respawn request in the same poll as the death, still holding W and sprint, so the new player started to sprint in its first tick after the respawn and never sent Stop Sprinting while dead. Mako used the walking air speed (0.02) in that first tick, as a fresh vanilla player does; Grim still had the sprint state from before the death and expected 0.026, hence 0.00588 = 0.006 x 0.98. A vanilla player cannot do this: the death screen releases all keys, so the dead player stops sprinting, and the Respawn button is enabled only after 20 ticks. The bot now ticks the dead player with no input for 20 ticks before it asks to respawn. No physics change.
+
+Run 45404161773 (tp-then-move x2, fight-edge x5, stap-jump-reset x3, death-respawn): all clean. `fight-edge` (#475) has not flagged since run 45206629480 (9 runs since, 6 of them traced); the `stap-jump-reset` flag had the same 0.00588 signature as the death case.

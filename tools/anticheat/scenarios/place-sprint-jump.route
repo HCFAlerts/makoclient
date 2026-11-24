@@ -1,0 +1,19 @@
+# Place blocks while sprint-jumping forward (bridge building), looking down and ahead, then sprint-jump off the bridge.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot stone 64
+10
+chat /fill 203 140 99 240 142 101 air
+3
+chat /fill 203 140 99 205 140 101 stone
+3
+chat /tp Bot 204.5 141 100.5 -90 0
+40
+1 slot=0 pitch=75
+60 forward sprint jump rhold
+20 forward sprint rhold
+1 pitch=40
+40 forward sprint jump rhold
+40

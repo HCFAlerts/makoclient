@@ -1,0 +1,15 @@
+# Speed II: sprint-jump, sprint, strafe and stop, then the effect is removed while moving.
+chat /effect Bot clear
+3
+chat /effect Bot 1 100000 1
+3
+chat /tp Bot 212.5 131 -90.5 0 0
+40
+100 forward sprint jump
+40 forward sprint
+30 forward left sprint jump
+20
+30 forward sprint
+chat /effect Bot clear
+60 forward sprint jump
+20
