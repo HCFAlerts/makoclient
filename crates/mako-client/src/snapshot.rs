@@ -2950,7 +2950,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/chat-show-item.json"))?;
         hud.set_lang(lang.clone());
-        hud.screen = crate::hud::Screen::Chat(String::new());
+        hud.screen = crate::hud::Screen::chat("");
         let message = serde_json::json!({
             "text": "Harbor found ",
             "extra": [fixture["enchanted"]["component"]]

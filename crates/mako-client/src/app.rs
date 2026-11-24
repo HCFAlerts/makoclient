@@ -58,6 +58,7 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
+use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -110,12 +111,14 @@ use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
 use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
+use crate::text_field;
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
 use crate::waypoints::{MarkerStyle, WaypointAction, WaypointMenu};
 use crate::weather::{RainCache, rain_radius};
+use crate::widgets::Field;
 use crate::widgets::Rect;
 use mako_import::HintState;
 
@@ -395,6 +398,7 @@ pub struct App {
     skip_logic: bool,
     window_activity: WindowActivity,
     background: bool,
+    loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -406,6 +410,8 @@ pub struct App {
     torch_flicker: mako_render::TorchFlicker,
     eye_fog: mako_render::daylight::EyeFog,
     dimension: Dimension,
+    flat_world: bool,
+    chat_history: ChatHistory,
     weather: WeatherState,
     rain_cache: RainCache,
     mods: Mods,
@@ -436,21 +442,6 @@ fn settings_path() -> Option<std::path::PathBuf> {
 
 fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
-}
-
-fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
-    match code {
-        KeyCode::ArrowLeft => Some(EditKey::Left),
-        KeyCode::ArrowRight => Some(EditKey::Right),
-        KeyCode::Home => Some(EditKey::Home),
-        KeyCode::End => Some(EditKey::End),
-        KeyCode::Delete => Some(EditKey::Delete),
-        KeyCode::KeyA if ctrl => Some(EditKey::SelectAll),
-        KeyCode::KeyC if ctrl => Some(EditKey::Copy),
-        KeyCode::KeyX if ctrl => Some(EditKey::Cut),
-        KeyCode::KeyV if ctrl => Some(EditKey::Paste),
-        _ => None,
-    }
 }
 
 fn wheel_notches(delta: MouseScrollDelta) -> i32 {
@@ -1213,6 +1204,7 @@ impl App {
             skip_logic: false,
             window_activity: WindowActivity::default(),
             background: false,
+            loose_ahead: 0.0,
             frame_stats: options
                 .benchmark
                 .as_ref()
@@ -1235,6 +1227,8 @@ impl App {
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             eye_fog: mako_render::daylight::EyeFog::default(),
             dimension: Dimension::default(),
+            flat_world: false,
+            chat_history: ChatHistory::default(),
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
             mods,
@@ -1399,7 +1393,6 @@ impl App {
                     self.item_icons = Arc::new(icons);
                     self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
-                    self.hud.local = self.sandbox.is_some();
                 }
                 self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
                 self.sync_font_mode();
@@ -1636,6 +1629,7 @@ impl App {
         hud.items = self.item_icons.clone();
         hud.set_lang(self.lang.clone());
         hud.set_chat_settings(ChatSettings::from_options(&self.game_options));
+        hud.local = self.sandbox.is_some();
         hud
     }
 
@@ -1787,6 +1781,7 @@ impl App {
         let (session, world, spawn) = sandbox::open(terrain, store, start);
         self.reset_world();
         self.difficulty = Some(meta.difficulty.id());
+        self.flat_world = meta.world_type == mako_integrated_server::WorldType::Flat;
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
             if !benchmark.mobs {
@@ -2068,6 +2063,7 @@ impl App {
         self.day = DayClock::default();
         self.server_day = None;
         self.dimension = Dimension::default();
+        self.flat_world = false;
         self.weather.clear();
         self.credits = false;
         self.ambient.clear();
@@ -2121,6 +2117,7 @@ impl App {
         self.mod_menu.close();
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
+        self.menu.close_worlds();
         match page {
             Page::Servers { .. } if was_local => self.menu.page = Page::Title,
             Page::Servers { .. } if was_online => self.menu.open_servers(&self.lang),
@@ -2287,6 +2284,9 @@ impl App {
         for pos in std::mem::take(&mut changes.lightning) {
             self.weather.strike(pos);
             self.sounds.thunder(pos.map(f64::from));
+        }
+        if let Some(flat) = changes.flat {
+            self.flat_world = flat;
         }
         if let Some(dimension) = changes.dimension {
             let next = Dimension::from_id(dimension);
@@ -2633,7 +2633,7 @@ impl App {
                     return true;
                 }
                 if self.containers.wants_text()
-                    && let Some(edit) = edit_key(code, self.ctrl)
+                    && let Some(edit) = text_field::edit_key(code, self.ctrl)
                 {
                     let packets = self.containers.edit(
                         &self.world.inventory,
@@ -2732,6 +2732,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
+        let day_time = self.gameplay_day_time();
         self.sim.player.set_fly_boost(self.mods.fly_boost());
         self.leave_bed |=
             self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
@@ -2818,7 +2819,6 @@ impl App {
         let view_hurt = &mut self.view_hurt;
         let needles = &mut self.needles;
         let overworld = self.dimension == Dimension::Overworld;
-        let day_time = self.day.time() as i64;
         let riding = self.sim.ride.is_some();
         let cinematic = &mut self.cinematic;
         let cinematic_sample_pending = &mut self.cinematic_sample_pending;
@@ -3458,6 +3458,7 @@ impl App {
         let mut state = SkyState {
             time: look.time(self.day.time()),
             dimension: self.dimension,
+            flat: self.flat_world,
             fog_start: look.fog_start,
             ..SkyState::default()
         };
@@ -3945,10 +3946,10 @@ impl App {
             }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
             Action::Chat if first && self.in_game => {
-                self.open_screen(Screen::Chat(String::new()));
+                self.open_screen(Screen::chat(""));
             }
             Action::Command if first && self.in_game => {
-                self.open_screen(Screen::Chat("/".to_string()));
+                self.open_screen(Screen::chat("/"));
             }
             Action::Inventory if first => self.open_container(),
             Action::PickBlock if first => self.pick_block(),
@@ -3996,6 +3997,7 @@ impl App {
         let playing = screen == Screen::Playing && self.waiting_for_spawn.is_none();
         self.hud.achievements.release();
         if !matches!(screen, Screen::Chat(_)) {
+            self.chat_history.reset();
             self.hud.reset_chat_scroll();
         }
         if !playing {
@@ -4230,8 +4232,7 @@ impl App {
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
                 self.tab_completion.reset();
-                self.hud.screen =
-                    Screen::Chat(text.chars().take(crate::hud::MAX_CHAT_CHARS).collect());
+                self.hud.screen = Screen::chat(text);
             }
         }
     }
@@ -4569,7 +4570,7 @@ impl App {
                 }
                 let edit = match code {
                     KeyCode::Backspace => Some(EditKey::Backspace),
-                    _ => edit_key(code, self.ctrl),
+                    _ => text_field::edit_key(code, self.ctrl),
                 };
                 if let Some(edit) = edit
                     && self
@@ -4835,7 +4836,13 @@ impl App {
                     PhysicalKey::Code(code) => Some(code),
                     PhysicalKey::Unidentified(_) => None,
                 };
-                menu.key(key, event.text.as_deref(), event.repeat)
+                if key.is_some_and(|code| {
+                    menu.edit_text(code, self.ctrl, self.shift, &mut self.clipboard)
+                }) {
+                    WaypointAction::None
+                } else {
+                    menu.key(key, event.text.as_deref(), event.repeat)
+                }
             }
             WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } => {
                 WaypointAction::None
@@ -4952,7 +4959,8 @@ impl App {
         self.hud.push_chat(chat::legacy(&line, white), 0, now);
     }
 
-    fn tab_complete_chat(&mut self, mut text: String) {
+    fn tab_complete_chat(&mut self, line: Field) {
+        let mut text = line.before_cursor();
         let request = self.tab_completion.tab(&mut text);
         let local = request && self.net.is_none();
         if request && !local {
@@ -4964,7 +4972,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.hud.screen = Screen::Chat(text);
+        self.hud.screen = Screen::chat_at(&text, &line.after_cursor());
         if local {
             self.apply_tab_matches(matches, Instant::now());
         }
@@ -5124,11 +5132,14 @@ impl App {
     }
 
     fn apply_tab_matches(&mut self, matches: Vec<String>, now: Instant) {
-        let Screen::Chat(text) = &mut self.hud.screen else {
+        let Screen::Chat(line) = &self.hud.screen else {
             self.tab_completion.reset();
             return;
         };
-        if self.tab_completion.complete(text, matches) {
+        let (mut text, after) = (line.before_cursor(), line.after_cursor());
+        let list = self.tab_completion.complete(&mut text, matches);
+        self.hud.screen = Screen::chat_at(&text, &after);
+        if list {
             let list = self.tab_completion.matches().join(", ");
             self.hud
                 .push_chat(chat::legacy(&list, mako_render::rgb(0xffffff)), 1, now);
@@ -6624,7 +6635,7 @@ impl App {
             if let Some(capture) = &self.options.capture {
                 if capture.open_chat && self.game_frames == 2 {
                     self.mods.zoom.cancel();
-                    self.hud.screen = Screen::Chat(String::new());
+                    self.hud.screen = Screen::chat("");
                 }
                 if !self.capture_requested && self.game_frames >= capture.after_frames {
                     self.capture_requested = true;
@@ -6915,6 +6926,40 @@ impl App {
         !logging && self.frame_stats.is_none() && self.options.benchmark.is_none()
     }
 
+    fn gameplay_day_time(&self) -> i64 {
+        self.survival.as_ref().map_or_else(
+            || self.day.time() as i64,
+            |survival| survival.time_of_day() as i64,
+        )
+    }
+
+    fn advance_loose(&mut self, dt: f32) {
+        let pulls = matches!(self.gamemode, 0 | 2);
+        let own_pull = (self.sim.is_active() && pulls).then(|| {
+            let p = &self.sim.player;
+            [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
+        });
+        let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
+            let p = &self.sim.player;
+            crate::projectiles::own_hit_box(
+                self.net.as_ref().and_then(|net| net.own_entity_id()),
+                [p.x, p.y, p.z],
+                self.gamemode == 1,
+            )
+        });
+        self.projectiles.advance(dt, &self.world, own_pull, own_box);
+        self.flights.advance(dt);
+    }
+
+    fn background_logic(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.last_logic).as_secs_f32();
+        let (world_paused, _) = self.step_logic(now);
+        if self.in_game && !world_paused {
+            self.advance_loose(elapsed);
+            self.loose_ahead += elapsed;
+        }
+    }
+
     fn background_frame(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -6941,7 +6986,7 @@ impl App {
             }
         } else if logic_wait.is_none() {
             event_loop.set_control_flow(ControlFlow::Poll);
-            self.step_logic(Instant::now());
+            self.background_logic(Instant::now());
         } else if let Some(wake) = next_wake(frame_wait, logic_wait) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
         }
@@ -7093,21 +7138,8 @@ impl App {
         };
         self.animator.advance(dt, &self.world.entities);
         self.finish_deaths();
-        let pulls = matches!(self.gamemode, 0 | 2);
-        let own_pull = (self.sim.is_active() && pulls).then(|| {
-            let p = &self.sim.player;
-            [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
-        });
-        let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
-            let p = &self.sim.player;
-            crate::projectiles::own_hit_box(
-                self.net.as_ref().and_then(|net| net.own_entity_id()),
-                [p.x, p.y, p.z],
-                self.gamemode == 1,
-            )
-        });
-        self.projectiles.advance(dt, &self.world, own_pull, own_box);
-        self.flights.advance(dt);
+        let ahead = std::mem::take(&mut self.loose_ahead);
+        self.advance_loose((elapsed - ahead).clamp(0.0, 0.1));
         let viewer = [self.sim.player.x, self.sim.player.y, self.sim.player.z];
         for (object, at) in self.projectiles.drain_impacts() {
             self.particles.thrown_impact(viewer, object, at);
@@ -7708,7 +7740,7 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();
                 self.shift = state.shift_key();
-                self.ctrl = state.control_key();
+                self.ctrl = state.control_key() && !state.alt_key();
             }
             WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -7807,6 +7839,13 @@ impl ApplicationHandler for App {
                     self.wait_for_saves();
                 }
                 if event.state == ElementState::Pressed
+                    && self
+                        .menu
+                        .edit(code, self.ctrl, self.shift, &mut self.clipboard)
+                {
+                    return;
+                }
+                if event.state == ElementState::Pressed
                     && let Some(menu_event) =
                         self.menu
                             .key(code, event.text.as_deref(), self.shift, &self.lang)
@@ -7827,7 +7866,7 @@ impl ApplicationHandler for App {
                     self.f3_held = pressed;
                 }
                 match self.hud.screen.clone() {
-                    Screen::Chat(text) => {
+                    Screen::Chat(line) => {
                         if !pressed {
                             return;
                         }
@@ -7837,13 +7876,30 @@ impl ApplicationHandler for App {
                         match code {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
+                                let text = line.text();
+                                self.chat_history.push(&text);
                                 self.send_typed_chat(&text);
                                 self.open_screen(Screen::Playing);
                             }
-                            KeyCode::Tab => self.tab_complete_chat(text),
-                            KeyCode::Backspace => self.hud.backspace(),
+                            KeyCode::Tab => self.tab_complete_chat(line),
+                            KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                                let recalled = if code == KeyCode::ArrowUp {
+                                    self.chat_history.older(&line.text())
+                                } else {
+                                    self.chat_history.newer()
+                                };
+                                if let Some(text) = recalled {
+                                    self.hud.screen = Screen::chat(text);
+                                }
+                            }
                             KeyCode::PageUp => self.hud.page_chat(true),
                             KeyCode::PageDown => self.hud.page_chat(false),
+                            _ if self.hud.edit_chat(
+                                code,
+                                self.ctrl,
+                                self.shift,
+                                &mut self.clipboard,
+                            ) => {}
                             _ => {
                                 if let Some(typed) = &event.text {
                                     self.hud.type_text(typed);
@@ -7943,7 +7999,7 @@ impl ApplicationHandler for App {
                         }
                         match code {
                             KeyCode::Enter if self.in_game => {
-                                self.open_screen(Screen::Chat(String::new()));
+                                self.open_screen(Screen::chat(""));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
                             _ => {}
@@ -8667,6 +8723,52 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_window_keeps_drops_falling_and_the_day_current() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            world_type: mako_integrated_server::WorldType::Flat,
+            generator_options: mako_integrated_server::CLASSIC_FLAT.into(),
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Hidden", 5, settings, 0).unwrap();
+        let mut app = zoom_app();
+        app.menu.open_worlds();
+        app.enter_world_in(&saves, &folder);
+        assert!(app.hud.local);
+        assert!(app.sky_state().flat);
+        app.hud.screen = Screen::chat("");
+        app.day.set(1_000);
+        let survival = app.survival.as_mut().unwrap();
+        survival.set_time(14_000);
+        survival.drop_stack(
+            &mut app.world,
+            mako_world::ItemStack::new(1, 1, 0),
+            [6.5, 40.0, 6.5],
+        );
+        assert_eq!(app.gameplay_day_time(), 14_000);
+        let height = |app: &App| {
+            app.world
+                .entities
+                .iter()
+                .find_map(|(id, _)| app.projectiles.sample(*id))
+                .map(|sample| sample.position[1])
+        };
+        let mut now = app.last_logic;
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            now += Duration::from_millis(50);
+            app.background_logic(now);
+            seen.extend(height(&app));
+        }
+        let (first, last) = (seen[0], *seen.last().unwrap());
+        assert!(last < first - 1.0, "{first} {last}");
+        assert!((app.loose_ahead - 1.0).abs() < 1e-3);
+        app.leave_game(Page::Title);
+        assert!(!app.menu.worlds_open());
+    }
+
+    #[test]
     fn a_new_flat_world_gets_one_bonus_chest_next_to_spawn() {
         let root = tempfile::tempdir().unwrap();
         let saves = Saves::new(Some(root.path().to_path_buf()));
@@ -8738,9 +8840,9 @@ mod tests {
             mako_integrated_server::Difficulty::Peaceful
         );
         assert!(meta.rules.keep_inventory);
-        app.hud.screen = Screen::Chat(String::new());
-        app.tab_complete_chat("/gamer".to_string());
-        assert_eq!(app.hud.screen, Screen::Chat("/gamerule".to_string()));
+        app.hud.screen = Screen::chat("");
+        app.tab_complete_chat(Field::new("/gamer", crate::hud::MAX_CHAT_CHARS));
+        assert_eq!(app.hud.screen, Screen::chat("/gamerule"));
         app.world_save.as_mut().unwrap().meta_mut().cheats = false;
         app.send_typed_chat("/time set 100");
         assert_eq!(app.survival.as_ref().unwrap().time_of_day(), 6000);
@@ -8753,7 +8855,7 @@ mod tests {
         let mut app = zoom_app();
         assert!(app.net.is_none());
         assert!(app.bind_event(Bind::Key(KeyCode::KeyT), true, false));
-        assert_eq!(app.hud.screen, Screen::Chat(String::new()));
+        assert_eq!(app.hud.screen, Screen::chat(""));
     }
 
     #[test]

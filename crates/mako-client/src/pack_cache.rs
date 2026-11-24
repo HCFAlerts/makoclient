@@ -50,6 +50,12 @@ impl PackCache {
     }
 
     pub fn load(&self, hash: &str) -> Option<Vec<u8>> {
+        let bytes = self.read(hash)?;
+        self.evict(hash);
+        Some(bytes)
+    }
+
+    fn read(&self, hash: &str) -> Option<Vec<u8>> {
         let path = self.path(hash)?;
         let file = File::open(&path).ok()?;
         let mut bytes = Vec::new();
@@ -76,7 +82,7 @@ impl PackCache {
             "resource pack SHA-1 does not match"
         );
         fs::create_dir_all(&self.dir).context("cannot create the resource pack cache")?;
-        if self.load(hash).is_none() {
+        if self.read(hash).is_none() {
             let mut part = tempfile::Builder::new()
                 .prefix(PART_PREFIX)
                 .tempfile_in(&self.dir)
@@ -85,7 +91,7 @@ impl PackCache {
                 .and_then(|()| part.as_file().sync_all())
                 .context("cannot write the resource pack cache file")?;
             if let Err(err) = part.persist(&path)
-                && self.load(hash).is_none()
+                && self.read(hash).is_none()
             {
                 return Err(err).context("cannot move the resource pack into the cache");
             }
@@ -238,6 +244,21 @@ mod tests {
         cache.store(&hashes[1], &packs[1]).unwrap();
         let present: Vec<bool> = hashes.iter().map(|h| dir.path().join(h).exists()).collect();
         assert_eq!(present, [true, true, true, false]);
+    }
+
+    #[test]
+    fn a_hit_trims_a_folder_that_is_over_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PackCache::new(dir.path(), 30, 10);
+        let packs: Vec<[u8; 10]> = (0..5).map(|i| [i; 10]).collect();
+        let hashes: Vec<String> = packs.iter().map(|pack| sha(pack)).collect();
+        for (i, (pack, hash)) in packs.iter().zip(&hashes).enumerate() {
+            fs::write(dir.path().join(hash), pack).unwrap();
+            set_used(&dir.path().join(hash), 1_000 + i as u64);
+        }
+        assert_eq!(cache.load(&hashes[0]).as_deref(), Some(&packs[0][..]));
+        let present: Vec<bool> = hashes.iter().map(|h| dir.path().join(h).exists()).collect();
+        assert_eq!(present, [true, false, false, true, true]);
     }
 
     #[test]

@@ -1,0 +1,96 @@
+{
+ "name": "stap_hit_sprint_jump",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "S"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRC"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 6,
+   "keys": "WR"
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  },
+  {
+   "ticks": 4,
+   "keys": "WRC",
+   "pitch": 0.0
+  },
+  {
+   "ticks": 1,
+   "keys": "S"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJC",
+   "pitch": 10.0
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJC",
+   "pitch": 25.0
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJC",
+   "pitch": 35.0
+  },
+  {
+   "ticks": 10,
+   "keys": "",
+   "pitch": 0.0
+  }
+ ],
+ "entities": [
+  {
+   "type": "player",
+   "x": 0.5,
+   "y": 4.0,
+   "z": 3.5
+  },
+  {
+   "type": "player",
+   "x": 0.5,
+   "y": 4.0,
+   "z": 7.6
+  }
+ ]
+}
