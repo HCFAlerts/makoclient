@@ -256,7 +256,52 @@ fn log_knockback(tick: u64, phase: &str, p: &Player, output: Option<&TickOutput>
     );
 }
 
+fn log_received(tick: u64, changes: &crate::net::Changes) {
+    if let Some((base, modifiers)) = &changes.movement_speed {
+        log::info!("tick trace {tick} recv speed base {base} modifiers {modifiers:?}");
+    }
+    if let Some(flags) = changes.own_flags {
+        log::info!("tick trace {tick} recv flags {flags:#04x}");
+    }
+    if changes.health.is_some() || changes.food.is_some() {
+        log::info!(
+            "tick trace {tick} recv health {:?} food {:?}",
+            changes.health,
+            changes.food
+        );
+    }
+    if changes.respawned {
+        log::info!("tick trace {tick} recv respawn");
+    }
+    for update in &changes.player {
+        log::info!("tick trace {tick} recv {update:?}");
+    }
+}
+
+fn log_tick(tick: u64, frame: &Frame, p: &Player, output: &TickOutput) {
+    log::info!(
+        "tick trace {tick} input {:?} click {} sprint {} sneak {} ground {} speed {} jmf {} pos {:.6} {:.6} {:.6} motion {:.6} {:.6} {:.6} sent {:?} {:?} {:?}",
+        frame.input,
+        frame.left_click,
+        p.sprinting,
+        p.sneaking,
+        p.on_ground,
+        p.movement_speed.value(),
+        p.jump_movement_factor(),
+        p.x,
+        p.y,
+        p.z,
+        p.motion_x,
+        p.motion_y,
+        p.motion_z,
+        output.sprint_action,
+        output.sneak_action,
+        output.packet
+    );
+}
+
 pub fn run(config: &Config) -> Result<()> {
+    let trace = std::env::var_os("MAKO_TICK_TRACE").is_some();
     let mut world = World::new();
     let mut net = config.target.map(NetSession::connect).transpose()?;
     let mut sim = Sim::new();
@@ -288,6 +333,9 @@ pub fn run(config: &Config) -> Result<()> {
             if changes.respawned {
                 sim.respawn();
             }
+            if trace {
+                log_received(tick_number, &changes);
+            }
             apply_windows(&mut world, std::mem::take(&mut changes.windows));
             if changes.health.is_some_and(|health| health <= 0.0) {
                 net.send_respawn()?;
@@ -300,9 +348,6 @@ pub fn run(config: &Config) -> Result<()> {
             }
             if let Some(food) = changes.food {
                 sim.player.food_level = food;
-            }
-            if let Some(flags) = changes.own_flags {
-                sim.player.apply_server_flags(flags);
             }
             for update in &changes.player {
                 if let PlayerUpdate::SetMotion(motion) = update {
@@ -341,6 +386,9 @@ pub fn run(config: &Config) -> Result<()> {
                             net.send_tick(&output)?;
                         }
                         summary.record(&sim.player, &output, before);
+                        if trace {
+                            log_tick(tick_number, frame, &sim.player, &output);
+                        }
                         if knockback_trace > 0 {
                             knockback_trace -= 1;
                             log_knockback(tick_number, "tick", &sim.player, Some(&output));

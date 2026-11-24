@@ -38,6 +38,10 @@ on:
         description: 'GrimAC channel: release or alpha'
         required: false
         default: 'release'
+      trace:
+        description: 'Print a per-tick client trace for flagged scenarios (1 = on)'
+        required: false
+        default: ''
 
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('grim-dispatch-{0}', github.run_id) || 'grim' }}
@@ -76,6 +80,7 @@ jobs:
         id: run
         env:
           GRIM_CHANNEL: ${{ inputs.grim_channel || 'release' }}
+          MAKO_TICK_TRACE: ${{ inputs.trace }}
         run: |
           set +e
           bash tools/anticheat-test.sh --scenarios "${{ steps.list.outputs.scenarios }}" --grim-channel "$GRIM_CHANNEL" 2>&1 | tee anticheat.txt
