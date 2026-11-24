@@ -867,10 +867,6 @@ public final class Oracle {
 					}
 				});
 			}
-			if (event.serverSprint != null) {
-				boolean sprinting = event.serverSprint;
-				server.submit(() -> serverPlayer(mc).setSprinting(sprinting));
-			}
 			if (event.mount != null) {
 				server.submit(() -> {
 					ServerPlayerEntity player = serverPlayer(mc);
