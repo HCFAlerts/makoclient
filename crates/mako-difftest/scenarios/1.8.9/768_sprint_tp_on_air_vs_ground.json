@@ -1,0 +1,92 @@
+{
+ "name": "sprint_tp_on_air_vs_ground",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 6,
+   "keys": "WR"
+  },
+  {
+   "ticks": 15,
+   "keys": "WR"
+  },
+  {
+   "ticks": 5,
+   "keys": "WR"
+  },
+  {
+   "ticks": 15,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 5,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 12,
+   "keys": "WRJ"
+  }
+ ],
+ "events": [
+  {
+   "tick": 6,
+   "teleport": {
+    "x": 2.5,
+    "y": 5.5,
+    "z": 2.5,
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "flags": 0
+   }
+  },
+  {
+   "tick": 26,
+   "teleport": {
+    "x": 2.5,
+    "y": 5.5,
+    "z": 2.5,
+    "yaw": 45.0,
+    "pitch": 0.0,
+    "flags": 0
+   }
+  },
+  {
+   "tick": 47,
+   "teleport": {
+    "x": 2.5,
+    "y": 4.0,
+    "z": 2.5,
+    "yaw": 90.0,
+    "pitch": 0.0,
+    "flags": 0
+   }
+  }
+ ]
+}

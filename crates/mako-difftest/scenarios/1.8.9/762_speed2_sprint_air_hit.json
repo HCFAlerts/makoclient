@@ -1,0 +1,90 @@
+{
+ "name": "speed2_sprint_air_hit",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRC",
+   "pitch": 25.0
+  },
+  {
+   "ticks": 6,
+   "keys": "WR",
+   "pitch": 0.0
+  },
+  {
+   "ticks": 6,
+   "keys": ""
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 1,
+   "keys": "WC",
+   "pitch": 25.0
+  },
+  {
+   "ticks": 2,
+   "keys": "WR",
+   "pitch": 0.0
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  }
+ ],
+ "effects": [
+  {
+   "id": 1,
+   "amplifier": 1,
+   "duration": 1000000
+  }
+ ],
+ "entities": [
+  {
+   "type": "player",
+   "x": 0.5,
+   "y": 4.0,
+   "z": 4.2
+  },
+  {
+   "type": "player",
+   "x": 0.5,
+   "y": 4.0,
+   "z": 8.4
+  }
+ ]
+}
