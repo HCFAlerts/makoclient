@@ -386,10 +386,10 @@ Validation: browser preview at 1180x780 and 1920x1080 with sample servers; real 
 - PLAY and the version line inside the button are aligned to the left.
 - The version dialog is a solid box (`--surface`, 18 px corners) over the dark backdrop.
 
-### Every release and exact versions (2026-11-24)
+### Three version lines and exact versions (2026-11-24)
 
-- The catalogue lists all 84 releases from 1.7.2 to 26.3, taken from Mojang's public version manifest. Only 1.8.9 is available. `protocol` is optional: releases without a verified number have none, and the earlier unverified numbers and summaries for 1.20.6, 1.16.5, 1.12.2 and 1.7.10 are gone.
-- The dialog has two steps. First one card per version line (1.8, 26, 1.21 and so on; lines with a playable version first), grey with "Coming soon" when nothing in the line is playable. A card opens the exact versions of that line; unavailable ones cannot be selected. The heading with Back and Close stays visible while scrolling.
+- The catalogue lists 1.8.9, every 26.x and every 1.21.x release (18 in total), taken from Mojang's public version manifest. Only 1.8.9 is available. `protocol` is optional: releases without a verified number have none, and the earlier unverified numbers and summaries for 1.20.6, 1.16.5, 1.12.2 and 1.7.10 are gone.
+- The dialog shows three cards: 1.8.9, 26.x and 1.21.x. The 1.8.9 card selects it at once. The 26.x and 1.21.x cards are grey with "Coming soon" and open their exact versions, which cannot be selected yet. The heading with Back and Close stays visible while scrolling.
 - Cards use our own art only. Official Minecraft version art stays out of the launcher (no Mojang assets).
 
 Validation: `cargo clippy -p mako-launcher --all-targets -- -D warnings`, `cargo test -p mako-launcher` (45 passed, 1 ignored), browser preview at 1280x800 and 1024x640 (both steps, arrow keys, Back, Close, unavailable versions stay unselected). `tools/test-launcher.py` follows the new markup but was not run (Linux only).

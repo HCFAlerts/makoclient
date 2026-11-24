@@ -38,14 +38,8 @@ const defaults = {
 };
 
 const previewReleases = `
-  26.3 26.2 26.1.2 26.1.1 26.1 1.21.11 1.21.10 1.21.9 1.21.8 1.21.7 1.21.6
-  1.21.5 1.21.4 1.21.3 1.21.2 1.21.1 1.21 1.20.6 1.20.5 1.20.4 1.20.3
-  1.20.2 1.20.1 1.20 1.19.4 1.19.3 1.19.2 1.19.1 1.19 1.18.2 1.18.1 1.18
-  1.17.1 1.17 1.16.5 1.16.4 1.16.3 1.16.2 1.16.1 1.16 1.15.2 1.15.1 1.15
-  1.14.4 1.14.3 1.14.2 1.14.1 1.14 1.13.2 1.13.1 1.13 1.12.2 1.12.1 1.12
-  1.11.2 1.11.1 1.11 1.10.2 1.10.1 1.10 1.9.4 1.9.3 1.9.2 1.9.1 1.9 1.8.9
-  1.8.8 1.8.7 1.8.6 1.8.5 1.8.4 1.8.3 1.8.2 1.8.1 1.8 1.7.10 1.7.9 1.7.8
-  1.7.7 1.7.6 1.7.5 1.7.4 1.7.3 1.7.2
+  26.3 26.2 26.1.2 26.1.1 26.1 1.21.11 1.21.10 1.21.9 1.21.8
+  1.21.7 1.21.6 1.21.5 1.21.4 1.21.3 1.21.2 1.21.1 1.21 1.8.9
 `
   .trim()
   .split(/\s+/);
@@ -453,18 +447,19 @@ $("#version-back").addEventListener("click", () => {
   $(`#version-list [data-line="${line}"]`)?.focus();
 });
 
-const VERSION_ART = [
-  ["isle", "124,70"],
-  ["dusk", "70,80"],
-  ["storm", "120,70"],
-  ["ocean", "100,120"],
-  ["dusk", "190,80"],
-  ["ocean", "374,90"],
-];
+const VERSION_ART = {
+  1.8: ["breach", "128,62"],
+  26: ["storm", "120,70"],
+  1.21: ["isle", "124,70"],
+};
 
 function versionLine(id) {
   const [major, minor] = id.split(".");
   return major === "1" ? `1.${minor}` : major;
+}
+
+function lineName(line, versions) {
+  return versions.length === 1 ? versions[0].id : `${line}.x`;
 }
 
 function versionLines() {
@@ -485,7 +480,7 @@ function span(className, textContent = "") {
   });
 }
 
-function versionCard(line, versions, index, selected) {
+function versionCard(line, versions, selected) {
   const ready = versions.some((version) => version.available);
   const item = document.createElement("li");
   const card = document.createElement("button");
@@ -495,12 +490,17 @@ function versionCard(line, versions, index, selected) {
   card.classList.toggle("soon", !ready);
   card.setAttribute("aria-current", String(versionLine(selected) === line));
   const picture = span("version-art");
-  [picture.dataset.art, picture.dataset.focus] = ready
-    ? ["breach", "128,62"]
-    : VERSION_ART[index % VERSION_ART.length];
-  const count = `${versions.length} ${versions.length === 1 ? "version" : "versions"}`;
+  [picture.dataset.art, picture.dataset.focus] = VERSION_ART[line] ?? [
+    "dusk",
+    "120,70",
+  ];
+  const summary =
+    versions.length === 1 ? versions[0].summary : `${versions.length} versions`;
   const info = span("version-info");
-  info.append(span("option-name", `Mako ${line}`), span("option-summary", count));
+  info.append(
+    span("option-name", `Mako ${lineName(line, versions)}`),
+    span("option-summary", summary),
+  );
   card.append(picture, info);
   if (!ready) card.append(span("version-soon", "Coming soon"));
   item.append(card);
@@ -524,14 +524,17 @@ function versionOption(version, selected) {
 
 function showVersionLine(line) {
   const exact = $("#version-exact");
-  $("#version-title").textContent = line ? `Mako ${line}` : "Choose a version";
+  const versions = versionLines().get(line) ?? [];
+  $("#version-title").textContent = line
+    ? `Mako ${lineName(line, versions)}`
+    : "Choose a version";
   $("#version-back").hidden = !line;
   $("#version-list").hidden = Boolean(line);
   exact.hidden = !line;
   if (!line) return;
   exact.dataset.line = line;
   exact.replaceChildren(
-    ...(versionLines().get(line) ?? []).map((version) =>
+    ...versions.map((version) =>
       versionOption(version, state.preferences.game_version),
     ),
   );
@@ -541,8 +544,8 @@ function showVersionLine(line) {
 function renderVersions() {
   const selected = state.preferences.game_version;
   $("#version-list").replaceChildren(
-    ...[...versionLines()].map(([line, versions], index) =>
-      versionCard(line, versions, index, selected),
+    ...[...versionLines()].map(([line, versions]) =>
+      versionCard(line, versions, selected),
     ),
   );
   document
@@ -558,7 +561,13 @@ function renderVersions() {
 $("#version-list").addEventListener("click", (event) => {
   const card = event.target.closest("[data-line]");
   if (!card) return;
-  showVersionLine(card.dataset.line);
+  const { line } = card.dataset;
+  const versions = versionLines().get(line);
+  if (versions.length === 1) {
+    if (versions[0].available) chooseVersion(versions[0].id);
+    return;
+  }
+  showVersionLine(line);
   (
     $("#version-exact [aria-selected=true]") ??
     $("#version-exact [role=option]")
@@ -582,17 +591,19 @@ $("#version-exact").addEventListener("keydown", (event) => {
   options[(at + step + options.length) % options.length].focus();
 });
 
-$("#version-exact").addEventListener("click", async (event) => {
+$("#version-exact").addEventListener("click", (event) => {
   const item = event.target.closest("[role=option]");
-  if (!item) return;
-  if (item.getAttribute("aria-disabled") === "true") return;
+  if (!item || item.getAttribute("aria-disabled") === "true") return;
+  chooseVersion(item.dataset.value);
+});
+
+async function chooseVersion(id) {
   versionDialog.close();
-  if (actionBusy() || item.dataset.value === state.preferences.game_version)
-    return;
+  if (actionBusy() || id === state.preferences.game_version) return;
   pending = "version";
   updateSession();
   try {
-    await save({ ...state.preferences, game_version: item.dataset.value });
+    await save({ ...state.preferences, game_version: id });
     notify(`${currentVersion().name} selected.`);
   } catch (error) {
     notice(errorText(error), true);
@@ -601,7 +612,7 @@ $("#version-exact").addEventListener("click", async (event) => {
     pending = null;
     updateSession();
   }
-});
+}
 
 let lastAccountError = null;
 const accountDrawer = $("#account-drawer");
