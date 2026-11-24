@@ -392,6 +392,7 @@ pub struct App {
     game_options: GameOptions,
     limiter: FrameLimiter,
     logic_limiter: FrameLimiter,
+    skip_logic: bool,
     window_activity: WindowActivity,
     background: bool,
     frame_stats: Option<crate::framestats::FrameStats>,
@@ -1209,6 +1210,7 @@ impl App {
             game_options,
             limiter: FrameLimiter::default(),
             logic_limiter: FrameLimiter::default(),
+            skip_logic: false,
             window_activity: WindowActivity::default(),
             background: false,
             frame_stats: options
@@ -6823,6 +6825,17 @@ impl App {
         }
     }
 
+    fn world_paused(&self) -> bool {
+        self.sandbox.is_some()
+            && matches!(
+                self.hud.screen,
+                Screen::Paused
+                    | Screen::Achievements
+                    | Screen::Statistics
+                    | Screen::ConfirmAccountSwitch
+            )
+    }
+
     fn step_logic(&mut self, now: Instant) -> (bool, bool) {
         let elapsed = now.duration_since(self.last_logic).as_secs_f32();
         self.last_logic = now;
@@ -6864,14 +6877,7 @@ impl App {
 
         self.hud.stats.advance(Instant::now());
 
-        let world_paused = self.sandbox.is_some()
-            && matches!(
-                self.hud.screen,
-                Screen::Paused
-                    | Screen::Achievements
-                    | Screen::Statistics
-                    | Screen::ConfirmAccountSwitch
-            );
+        let world_paused = self.world_paused();
         if self.in_game {
             self.poll_practice(world_paused);
             self.sync_far_distance();
@@ -6926,6 +6932,7 @@ impl App {
         };
         let logic_wait = self.logic_limiter.wait_until(now, Some(logic));
         if frame_wait.is_none() {
+            self.skip_logic = logic_wait.is_some();
             event_loop.set_control_flow(ControlFlow::Poll);
             match (DRAW_IN_ABOUT_TO_WAIT, &self.gfx) {
                 (true, _) => self.redraw(event_loop),
@@ -6966,7 +6973,11 @@ impl App {
         self.drive_stats_scene(now);
         let mut t_phase = now;
 
-        let (world_paused, ran_physics) = self.step_logic(now);
+        let (world_paused, ran_physics) = if std::mem::take(&mut self.skip_logic) {
+            (self.world_paused(), false)
+        } else {
+            self.step_logic(now)
+        };
         if !ran_physics && self.in_game && (!self.sim.is_active() || self.free_fly) {
             let speed = if self.input.fast() {
                 FLY_SPEED * FAST_MULTIPLIER
@@ -8032,6 +8043,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        self.skip_logic = false;
         if std::mem::take(&mut self.background) {
             self.limiter.reset();
             self.logic_limiter.reset();
@@ -8578,6 +8590,7 @@ mod tests {
         app.enter_world_in(&saves, &folder);
         app.open_screen(Screen::Paused);
         assert_eq!(app.step_logic(Instant::now()), (true, false));
+        assert!(app.world_paused());
 
         app.open_screen(Screen::ConfirmAccountSwitch);
         assert_eq!(app.step_logic(Instant::now()), (true, false));
