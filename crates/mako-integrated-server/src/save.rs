@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::overworld::GENERATOR_VERSION;
+use crate::flat::FlatTerrain;
+use crate::overworld::{GENERATOR_VERSION, Terrain};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const MAX_NAME_CHARS: usize = 32;
@@ -136,7 +137,7 @@ pub enum WorldType {
     Flat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldSettings {
     pub game_mode: GameMode,
     pub cheats: bool,
@@ -144,6 +145,7 @@ pub struct WorldSettings {
     pub world_type: WorldType,
     pub structures: bool,
     pub bonus_chest: bool,
+    pub generator_options: String,
 }
 
 impl Default for WorldSettings {
@@ -161,6 +163,7 @@ impl From<GameMode> for WorldSettings {
             world_type: WorldType::Default,
             structures: true,
             bonus_chest: false,
+            generator_options: String::new(),
         }
     }
 }
@@ -380,6 +383,8 @@ pub struct WorldMeta {
     #[serde(default)]
     pub bonus_chest: bool,
     #[serde(default)]
+    pub generator_options: String,
+    #[serde(default)]
     pub rules: GameRules,
 }
 
@@ -407,6 +412,10 @@ impl WorldMeta {
             world_type: settings.world_type,
             structures: settings.structures,
             bonus_chest: settings.bonus_chest,
+            generator_options: match settings.world_type {
+                WorldType::Flat => FlatTerrain::normalized(&settings.generator_options),
+                WorldType::Default => String::new(),
+            },
             rules: GameRules::default(),
         })
     }
@@ -419,6 +428,14 @@ impl WorldMeta {
             world_type: self.world_type,
             structures: self.structures,
             bonus_chest: self.bonus_chest,
+            generator_options: self.generator_options.clone(),
+        }
+    }
+
+    pub fn terrain(&self) -> Terrain {
+        match self.world_type {
+            WorldType::Flat => Terrain::flat(&self.generator_options),
+            WorldType::Default => Terrain::with_generator(self.seed, self.generator),
         }
     }
 
@@ -1113,8 +1130,11 @@ mod tests {
             world_type: WorldType::Flat,
             structures: false,
             bonus_chest: true,
+            generator_options: crate::CLASSIC_FLAT.into(),
         };
-        saves.edit(&folder, "Renamed", edited).expect("edit");
+        saves
+            .edit(&folder, "Renamed", edited.clone())
+            .expect("edit");
         let (opened, chunks) = saves.open(&folder).expect("open");
         assert_eq!(opened.name, "Renamed");
         assert_eq!(opened.seed, 42);
@@ -1124,7 +1144,8 @@ mod tests {
                 world_type: WorldType::Default,
                 structures: true,
                 bonus_chest: false,
-                ..edited
+                generator_options: String::new(),
+                ..edited.clone()
             },
             "only name, game mode, cheats and difficulty change after creation"
         );
@@ -1477,8 +1498,9 @@ mod tests {
             world_type: WorldType::Flat,
             structures: false,
             bonus_chest: true,
+            generator_options: crate::FLAT_PRESETS[2].1.into(),
         };
-        let (folder, created) = saves.create("New", 9, settings, 5).expect("create");
+        let (folder, created) = saves.create("New", 9, settings.clone(), 5).expect("create");
         assert_eq!(created.settings(), settings);
         let dir = saves.dir(&folder).expect("dir");
         let text = fs::read_to_string(dir.join("world.json")).expect("read");
@@ -1488,6 +1510,7 @@ mod tests {
             r#""world_type": "flat""#,
             r#""structures": false"#,
             r#""bonus_chest": true"#,
+            r#""generator_options": "3;minecraft:bedrock,5*minecraft:stone"#,
         ] {
             assert!(text.contains(field), "{field} missing in {text}");
         }
@@ -1548,5 +1571,43 @@ mod tests {
         assert!(saves.open(&folder).is_ok());
         fs::write(dir.join("player.json"), vec![b' '; 2 * 1024 * 1024]).expect("write");
         assert!(read_player(&dir).is_err());
+    }
+
+    #[test]
+    fn a_flat_world_keeps_a_valid_preset_and_builds_flat_terrain() {
+        let (_guard, saves) = saves();
+        let flat = |code: &str| WorldSettings {
+            world_type: WorldType::Flat,
+            generator_options: code.into(),
+            ..WorldSettings::default()
+        };
+        let (_, broken) = saves
+            .create("Broken", 3, flat("3;nope"), 1)
+            .expect("create");
+        assert_eq!(broken.generator_options, crate::CLASSIC_FLAT);
+        let (_, desert) = saves
+            .create("Desert", 3, flat(crate::FLAT_PRESETS[6].1), 1)
+            .expect("create");
+        assert_eq!(desert.generator_options, crate::FLAT_PRESETS[6].1);
+        let terrain = desert.terrain();
+        assert_eq!(terrain.spawn_pos(), [0.5, 64.0, 0.5]);
+        assert_eq!(terrain.chunk(4, -4).get(70, 63, -60) >> 4, 12);
+        assert_eq!(terrain.biome_at(1000, 1000), Some(2));
+        let (_, normal) = saves
+            .create(
+                "Normal",
+                3,
+                WorldSettings {
+                    generator_options: "3;minecraft:stone".into(),
+                    ..WorldSettings::default()
+                },
+                1,
+            )
+            .expect("create");
+        assert!(normal.generator_options.is_empty());
+        assert_eq!(
+            normal.terrain(),
+            Terrain::with_generator(3, GENERATOR_VERSION)
+        );
     }
 }

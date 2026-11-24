@@ -8,6 +8,7 @@ use crate::animation::{Animator, Sample};
 use crate::net::EntityEvent;
 
 pub const THIRD_PERSON_DISTANCE: f32 = 4.0;
+pub const FIRST_PERSON_OFFSET: f32 = 0.1;
 const CLIP_OFFSET: f32 = 0.1;
 const RAY_STEP: f32 = 0.05;
 const SELF_ID: i32 = 0;
@@ -77,7 +78,10 @@ pub fn render_camera(
 ) -> Camera {
     let look = first.forward();
     match perspective {
-        Perspective::First => *first,
+        Perspective::First => Camera {
+            position: first.position - look * FIRST_PERSON_OFFSET,
+            ..*first
+        },
         Perspective::Back => {
             let distance = clipped_distance(first.position, -look, &solid);
             Camera {
@@ -178,11 +182,16 @@ mod tests {
     }
 
     #[test]
-    fn first_person_is_unchanged() {
+    fn first_person_steps_back_by_the_vanilla_offset() {
         let first = camera();
+        let view = render_camera(&first, Perspective::First, |_, _, _| true);
+        assert!(
+            ((first.position - view.position) - first.forward() * FIRST_PERSON_OFFSET).length()
+                < 1e-6
+        );
         assert_eq!(
-            render_camera(&first, Perspective::First, |_, _, _| true),
-            first
+            (view.yaw, view.pitch, view.fov_y),
+            (first.yaw, first.pitch, first.fov_y)
         );
     }
 

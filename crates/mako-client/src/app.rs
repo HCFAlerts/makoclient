@@ -173,6 +173,7 @@ const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
 const CHUNK_BORDER_RADIUS: i32 = 4;
+const ICON_WAIT_FRAMES: u8 = 5;
 pub(crate) const ENCHANT_BOOK_SCALE: f32 = 60.0;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
 const DEFAULT_CAPTURE_FRAMES: u32 = 300;
@@ -264,6 +265,7 @@ pub struct App {
     survival: Option<Survival>,
     mobs: Mobs,
     block_ticks: Option<BlockTicks>,
+    icon_leave: Option<u8>,
     world_save: Option<WorldSave>,
     saves_in_flight: Vec<SaveFlush>,
     world_pause_saved: bool,
@@ -1072,6 +1074,7 @@ impl App {
             survival: None,
             mobs: Mobs::default(),
             block_ticks: None,
+            icon_leave: None,
             world_save: None,
             saves_in_flight: Vec::new(),
             world_pause_saved: false,
@@ -1772,7 +1775,7 @@ impl App {
             }
         };
         let resume = meta.player.filter(|_| !player_data.dead);
-        let terrain = Terrain::with_generator(meta.seed, meta.generator);
+        let terrain = meta.terrain();
         let surface = Arc::new(WorldSurface::new(terrain, &store));
         let view = self.options.benchmark.as_ref().and_then(|b| b.view);
         let start = match view {
@@ -1825,6 +1828,18 @@ impl App {
         }
         survival.restore(&mut self.world, &player_data);
         survival.restore_tiles(&saved_tiles);
+        if meta.bonus_chest && meta.player.is_none() {
+            let mut dirty = Vec::new();
+            let mut rng = crate::survival::Rng::new(meta.seed as u64);
+            crate::survival::place_bonus_chest(
+                &mut self.world,
+                survival.tiles_mut(),
+                world_spawn,
+                &mut rng,
+                &mut dirty,
+            );
+            self.mesh_queue.push(&dirty);
+        }
         let columns: Vec<_> = self
             .world
             .columns()
@@ -2065,7 +2080,34 @@ impl App {
         }
     }
 
+    fn quit_to_title(&mut self) {
+        if self.icon_leave.is_some() {
+            return;
+        }
+        if self.sandbox.is_some() && self.world_save.is_some() && self.gfx.is_some() {
+            self.icon_leave = Some(0);
+            self.request_screenshot();
+        } else {
+            self.leave_game(Page::Title);
+        }
+    }
+
+    fn finish_icon_leave(&mut self, waited: u8) {
+        let shot = self.gfx.as_mut().and_then(|g| g.renderer.take_screenshot());
+        if shot.is_none() && waited < ICON_WAIT_FRAMES {
+            self.icon_leave = Some(waited + 1);
+            return;
+        }
+        if let (Some(shot), Some(save)) = (shot, &self.world_save)
+            && let Err(error) = crate::world_icon::save(save.dir(), &shot)
+        {
+            log::warn!("{error:#}");
+        }
+        self.leave_game(Page::Title);
+    }
+
     fn leave_game(&mut self, page: Page) {
+        self.icon_leave = None;
         self.close_world_save();
         let was_local = self.sandbox.is_some();
         self.menu
@@ -2769,6 +2811,7 @@ impl App {
         let visual = self.mods.visual;
         particles.hit_style = visual.hit_particles;
         let fov_ease = &mut self.fov_ease;
+        let hand = &mut self.hand;
         let view_bob = &mut self.view_bob;
         let view_hurt = &mut self.view_hurt;
         let needles = &mut self.needles;
@@ -2791,6 +2834,11 @@ impl App {
                     Ok(())
                 }
                 Phase::Before(player, world, tick_input) => {
+                    let bow_ticks = clicker
+                        .use_ticks()
+                        .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
+                        .map(|ticks| ticks.max - ticks.remaining);
+                    fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
                     world.effects.tick();
                     world.inventory.tick_pop();
                     needles.tick(&NeedleView {
@@ -3127,11 +3175,12 @@ impl App {
                         );
                     }
                     sounds.end_tick(player, world);
-                    let bow_ticks = clicker
-                        .use_ticks()
-                        .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
-                        .map(|ticks| ticks.max - ticks.remaining);
-                    fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
+                    let carried = world.inventory.held().map(|stack| Carried {
+                        slot: world.inventory.selected(),
+                        worn: Worn::from_stack(stack),
+                    });
+                    hand.set_look(player.yaw, player.pitch);
+                    hand.tick(carried);
                     view_bob.tick(player, riding, dead);
                     view_hurt.tick(dead);
                     match net {
@@ -3281,7 +3330,7 @@ impl App {
         )
     }
 
-    fn poll_practice(&mut self) {
+    fn poll_practice(&mut self, paused: bool) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.singleplayer_view();
@@ -3289,6 +3338,7 @@ impl App {
         let Some(session) = self.sandbox.as_mut() else {
             return;
         };
+        session.set_paused(paused);
         session.set_view(view);
         session.set_look(look);
         session.set_ram_cap(self.game_options.chunk_cache_mib);
@@ -4068,7 +4118,7 @@ impl App {
                 self.open_screen(Screen::Playing);
             }
             MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
-            MenuAction::QuitToTitle => self.leave_game(Page::Title),
+            MenuAction::QuitToTitle => self.quit_to_title(),
             MenuAction::ConfirmAccountSwitch => self.open_screen(Screen::ConfirmAccountSwitch),
             MenuAction::SwitchAccount => {
                 self.leave_game(Page::Title);
@@ -4195,18 +4245,22 @@ impl App {
         }
     }
 
-    fn render_camera(&mut self, dt: f32) -> Camera {
-        let mut first = self.camera;
-        if self.physics_active() {
-            first.fov_y *= self.fov_ease.factor(self.sim.alpha() as f32);
-        }
+    fn view_fov_scale(&self) -> f32 {
         let in_water = eye_medium(&self.world, self.camera.position.to_array().map(f64::from))
             == Medium::Water;
         let death = self
             .view_hurt
             .death_ticks()
             .map(|ticks| ticks as f32 + self.sim.alpha() as f32);
-        first.fov_y *= fov::view_scale(in_water, death);
+        fov::view_scale(in_water, death)
+    }
+
+    fn render_camera(&mut self, dt: f32) -> Camera {
+        let mut first = self.camera;
+        if self.physics_active() {
+            first.fov_y *= self.fov_ease.factor(self.sim.alpha() as f32);
+        }
+        first.fov_y *= self.view_fov_scale();
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
@@ -4815,7 +4869,11 @@ impl App {
     }
 
     fn view_bob_sample(&self) -> Bobbing {
-        if self.in_game && self.physics_active() && !self.view_perspective().is_third() {
+        if self.in_game
+            && self.physics_active()
+            && self.game_options.view_bobbing
+            && !self.view_perspective().is_third()
+        {
             self.view_bob.sample(self.sim.alpha() as f32)
         } else {
             Bobbing::default()
@@ -6130,20 +6188,14 @@ impl App {
         }
     }
 
-    fn push_hand(&mut self, mesh: &mut EntityMesh, lighting: Lighting, dt: f32) {
+    fn push_hand(&mut self, mesh: &mut EntityMesh, lighting: Lighting) {
         mesh.clear();
         if !self.in_game || !self.sim.is_active() {
             self.hand.reset();
             return;
         }
-        let slot = self.world.inventory.selected();
-        let carried = self.world.inventory.held().map(|stack| Carried {
-            slot,
-            worn: Worn::from_stack(stack),
-        });
         self.hand
             .set_look(self.sim.player.yaw, self.sim.player.pitch);
-        self.hand.advance(dt, carried);
         if self.view_perspective().is_third()
             || self.mods.freelook.is_active()
             || self.hud.hidden
@@ -6164,34 +6216,38 @@ impl App {
             self.view_bob_sample(),
             ticks,
             self.mods.visual.old,
+            self.sim.alpha() as f32,
         );
         let light = pose.light(self.sim.player.yaw);
+        let invisible = self.particles.own_potion.invisible;
         let Some(worn) = self.hand.shown().copied() else {
-            let look = self.own_look();
-            mesh.hand_arm(
-                pose.arm(),
-                &HandArm {
+            if !invisible {
+                let look = self.own_look();
+                mesh.hand_arm(
+                    pose.arm(),
+                    &HandArm {
+                        model: look.model,
+                        skin: look.skin,
+                        textured: self.skins_loaded,
+                        sleeve: true,
+                        light,
+                    },
+                );
+            }
+            return;
+        };
+        if worn.item == ITEM_FILLED_MAP {
+            if !invisible {
+                let look = self.own_look();
+                let arm = HandArm {
                     model: look.model,
                     skin: look.skin,
                     textured: self.skins_loaded,
                     sleeve: true,
                     light,
-                },
-            );
-            return;
-        };
-        if worn.item == ITEM_FILLED_MAP {
-            let look = self.own_look();
-            let arm = HandArm {
-                model: look.model,
-                skin: look.skin,
-                textured: self.skins_loaded,
-                sleeve: true,
-                light,
-            };
-            let arms = pose.map_arms();
-            mesh.hand_arm(arms.right, &arm);
-            mesh.hand_left_arm(arms.left, &arm);
+                };
+                mesh.hand_map_arms(pose.map_arms(), &arm);
+            }
             self.push_map_card(mesh, i32::from(worn.damage), pose.map());
             return;
         }
@@ -6557,6 +6613,10 @@ impl App {
         if self.benchmark_shot_wait.is_some() {
             return;
         }
+        if let Some(waited) = self.icon_leave {
+            self.finish_icon_leave(waited);
+            return;
+        }
         if self.in_game {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
@@ -6804,10 +6864,6 @@ impl App {
 
         self.hud.stats.advance(Instant::now());
 
-        if self.in_game {
-            self.poll_practice();
-            self.sync_far_distance();
-        }
         let world_paused = self.sandbox.is_some()
             && matches!(
                 self.hud.screen,
@@ -6816,6 +6872,10 @@ impl App {
                     | Screen::Statistics
                     | Screen::ConfirmAccountSwitch
             );
+        if self.in_game {
+            self.poll_practice(world_paused);
+            self.sync_far_distance();
+        }
         if self.world_save.is_some() && self.in_game {
             if world_paused != self.world_pause_saved {
                 self.world_pause_saved = world_paused;
@@ -6922,6 +6982,9 @@ impl App {
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
             survival.set_view_distance(view);
+        }
+        if let Some(ticks) = &mut self.block_ticks {
+            ticks.set_radius(view);
         }
         if self.in_game && !world_paused {
             match &self.survival {
@@ -7084,10 +7147,15 @@ impl App {
         self.push_tile_models(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
-        self.push_hand(&mut hand, lighting, dt);
+        self.push_hand(&mut hand, lighting);
         self.push_shadows(&mut shadows, render_camera.position);
         let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
+        let hand_fov_scale = if self.in_game && self.sim.is_active() {
+            self.view_fov_scale()
+        } else {
+            1.0
+        };
         let outline = self.outline_target();
         let own_crack = if self.in_game {
             self.clicker.crack()
@@ -7139,6 +7207,7 @@ impl App {
         *gfx.renderer.shadows_mut() = shadows;
         gfx.renderer.set_view_bob(bobbing);
         gfx.renderer.set_view_roll(roll);
+        gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
         if self.pack_icons_dirty
@@ -7157,7 +7226,9 @@ impl App {
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
-        let draw_hud = draw_hud && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud);
+        let draw_hud = draw_hud
+            && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
+            && self.icon_leave.is_none();
         let mut preview = None;
         let frame = HudFrame {
             font: &self.font,
@@ -7297,7 +7368,9 @@ impl App {
                 self.mod_menu.is_open(),
                 any_menu,
             )
-            .filter(|_| self.in_game && self.waiting_for_spawn.is_none());
+            .filter(|_| {
+                self.in_game && self.waiting_for_spawn.is_none() && self.icon_leave.is_none()
+            });
         gfx.renderer.set_background_blur(backdrop.is_some());
         if let Some(look) = backdrop {
             gfx.renderer.set_background_look(look);
@@ -8581,6 +8654,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_flat_world_gets_one_bonus_chest_next_to_spawn() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            world_type: mako_integrated_server::WorldType::Flat,
+            generator_options: mako_integrated_server::CLASSIC_FLAT.into(),
+            bonus_chest: true,
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Bonus", 5, settings, 0).unwrap();
+        let chests = |app: &App| {
+            let mut found = Vec::new();
+            for x in -9..=9 {
+                for z in -9..=9 {
+                    if app.world.block(x, 4, z).id() == 54 {
+                        found.push([x, 4, z]);
+                    }
+                }
+            }
+            found
+        };
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        assert_eq!(app.world.block(0, 3, 0).id(), 2);
+        let placed = chests(&app);
+        assert_eq!(placed.len(), 1);
+        let survival = app.survival.as_ref().unwrap();
+        assert!(
+            survival
+                .tiles()
+                .chest(placed[0])
+                .iter()
+                .any(Option::is_some)
+        );
+        app.leave_game(Page::Title);
+        app.wait_for_saves();
+        let mut again = zoom_app();
+        again.enter_world_in(&saves, &folder);
+        assert_eq!(chests(&again), placed, "the chest is placed once");
+    }
+
+    #[test]
     fn local_commands_follow_the_cheats_setting_and_change_the_world() {
         let root = tempfile::tempdir().unwrap();
         let saves = Saves::new(Some(root.path().to_path_buf()));
@@ -8696,6 +8811,7 @@ mod tests {
         let mut app = zoom_app();
         let c = LookTrigger::Key(KeyCode::KeyC);
         let before = app.camera;
+        let unzoomed = app.render_camera(0.0);
         let angles = (app.sim.player.yaw, app.sim.player.pitch);
         assert!(!app.playing_bind(c, true, false, true));
         assert_eq!(app.render_camera(0.05).fov_y, before.fov_y);
@@ -8703,7 +8819,7 @@ mod tests {
 
         let default_zoom = app.render_camera(0.5);
         assert!(default_zoom.fov_y < before.fov_y);
-        assert_eq!(default_zoom.position, before.position);
+        assert_eq!(default_zoom.position, unzoomed.position);
         assert_eq!(default_zoom.yaw, before.yaw);
         assert_eq!(default_zoom.pitch, before.pitch);
         assert_eq!(app.camera.fov_y, before.fov_y);
@@ -9059,7 +9175,7 @@ mod tests {
     fn hand_is_drawn(app: &mut App) -> bool {
         let mut mesh = EntityMesh::default();
         app.self_model.update(0.0, &app.sim.player);
-        app.push_hand(&mut mesh, Lighting::FULL, 0.0);
+        app.push_hand(&mut mesh, Lighting::FULL);
         !mesh.is_empty()
     }
 
@@ -9404,6 +9520,80 @@ mod tests {
         assert_eq!(settings.chat_mode, 1);
         assert!(!settings.chat_colors);
         assert_eq!(settings.skin_parts, 0x7f & !0x40);
+    }
+
+    #[test]
+    fn invisible_player_hides_empty_hand_and_map_arms_only() {
+        let mut app = zoom_app();
+        assert!(hand_is_drawn(&mut app));
+        app.particles.own_potion.invisible = true;
+        assert!(!hand_is_drawn(&mut app));
+
+        app.particles.own_potion.invisible = false;
+        let map = Carried {
+            slot: 0,
+            worn: Worn::plain(ITEM_FILLED_MAP),
+        };
+        for _ in 0..6 {
+            app.hand.tick(Some(map));
+        }
+        let mut visible_map = EntityMesh::default();
+        app.self_model.update(0.0, &app.sim.player);
+        app.push_hand(&mut visible_map, Lighting::FULL);
+        assert!(visible_map.quad_count() >= 12);
+
+        app.particles.own_potion.invisible = true;
+        let mut hidden_arms_map = EntityMesh::default();
+        app.push_hand(&mut hidden_arms_map, Lighting::FULL);
+        assert!(hidden_arms_map.quad_count() < visible_map.quad_count());
+    }
+
+    #[test]
+    fn view_bob_off_zeroes_the_sampled_bobbing() {
+        let mut app = zoom_app();
+        app.sim.player.on_ground = true;
+        app.sim.player.motion_z = 0.2;
+        app.sim.player.z += 0.2;
+        app.view_bob.tick(&app.sim.player, false, false);
+        app.view_bob.tick(&app.sim.player, false, false);
+        assert!(app.view_bob_sample().amount > 0.0);
+        app.game_options.view_bobbing = false;
+        assert_eq!(app.view_bob_sample(), Bobbing::default());
+    }
+
+    #[test]
+    fn underwater_scales_both_world_and_hand_fov() {
+        let mut app = zoom_app();
+        let eye = app.camera.position;
+        assert_eq!(app.view_fov_scale(), 1.0);
+        let cx = eye.x.floor() as i32 >> 4;
+        let cz = eye.z.floor() as i32 >> 4;
+        app.world.insert_column(
+            mako_world::ColumnPos { x: cx, z: cz },
+            mako_world::Column::empty(),
+        );
+        app.world.set_block(
+            eye.x.floor() as i32,
+            eye.y.floor() as i32,
+            eye.z.floor() as i32,
+            mako_world::BlockState::new(9, 0),
+        );
+        assert!((app.view_fov_scale() - 60.0 / 70.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fov_easing_runs_before_sprint_updates_the_player() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        app.sim.player.on_ground = true;
+        app.input.set(Action::Forward, true);
+        app.input.set(Action::Sprint, true);
+        app.run_physics(0.05).unwrap();
+        assert!(app.sim.player.sprinting);
+        assert!((app.fov_ease.factor(1.0) - 1.0).abs() < 1e-6);
+        app.run_physics(0.05).unwrap();
+        assert!((app.fov_ease.factor(0.0) - 1.0).abs() < 1e-6);
+        assert!((app.fov_ease.factor(1.0) - 1.075).abs() < 1e-6);
     }
 
     struct FakeServer {

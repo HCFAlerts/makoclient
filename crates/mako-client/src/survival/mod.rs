@@ -1,5 +1,6 @@
 pub(crate) mod anvil;
 pub(crate) mod bed;
+mod bonus;
 mod clock;
 pub(crate) mod difficulty;
 mod drops;
@@ -31,6 +32,7 @@ use mako_world::{
     World,
 };
 
+pub use bonus::place as place_bonus_chest;
 use clock::TickClock;
 use drops::{Loot, block_drops};
 pub use effects::melee_damage;
