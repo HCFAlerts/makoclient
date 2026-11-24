@@ -1068,9 +1068,9 @@ impl Renderer {
             .set_texture(&self.device, &self.queue, image)
     }
 
-    pub fn set_screen_overlay_textures(&mut self, fire: &Image, pumpkin: &Image, vignette: &Image) {
+    pub fn set_screen_overlay_textures(&mut self, fire: &Image, pumpkin: &Image) {
         self.screen_overlay
-            .set_textures(&self.device, &self.queue, fire, pumpkin, vignette);
+            .set_textures(&self.device, &self.queue, fire, pumpkin);
     }
 
     pub fn set_screen_overlay(&mut self, view: OverlayView) {

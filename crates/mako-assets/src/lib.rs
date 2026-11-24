@@ -704,11 +704,10 @@ impl VersionJar {
         decode_png(&self.read(UNDERWATER_TEXTURE)?)
     }
 
-    pub fn screen_overlay_textures(&mut self) -> Result<[Image; 3]> {
+    pub fn screen_overlay_textures(&mut self) -> Result<[Image; 2]> {
         Ok([
             decode_png(&self.read("assets/minecraft/textures/blocks/fire_layer_1.png")?)?,
             decode_png(&self.read("assets/minecraft/textures/misc/pumpkinblur.png")?)?,
-            decode_png(&self.read("assets/minecraft/textures/misc/vignette.png")?)?,
         ])
     }
 

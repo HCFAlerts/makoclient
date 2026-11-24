@@ -680,7 +680,7 @@ struct ClientAssets {
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     underwater: Option<Image>,
-    overlays: Option<[Image; 3]>,
+    overlays: Option<[Image; 2]>,
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
 }
@@ -771,8 +771,8 @@ impl ClientAssets {
         {
             log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
         }
-        if let Some([fire, pumpkin, vignette]) = &self.overlays {
-            renderer.set_screen_overlay_textures(fire, pumpkin, vignette);
+        if let Some([fire, pumpkin]) = &self.overlays {
+            renderer.set_screen_overlay_textures(fire, pumpkin);
         }
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
@@ -3461,7 +3461,7 @@ impl App {
             && self.camera_entity.is_none()
             && !self.free_fly;
         let burning = first && self.gamemode != 3 && self.is_burning();
-        let fire = burning.then(|| FireView {
+        let fire = burning.then_some(FireView {
             frame: self.burning_ticks as u64,
             drop: self.mods.visual.fire_drop,
             alpha: FIRE_ALPHA * self.mods.visual.fire_alpha,
@@ -3474,7 +3474,6 @@ impl App {
         OverlayView {
             fire,
             pumpkin: first && helmet.is_some_and(|stack| stack.item == PUMPKIN),
-            vignette: 0.0,
         }
     }
 

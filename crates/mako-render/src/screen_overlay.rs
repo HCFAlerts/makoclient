@@ -11,7 +11,7 @@ const FIRE_YAW_DEGREES: f32 = 10.0;
 const FIRE_HALF: f32 = 0.5;
 const QUAD_VERTICES: usize = 6;
 const FIRE_VERTICES: usize = 2 * QUAD_VERTICES;
-const MAX_VERTICES: usize = FIRE_VERTICES + 2 * QUAD_VERTICES;
+const MAX_VERTICES: usize = FIRE_VERTICES + QUAD_VERTICES;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FireView {
@@ -24,7 +24,6 @@ pub struct FireView {
 pub struct OverlayView {
     pub fire: Option<FireView>,
     pub pumpkin: bool,
-    pub vignette: f32,
 }
 
 #[repr(C)]
@@ -40,7 +39,6 @@ struct Vertex {
 enum Layer {
     Fire,
     Pumpkin,
-    Vignette,
 }
 
 fn quad(corners: [Vec4; 4], uv: [[f32; 2]; 4], alpha: f32) -> [Vertex; QUAD_VERTICES] {
@@ -100,11 +98,9 @@ pub struct ScreenOverlay {
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
     blend: wgpu::RenderPipeline,
-    darken: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     fire: Option<(wgpu::BindGroup, u64)>,
     pumpkin: Option<wgpu::BindGroup>,
-    vignette: Option<wgpu::BindGroup>,
     view: OverlayView,
 }
 
@@ -141,52 +137,45 @@ impl ScreenOverlay {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("screen_overlay.wgsl"));
-        let pipeline = |entry: &str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("screen overlay"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x4,
-                            1 => Float32x2,
-                            2 => Float32,
-                        ],
-                    })],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::COLOR,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let darken = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-            operation: wgpu::BlendOperation::Add,
-        };
+        let blend = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("screen overlay"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4,
+                        1 => Float32x2,
+                        2 => Float32,
+                    ],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let sampler = |filter: wgpu::FilterMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("screen overlay"),
@@ -196,14 +185,7 @@ impl ScreenOverlay {
             })
         };
         Self {
-            blend: pipeline("fs_main", wgpu::BlendState::ALPHA_BLENDING),
-            darken: pipeline(
-                "fs_vignette",
-                wgpu::BlendState {
-                    color: darken,
-                    alpha: darken,
-                },
-            ),
+            blend,
             nearest: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
             vertices: device.create_buffer(&wgpu::BufferDescriptor {
@@ -215,7 +197,6 @@ impl ScreenOverlay {
             layout,
             fire: None,
             pumpkin: None,
-            vignette: None,
             view: OverlayView::default(),
         }
     }
@@ -250,7 +231,6 @@ impl ScreenOverlay {
         queue: &GatedQueue,
         fire: &Image,
         pumpkin: &Image,
-        vignette: &Image,
     ) {
         self.fire =
             (valid_image(fire, 1, 1) && fire.height.is_multiple_of(fire.width)).then(|| {
@@ -261,8 +241,6 @@ impl ScreenOverlay {
             });
         self.pumpkin =
             valid_image(pumpkin, 1, 1).then(|| self.group(device, queue, pumpkin, &self.linear));
-        self.vignette =
-            valid_image(vignette, 1, 1).then(|| self.group(device, queue, vignette, &self.linear));
     }
 
     pub fn set_view(&mut self, view: OverlayView) {
@@ -273,12 +251,11 @@ impl ScreenOverlay {
         match layer {
             Layer::Fire => self.fire.is_some() && self.view.fire.is_some(),
             Layer::Pumpkin => self.pumpkin.is_some() && self.view.pumpkin,
-            Layer::Vignette => self.vignette.is_some() && self.view.vignette > 0.0,
         }
     }
 
     pub fn is_active(&self) -> bool {
-        [Layer::Fire, Layer::Pumpkin, Layer::Vignette]
+        [Layer::Fire, Layer::Pumpkin]
             .into_iter()
             .any(|layer| self.shows(layer))
     }
@@ -293,20 +270,17 @@ impl ScreenOverlay {
             vertices[..QUAD_VERTICES].copy_from_slice(&quads[0]);
             vertices[QUAD_VERTICES..FIRE_VERTICES].copy_from_slice(&quads[1]);
         }
-        let vignette = FIRE_VERTICES + QUAD_VERTICES;
-        vertices[FIRE_VERTICES..vignette].copy_from_slice(&full_screen(1.0));
-        vertices[vignette..].copy_from_slice(&full_screen(self.view.vignette));
+        vertices[FIRE_VERTICES..].copy_from_slice(&full_screen(1.0));
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&vertices));
     }
 
     fn layer(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &wgpu::RenderPipeline,
         group: &wgpu::BindGroup,
         vertices: std::ops::Range<usize>,
     ) {
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&self.blend);
         pass.set_bind_group(0, group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.draw(vertices.start as u32..vertices.end as u32, 0..1);
@@ -314,18 +288,10 @@ impl ScreenOverlay {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Some((group, _)) = self.fire.as_ref().filter(|_| self.shows(Layer::Fire)) {
-            self.layer(pass, &self.blend, group, 0..FIRE_VERTICES);
-        }
-        let pumpkin = FIRE_VERTICES..FIRE_VERTICES + QUAD_VERTICES;
-        if let Some(group) = self
-            .vignette
-            .as_ref()
-            .filter(|_| self.shows(Layer::Vignette))
-        {
-            self.layer(pass, &self.darken, group, pumpkin.end..MAX_VERTICES);
+            self.layer(pass, group, 0..FIRE_VERTICES);
         }
         if let Some(group) = self.pumpkin.as_ref().filter(|_| self.shows(Layer::Pumpkin)) {
-            self.layer(pass, &self.blend, group, pumpkin);
+            self.layer(pass, group, FIRE_VERTICES..MAX_VERTICES);
         }
     }
 }
