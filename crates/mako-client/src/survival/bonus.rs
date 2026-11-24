@@ -9,6 +9,9 @@ const CHEST_NORTH: u8 = 2;
 const TORCH: u16 = 50;
 const TORCH_STANDING: u8 = 5;
 const LEAVES: [u16; 2] = [18, 161];
+const TALL_GRASS: u16 = 31;
+const DEAD_BUSH: u16 = 32;
+const SNOW_LAYER: u16 = 78;
 const SEARCH: i32 = 8;
 const ROLLS: usize = 10;
 const SIDES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -44,10 +47,14 @@ const LOOT: [Loot; 10] = [
     loot(270, 0, 1, 1, 5),
 ];
 
+fn is_free(block: BlockState) -> bool {
+    block == BlockState::AIR
+        || matches!(block.id(), TALL_GRASS | DEAD_BUSH)
+        || (block.id() == SNOW_LAYER && block.meta() & 7 == 0)
+}
+
 fn floor(world: &World, x: i32, z: i32) -> Option<i32> {
-    let top = (0..256)
-        .rev()
-        .find(|&y| world.block(x, y, z) != BlockState::AIR)?;
+    let top = (0..256).rev().find(|&y| !is_free(world.block(x, y, z)))?;
     let id = world.block(x, top, z).id();
     (block_def(id).occludes && !LEAVES.contains(&id) && top < 254).then_some(top)
 }
@@ -110,7 +117,7 @@ pub fn place(
     tiles.set_chest(at, &contents(rng));
     for [dx, dz] in SIDES {
         let (x, z) = (at[0] + dx, at[2] + dz);
-        if world.block(x, at[1], z) == BlockState::AIR && floor(world, x, z) == Some(at[1] - 1) {
+        if is_free(world.block(x, at[1], z)) && floor(world, x, z) == Some(at[1] - 1) {
             world.set_block_lit(x, at[1], z, BlockState::new(TORCH, TORCH_STANDING), dirty);
         }
     }
@@ -138,6 +145,30 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn a_snow_layer_makes_room_for_the_chest_and_torches() {
+        let mut world = ground(4);
+        for x in -16..32 {
+            for z in -16..32 {
+                world.set_block(x, 5, z, BlockState::new(SNOW_LAYER, 0));
+            }
+        }
+        let mut tiles = LocalTiles::default();
+        let at = place(
+            &mut world,
+            &mut tiles,
+            [0.5, 5.0, 0.5],
+            &mut Rng::new(3),
+            &mut Vec::new(),
+        )
+        .expect("a place for the chest");
+        assert_eq!(at[1], 5);
+        assert_eq!(world.block(at[0], 5, at[2]).id(), CHEST);
+        for [dx, dz] in SIDES {
+            assert_eq!(world.block(at[0] + dx, 5, at[2] + dz).id(), TORCH);
+        }
     }
 
     #[test]
