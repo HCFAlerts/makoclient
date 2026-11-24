@@ -75,6 +75,10 @@ pub fn arguments(
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
     }
+    if let Some(api) = preferences.graphics_api {
+        args.push("--backend".into());
+        args.push(api.flag().into());
+    }
     if let Some(address) = connect {
         if !crate::servers::valid_address(address) {
             anyhow::bail!("That server address is not valid.");
@@ -307,6 +311,12 @@ mod tests {
             joined
         );
         assert!(arguments(&preferences, None, Some("--headless")).is_err());
+        if let Some(&api) = crate::preferences::GraphicsApi::OFFERED.first() {
+            preferences.graphics_api = Some(api);
+            let args = arguments(&preferences, None, None)?;
+            assert_eq!(args[args.len() - 2..], ["--backend", api.flag()]);
+            preferences.graphics_api = None;
+        }
         preferences.game_version = "1.21.11".into();
         assert!(arguments(&preferences, None, None).is_err());
         preferences.game_version = "--headless".into();

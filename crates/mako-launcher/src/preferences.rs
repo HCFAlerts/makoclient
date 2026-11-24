@@ -7,10 +7,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::DEV_BUILD;
 use crate::mods::{self, ModKey};
+use crate::servers;
 use crate::update::Channel;
 use crate::versions;
 
 const MAX_CONFIG_BYTES: u64 = 65536;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsApi {
+    Dx12,
+    Vulkan,
+    Gl,
+}
+
+impl GraphicsApi {
+    pub const OFFERED: &[Self] = if cfg!(windows) {
+        &[Self::Dx12, Self::Vulkan]
+    } else if cfg!(target_os = "macos") {
+        &[]
+    } else {
+        &[Self::Vulkan, Self::Gl]
+    };
+
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Dx12 => "dx12",
+            Self::Vulkan => "vulkan",
+            Self::Gl => "gl",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -22,6 +49,9 @@ pub struct Preferences {
     pub update_channel: Channel,
     pub game_version: String,
     pub enabled_mods: Vec<ModKey>,
+    pub graphics_api: Option<GraphicsApi>,
+    pub start_server: Option<String>,
+    pub keep_open: bool,
 }
 
 impl Default for Preferences {
@@ -34,6 +64,9 @@ impl Default for Preferences {
             update_channel: Channel::Stable,
             game_version: versions::DEFAULT.into(),
             enabled_mods: Vec::new(),
+            graphics_api: None,
+            start_server: None,
+            keep_open: false,
         }
     }
 }
@@ -50,6 +83,19 @@ impl Preferences {
         }
         if versions::playable(&self.game_version).is_none() {
             bail!("Choose an available Minecraft version.");
+        }
+        if self
+            .graphics_api
+            .is_some_and(|api| !GraphicsApi::OFFERED.contains(&api))
+        {
+            bail!("That graphics API is not available on this system.");
+        }
+        if self
+            .start_server
+            .as_deref()
+            .is_some_and(|address| !servers::valid_address(address))
+        {
+            bail!("That server address is not valid.");
         }
         for (index, key) in self.enabled_mods.iter().enumerate() {
             if !mods::usable(key) || self.enabled_mods[..index].contains(key) {
@@ -70,6 +116,13 @@ impl Preferences {
         if versions::playable(&self.game_version).is_none() {
             self.game_version = versions::DEFAULT.into();
         }
+        self.graphics_api = self
+            .graphics_api
+            .filter(|api| GraphicsApi::OFFERED.contains(api));
+        self.start_server = self
+            .start_server
+            .take()
+            .filter(|address| servers::valid_address(address));
         let mut kept: Vec<ModKey> = Vec::new();
         for key in std::mem::take(&mut self.enabled_mods) {
             if mods::usable(&key) && !kept.contains(&key) {
@@ -136,6 +189,27 @@ mod tests {
             id: "keystrokes".into(),
         }];
         assert!(preferences.validate().is_err());
+    }
+
+    #[test]
+    fn launch_settings_are_validated_and_settled() {
+        let mut preferences = Preferences {
+            start_server: Some("mc.example.org:25570".into()),
+            graphics_api: GraphicsApi::OFFERED.first().copied(),
+            ..Preferences::default()
+        };
+        assert!(preferences.validate().is_ok());
+        preferences.start_server = Some("--headless".into());
+        assert!(preferences.validate().is_err());
+        preferences.settle();
+        assert_eq!(preferences.start_server, None);
+        let missing = [GraphicsApi::Dx12, GraphicsApi::Vulkan, GraphicsApi::Gl]
+            .into_iter()
+            .find(|api| !GraphicsApi::OFFERED.contains(api));
+        preferences.graphics_api = missing;
+        assert_eq!(preferences.validate().is_err(), missing.is_some());
+        preferences.settle();
+        assert_eq!(preferences.graphics_api, None);
     }
 
     #[test]

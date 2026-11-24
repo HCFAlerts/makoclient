@@ -524,13 +524,56 @@
         </button>
       </div>
       <ul class="version-list" id="version-list"></ul>
-      <ul
-        class="version-exact"
-        id="version-exact"
-        role="listbox"
-        aria-label="Exact Minecraft version"
-        hidden
-      ></ul>
+      <div class="version-detail" id="version-detail" hidden>
+        <span
+          class="version-poster"
+          id="version-poster"
+          data-art="breach"
+          data-focus="128,62"
+          aria-hidden="true"
+        ></span>
+        <p class="version-note" id="version-note">Coming soon</p>
+        <ul
+          class="version-exact"
+          id="version-exact"
+          role="listbox"
+          aria-label="Exact Minecraft version"
+        ></ul>
+        <form class="version-settings" id="version-settings">
+          <h3>Game settings</h3>
+          <label class="option-row" for="start-server">
+            <span>Start in<small>Where PLAY takes you</small></span>
+            <select id="start-server"></select>
+          </label>
+          <label class="option-row" for="graphics-api" id="graphics-api-row">
+            <span>Graphics API<small>Auto suits most computers</small></span>
+            <select id="graphics-api"></select>
+          </label>
+          <label class="option-row" for="keep-open">
+            <span
+              >Launcher while playing<small>Comes back when the game closes</small></span
+            >
+            <select id="keep-open">
+              <option value="hide">Hide</option>
+              <option value="keep">Keep open</option>
+            </select>
+          </label>
+          <label class="option-row" for="instance-vsync">
+            <span>Vertical sync<small>Match the frame rate to your monitor</small></span>
+            <input type="checkbox" id="instance-vsync" />
+          </label>
+          <label
+            class="option-row"
+            for="instance-checker"
+            id="instance-checker-setting"
+            hidden
+          >
+            <span>Checker textures<small>Test textures instead of the Minecraft ones</small></span>
+            <input type="checkbox" id="instance-checker" />
+          </label>
+          <p class="instance-feedback" id="instance-feedback" role="status"></p>
+        </form>
+      </div>
     </dialog>
     <dialog id="log-dialog" class="drawer" aria-labelledby="log-title">
       <div class="dialog-heading">
@@ -553,57 +596,6 @@
           <span data-icon="refresh"></span>Refresh log
         </button>
       </div>
-    </dialog>
-    <dialog id="instance-dialog" aria-labelledby="instance-title">
-      <div class="dialog-heading">
-        <div>
-          <h2 id="instance-title">Instance settings</h2>
-          <small class="dialog-subtitle" id="instance-version"
-            >Minecraft 1.8.9</small
-          >
-        </div>
-        <button
-          class="icon-button"
-          id="close-instance"
-          aria-label="Close instance settings"
-        >
-          <span data-icon="close"></span>
-        </button>
-      </div>
-      <div class="instance-grid">
-        <label class="setting-card" for="instance-vsync">
-          <div class="setting-head">
-            <span>Vertical sync</span>
-            <small>Match the frame rate to your monitor</small>
-          </div>
-          <div class="setting-control">
-            <input type="checkbox" id="instance-vsync" /><span
-              class="state-label"
-            ></span>
-          </div>
-        </label>
-        <label
-          class="setting-card"
-          for="instance-checker"
-          id="instance-checker-setting"
-          hidden
-        >
-          <div class="setting-head">
-            <span>Checker textures</span>
-            <small>Test textures instead of the Minecraft ones</small>
-          </div>
-          <div class="setting-control">
-            <input type="checkbox" id="instance-checker" /><span
-              class="state-label"
-            ></span>
-          </div>
-        </label>
-      </div>
-      <p class="field-help">
-        Mako Client runs natively without Java, so there are no JVM or memory
-        settings. Changes apply the next time the game launches.
-      </p>
-      <p class="instance-feedback" id="instance-feedback" role="status"></p>
     </dialog>
     <div id="toast" class="toast" role="status" hidden>
       <span data-icon="check"></span><span id="toast-text"></span>

@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use account::Accounts;
 use anyhow::{Context, Result};
-use preferences::Preferences;
+use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -40,12 +40,14 @@ struct Catalogue {
     versions: &'static [versions::GameVersion],
     mods: &'static [mods::Mod],
     categories: &'static [mods::CategoryInfo],
+    graphics_apis: &'static [GraphicsApi],
 }
 
 const CATALOGUE: Catalogue = Catalogue {
     versions: versions::VERSIONS,
     mods: mods::MODS,
     categories: mods::CATEGORIES,
+    graphics_apis: GraphicsApi::OFFERED,
 };
 
 #[derive(Serialize)]
@@ -177,6 +179,7 @@ async fn start_client(
     let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
+        let connect = connect.or_else(|| launcher.preferences.start_server.clone());
         let args = process::arguments(&launcher.preferences, session.as_ref(), connect.as_deref())?;
         launcher.process.launch(
             &launcher.client_path,
@@ -186,7 +189,9 @@ async fn start_client(
         )?;
         launcher.snapshot()
     })?;
-    process::hide_until_exit(&app, client_running);
+    if !snapshot.preferences.keep_open {
+        process::hide_until_exit(&app, client_running);
+    }
     Ok(snapshot)
 }
 

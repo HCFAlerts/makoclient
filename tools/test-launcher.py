@@ -182,7 +182,7 @@ def run(args):
                 assert driver.execute("return document.querySelector('#update-section').hidden && !document.querySelector('#update-banner')")
                 assert not driver.execute("return document.querySelector('#launch').disabled")
                 assert not driver.execute("return document.documentElement.scrollWidth > innerWidth")
-                assert driver.execute("return [...document.querySelectorAll('nav .nav-item')].map(b => b.dataset.page).join() === 'play,mods,settings'")
+                assert driver.execute("return [...document.querySelectorAll('nav .nav-item')].map(b => b.dataset.page).join() === 'play,mods,servers,settings'")
                 assert driver.execute("document.querySelector('#version-list [data-line=\"1.21\"]').click(); return document.querySelector('#game-version').dataset.value === '1.8.9' && document.querySelector('#version-exact [data-value=\"1.21.11\"]').getAttribute('aria-disabled') === 'true'")
                 driver.screenshot(args.screenshots / 'play.png')
                 driver.click('#whats-new')

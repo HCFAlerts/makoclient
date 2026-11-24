@@ -389,8 +389,16 @@ Validation: browser preview at 1180x780 and 1920x1080 with sample servers; real 
 ### Three version lines and exact versions (2026-11-24)
 
 - The catalogue lists 1.8.9, every 26.x and every 1.21.x release (18 in total), taken from Mojang's public version manifest. Only 1.8.9 is available. `protocol` is optional: releases without a verified number have none, and the earlier unverified numbers and summaries for 1.20.6, 1.16.5, 1.12.2 and 1.7.10 are gone.
-- The dialog shows three cards: 1.8.9, 26.x and 1.21.x. The 1.8.9 card selects it at once. The 26.x and 1.21.x cards are grey with "Coming soon" and open their exact versions, which cannot be selected yet. The heading with Back and Close stays visible while scrolling.
+- The dialog shows three cards: 1.8.9, 26.x and 1.21.x. A card opens its line: the picture on the left and, on the right, the game settings (1.8.9, which is selected at once) or the plain two-column list of exact versions under one "Coming soon" heading (26.x, 1.21.x; not selectable yet). No boxes or pills around rows; a value is plain text that opens a menu. The heading with Back and Close stays visible while scrolling.
 - The dialog is up to 84 rem wide with cards that follow the window height (`--art-h: clamp(14rem, 56vh, 38rem)`). Checked at 1024x640, 1180x780 and 1920x1080 without scrolling.
 - Cards use our own art only. Official Minecraft version art stays out of the launcher (no Mojang assets).
 
 Validation: `cargo clippy -p mako-launcher --all-targets -- -D warnings`, `cargo test -p mako-launcher` (45 passed, 1 ignored), browser preview at 1280x800 and 1024x640 (both steps, arrow keys, Back, Close, unavailable versions stay unselected). `tools/test-launcher.py` follows the new markup but was not run (Linux only).
+
+### Game settings in the version dialog (2026-11-24)
+
+- **Start in** (`start_server`): the title screen or one of the saved servers; PLAY then adds `--connect`. **Graphics API** (`graphics_api`): Auto, or DirectX 12 and Vulkan on Windows, Vulkan and OpenGL on Linux (hidden on macOS); adds `--backend`. **Launcher while playing** (`keep_open`): hide or keep open. **Vertical sync** and the Dev-only checker textures moved here from the Instance settings dialog, which is gone; the Instance Settings link opens this page.
+- Settings apply to the game, not to one version. FOV, render distance and the rest stay in the game's own options. Invalid saved values are dropped on load.
+- `tools/test-launcher.py` expects the Servers tab (missing since 2026-11-21).
+
+Validation: clippy and `cargo test -p mako-launcher` (46 passed, 1 ignored); browser preview at 1024x640 and 1180x780, all three choices saved and shown again; `mako-client --smoke --checker` with `--backend dx12` and `--backend vulkan`. Not checked: PLAY straight into a server and keeping the launcher open with a running game (needs a sign-in or a game window), and Linux.

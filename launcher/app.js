@@ -35,6 +35,9 @@ const defaults = {
   update_channel: "stable",
   game_version: "1.8.9",
   enabled_mods: [],
+  graphics_api: null,
+  start_server: null,
+  keep_open: false,
 };
 
 const previewReleases = `
@@ -50,6 +53,7 @@ const previewCatalogue = {
     summary: { "1.8.9": "Legacy PvP", "1.21.11": "Modern SMP" }[id] ?? "",
     available: id === "1.8.9",
   })),
+  graphics_apis: ["dx12", "vulkan"],
 };
 
 decorate();
@@ -145,7 +149,9 @@ function page(name) {
 }
 
 function settingInputs() {
-  return document.querySelectorAll("#settings-form input, #instance-dialog input");
+  return document.querySelectorAll(
+    "#settings-form input, #version-settings input, #version-settings select",
+  );
 }
 
 function fillSettings(includeName = true) {
@@ -157,10 +163,43 @@ function fillSettings(includeName = true) {
   $("#checker").checked = preferences.checker;
   $("#instance-checker").checked = preferences.checker;
   $("#auto-update").checked = preferences.auto_update;
+  fillLaunchSettings();
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
   syncStateLabels();
+}
+
+const API_NAMES = { dx12: "DirectX 12", vulkan: "Vulkan", gl: "OpenGL" };
+
+function fillSelect(select, choices, value) {
+  select.replaceChildren(
+    ...choices.map(([choice, label]) => new Option(label, choice)),
+  );
+  select.value = value;
+}
+
+function fillLaunchSettings() {
+  const { graphics_api, start_server, keep_open } = state.preferences;
+  const apis = state.catalogue.graphics_apis;
+  $("#graphics-api-row").hidden = apis.length === 0;
+  fillSelect(
+    $("#graphics-api"),
+    [["", "Auto"], ...apis.map((api) => [api, API_NAMES[api]])],
+    graphics_api ?? "",
+  );
+  const servers = savedServers.map(({ name, address }) => [
+    address,
+    name || address,
+  ]);
+  if (start_server && !servers.some(([address]) => address === start_server))
+    servers.push([start_server, start_server]);
+  fillSelect(
+    $("#start-server"),
+    [["", "Title screen"], ...servers],
+    start_server ?? "",
+  );
+  $("#keep-open").value = keep_open ? "keep" : "hide";
 }
 
 function syncStateLabels() {
@@ -440,6 +479,9 @@ $("#game-version").addEventListener("click", () => {
   versionDialog.showModal();
   $("#version-list [aria-current=true]")?.focus();
 });
+$("#version-settings").addEventListener("submit", (event) =>
+  event.preventDefault(),
+);
 $("#close-versions").addEventListener("click", () => versionDialog.close());
 $("#version-back").addEventListener("click", () => {
   const line = $("#version-exact").dataset.line;
@@ -452,6 +494,10 @@ const VERSION_ART = {
   26: ["storm", "120,70"],
   1.21: ["isle", "124,70"],
 };
+
+function artFor(line) {
+  return VERSION_ART[line] ?? ["dusk", "120,70"];
+}
 
 function versionLine(id) {
   const [major, minor] = id.split(".");
@@ -490,10 +536,7 @@ function versionCard(line, versions, selected) {
   card.classList.toggle("soon", !ready);
   card.setAttribute("aria-current", String(versionLine(selected) === line));
   const picture = span("version-art");
-  [picture.dataset.art, picture.dataset.focus] = VERSION_ART[line] ?? [
-    "dusk",
-    "120,70",
-  ];
+  [picture.dataset.art, picture.dataset.focus] = artFor(line);
   const summary =
     versions.length === 1 ? versions[0].summary : `${versions.length} versions`;
   const info = span("version-info");
@@ -515,10 +558,12 @@ function versionOption(version, selected) {
   item.dataset.value = version.id;
   item.setAttribute("aria-selected", String(version.id === selected));
   if (!version.available) item.setAttribute("aria-disabled", "true");
-  const mark = span("option-state", version.available ? "" : "Coming soon");
-  if (version.available)
+  item.append(span("option-name", version.id));
+  if (version.available) {
+    const mark = span("option-state");
     mark.dataset.icon = version.id === selected ? "check" : "play";
-  item.append(span("option-name", version.id), mark);
+    item.append(mark);
+  }
   return item;
 }
 
@@ -530,8 +575,17 @@ function showVersionLine(line) {
     : "Choose a version";
   $("#version-back").hidden = !line;
   $("#version-list").hidden = Boolean(line);
-  exact.hidden = !line;
+  $("#version-detail").hidden = !line;
   if (!line) return;
+  const ready = versions.some((version) => version.available);
+  const poster = $("#version-poster");
+  [poster.dataset.art, poster.dataset.focus] = artFor(line);
+  poster.classList.toggle("soon", !ready);
+  fitArt(poster);
+  exact.hidden = versions.length === 1;
+  $("#version-settings").hidden = !ready;
+  $("#version-detail").classList.toggle("upcoming", !ready);
+  $("#version-note").hidden = ready;
   exact.dataset.line = line;
   exact.replaceChildren(
     ...versions.map((version) =>
@@ -539,6 +593,8 @@ function showVersionLine(line) {
     ),
   );
   decorate(exact);
+  settingsFeedback("");
+  fillSettings(false);
 }
 
 function renderVersions() {
@@ -551,10 +607,8 @@ function renderVersions() {
   document
     .querySelectorAll("#version-list [data-art]")
     .forEach((art) => artObserver.observe(art));
-  const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
   $("#launch-version").textContent = `Mako Client ${selected}`;
-  $("#instance-version").textContent = name;
   $("#about-game").textContent = selected;
 }
 
@@ -563,11 +617,12 @@ $("#version-list").addEventListener("click", (event) => {
   if (!card) return;
   const { line } = card.dataset;
   const versions = versionLines().get(line);
+  showVersionLine(line);
   if (versions.length === 1) {
     if (versions[0].available) chooseVersion(versions[0].id);
+    $("#version-back").focus();
     return;
   }
-  showVersionLine(line);
   (
     $("#version-exact [aria-selected=true]") ??
     $("#version-exact [role=option]")
@@ -598,12 +653,12 @@ $("#version-exact").addEventListener("click", (event) => {
 });
 
 async function chooseVersion(id) {
-  versionDialog.close();
   if (actionBusy() || id === state.preferences.game_version) return;
   pending = "version";
   updateSession();
   try {
     await save({ ...state.preferences, game_version: id });
+    showVersionLine(versionLine(id));
     notify(`${currentVersion().name} selected.`);
   } catch (error) {
     notice(errorText(error), true);
@@ -1094,12 +1149,9 @@ $("#close-log").addEventListener("click", () => $("#log-dialog").close());
 $("#refresh-log").addEventListener("click", () => readLog(true));
 
 $("#instance-settings").addEventListener("click", () => {
-  fillSettings(false);
-  $("#instance-dialog").showModal();
+  showVersionLine(versionLine(state.preferences.game_version));
+  versionDialog.showModal();
 });
-$("#close-instance").addEventListener("click", () =>
-  $("#instance-dialog").close(),
-);
 
 for (const dialog of document.querySelectorAll("dialog")) {
   if (dialog === accountDrawer) continue;
@@ -1176,6 +1228,16 @@ for (const [id, [key, label]] of Object.entries(settings)) {
     syncStateLabels();
     saveSetting(key, control.checked, label);
   });
+}
+for (const [id, key, label, read] of [
+  ["graphics-api", "graphics_api", "the graphics API", (v) => v || null],
+  ["start-server", "start_server", "where PLAY starts", (v) => v || null],
+  ["keep-open", "keep_open", "the launcher window", (v) => v === "keep"],
+]) {
+  const control = document.getElementById(id);
+  control.addEventListener("change", () =>
+    saveSetting(key, read(control.value), label),
+  );
 }
 for (const radio of document.querySelectorAll("input[name=update-channel]")) {
   radio.addEventListener("change", () => {

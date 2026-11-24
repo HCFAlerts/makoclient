@@ -849,7 +849,6 @@ main {
 .version-list,
 .version-exact {
   display: grid;
-  gap: 0.875rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -858,13 +857,99 @@ main {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1.25rem;
 }
-.version-exact {
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  gap: 0.875rem;
-}
 .version-list[hidden],
-.version-exact[hidden] {
+.version-detail[hidden],
+.version-exact[hidden],
+.version-settings[hidden],
+.option-row[hidden] {
   display: none;
+}
+.version-detail {
+  display: grid;
+  grid-template-columns: minmax(14rem, 2fr) 3fr;
+  grid-template-rows: auto 1fr;
+  gap: 0.75rem 2.5rem;
+  align-items: start;
+}
+.version-poster {
+  grid-row: 1 / span 2;
+  position: sticky;
+  top: 6rem;
+  height: clamp(16rem, 58vh, 40rem);
+  border-radius: 12px;
+}
+.version-poster.soon {
+  filter: grayscale(1) brightness(0.55);
+}
+.version-exact,
+.version-settings {
+  grid-column: 2;
+}
+.version-exact {
+  max-height: clamp(16rem, 58vh, 40rem);
+  overflow-y: auto;
+}
+.version-detail.upcoming .version-exact {
+  grid-template-columns: 1fr 1fr;
+  column-gap: 2.5rem;
+}
+.version-note {
+  grid-column: 2;
+  margin: 0;
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.version-note[hidden] {
+  display: none;
+}
+.version-settings {
+  display: grid;
+  align-content: start;
+}
+.version-settings h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2rem;
+  min-height: 4.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.option-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.option-row select {
+  max-width: 16rem;
+  height: 2.75rem;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+  font: inherit;
+  text-align: right;
+  text-align-last: right;
+  cursor: pointer;
+  transition: color 0.16s;
+}
+.option-row:hover select {
+  color: var(--accent-bright);
+}
+.option-row option {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.option-row select:focus-visible {
+  outline: 2px solid var(--accent-bright);
 }
 .version-card {
   --art-h: clamp(14rem, 56vh, 38rem);
@@ -949,26 +1034,24 @@ main {
 }
 .exact-option {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 1.125rem 1.375rem;
-  background: var(--surface-2);
-  border: 1px solid var(--edge);
-  border-radius: 12px;
+  padding: 0.5rem 0;
+  color: var(--text);
   cursor: pointer;
   outline: none;
-  transition: background-color 0.16s;
 }
-.exact-option:hover,
-.exact-option:focus-visible {
-  background: var(--surface-3);
+.exact-option .option-name {
+  transition: color 0.16s;
 }
-.exact-option:focus-visible {
-  border-color: var(--accent-bright);
+.exact-option:hover:not([aria-disabled="true"]) .option-name,
+.exact-option[aria-selected="true"] .option-name {
+  color: var(--accent-bright);
 }
-.exact-option[aria-selected="true"] {
-  border-color: var(--accent-bright);
+.exact-option:focus-visible .option-name {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 4px;
 }
 .exact-option[aria-disabled="true"] {
   cursor: default;
@@ -1560,17 +1643,6 @@ dialog::backdrop {
 }
 #log-dialog {
   width: min(52rem, calc(100vw - 48px));
-}
-#instance-dialog {
-  width: min(30rem, calc(100vw - 48px));
-}
-.dialog-subtitle {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.instance-grid {
-  display: grid;
-  gap: 0.75rem;
 }
 .instance-feedback {
   min-height: 1.25rem;
