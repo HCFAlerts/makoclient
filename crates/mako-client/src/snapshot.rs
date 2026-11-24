@@ -1103,8 +1103,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
                 light,
             };
             let arms = pose.map_arms();
-            mesh.hand_arm(arms.right, &arm);
-            mesh.hand_left_arm(arms.left, &arm);
+            mesh.hand_map_arms(arms, &arm);
             let card = mako_render::MapCard {
                 slot: 0,
                 icons: &card_icons,
@@ -2290,6 +2289,10 @@ fn local_mobs_scene(
 }
 
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
+    #[cfg(feature = "dev")]
+    if scene.name == Some("hand-parity-suite") {
+        return crate::hand_parity::run(path, width, height);
+    }
     let atlas = load_atlas(false);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
