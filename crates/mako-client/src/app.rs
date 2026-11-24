@@ -406,6 +406,7 @@ pub struct App {
     torch_flicker: mako_render::TorchFlicker,
     eye_fog: mako_render::daylight::EyeFog,
     dimension: Dimension,
+    flat_world: bool,
     weather: WeatherState,
     rain_cache: RainCache,
     mods: Mods,
@@ -1235,6 +1236,7 @@ impl App {
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             eye_fog: mako_render::daylight::EyeFog::default(),
             dimension: Dimension::default(),
+            flat_world: false,
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
             mods,
@@ -1787,6 +1789,7 @@ impl App {
         let (session, world, spawn) = sandbox::open(terrain, store, start);
         self.reset_world();
         self.difficulty = Some(meta.difficulty.id());
+        self.flat_world = meta.world_type == mako_integrated_server::WorldType::Flat;
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
             if !benchmark.mobs {
@@ -2068,6 +2071,7 @@ impl App {
         self.day = DayClock::default();
         self.server_day = None;
         self.dimension = Dimension::default();
+        self.flat_world = false;
         self.weather.clear();
         self.credits = false;
         self.ambient.clear();
@@ -2287,6 +2291,9 @@ impl App {
         for pos in std::mem::take(&mut changes.lightning) {
             self.weather.strike(pos);
             self.sounds.thunder(pos.map(f64::from));
+        }
+        if let Some(flat) = changes.flat {
+            self.flat_world = flat;
         }
         if let Some(dimension) = changes.dimension {
             let next = Dimension::from_id(dimension);
@@ -3458,6 +3465,7 @@ impl App {
         let mut state = SkyState {
             time: look.time(self.day.time()),
             dimension: self.dimension,
+            flat: self.flat_world,
             fog_start: look.fog_start,
             ..SkyState::default()
         };
@@ -8689,6 +8697,7 @@ mod tests {
         let mut app = zoom_app();
         app.enter_world_in(&saves, &folder);
         assert!(app.hud.local);
+        assert!(app.sky_state().flat);
         app.hud.screen = Screen::Chat(String::new());
         app.day.set(1_000);
         let survival = app.survival.as_mut().unwrap();
