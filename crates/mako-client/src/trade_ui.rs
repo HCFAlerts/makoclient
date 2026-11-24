@@ -130,7 +130,7 @@ pub fn hovered_item(trade: &Trade, mouse: (i32, i32)) -> Option<(usize, &ItemSta
         .into_iter()
         .zip(shown(trade))
         .enumerate()
-        .find_map(|(i, (at, stack))| Some((i, stack?)).filter(|_| region(mouse, at, (16, 16))))
+        .find_map(|(i, (at, stack))| region(mouse, at, (16, 16)).then_some((i, stack?)))
 }
 
 pub fn locked_text(trade: &Trade, mouse: (i32, i32), lang: &Translations) -> Option<String> {
