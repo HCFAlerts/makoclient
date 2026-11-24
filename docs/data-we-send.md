@@ -1,6 +1,6 @@
 # What Mako Client sends
 
-Draft: not published until the founder approves the text.
+Text approved by the founder on 2026-11-24.
 
 Checked against the code on 2026-11-23 (`main` at `5c63150a`); hosts in the code and delta updates checked again on 2026-11-24. If we change what we collect, we change this list first.
 
