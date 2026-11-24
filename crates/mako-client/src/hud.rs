@@ -53,6 +53,15 @@ impl Screen {
     }
 
     pub fn chat_at(before: &str, after: &str) -> Self {
+        let room = MAX_CHAT_CHARS.saturating_sub(after.encode_utf16().count());
+        let mut used = 0;
+        let before: String = before
+            .chars()
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= room
+            })
+            .collect();
         let mut line = Field::new(&format!("{before}{after}"), MAX_CHAT_CHARS);
         line.place_cursor(before.chars().count());
         Self::Chat(line)
@@ -1323,6 +1332,17 @@ mod tests {
         assert_eq!(hud.click(size), Some(MenuAction::QuitToTitle));
         hud.set_cursor(no.x + 1.0, no.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Respawn));
+    }
+
+    #[test]
+    fn a_completion_keeps_the_text_after_the_cursor() {
+        let after = format!(" {}", "k".repeat(91));
+        let Screen::Chat(line) = Screen::chat_at("/gamerule", &after) else {
+            panic!()
+        };
+        assert_eq!(line.text().chars().count(), MAX_CHAT_CHARS);
+        assert_eq!(line.after_cursor(), after);
+        assert_eq!(line.before_cursor(), "/gamerul");
     }
 
     #[test]

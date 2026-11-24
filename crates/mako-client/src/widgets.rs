@@ -339,7 +339,7 @@ pub struct Field {
 
 impl Field {
     pub fn new(text: &str, max: usize) -> Self {
-        let mut edit = TextEdit::new(max);
+        let mut edit = TextEdit::new(max.max(text.encode_utf16().count()));
         edit.set(text);
         Self { edit, max }
     }
@@ -443,6 +443,15 @@ mod tests {
         assert_eq!(f.text(), "abcde");
         f.backspace();
         assert_eq!(f.text(), "abcd");
+    }
+
+    #[test]
+    fn a_saved_text_is_never_cut() {
+        let name = format!("{}A", "\u{1f600}".repeat(16));
+        let mut f = Field::new(&name, 32);
+        assert_eq!(f.text(), name);
+        f.type_text("x");
+        assert_eq!(f.text(), name);
     }
 
     #[test]

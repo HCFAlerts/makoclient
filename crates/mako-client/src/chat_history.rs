@@ -10,8 +10,7 @@ pub struct ChatHistory {
 impl ChatHistory {
     pub fn push(&mut self, text: &str) {
         self.reset();
-        let text = text.trim();
-        if text.is_empty() || self.sent.last().is_some_and(|last| last == text) {
+        if text.trim().is_empty() || self.sent.last().is_some_and(|last| last == text) {
             return;
         }
         if self.sent.len() == MAX_SENT {
@@ -74,9 +73,11 @@ mod tests {
     fn repeats_and_blanks_are_not_kept_and_the_list_is_capped() {
         let mut history = ChatHistory::default();
         history.push("a");
-        history.push(" a ");
+        history.push("a");
         history.push("  ");
         assert_eq!(history.sent, ["a"]);
+        history.push(" /kill");
+        assert_eq!(history.older(""), Some(" /kill"));
         for i in 0..250 {
             history.push(&i.to_string());
         }

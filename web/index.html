@@ -395,21 +395,15 @@
 
   <section class="block" id="waitlist">
     <p class="kicker">Waitlist</p>
-    <h2>Hear first when beta access opens.</h2>
-    <p class="lead">Leave your email address and we write to you when beta access opens for you. Access goes out in waves: to creators, in giveaways and to people from this list.</p>
-    <form class="signup" action="https://waitlist.makoclient.com/v1/join" method="post" data-done="You are on the list. We will email you when beta access opens for you.">
-      <label class="sr-only" for="join-email">Email address</label>
-      <input id="join-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com">
-      <input class="sr-only" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button type="submit">Join the waitlist</button>
-      <p class="result" role="status"></p>
-    </form>
+    <h2>The waitlist is on Discord.</h2>
+    <p class="lead">Join the Mako Discord to hear first when beta access opens. Access goes out in waves: to creators, in giveaways and to people on the waitlist.</p>
+    <a class="go" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join the Discord</a>
     <div class="privacy">
-      <h3>What we keep</h3>
-      <p>Only your email address and the time you signed up. No IP address, no name, no cookies and no trackers. We use the address only to write to you about access to Mako Client, and we never sell or share it. It is stored in our own database at Cloudflare, inside the EU.</p>
-      <p>The address stays until you remove it, and we delete the whole list after the public release. If you are under 15, ask a parent before you sign up. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ). <a href="privacy.html">Full privacy page</a>.</p>
+      <h3>Before you join</h3>
+      <p>Discord is a separate service with its own rules, minimum age and <a href="https://discord.com/privacy" rel="noopener noreferrer">privacy policy</a>. This page loads nothing from Discord: it is only a link. We never ask for your password, a code or a file there, and Mako Client is only ever downloaded from makoclient.com.</p>
+      <p>Did you sign up here with an email address? It stays on the list until you remove it, we use it only to write to you about access, and we delete the whole list after the public release. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ). <a href="privacy.html">Full privacy page</a>.</p>
       <details>
-        <summary>Remove my address</summary>
+        <summary>Remove my email address</summary>
         <form class="signup" action="https://waitlist.makoclient.com/v1/leave" method="post" data-done="If this address was on the list, it is removed now.">
           <label class="sr-only" for="leave-email">Email address</label>
           <input id="leave-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com">
@@ -434,7 +428,7 @@
       </div>
       <div>
         <h3>When can I play?</h3>
-        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="#waitlist">Join the waitlist</a> to hear when it opens for you.</p>
+        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="#waitlist">Join the waitlist on Discord</a> to hear when it opens for you.</p>
       </div>
       <div>
         <h3>Who makes it?</h3>
@@ -516,7 +510,7 @@
           headers: { Accept: "application/json" },
         }).catch(function () { return null; });
         const ok = response !== null && response.ok;
-        const message = response === null ? "Could not reach the waitlist. Try again later."
+        const message = response === null ? "Could not reach the list. Try again later."
           : ok ? form.dataset.done
           : errors[response.status] || "Something went wrong. Try again later.";
         if (ok) {
