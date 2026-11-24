@@ -638,6 +638,12 @@ fn split_line<'a>(ui: &mut Ui, text: &'a str, size: f32, max: f32) -> (&'a str, 
 }
 
 impl Hit {
+    fn pressable(self) -> bool {
+        self.focusable()
+            || matches!(self, Self::Filter(_) | Self::Close | Self::SidebarPin)
+            || matches!(self, Self::Card(index) if index < BUILTIN.len())
+    }
+
     fn focusable(self) -> bool {
         matches!(
             self,
@@ -876,6 +882,7 @@ pub struct ModMenu {
     focus: Option<usize>,
     hits: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
+    pressed: Option<Hit>,
     palette: Palette,
     drag: Option<Drag>,
     hub_opacity: f32,
@@ -1062,18 +1069,17 @@ impl Caps {
 
 fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: Palette) {
     if on {
-        let mut fill = palette.accent;
-        fill[3] = if hovered { 0.36 } else { 0.24 };
+        let fill = alpha(palette.accent, if hovered { 1.0 } else { 0.82 });
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
-        LABEL.centered(ui, rect, label, palette.accent_text);
+        LABEL.centered(ui, rect, label, rgb(TEXT));
     } else {
         let fill = if hovered {
-            palette.control
+            palette.control_hover
         } else {
-            palette.well
+            palette.control
         };
         ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
-        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, 3.0, 0.6);
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.border, 3.0, 0.6);
         let color = if hovered { rgb(TEXT) } else { palette.muted };
         LABEL.centered(ui, rect, label, color);
     }
@@ -1717,6 +1723,7 @@ impl ModMenu {
             focus: None,
             hits: Vec::new(),
             hovered: None,
+            pressed: None,
             palette: Palette::new(mako_mods::DEFAULT_ACCENT),
             drag: None,
             hub_opacity: 1.0,
@@ -2248,6 +2255,7 @@ impl ModMenu {
         self.list_scroll.reset();
         self.hits.clear();
         self.hovered = None;
+        self.pressed = None;
     }
 
     pub fn close(&mut self) {
@@ -2474,6 +2482,9 @@ impl ModMenu {
             return Outcome::default();
         }
         let hit = self.hit_at(self.menu_point(view));
+        if button == MouseButton::Left {
+            self.pressed = hit.filter(|hit| hit.pressable());
+        }
         if self.page == Page::HudEditor && button == MouseButton::Left {
             self.editor_layout(view, mods, frame);
             if let Some(index) = self
@@ -2516,7 +2527,10 @@ impl ModMenu {
         {
             self.slider = Some((target, track));
             self.drag_slider(view, mods);
-            return Outcome::default();
+            return Outcome {
+                click: true,
+                ..Outcome::default()
+            };
         }
         let on_mod = self.page == Page::HudEditor && {
             let point = self.gui_point(view);
@@ -2592,6 +2606,9 @@ impl ModMenu {
     }
 
     pub fn release(&mut self, button: MouseButton, mods: &mut Mods) {
+        if button == MouseButton::Left {
+            self.pressed = None;
+        }
         if self
             .stroke
             .as_ref()
@@ -3125,12 +3142,22 @@ impl ModMenu {
                 self.animate();
                 let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
+                self.draw_pressed(ui);
                 preview
             }
         };
         self.restore_focus(previous_focus);
         ui.set_scale(base);
         preview
+    }
+
+    fn draw_pressed(&self, ui: &mut Ui) {
+        let Some(hit) = self.pressed.filter(|&hit| self.is_hovered(hit)) else {
+            return;
+        };
+        if let Some(&(rect, _)) = self.hits.iter().rev().find(|(_, h)| *h == hit) {
+            ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(TEXT, 0.2), 4.0);
+        }
     }
 
     fn focus_hit(&self) -> Option<Hit> {
@@ -3185,6 +3212,7 @@ impl ModMenu {
         } else {
             ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.6), PANEL_RADIUS);
         }
+        ui.rect(p.x, p.y, p.w, p.h, self.palette.scrim, PANEL_RADIUS);
         let glass = alpha(self.palette.panel, mods.config.panel_opacity / 0.72);
         ui.rect(p.x, p.y, p.w, p.h, glass, PANEL_RADIUS);
         ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
@@ -5715,6 +5743,23 @@ mod tests {
         menu.press(MouseButton::Left, VIEW, mods, &fixture.frame());
         menu.release(MouseButton::Left, mods);
         draw(menu, mods, fixture);
+    }
+
+    #[test]
+    fn a_held_button_shows_as_pressed_until_release() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let hit = Hit::Toggle(0);
+        let (x, y) = center_of(&menu, hit);
+        menu.cursor(x, y, VIEW, &mut mods, &fixture.frame());
+        let outcome = menu.press(MouseButton::Left, VIEW, &mut mods, &fixture.frame());
+        assert!(outcome.click);
+        assert_eq!(menu.pressed, Some(hit));
+        menu.release(MouseButton::Left, &mut mods);
+        assert_eq!(menu.pressed, None);
     }
 
     #[test]

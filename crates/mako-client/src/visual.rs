@@ -82,6 +82,7 @@ impl Visual {
         &self,
         legacy_blur: bool,
         legacy_menu: bool,
+        mods_menu: bool,
         any_menu: bool,
     ) -> Option<BlurLook> {
         match self.menu_blur {
@@ -90,6 +91,7 @@ impl Visual {
                 saturation: blur.saturation,
                 ..BlurLook::default()
             }),
+            _ if legacy_blur && mods_menu => Some(BlurLook::MODS_MENU),
             _ if legacy_blur && legacy_menu => Some(BlurLook::default()),
             _ => None,
         }
@@ -164,18 +166,21 @@ mod tests {
     #[test]
     fn menu_backdrop_keeps_the_old_blur_and_lets_the_mod_cover_every_menu() {
         let vanilla = Visual::default();
-        assert_eq!(vanilla.menu_backdrop(false, true, true), None);
+        assert_eq!(vanilla.menu_backdrop(false, true, true, true), None);
         assert_eq!(
-            vanilla.menu_backdrop(true, true, true),
+            vanilla.menu_backdrop(true, true, false, true),
             Some(BlurLook::default())
         );
-        assert_eq!(vanilla.menu_backdrop(true, false, true), None);
+        assert_eq!(vanilla.menu_backdrop(true, false, false, true), None);
+        let mods = vanilla.menu_backdrop(true, true, true, true).unwrap();
+        assert!(mods.radius > BlurLook::default().radius);
+        assert!(mods.brightness < BlurLook::default().brightness);
         let config = configured(MENU_BLUR, &[("saturation", SettingValue::Number(0.0))]);
         let modded = Visual::from_config(&config, |id| id == MENU_BLUR);
-        let look = modded.menu_backdrop(false, false, true);
+        let look = modded.menu_backdrop(false, false, true, true);
         assert_eq!(look.map(|look| look.saturation), Some(0.0));
         assert_eq!(look.map(|look| look.radius), Some(1.0));
-        assert_eq!(modded.menu_backdrop(true, false, false), None);
+        assert_eq!(modded.menu_backdrop(true, false, false, false), None);
     }
 
     #[test]
