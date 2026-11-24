@@ -1399,7 +1399,6 @@ impl App {
                     self.item_icons = Arc::new(icons);
                     self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
-                    self.hud.local = self.sandbox.is_some();
                 }
                 self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
                 self.sync_font_mode();
@@ -1636,6 +1635,7 @@ impl App {
         hud.items = self.item_icons.clone();
         hud.set_lang(self.lang.clone());
         hud.set_chat_settings(ChatSettings::from_options(&self.game_options));
+        hud.local = self.sandbox.is_some();
         hud
     }
 
@@ -8688,6 +8688,7 @@ mod tests {
         let (folder, _) = saves.create("Hidden", 5, settings, 0).unwrap();
         let mut app = zoom_app();
         app.enter_world_in(&saves, &folder);
+        assert!(app.hud.local);
         app.hud.screen = Screen::Chat(String::new());
         app.day.set(1_000);
         let survival = app.survival.as_mut().unwrap();
