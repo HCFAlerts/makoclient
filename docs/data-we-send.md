@@ -37,7 +37,7 @@ All hosts are under `makoclient.com`. Each Worker is documented in `services/<na
 
 What our servers do not keep, according to their READMEs: no IP address, no user agent, no player name (except rows 6, 7 and 12), no chat, no server address. The IP address is used in memory only, as the key for a rate limit.
 
-Request logs (Cloudflare Workers Logs) are off for the account, bench and waitlist Workers (`observability.enabled` is `false` in their `wrangler.jsonc` since they were first deployed). They are still on for the telemetry and shots Workers: the setting is `false` in the code now, but it only takes effect when those Workers are deployed again. The website and update hosts serve static files only and have no `observability` setting.
+Request logs (Cloudflare Workers Logs) are off for the account, bench and waitlist Workers (`observability.enabled` is `false` in their `wrangler.jsonc` since they were first deployed). They are still on for the telemetry Worker: the setting is `false` in the code now, but it only takes effect when that Worker is deployed again. The shots Worker is not deployed (checked on 2026-11-24). The deployed telemetry Worker (2026-11-18) does not accept Quick setup results yet (row 5): the launcher sends them, but nothing is stored until the Worker and its `quick_setups` table are deployed. The website and update hosts serve static files only and have no `observability` setting.
 
 ## What goes to Microsoft, Xbox and Mojang
 
