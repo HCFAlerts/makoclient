@@ -69,6 +69,10 @@
   .phase li.done::before { background: #45d483; }
   .phase a { color: var(--blue-light); }
   .faq { display: grid; gap: 14px; margin-top: 36px; }
+  .shot { display: block; width: 100%; height: auto; border: 1px solid var(--edge); border-radius: 12px; }
+  #menu > .shot { margin-top: 32px; }
+  .shots { margin: 20px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 20px; }
+  .shots span { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
   .faq div { padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
   .faq h3 { margin: 0; font-size: 17px; font-weight: 600; }
   .faq p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
@@ -248,6 +252,18 @@
       </div>
     </div>
     <p class="fine">A browser demo on our own art, not a game screenshot. FPS is your browser's. In a new install every mod is off until you turn it on.</p>
+  </section>
+
+  <section class="block" id="menu">
+    <p class="kicker">In game</p>
+    <h2>Press Right Shift.</h2>
+    <p class="lead">All 42 mods live in one menu. Search, turn one on, and change how it looks without leaving the game.</p>
+    <img class="shot" src="assets/menu/mods-mixed.webp" alt="The in-game mods menu with Keystrokes, FPS and Coordinates turned on" width="1280" height="725" loading="lazy" decoding="async">
+    <ul class="shots">
+      <li><img class="shot" src="assets/menu/crosshair-editor.webp" alt="The custom crosshair editor with a pixel grid and a preview" width="1280" height="725" loading="lazy" decoding="async"><span>Draw your own crosshair, pixel by pixel.</span></li>
+      <li><img class="shot" src="assets/menu/mods-server.webp" alt="The mods menu on a server that locked Coordinates and Freelook" width="1280" height="725" loading="lazy" decoding="async"><span>When a server turns a mod off, you see it is locked.</span></li>
+    </ul>
+    <p class="fine">The real in-game menu with a plain background. In a new install every mod is off until you turn it on.</p>
   </section>
 
   <section class="block" id="servers">
