@@ -2,6 +2,7 @@ use mako_world::inventory::{HOTBAR_START, MAIN_START};
 use mako_world::{Inventory, ItemStack};
 
 use crate::items::{armor_slot, max_stack};
+use crate::merchant::Merchant;
 use crate::rules::{is_fuel, is_potion_ingredient};
 
 pub const OUTSIDE: i32 = -999;
@@ -20,6 +21,8 @@ pub enum Kind {
     Anvil,
     Enchanting,
     Brewing,
+    Merchant,
+    Beacon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub enum Rule {
     Lapis,
     Potion,
     Ingredient,
+    BeaconPayment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +59,10 @@ pub struct Layout {
     pub height: i16,
     pub slots: Vec<SlotSpec>,
     pub container: usize,
+}
+
+fn is_beacon_payment(item: u16) -> bool {
+    matches!(item, 264..=266 | 388)
 }
 
 fn spec(x: i16, y: i16, store: Store, rule: Rule) -> SlotSpec {
@@ -134,7 +142,7 @@ impl Layout {
     }
 
     pub fn chest(rows: usize) -> Self {
-        let rows = rows.clamp(1, MAX_ROWS);
+        let rows = rows.min(MAX_ROWS);
         let offset = (rows as i16 - 4) * 18;
         let mut slots = Vec::new();
         container_grid(&mut slots, 9, rows, 8, 18, 0);
@@ -251,14 +259,39 @@ impl Layout {
         }
     }
 
+    pub fn merchant() -> Self {
+        let mut slots = vec![
+            spec(36, 53, Store::Container(0), Rule::Any),
+            spec(62, 53, Store::Container(1), Rule::Any),
+            spec(120, 53, Store::Container(2), Rule::Output),
+        ];
+        push_player_slots(&mut slots, 84, 142);
+        Self {
+            kind: Kind::Merchant,
+            width: 176,
+            height: 166,
+            slots,
+            container: 3,
+        }
+    }
+
+    pub fn beacon() -> Self {
+        let mut slots = vec![spec(136, 110, Store::Container(0), Rule::BeaconPayment)];
+        push_player_slots(&mut slots, 137, 195);
+        for slot in &mut slots[1..] {
+            slot.x += 28;
+        }
+        Self {
+            kind: Kind::Beacon,
+            width: 230,
+            height: 219,
+            slots,
+            container: 1,
+        }
+    }
+
     pub fn for_window(window_type: &str, slot_count: usize) -> Option<Self> {
         Some(match window_type {
-            "minecraft:container" | "minecraft:chest" => {
-                if slot_count == 0 || slot_count > MAX_ROWS * 9 {
-                    return None;
-                }
-                Self::chest(slot_count.div_ceil(9))
-            }
             "minecraft:hopper" => Self::hopper(),
             "minecraft:dispenser" | "minecraft:dropper" => Self::dispenser(),
             "minecraft:furnace" => Self::furnace(),
@@ -266,7 +299,11 @@ impl Layout {
             "minecraft:anvil" => Self::anvil(),
             "minecraft:enchanting_table" => Self::enchanting(),
             "minecraft:brewing_stand" => Self::brewing(),
-            _ => return None,
+            "minecraft:villager" => Self::merchant(),
+            "minecraft:beacon" => Self::beacon(),
+            "EntityHorse" => return None,
+            _ if slot_count > MAX_ROWS * 9 => return None,
+            _ => Self::chest(slot_count / 9),
         })
     }
 
@@ -298,6 +335,7 @@ pub struct Window {
     pub(crate) merge: Option<std::ops::Range<usize>>,
     pub locked: Option<usize>,
     pub take_whole: Option<usize>,
+    pub merchant: Merchant,
 }
 
 impl Window {
@@ -313,6 +351,7 @@ impl Window {
             merge: None,
             locked: None,
             take_whole: None,
+            merchant: Merchant::default(),
         }
     }
 
@@ -329,6 +368,7 @@ impl Window {
             merge: None,
             locked: None,
             take_whole: None,
+            merchant: Merchant::default(),
         }
     }
 
@@ -409,6 +449,7 @@ impl Window {
             Rule::Lapis => stack.item == 351 && stack.damage == 4,
             Rule::Potion => stack.item == 373 || stack.item == 374,
             Rule::Ingredient => is_potion_ingredient(stack),
+            Rule::BeaconPayment => is_beacon_payment(stack.item),
         }
     }
 
@@ -427,7 +468,7 @@ impl Window {
 
     pub fn limit(&self, index: usize, stack: &ItemStack) -> u8 {
         match self.layout.slots.get(index).map(|s| s.rule) {
-            Some(Rule::Armor(_) | Rule::Potion | Rule::Single) => 1,
+            Some(Rule::Armor(_) | Rule::Potion | Rule::Single | Rule::BeaconPayment) => 1,
             Some(Rule::Fuel) if stack.item == 325 => 1,
             _ => 64,
         }

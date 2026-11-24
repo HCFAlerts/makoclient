@@ -384,7 +384,8 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
-pub const GUI_GLYPH_TOP: u32 = 1792;
+pub const GUI_WINDOWS_TOP: u32 = 1792;
+pub const GUI_GLYPH_TOP: u32 = GUI_WINDOWS_TOP + 256;
 pub const GUI_GLYPH_ROWS: u32 = 64;
 pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
@@ -544,7 +545,18 @@ pub const GUI_CREATIVE_TABS: GuiSheet = container_sheet(
     1280,
 );
 
-pub const GUI_SHEETS: [GuiSheet; 21] = [
+pub const GUI_VILLAGER: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/villager.png",
+    0,
+    GUI_WINDOWS_TOP,
+);
+pub const GUI_BEACON: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/beacon.png",
+    256,
+    GUI_WINDOWS_TOP,
+);
+
+pub const GUI_SHEETS: [GuiSheet; 23] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -566,6 +578,8 @@ pub const GUI_SHEETS: [GuiSheet; 21] = [
     GUI_CREATIVE_INVENTORY,
     GUI_CREATIVE_TABS,
     GUI_GALACTIC,
+    GUI_VILLAGER,
+    GUI_BEACON,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
@@ -1215,7 +1229,7 @@ mod tests {
         for slot in 0..BANNER_SLOTS {
             let (x, y) = banner_slot_origin(slot).unwrap();
             assert!(x + BANNER_CELL <= GUI_ATLAS_SIZE);
-            assert!(y + BANNER_CELL <= GUI_GLYPH_TOP);
+            assert!(y + BANNER_CELL <= GUI_WINDOWS_TOP);
             assert!(y >= GUI_GALACTIC.y);
             assert!(x >= font_right || y >= font_bottom);
             assert!(seen.insert((x, y)));

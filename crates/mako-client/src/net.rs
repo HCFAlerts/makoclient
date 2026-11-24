@@ -5,6 +5,7 @@ use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
+use mako_inventory::merchant::Trade;
 use mako_physics::{
     Abilities, Attribute, DigStatus, EntityAction, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier,
     MovePacket, TickOutput,
@@ -227,6 +228,10 @@ pub enum WindowUpdate {
         window_id: i8,
         action: i16,
         accepted: bool,
+    },
+    Trades {
+        window_id: i32,
+        trades: Vec<Trade>,
     },
 }
 
@@ -778,6 +783,13 @@ impl NetSession {
                     changes.plugin.push((channel, data));
                 } else if channel == "MC|BOpen" {
                     changes.book_open = true;
+                } else if channel == crate::trade_ui::LIST_CHANNEL {
+                    match crate::trade_ui::read_list(&data) {
+                        Some((window_id, trades)) => changes
+                            .windows
+                            .push(WindowUpdate::Trades { window_id, trades }),
+                        None => log::warn!("ignoring a broken trade list"),
+                    }
                 } else if channel != crate::plugin_channels::UNREGISTER
                     && !self.channels.contains(&channel)
                 {
