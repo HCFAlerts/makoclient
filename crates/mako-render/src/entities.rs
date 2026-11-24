@@ -9,14 +9,16 @@ use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::hearts::{self, HeartBar};
 use crate::player_model::{
-    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, INVENTORY_DEPTH, InventoryLook, PIXEL,
-    PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
-    corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
-    inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
+    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CapeSwing, INVENTORY_DEPTH,
+    InventoryLook, PIXEL, PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer,
+    box_faces, cape_matrix, corpse_root_matrix, display_matrix, entity_shade, hand_matrix,
+    inventory_light, inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes,
+    sleep_root_matrix,
 };
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
@@ -171,6 +173,17 @@ pub struct HandArm {
 pub struct MapCard<'a> {
     pub slot: u16,
     pub icons: &'a [MapCardIcon],
+}
+
+#[derive(Clone, Copy)]
+pub enum FrameContent<'a> {
+    Empty,
+    Item(&'a HeldItem<'a>),
+    Map(Option<&'a MapCard<'a>>),
+}
+
+pub fn shown_in_frames(icon_kind: u8) -> bool {
+    !matches!(icon_kind, 0 | 2 | 3 | 6 | 7)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,16 +455,25 @@ impl EntityMesh {
                 [1.0, 0.0],
             );
         }
+        let (map_z, icon_z, icon_step) = if paper {
+            (0.02, 0.04, 0.01)
+        } else {
+            (0.4, 0.8, 0.05)
+        };
         let slot_origin = map_slot_origin(map.slot);
         self.quad(
             Layer::Model,
-            flat(0.0, 128.0, 128.0, 0.0, 0.4),
+            flat(0.0, 128.0, 128.0, 0.0, map_z),
             card(slot_origin, full),
             tint,
             [1.0, 0.0],
         );
-        for (index, icon) in map.icons.iter().enumerate() {
-            let z = 0.8 + index as f32 * 0.05;
+        let shown = map
+            .icons
+            .iter()
+            .filter(|icon| paper || shown_in_frames(icon.kind));
+        for (index, icon) in shown.enumerate() {
+            let z = icon_z + index as f32 * icon_step;
             let cell = |n: u8| f32::from(n) / 4.0;
             let uv = [
                 cell(icon.kind % 4),
@@ -461,17 +483,18 @@ impl EntityMesh {
             ];
             let centre = m.transform_point3(Vec3::new(
                 f32::from(icon.x) / 2.0 + 64.0,
-                f32::from(icon.z) / 2.0 + 64.0,
+                64.0 - f32::from(icon.z) / 2.0,
                 z,
             ));
-            let turn =
-                Mat4::from_rotation_z((f32::from(icon.rotation) * 360.0 / 16.0).to_radians());
+            let turn = Mat4::from_rotation_z(
+                (180.0 - f32::from(icon.rotation) * 360.0 / 16.0).to_radians(),
+            );
             let at = |x: f32, y: f32| {
                 centre + m.transform_vector3(turn.transform_vector3(Vec3::new(x, y, 0.0)))
             };
             self.quad(
                 Layer::Model,
-                [at(-4.0, 4.0), at(4.0, 4.0), at(4.0, -4.0), at(-4.0, -4.0)],
+                [at(-4.5, 4.5), at(3.5, 4.5), at(3.5, -3.5), at(-4.5, -3.5)],
                 card(MAP_ICONS_ORIGIN, uv),
                 tint,
                 [1.0, 0.0],
@@ -684,14 +707,15 @@ impl EntityMesh {
     }
 
     pub fn hand_arm(&mut self, matrix: Mat4, arm: &HandArm) {
-        self.arm_part(matrix, arm, PartKind::RightArm);
+        self.arm_part(matrix, arm, PartKind::RightArm, ArmPose::Empty);
     }
 
-    pub fn hand_left_arm(&mut self, matrix: Mat4, arm: &HandArm) {
-        self.arm_part(matrix, arm, PartKind::LeftArm);
+    pub fn hand_map_arms(&mut self, arms: MapArms, arm: &HandArm) {
+        self.arm_part(arms.right, arm, PartKind::RightArm, ArmPose::Holding);
+        self.arm_part(arms.left, arm, PartKind::LeftArm, ArmPose::Holding);
     }
 
-    fn arm_part(&mut self, matrix: Mat4, arm: &HandArm, part: PartKind) {
+    fn arm_part(&mut self, matrix: Mat4, arm: &HandArm, part: PartKind, pose: ArmPose) {
         let origin = match (arm.skin, arm.model) {
             (Some(slot), _) => slot_origin(slot),
             (None, SkinModel::Classic) => STEVE_ORIGIN,
@@ -700,7 +724,11 @@ impl EntityMesh {
         let textured = arm.textured || arm.skin.is_some();
         let extra = [if textured { 1.0 } else { 0.0 }, 0.0];
         let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
-        let skeleton = PlayerPose::default().skeleton(arm.model);
+        let skeleton = PlayerPose {
+            arm: pose,
+            ..PlayerPose::default()
+        }
+        .skeleton(arm.model);
         let m = matrix * skeleton.joint(part).matrix();
         for b in skin_boxes(arm.model) {
             if b.part != part || (b.outer && !(textured && arm.sleeve)) {
@@ -2098,6 +2126,87 @@ mod tests {
         };
         mesh.hand_arm(Mat4::IDENTITY, &untextured);
         assert_eq!(mesh.quad_count(), 6);
+    }
+
+    #[test]
+    fn map_arms_apply_the_holding_pitch_to_the_right_arm_only() {
+        let arm = HandArm {
+            model: SkinModel::Classic,
+            skin: None,
+            textured: true,
+            sleeve: false,
+            light: Mat3::IDENTITY,
+        };
+        let mut empty = EntityMesh::default();
+        empty.hand_arm(Mat4::IDENTITY, &arm);
+        let mut map = EntityMesh::default();
+        map.hand_map_arms(
+            MapArms {
+                right: Mat4::IDENTITY,
+                left: Mat4::IDENTITY,
+            },
+            &arm,
+        );
+        assert_eq!(map.quad_count(), 12);
+        let empty_pos: Vec<Vec3> = empty.positions().collect();
+        let map_pos: Vec<Vec3> = map.positions().collect();
+        let right_diff = empty_pos
+            .iter()
+            .zip(&map_pos[..empty_pos.len()])
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0f32, f32::max);
+        assert!(right_diff > 0.1, "{right_diff}");
+    }
+
+    #[test]
+    fn map_card_icons_follow_vanilla_axes_and_cardinal_rotations() {
+        let icons = [
+            MapCardIcon {
+                kind: 0,
+                rotation: 0,
+                x: 0,
+                z: 0,
+            },
+            MapCardIcon {
+                kind: 3,
+                rotation: 4,
+                x: 40,
+                z: -30,
+            },
+            MapCardIcon {
+                kind: 1,
+                rotation: 8,
+                x: -40,
+                z: 30,
+            },
+        ];
+        let mut mesh = EntityMesh::default();
+        mesh.map_card(
+            Mat4::IDENTITY,
+            &MapCard {
+                slot: 0,
+                icons: &icons,
+            },
+            [1.0; 3],
+        );
+        let verts = &mesh.batches[Layer::Model as usize].vertices;
+        let icon_verts = |i: usize| &verts[(2 + i) * 4..(3 + i) * 4];
+        let south = icon_verts(0);
+        assert!(south[0].pos[1] < south[2].pos[1]);
+        let west = icon_verts(1);
+        let west_center_y = (west[0].pos[1] + west[2].pos[1]) * 0.5;
+        assert!(
+            west_center_y > 75.0 && west_center_y < 82.0,
+            "{west_center_y}"
+        );
+        assert!(west[0].pos[0] < west[2].pos[0]);
+        let north = icon_verts(2);
+        let north_center_y = (north[0].pos[1] + north[2].pos[1]) * 0.5;
+        assert!(
+            north_center_y > 46.0 && north_center_y < 52.0,
+            "{north_center_y}"
+        );
+        assert!(north[0].pos[1] > north[2].pos[1]);
     }
 
     fn model_colors(mesh: &EntityMesh) -> Vec<[f32; 4]> {

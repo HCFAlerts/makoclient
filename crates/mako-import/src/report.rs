@@ -10,15 +10,17 @@ pub enum Client {
     Feather,
     Dawn,
     Badlion,
+    Labymod,
     Vanilla,
 }
 
 impl Client {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Lunar,
         Self::Feather,
         Self::Dawn,
         Self::Badlion,
+        Self::Labymod,
         Self::Vanilla,
     ];
 
@@ -28,6 +30,7 @@ impl Client {
             Self::Feather => "Feather Client",
             Self::Dawn => "Dawn",
             Self::Badlion => "Badlion Client",
+            Self::Labymod => "LabyMod",
             Self::Vanilla => "Minecraft",
         }
     }
@@ -38,6 +41,7 @@ impl Client {
             Self::Feather => "feather",
             Self::Dawn => "dawn",
             Self::Badlion => "badlion",
+            Self::Labymod => "labymod",
             Self::Vanilla => "vanilla",
         }
     }
@@ -57,6 +61,7 @@ pub enum Support {
 pub struct Install {
     pub client: Client,
     pub game_dir: PathBuf,
+    pub shared_dir: Option<PathBuf>,
     pub profile: Option<String>,
     pub minecraft_version: Option<String>,
     pub support: Support,
@@ -68,6 +73,13 @@ pub struct ModChange {
     pub enabled: Option<bool>,
     pub placement: Option<Placement>,
     pub settings: Vec<(&'static str, SettingValue)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerImport {
+    pub name: String,
+    pub address: String,
+    pub accept_textures: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -100,6 +112,8 @@ pub struct ImportReport {
     pub minecraft_version: Option<String>,
     pub option_lines: Vec<String>,
     pub mod_changes: Vec<ModChange>,
+    pub sounds: Vec<(String, f32)>,
+    pub servers: Vec<ServerImport>,
     pub unmapped: Vec<Unmapped>,
 }
 
@@ -111,6 +125,8 @@ impl ImportReport {
             minecraft_version: install.minecraft_version.clone(),
             option_lines: Vec::new(),
             mod_changes: Vec::new(),
+            sounds: Vec::new(),
+            servers: Vec::new(),
             unmapped: Vec::new(),
         }
     }

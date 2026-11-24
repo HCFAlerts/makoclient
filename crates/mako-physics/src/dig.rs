@@ -298,6 +298,52 @@ pub fn can_harvest_with(tool: Option<u16>, id: u16) -> bool {
         .is_some_and(|props| can_harvest(tool.and_then(tool_of), props))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolHint {
+    pub item: u16,
+    pub required: bool,
+}
+
+const ITEM_WOODEN_SHOVEL: u16 = 269;
+const ITEM_WOODEN_AXE: u16 = 271;
+const PICKAXE_BY_LEVEL: [u16; 4] = [270, 274, 257, 278];
+
+pub fn tool_hint(id: u16) -> Option<ToolHint> {
+    let props = PROPS.get(usize::from(id)).filter(|props| props.known)?;
+    let required = |item| {
+        Some(ToolHint {
+            item,
+            required: true,
+        })
+    };
+    let faster = |item| {
+        Some(ToolHint {
+            item,
+            required: false,
+        })
+    };
+    match props.harvest {
+        NEEDS_SHOVEL => return required(ITEM_WOODEN_SHOVEL),
+        NEEDS_BLADE => return required(ITEM_SHEARS),
+        ANY_TOOL => {}
+        level => {
+            let index = usize::try_from(level).ok()?;
+            return required(*PICKAXE_BY_LEVEL.get(index)?);
+        }
+    }
+    if props.effective & PICKAXE != 0 {
+        faster(PICKAXE_BY_LEVEL[0])
+    } else if props.effective & AXE != 0 {
+        faster(ITEM_WOODEN_AXE)
+    } else if props.effective & SHOVEL != 0 {
+        faster(ITEM_WOODEN_SHOVEL)
+    } else if props.shears > 1.0 {
+        faster(ITEM_SHEARS)
+    } else {
+        None
+    }
+}
+
 pub fn hardness(id: u16) -> Option<f32> {
     PROPS
         .get(usize::from(id))
@@ -430,6 +476,29 @@ pub fn damage_per_tick(world: &World, id: u16, on_ground: bool, eye: Point) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_hints_follow_the_public_harvest_rules() {
+        let hint = |item, required| Some(ToolHint { item, required });
+        assert_eq!(tool_hint(1), hint(270, true));
+        assert_eq!(tool_hint(15), hint(274, true));
+        assert_eq!(tool_hint(56), hint(257, true));
+        assert_eq!(tool_hint(49), hint(278, true));
+        assert_eq!(tool_hint(78), hint(269, true));
+        assert_eq!(tool_hint(30), hint(359, true));
+        assert_eq!(tool_hint(17), hint(271, false));
+        assert_eq!(tool_hint(3), hint(269, false));
+        assert_eq!(tool_hint(79), hint(270, false));
+        assert_eq!(tool_hint(18), hint(359, false));
+        assert_eq!(tool_hint(35), hint(359, false));
+        assert_eq!(tool_hint(20), None);
+        assert_eq!(tool_hint(0), None);
+        assert_eq!(tool_hint(u16::MAX), None);
+        for (block, hint) in (0..256).filter_map(|id| tool_hint(id).map(|h| (id, h))) {
+            assert_eq!(can_harvest_with(None, block), !hint.required, "{block}");
+            assert!(can_harvest_with(Some(hint.item), block), "{block}");
+        }
+    }
 
     #[test]
     fn crack_stage_follows_progress_in_tenths_minus_one() {

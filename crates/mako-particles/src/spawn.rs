@@ -194,9 +194,11 @@ pub fn make(
         }
         CRIT | CRIT_MAGIC => {
             let mut p = base(pos, [0.0; 3], rng, Behaviour::Crit);
-            p.vel = jitter(rng, vel, 0.4, 0.02);
+            p.vel = vel.map(|axis| axis * 0.4 + (rng.signed() - rng.signed()) * 0.01);
+            p.vel[1] += 0.01;
             p.colour = [(rng.unit() * 0.3 + 0.6) as f32; 3];
             p.max_age = (6.0 / (rng.unit() * 0.8 + 0.6)) as i32;
+            p.scale *= 0.75;
             if id == CRIT_MAGIC {
                 p.colour[0] *= 0.3;
                 p.colour[1] *= 0.8;

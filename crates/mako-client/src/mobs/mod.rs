@@ -375,6 +375,18 @@ impl Mobs {
         Some(id)
     }
 
+    pub fn hostile_near(&self, centre: [f64; 3], reach: f64, height: f64) -> bool {
+        self.list.iter().any(|mob| {
+            let at = mob.body.pos;
+            mob.species.is_hostile()
+                && mob.alive()
+                && !mob.gone
+                && (at[0] - centre[0]).abs() <= reach
+                && (at[1] - centre[1]).abs() <= height
+                && (at[2] - centre[2]).abs() <= reach
+        })
+    }
+
     pub fn mob_at(&self, id: i32) -> Option<(Species, [f64; 3])> {
         self.list
             .iter()
@@ -1051,7 +1063,7 @@ impl Mobs {
         let mut arrows = std::mem::take(&mut self.arrows);
         arrows.retain_mut(|arrow| {
             arrow.age += 1;
-            arrow.shot.tick(world, &mut self.scratch);
+            arrow.shot.tick(world, &[], &mut self.scratch);
             let at = arrow.shot.position();
             let live = !arrow.shot.is_stuck();
             let hit = live

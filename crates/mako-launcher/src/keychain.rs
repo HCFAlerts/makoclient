@@ -177,4 +177,34 @@ pub mod tests {
         assert_eq!(store.load(second).unwrap(), Some(Secret::new("two".into())));
         assert!(store.save(Some("../x"), &Secret::new("x".into())).is_err());
     }
+
+    #[test]
+    fn account_entries_are_named_after_the_profile_and_removal_deletes_every_piece() {
+        let items = MemoryItems::default();
+        let store = TokenStore::new(Box::new(items.clone()));
+        let uuid = "069a79f444e94726a5befca90e38aaf5";
+        let other = "853c80ef3c3749fdaa49938b674adae6";
+        store
+            .save(Some(uuid), &Secret::new("R".repeat(PIECE_BYTES * 2 + 1)))
+            .unwrap();
+        store
+            .save(Some(other), &Secret::new("other".into()))
+            .unwrap();
+        let mut names: Vec<String> = items.0.lock().unwrap().keys().cloned().collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                format!("{ITEM}.{uuid}"),
+                format!("{ITEM}.{uuid}.1"),
+                format!("{ITEM}.{uuid}.2"),
+                format!("{ITEM}.{other}"),
+            ]
+        );
+        store.delete(Some(uuid)).unwrap();
+        let names: Vec<String> = items.0.lock().unwrap().keys().cloned().collect();
+        assert_eq!(names, [format!("{ITEM}.{other}")]);
+        store.delete(Some(other)).unwrap();
+        assert!(items.0.lock().unwrap().is_empty());
+    }
 }

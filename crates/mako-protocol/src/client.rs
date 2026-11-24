@@ -1467,6 +1467,10 @@ mod tests {
                 .unwrap();
         }
 
+        fn send_raw(&mut self, frame: &[u8]) {
+            self.codec.write_frame(&mut self.stream, frame).unwrap();
+        }
+
         fn finish(&mut self) {
             let _ = self.stream.get_ref().shutdown(Shutdown::Write);
             let mut sink = Vec::new();
@@ -2363,6 +2367,111 @@ mod tests {
         assert_eq!(pos.to_blocks(), (2.0, 70.0, -1.0));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn hand_encoded_lobby_packets_become_holograms_giants_and_map_walls() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            let stand = [
+                0x0e, 21, 78, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ];
+            s.send_raw(&stand);
+            s.send_raw(&[
+                0x1c, 21, 0x00, 0x20, 0x82, 5, b'L', b'o', b'b', b'b', b'y', 0x03, 1, 0x0a, 0x11,
+                0x7f,
+            ]);
+            s.send_raw(&[
+                0x0f, 22, 53, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+                0x20, 0x7f,
+            ]);
+            s.send_raw(&[0x04, 22, 0, 0, 0x01, 0x0b, 1, 0, 0, 0x00]);
+            s.send_raw(&[
+                0x0e, 23, 71, 0, 0, 0, 32, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+                0,
+            ]);
+            s.send_raw(&[0x1c, 23, 0xa8, 0x01, 0x66, 1, 0, 7, 0x00, 0x09, 0, 0x7f]);
+            let mut full = vec![
+                0x34, 7, 0, 1, 0x12, 4, 0xfc, 128, 128, 0, 0, 0x80, 0x80, 0x01,
+            ];
+            full.extend(std::iter::repeat_n(30u8, 128 * 128));
+            s.send_raw(&full);
+            s.send_raw(&[0x34, 7, 0, 0, 2, 1, 5, 3, 2, 34, 35]);
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let mut entities = mako_world::Entities::default();
+        let mut maps = Vec::new();
+        loop {
+            match expect_event(&conn) {
+                ServerEvent::EntitySpawned { id, entity } => {
+                    entities.spawn(id, entity);
+                }
+                ServerEvent::EntityFlags { id, flags } => entities.set_flags(id, flags),
+                ServerEvent::EntityMeta { id, entries } => {
+                    for (index, value) in entries {
+                        entities.apply_meta(id, index, value);
+                    }
+                }
+                ServerEvent::EntityEquipment { id, slot, item } => {
+                    entities.set_equipment(
+                        id,
+                        slot,
+                        item.as_ref().map(mako_world::Worn::from_stack),
+                    );
+                }
+                ServerEvent::Map(map) => maps.push(map),
+                ServerEvent::Disconnected(_) => break,
+                _ => {}
+            }
+        }
+        server.join().unwrap();
+
+        let stand = entities.get(21).unwrap();
+        assert_eq!(
+            stand.kind,
+            EntityKind::Object {
+                kind: mako_world::OBJECT_ARMOR_STAND,
+                data: 0
+            }
+        );
+        assert!(stand.is_invisible());
+        assert_eq!(entities.custom_name(21), Some("Lobby"));
+        assert_eq!(stand.meta_int(3), 1);
+        assert_eq!(stand.meta_int(10), 0x11);
+
+        let giant = entities.get(22).unwrap();
+        assert_eq!(giant.kind, EntityKind::Mob { kind: 53 });
+        assert!(giant.is_invisible());
+        assert_eq!(giant.equipment[0].map(|worn| worn.item), Some(267));
+
+        let frame = entities.get(23).unwrap();
+        assert_eq!(
+            frame.kind,
+            EntityKind::Object {
+                kind: mako_world::OBJECT_ITEM_FRAME,
+                data: 2
+            }
+        );
+        let held = frame.equipment[0].unwrap();
+        assert_eq!((held.item, held.damage), (358, 7));
+
+        assert_eq!(maps.len(), 2);
+        let first = maps[0].patch.as_ref().unwrap();
+        assert_eq!(
+            (first.columns, first.rows, first.data.len()),
+            (128, 128, 16384)
+        );
+        assert_eq!((maps[0].icons[0].x, maps[0].icons[0].z), (4, -4));
+        let second = maps[1].patch.as_ref().unwrap();
+        assert_eq!(
+            (second.columns, second.rows, second.x, second.z),
+            (2, 1, 5, 3)
+        );
+        assert_eq!(second.data, vec![34, 35]);
     }
 
     #[test]

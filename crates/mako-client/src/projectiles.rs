@@ -1,13 +1,24 @@
 use std::collections::HashMap;
 
-use mako_physics::{Aabb, DroppedItem, Projectile, ProjectileKind, ProjectileSample};
-use mako_world::{Entities, Entity, EntityKind, OBJECT_ITEM, World};
+use mako_physics::{
+    Aabb, DroppedItem, EntityHit, HitBox, Projectile, ProjectileKind, ProjectileSample, entity_box,
+};
+use mako_world::{Entities, Entity, EntityKind, OBJECT_ARMOR_STAND, OBJECT_ITEM, World};
 
+use crate::debug_screen::hitbox_size;
 use crate::sim::TICK_SECONDS;
 
 const MAX_CATCH_UP_TICKS: u32 = 10;
 const MAX_IMPACTS: usize = 256;
 const PLAYER_HALF_EYE: f64 = 0.81;
+const OBJECT_ARROW: u8 = 60;
+const OBJECT_BOBBER: u8 = 90;
+const OBJECT_BOAT: u8 = 1;
+const OBJECT_MINECART: u8 = 10;
+const OBJECT_TNT: u8 = 50;
+const OBJECT_CRYSTAL: u8 = 51;
+const OBJECT_FALLING_BLOCK: u8 = 70;
+const MOB_DRAGON: u8 = 63;
 
 fn simulated_kind(entity: &Entity) -> Option<u8> {
     match entity.kind {
@@ -34,6 +45,48 @@ fn nearest_player(world: &World, own: Option<[f64; 3]>, from: [f64; 3]) -> Optio
     own.into_iter()
         .chain(others)
         .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+}
+
+fn hit_rule(entity: &Entity) -> Option<EntityHit> {
+    match entity.kind {
+        EntityKind::Player { .. } => Some(EntityHit::Remove),
+        EntityKind::Mob { kind } if kind != MOB_DRAGON => Some(EntityHit::Bounce),
+        EntityKind::Object { kind, .. } => match kind {
+            OBJECT_BOAT | OBJECT_MINECART | OBJECT_CRYSTAL => Some(EntityHit::Remove),
+            OBJECT_TNT | OBJECT_FALLING_BLOCK | OBJECT_ARMOR_STAND => Some(EntityHit::Bounce),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn own_hit_box(id: Option<i32>, pos: [f64; 3], invulnerable: bool) -> HitBox {
+    HitBox {
+        id: id.unwrap_or(i32::MIN),
+        bb: entity_box(pos[0], pos[1], pos[2], 0.6, 1.8),
+        hit: if invulnerable {
+            EntityHit::Pass
+        } else {
+            EntityHit::Bounce
+        },
+    }
+}
+
+fn hit_boxes(entities: &Entities, own: Option<HitBox>, out: &mut Vec<HitBox>) {
+    out.clear();
+    out.extend(own);
+    for (id, entity) in entities.iter() {
+        let Some(hit) = hit_rule(entity) else {
+            continue;
+        };
+        let [x, y, z] = blocks(entity);
+        let (width, height) = hitbox_size(entity);
+        out.push(HitBox {
+            id: *id,
+            bb: entity_box(x, y, z, width, height),
+            hit,
+        });
+    }
 }
 
 pub fn shaken_pitch(sample: &ProjectileSample) -> f32 {
@@ -67,20 +120,28 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn new(entity: &Entity) -> Option<Self> {
+    fn new(id: i32, entity: &Entity) -> Option<Self> {
         let EntityKind::Object { kind, data } = entity.kind else {
             return None;
         };
         let velocity = (data != 0 || entity.velocity_updates != 0).then_some(entity.velocity);
+        let mut projectile = Projectile::spawn(
+            kind,
+            blocks(entity),
+            entity.yaw_degrees(),
+            entity.pitch_degrees(),
+            velocity,
+        )?;
+        let owner = match kind {
+            OBJECT_ARROW => (data > 0).then_some(data),
+            OBJECT_BOBBER => Some(data),
+            _ => None,
+        };
+        projectile.set_owner(owner);
+        projectile.seed_random(i64::from(id));
         Some(Self {
             object: kind,
-            projectile: Projectile::spawn(
-                kind,
-                blocks(entity),
-                entity.yaw_degrees(),
-                entity.pitch_degrees(),
-                velocity,
-            )?,
+            projectile,
             seen: Seen::of(entity),
         })
     }
@@ -155,6 +216,7 @@ pub struct Projectiles {
     by_id: HashMap<i32, Tracked>,
     drops: HashMap<i32, TrackedDrop>,
     scratch: Vec<Aabb>,
+    boxes: Vec<HitBox>,
     impacts: Vec<(u8, [f64; 3])>,
 }
 
@@ -183,7 +245,7 @@ impl Projectiles {
             }
             if let Some(tracked) = self.by_id.get_mut(id) {
                 tracked.sync(entity);
-            } else if let Some(tracked) = Tracked::new(entity) {
+            } else if let Some(tracked) = Tracked::new(*id, entity) {
                 self.by_id.insert(*id, tracked);
             }
         }
@@ -201,7 +263,19 @@ impl Projectiles {
         }
     }
 
-    pub fn advance(&mut self, dt: f32, world: &World, own: Option<[f64; 3]>) {
+    pub fn hidden(&self, id: i32) -> bool {
+        self.by_id
+            .get(&id)
+            .is_some_and(|tracked| tracked.projectile.is_removed())
+    }
+
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        world: &World,
+        own: Option<[f64; 3]>,
+        own_box: Option<HitBox>,
+    ) {
         self.accumulator += f64::from(dt.max(0.0));
         let mut ticks = 0;
         while self.accumulator >= TICK_SECONDS {
@@ -211,8 +285,11 @@ impl Projectiles {
                 self.accumulator = 0.0;
                 break;
             }
+            hit_boxes(&world.entities, own_box, &mut self.boxes);
             for tracked in self.by_id.values_mut() {
-                tracked.projectile.tick(world, &mut self.scratch);
+                tracked
+                    .projectile
+                    .tick(world, &self.boxes, &mut self.scratch);
                 if let Some(at) = tracked.projectile.take_impact()
                     && self.impacts.len() < MAX_IMPACTS
                 {
@@ -299,7 +376,7 @@ mod tests {
         projectiles.sync(&entities);
         entities.set_velocity(1, [8000, 0, 0]);
         projectiles.sync(&entities);
-        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 1.5);
         assert!((projectiles.sample(1).unwrap().position[0] - 0.5).abs() < 1e-3);
         entities.move_relative(1, [0, 0, 0], false);
@@ -335,10 +412,10 @@ mod tests {
         projectiles.sync(&entities);
         entities.set_velocity(1, [8000, 0, 0]);
         projectiles.sync(&entities);
-        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
         assert!(projectiles.drain_impacts().next().is_none());
-        projectiles.advance(TICK_SECONDS as f32, &world, None);
-        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
         let impacts: Vec<_> = projectiles.drain_impacts().collect();
         assert_eq!(impacts.first().map(|(kind, _)| *kind), Some(OBJECT_EGG));
         assert!(projectiles.get(1).unwrap().position()[0] > 3.0);
@@ -354,7 +431,7 @@ mod tests {
         let start = projectiles.sample(1).unwrap().position;
         let mut peak = start[1];
         for _ in 0..10 {
-            projectiles.advance(TICK_SECONDS as f32, &world, None);
+            projectiles.advance(TICK_SECONDS as f32, &world, None, None);
             peak = peak.max(projectiles.sample(1).unwrap().position[1]);
         }
         let later = projectiles.sample(1).unwrap().position;
@@ -377,7 +454,7 @@ mod tests {
         projectiles.sync(&entities);
         let start = projectiles.sample(1).unwrap().position;
         for _ in 0..5 {
-            projectiles.advance(TICK_SECONDS as f32, &world, Some([4.5, 80.8, 0.5]));
+            projectiles.advance(TICK_SECONDS as f32, &world, Some([4.5, 80.8, 0.5]), None);
         }
         assert!(projectiles.sample(1).unwrap().position[0] > start[0] + 0.1);
     }
@@ -391,7 +468,7 @@ mod tests {
         projectiles.sync(&entities);
         entities.set_velocity(1, [8000, 0, 0]);
         projectiles.sync(&entities);
-        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
         assert_eq!(projectiles.drops[&1].item.position()[0], 1.5);
         entities.teleport(
             1,
@@ -424,6 +501,31 @@ mod tests {
         projectiles.sync(&entities);
         assert!(projectiles.sample(1).is_none());
         assert_eq!(projectiles.by_id[&2].object, OBJECT_EGG);
+    }
+
+    #[test]
+    fn an_arrow_vanishes_when_it_hits_another_player() {
+        let mut world = World::default();
+        world
+            .entities
+            .spawn(1, object(OBJECT_ARROW, 0, [0.5, 80.0, 0.5], [0; 3]));
+        let target = FixedPos {
+            x: 16,
+            y: 79 * 32 + 16,
+            z: 5 * 32 + 16,
+        };
+        world
+            .entities
+            .spawn(2, Entity::new(EntityKind::Player { uuid: 7 }, target, 0, 0));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&world.entities);
+        world.entities.set_velocity(1, [0, 0, 8000]);
+        projectiles.sync(&world.entities);
+        assert!(!projectiles.hidden(1));
+        for _ in 0..6 {
+            projectiles.advance(TICK_SECONDS as f32, &world, None, None);
+        }
+        assert!(projectiles.hidden(1));
     }
 
     #[test]

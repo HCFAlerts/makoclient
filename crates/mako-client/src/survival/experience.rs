@@ -53,6 +53,7 @@ impl Experience {
             level: i64::from(self.level),
             bar: f64::from(self.bar),
             total: i64::from(self.total),
+            seed: None,
         }
     }
 
@@ -121,6 +122,7 @@ mod tests {
             level: -5,
             bar: f64::NAN,
             total: i64::MAX,
+            seed: None,
         });
         assert_eq!(xp.level(), 0);
         assert_eq!(xp.bar(), 0.0);
@@ -128,6 +130,7 @@ mod tests {
             level: i64::MAX,
             bar: 7.0,
             total: -1,
+            seed: None,
         });
         assert_eq!(big.level(), MAX_LEVEL as i32);
         assert!(big.bar() < 1.0);

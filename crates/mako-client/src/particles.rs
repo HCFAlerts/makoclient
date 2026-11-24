@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use mako_mods::HitParticles;
 use mako_particles::spawn::{BLOCK_CRACK, BLOCK_DUST, ITEM_CRACK, SLIME, SNOWBALL};
 use mako_particles::{BlockTexture, ParticleSystem, Setting, Sprite};
 use mako_physics::Player;
@@ -17,6 +18,10 @@ use crate::items::{ItemIcons, ParticleIcon};
 const ANIMATION_CRITICAL: u8 = 4;
 const ANIMATION_MAGIC_CRITICAL: u8 = 5;
 const CRITICAL_EMITTER_CAP: usize = 256;
+const OWN_HIT_SLOTS: usize = 4;
+const OWN_HIT_TICKS: u8 = 20;
+const PLAIN_CRIT: u8 = 1;
+const MAGIC_CRIT: u8 = 2;
 const BLINDNESS: u8 = 15;
 const GRASS_BLOCK: u16 = 2;
 const SHARPNESS: i16 = 16;
@@ -125,6 +130,8 @@ pub struct Particles {
     tiles: Option<BlockTiles>,
     items: Arc<ItemIcons>,
     critical_hits: Vec<CriticalHit>,
+    own_hits: [OwnHit; OWN_HIT_SLOTS],
+    pub hit_style: HitParticles,
     own_wet: Option<bool>,
     wet: HashMap<i32, bool>,
     eating: HashMap<i32, Eating>,
@@ -226,6 +233,15 @@ struct CriticalHit {
     entity: i32,
     magic: bool,
     remaining: u8,
+    waves: u8,
+    size: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct OwnHit {
+    entity: i32,
+    kinds: u8,
+    ticks: u8,
 }
 
 impl CriticalHit {
@@ -235,14 +251,17 @@ impl CriticalHit {
         };
         let (width, height) = entity_dimensions(entity.kind);
         let (x, y, z) = entity.pos.to_blocks();
-        mako_particles::critical_wave(
-            system,
-            world,
-            [x, y + f64::from(height) / 2.0, z],
-            width,
-            height,
-            self.magic,
-        );
+        for _ in 0..self.waves {
+            mako_particles::critical_wave(
+                system,
+                world,
+                [x, y + f64::from(height) / 2.0, z],
+                width,
+                height,
+                self.magic,
+                self.size,
+            );
+        }
         true
     }
 }
@@ -269,6 +288,8 @@ impl Particles {
             tiles: None,
             items: Arc::default(),
             critical_hits: Vec::new(),
+            own_hits: [OwnHit::default(); OWN_HIT_SLOTS],
+            hit_style: HitParticles::default(),
             own_wet: None,
             wet: HashMap::new(),
             eating: HashMap::new(),
@@ -441,6 +462,7 @@ impl Particles {
     pub fn clear(&mut self) {
         self.system.clear();
         self.critical_hits.clear();
+        self.own_hits = [OwnHit::default(); OWN_HIT_SLOTS];
         self.own_wet = None;
         self.wet.clear();
         self.eating.clear();
@@ -453,15 +475,23 @@ impl Particles {
             hit.remaining -= 1;
             hit.emit(&mut self.system, world) && hit.remaining > 0
         });
+        for hit in &mut self.own_hits {
+            hit.ticks = hit.ticks.saturating_sub(1);
+        }
     }
 
     fn critical(&mut self, world: &World, entity: i32, magic: bool) {
         let hit = CriticalHit {
             entity,
             magic,
-            remaining: 2,
+            remaining: 1,
+            waves: self.hit_style.waves(magic),
+            size: self.hit_style.size,
         };
-        if hit.emit(&mut self.system, world) && self.critical_hits.len() < CRITICAL_EMITTER_CAP {
+        if hit.emit(&mut self.system, world)
+            && hit.emit(&mut self.system, world)
+            && self.critical_hits.len() < CRITICAL_EMITTER_CAP
+        {
             self.critical_hits.push(hit);
         }
     }
@@ -470,6 +500,7 @@ impl Particles {
         let Some(entity) = world.entities.get(target) else {
             return;
         };
+        let mut kinds = 0;
         let kind = match entity.kind {
             EntityKind::Player { .. } => None,
             EntityKind::Mob { kind } => Some(kind),
@@ -484,6 +515,7 @@ impl Particles {
             && world.effects.get(BLINDNESS).is_none()
         {
             self.critical(world, target, false);
+            kinds |= PLAIN_CRIT;
         }
         if world.inventory.held().is_some_and(|stack| {
             stack.enchantment_level(SHARPNESS) > 0
@@ -492,6 +524,55 @@ impl Particles {
                     && stack.enchantment_level(BANE_OF_ARTHROPODS) > 0)
         }) {
             self.critical(world, target, true);
+            kinds |= MAGIC_CRIT;
+        }
+        if kinds != 0 {
+            self.remember_own_hit(target, kinds);
+        }
+    }
+
+    fn remember_own_hit(&mut self, entity: i32, kinds: u8) {
+        let slot = self
+            .own_hits
+            .iter()
+            .position(|hit| hit.ticks > 0 && hit.entity == entity)
+            .unwrap_or_else(|| {
+                self.own_hits
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, hit)| hit.ticks)
+                    .map_or(0, |(index, _)| index)
+            });
+        let hit = &mut self.own_hits[slot];
+        if hit.ticks == 0 || hit.entity != entity {
+            hit.kinds = 0;
+        }
+        *hit = OwnHit {
+            entity,
+            kinds: hit.kinds | kinds,
+            ticks: OWN_HIT_TICKS,
+        };
+    }
+
+    fn echo_of_own_hit(&mut self, entity: i32, kind: u8) -> bool {
+        if !self.hit_style.always_show {
+            return false;
+        }
+        let Some(hit) = self
+            .own_hits
+            .iter_mut()
+            .find(|hit| hit.ticks > 0 && hit.entity == entity && hit.kinds & kind != 0)
+        else {
+            return false;
+        };
+        hit.kinds &= !kind;
+        true
+    }
+
+    fn server_critical(&mut self, world: &World, entity: i32, magic: bool) {
+        let kind = if magic { MAGIC_CRIT } else { PLAIN_CRIT };
+        if !self.echo_of_own_hit(entity, kind) {
+            self.critical(world, entity, magic);
         }
     }
 
@@ -551,8 +632,8 @@ impl Particles {
                     blocks,
                 } => mako_particles::explosion(&mut self.system, *center, *radius, blocks),
                 ParticleEvent::Animation { entity, kind } => match *kind {
-                    ANIMATION_CRITICAL => self.critical(world, *entity, false),
-                    ANIMATION_MAGIC_CRITICAL => self.critical(world, *entity, true),
+                    ANIMATION_CRITICAL => self.server_critical(world, *entity, false),
+                    ANIMATION_MAGIC_CRITICAL => self.server_critical(world, *entity, true),
                     _ => {}
                 },
             }
@@ -715,8 +796,276 @@ mod tests {
         assert!(particles.system.is_empty());
     }
 
+    fn target_world(enchanted: bool) -> World {
+        let mut world = World::new();
+        world.entities.spawn(
+            90000,
+            mako_world::Entity::new(
+                EntityKind::Player { uuid: 0 },
+                FixedPos {
+                    x: 16,
+                    y: 128,
+                    z: 96,
+                },
+                0,
+                0,
+            ),
+        );
+        if enchanted {
+            let mut sword = ItemStack::new(276, 1, 0);
+            sword.enchantments.push(Enchantment {
+                id: SHARPNESS,
+                level: 1,
+            });
+            world.inventory.set_slot(HOTBAR_START, Some(sword));
+        }
+        world
+    }
+
+    fn falling_player() -> Player {
+        let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+        player.on_ground = false;
+        player.fall_distance = 2.0;
+        player
+    }
+
+    fn sparks(particles: &Particles, cell: [i32; 2]) -> usize {
+        particles
+            .system
+            .particles()
+            .iter()
+            .filter(|p| p.sprite == Sprite::Sheet { cell })
+            .count()
+    }
+
+    fn crit_style(crits: u8, sharpness: u8, always_show: bool, size: f32) -> HitParticles {
+        HitParticles {
+            crits,
+            sharpness,
+            always_show,
+            size,
+        }
+    }
+
     #[test]
-    fn hit_particle_kinds_and_ages_match_the_vanilla_recording() -> anyhow::Result<()> {
+    fn multipliers_repeat_each_wave_and_size_scales_the_sparks() {
+        let world = target_world(true);
+        let player = falling_player();
+        let mut plain = Particles::new();
+        let mut boosted = Particles::new();
+        boosted.hit_style = crit_style(3, 5, false, 1.5);
+        plain.attack(&world, &player, 90000);
+        boosted.attack(&world, &player, 90000);
+        let (crit, magic) = ([1, 4], [2, 4]);
+        assert!(sparks(&plain, crit) > 0 && sparks(&plain, magic) > 0);
+        assert!(sparks(&boosted, crit) > sparks(&plain, crit));
+        assert!(sparks(&boosted, magic) > sparks(&plain, magic));
+        assert!(sparks(&boosted, crit) <= 3 * 16);
+        assert!(sparks(&boosted, magic) <= 5 * 16);
+        let mut bigger = Particles::new();
+        bigger.hit_style = crit_style(1, 1, false, 1.5);
+        bigger.attack(&world, &player, 90000);
+        assert_eq!(bigger.system.len(), plain.system.len());
+        for (a, b) in plain
+            .system
+            .particles()
+            .iter()
+            .zip(bigger.system.particles())
+        {
+            assert_eq!(b.scale, a.scale * 1.5);
+        }
+    }
+
+    #[test]
+    fn hits_without_vanilla_crit_conditions_show_no_crits() {
+        let world = target_world(false);
+        let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+        player.on_ground = true;
+        let mut particles = Particles::new();
+        particles.hit_style = crit_style(5, 5, true, 2.0);
+        particles.attack(&world, &player, 90000);
+        assert!(particles.system.is_empty());
+    }
+
+    #[test]
+    fn always_show_draws_own_crits_once_and_skips_the_server_echo() {
+        let world = target_world(false);
+        let player = falling_player();
+        let echo = [ParticleEvent::Animation {
+            entity: 90000,
+            kind: ANIMATION_CRITICAL,
+        }];
+        let mut vanilla = Particles::new();
+        vanilla.attack(&world, &player, 90000);
+        let local = vanilla.system.len();
+        vanilla.apply(&echo, [0.0; 3], &world);
+        assert!(vanilla.system.len() > local);
+
+        let mut once = Particles::new();
+        once.hit_style = crit_style(1, 1, true, 1.0);
+        once.attack(&world, &player, 90000);
+        let local = once.system.len();
+        assert!(local > 0);
+        once.apply(&echo, [0.0; 3], &world);
+        assert_eq!(once.system.len(), local);
+        once.apply(&echo, [0.0; 3], &world);
+        assert!(once.system.len() > local);
+    }
+
+    #[test]
+    fn server_crits_on_other_targets_and_after_the_window_still_show() {
+        let world = target_world(false);
+        let player = falling_player();
+        let mut particles = Particles::new();
+        particles.hit_style = crit_style(1, 1, true, 1.0);
+        particles.attack(&world, &player, 90000);
+        for _ in 0..OWN_HIT_TICKS {
+            particles.tick(&world);
+        }
+        particles.system.clear();
+        particles.apply(
+            &[ParticleEvent::Animation {
+                entity: 90000,
+                kind: ANIMATION_CRITICAL,
+            }],
+            [0.0; 3],
+            &world,
+        );
+        assert!(!particles.system.is_empty());
+        particles.attack(&world, &player, 90000);
+        assert!(!particles.echo_of_own_hit(90000, MAGIC_CRIT));
+        assert!(particles.echo_of_own_hit(90000, PLAIN_CRIT));
+        assert!(!particles.echo_of_own_hit(7, PLAIN_CRIT));
+    }
+
+    const CRIT_CENTRE: [f64; 3] = [0.5, 4.9, 3.0];
+    const CRIT_SPREAD: [f64; 3] = [0.15, 0.45, 0.15];
+
+    fn hex_f64(value: &Value) -> f64 {
+        f64::from_bits(
+            u64::from_str_radix(value.as_str().unwrap_or_default(), 16).unwrap_or_default(),
+        )
+    }
+
+    fn hex_f32(value: &Value) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(value.as_str().unwrap_or_default(), 16).unwrap_or_default(),
+        )
+    }
+
+    struct Recorded {
+        d: [f64; 3],
+        off: [f64; 3],
+        kind: usize,
+    }
+
+    fn recorded_spark(spark: &Value) -> Recorded {
+        let vel = [
+            hex_f64(&spark["vx"]),
+            hex_f64(&spark["vy"]),
+            hex_f64(&spark["vz"]),
+        ];
+        assert_eq!(spark["age"], 1);
+        assert!((4..=9).contains(&spark["maxAge"].as_i64().unwrap_or_default()));
+        let scale = hex_f32(&spark["scale"]);
+        assert!((0.74..=1.51).contains(&scale));
+        assert_eq!(hex_f32(&spark["alpha"]), 1.0);
+        assert_eq!(hex_f32(&spark["gravityStrength"]), 0.0);
+        assert!(!spark["on_ground"].as_bool().unwrap_or(true));
+        assert!(!spark["no_clip"].as_bool().unwrap_or(true));
+        let box_: Vec<f64> = spark["box"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(hex_f64)
+            .collect();
+        let pos = [
+            hex_f64(&spark["x"]),
+            hex_f64(&spark["y"]),
+            hex_f64(&spark["z"]),
+        ];
+        for (axis, half) in [(0, f64::from(0.1f32)), (1, 0.0), (2, f64::from(0.1f32))] {
+            assert!((box_[axis] - (pos[axis] - half)).abs() < 1e-12);
+            assert!(
+                (box_[axis + 3] - (pos[axis] + half + if axis == 1 { 0.2f32.into() } else { 0.0 }))
+                    .abs()
+                    < 1e-12
+            );
+        }
+        let (red, green, blue) = (
+            hex_f32(&spark["red"]),
+            hex_f32(&spark["green"]),
+            hex_f32(&spark["blue"]),
+        );
+        let (kind, expect) = match spark["field_5935"].as_u64() {
+            Some(1) => (0, (0.96, 0.9)),
+            Some(2) => (1, (2.56, 3.0)),
+            cell => panic!("unknown oracle hit particle cell {cell:?}"),
+        };
+        assert_eq!(spark["field_5936"], 4);
+        assert!((red * expect.0 as f32 - green).abs() < 0.01);
+        assert!((red * expect.1 as f32 - blue).abs() < 0.01);
+        assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
+        let vel0 = [vel[0] / 0.7, (vel[1] + 0.02) / 0.7, vel[2] / 0.7];
+        let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
+        let off = [
+            pos[0] - vel0[0] - CRIT_CENTRE[0],
+            pos[1] - vel0[1] - CRIT_CENTRE[1],
+            pos[2] - vel0[2] - CRIT_CENTRE[2],
+        ];
+        Recorded { d, off, kind }
+    }
+
+    fn check_spread(d: [f64; 3], off: [f64; 3], norms: &mut Vec<f64>) {
+        for (axis, tolerance) in [(0, 0.01), (1, 0.03), (2, 0.01)] {
+            assert!(
+                (off[axis] - d[axis] * CRIT_SPREAD[axis]).abs() < tolerance,
+                "axis {axis}: offset {} vs d {}",
+                off[axis],
+                d[axis]
+            );
+        }
+        let norm = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        assert!(norm <= 1.12, "recovered sphere vector norm {norm}");
+        norms.push(norm);
+    }
+
+    fn own_sparks(particles: &Particles) -> Vec<Recorded> {
+        particles
+            .system
+            .particles()
+            .iter()
+            .filter(|spark| spark.age == 1)
+            .map(|spark| {
+                assert!((4..=9).contains(&spark.max_age));
+                assert!((0.74..=1.51).contains(&spark.scale));
+                let vel0 = [
+                    spark.vel[0] / 0.7,
+                    (spark.vel[1] + 0.02) / 0.7,
+                    spark.vel[2] / 0.7,
+                ];
+                let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
+                let off = [
+                    spark.pos[0] - vel0[0] - CRIT_CENTRE[0],
+                    spark.pos[1] - vel0[1] - CRIT_CENTRE[1],
+                    spark.pos[2] - vel0[2] - CRIT_CENTRE[2],
+                ];
+                let (kind, expect) = match spark.sprite {
+                    Sprite::Sheet { cell: [1, 4] } => (0, (0.96, 0.9)),
+                    Sprite::Sheet { cell: [2, 4] } => (1, (2.56, 3.0)),
+                    sprite => panic!("unexpected hit particle sprite {sprite:?}"),
+                };
+                let [red, green, blue] = spark.colour;
+                assert!((red * expect.0 as f32 - green).abs() < 0.01);
+                assert!((red * expect.1 as f32 - blue).abs() < 0.01);
+                assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
+                Recorded { d, off, kind }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hit_particles_match_the_vanilla_recording() -> anyhow::Result<()> {
         for (trace, from_packet, enchanted) in [
             (
                 include_str!("../tests/fixtures/critical_animation.json"),
@@ -760,7 +1109,6 @@ mod tests {
             let mut particles = Particles::new();
             for start in [1, 7] {
                 particles.clear();
-                let mut born = [0; 2];
                 if from_packet {
                     particles.apply(
                         &[ParticleEvent::Animation {
@@ -779,32 +1127,62 @@ mod tests {
                     player.fall_distance = if player.on_ground { 0.0 } else { 2.0 };
                     particles.attack(&world, &player, 90000);
                 }
-                for wave in 0..4 {
-                    if wave > 0 {
+                let mut waves = Vec::new();
+                let mut norms = Vec::new();
+                let mut born = [0; 2];
+                for tick in 0..3 {
+                    if tick > 0 {
                         particles.tick(&world);
                     }
-                    for spark in particles.system.particles().iter().filter(|p| p.age == 1) {
-                        match spark.sprite {
-                            Sprite::Sheet { cell: [1, 4] } => born[0] += 1,
-                            Sprite::Sheet { cell: [2, 4] } => born[1] += 1,
-                            sprite => panic!("unexpected hit particle sprite {sprite:?}"),
-                        }
-                        assert!((4..=9).contains(&spark.max_age));
+                    let sparks = own_sparks(&particles);
+                    waves.push(sparks.len());
+                    for spark in sparks {
+                        check_spread(spark.d, spark.off, &mut norms);
+                        born[spark.kind] += 1;
                     }
                 }
-                let mut vanilla = [0; 2];
-                for tick in &ticks[start + 1..start + 5] {
+                let emitters = if from_packet {
+                    1
+                } else if start == 1 {
+                    usize::from(enchanted)
+                } else {
+                    1 + usize::from(enchanted)
+                };
+                let mut vanilla = [Vec::new(), Vec::new()];
+                let mut vanilla_waves = [0; 2];
+                for tick in ticks {
+                    if tick["tick"].as_i64() != Some(start)
+                        && tick["tick"].as_i64() != Some(start + 1)
+                    {
+                        continue;
+                    }
+                    let wave = usize::from(tick["tick"].as_i64() == Some(start + 1));
                     for spark in tick["hit_particles"].as_array().into_iter().flatten() {
-                        assert_eq!(spark["age"], 1);
-                        assert_eq!(spark["field_5936"], 4);
-                        match spark["field_5935"].as_u64() {
-                            Some(1) => vanilla[0] += 1,
-                            Some(2) => vanilla[1] += 1,
-                            cell => panic!("unknown oracle hit particle cell {cell:?}"),
-                        }
+                        let spark = recorded_spark(spark);
+                        vanilla[spark.kind].push((spark.d, spark.off));
+                        vanilla_waves[wave] += 1;
                     }
                 }
-                assert_eq!(born.map(|count| count > 0), vanilla.map(|count| count > 0));
+                if emitters == 0 {
+                    assert!(waves.iter().all(|n| *n == 0));
+                    assert!(vanilla_waves.iter().all(|n| *n == 0));
+                } else {
+                    assert_eq!(waves[2], 0);
+                    assert!((emitters * 2..=emitters * 32).contains(&waves[0]));
+                    assert!((emitters..=emitters * 16).contains(&waves[1]));
+                    assert!((emitters * 2..=emitters * 32).contains(&vanilla_waves[0]));
+                    assert!((emitters..=emitters * 16).contains(&vanilla_waves[1]));
+                }
+                let mean = |norms: &[f64]| norms.iter().sum::<f64>() / norms.len().max(1) as f64;
+                assert!(norms.is_empty() || (0.55..=0.95).contains(&mean(&norms)));
+                let mut vanilla_norms = Vec::new();
+                for sparks in &vanilla {
+                    for (d, off) in sparks {
+                        check_spread(*d, *off, &mut vanilla_norms);
+                    }
+                }
+                assert!(vanilla_norms.is_empty() || (0.55..=0.95).contains(&mean(&vanilla_norms)));
+                assert_eq!(born.map(|count| count > 0), vanilla.map(|k| !k.is_empty()));
             }
         }
         Ok(())

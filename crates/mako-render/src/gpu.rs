@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
 
-use crate::blur::BackgroundBlur;
+use crate::blur::{BackgroundBlur, BlurLook};
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::{Camera, world_far};
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
@@ -16,7 +16,9 @@ use crate::daylight::{
     weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
-use crate::first_person::{Bobbing, camera_bob, hand_bob_correction, hand_projection, view_roll};
+use crate::first_person::{
+    Bobbing, HAND_FOV_DEGREES, camera_bob, hand_bob_correction, hand_projection_fov, view_roll,
+};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
@@ -89,6 +91,7 @@ pub struct Renderer {
     ui: Ui,
     ui_renderer: UiRenderer,
     blur_background: bool,
+    blur_look: BlurLook,
     blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
     motion_weight: Option<f32>,
@@ -118,6 +121,7 @@ pub struct Renderer {
     view_bobbing: bool,
     view_bob: Bobbing,
     view_roll: f32,
+    hand_fov_scale: f32,
     panorama: PanoramaRenderer,
     panorama_active: bool,
     panorama_time: f64,
@@ -740,6 +744,7 @@ impl Renderer {
             ui: Ui::new(),
             ui_renderer,
             blur_background: false,
+            blur_look: BlurLook::default(),
             blur_regions: false,
             background_blur: None,
             motion_weight: None,
@@ -769,6 +774,7 @@ impl Renderer {
             view_bobbing: true,
             view_bob: Bobbing::default(),
             view_roll: 0.0,
+            hand_fov_scale: 1.0,
             panorama,
             panorama_active: false,
             panorama_time: 0.0,
@@ -995,6 +1001,10 @@ impl Renderer {
         self.blur_background = enabled;
     }
 
+    pub fn set_background_look(&mut self, look: BlurLook) {
+        self.blur_look = look;
+    }
+
     pub fn set_region_blur(&mut self, enabled: bool) {
         self.blur_regions = enabled;
     }
@@ -1094,6 +1104,10 @@ impl Renderer {
 
     pub fn set_view_bob(&mut self, bobbing: Bobbing) {
         self.view_bob = bobbing;
+    }
+
+    pub fn set_hand_fov_scale(&mut self, scale: f32) {
+        self.hand_fov_scale = scale;
     }
 
     pub fn set_panorama_textures(&mut self, faces: &[Image; 6]) -> bool {
@@ -1348,6 +1362,14 @@ impl Renderer {
                 self.ui_renderer.set_backdrop(&self.device, blur.blurred());
                 self.background_blur = Some(blur);
             }
+            let look = if full_blur {
+                self.blur_look
+            } else {
+                BlurLook::default()
+            };
+            if let Some(blur) = self.background_blur.as_mut() {
+                blur.set_look(&self.queue, look);
+            }
             self.background_blur.as_ref()
         } else {
             None
@@ -1527,7 +1549,7 @@ impl Renderer {
         self.entity_renderer.prepare_hand(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
-            &(hand_projection(aspect)
+            &(hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale)
                 * view_roll(self.view_roll)
                 * hand_bob_correction(self.view_bobbing, self.view_bob)),
             &self.hand_entities,

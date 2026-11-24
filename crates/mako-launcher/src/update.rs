@@ -1,7 +1,8 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use thiserror::Error;
 use url::Url;
+
+use crate::delta::{self, DeltaError, Prepared};
 
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
@@ -49,6 +52,7 @@ pub enum SettingsError {
 pub struct Settings {
     endpoint: String,
     pub pubkey: String,
+    allow_insecure: bool,
 }
 
 impl Settings {
@@ -66,6 +70,7 @@ impl Settings {
         let settings = Self {
             endpoint: endpoint.to_string(),
             pubkey: pubkey.to_string(),
+            allow_insecure,
         };
         for channel in [Channel::Stable, Channel::Experimental] {
             let url = settings.endpoint_for(channel)?;
@@ -104,6 +109,17 @@ pub fn can_self_update(bundle: Option<BundleType>, appimage_env: bool) -> bool {
         Some(BundleType::Nsis) => cfg!(windows),
         Some(BundleType::AppImage) => cfg!(target_os = "linux") && appimage_env,
         _ => false,
+    }
+}
+
+pub fn delta_install_dir(
+    bundle: Option<BundleType>,
+    can_self_update: bool,
+    exe: &Path,
+) -> Option<PathBuf> {
+    match bundle {
+        Some(BundleType::Nsis) if can_self_update => exe.parent().map(Path::to_path_buf),
+        _ => None,
     }
 }
 
@@ -168,20 +184,86 @@ pub struct View {
     pub phase: Phase,
 }
 
+enum Payload {
+    Full { update: Box<Update>, bytes: Vec<u8> },
+    Files(Prepared),
+}
+
 pub struct Staged {
-    update: Update,
-    bytes: Vec<u8>,
+    version: String,
+    payload: Payload,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Installed {
+    Restart,
+    HandedOff,
+}
+
+fn hand_off(prepared: &Prepared, launcher: &Path) -> Result<(), DeltaError> {
+    prepared.begin()?;
+    delta::hand_off(prepared.install_dir(), launcher, delta::HelperMode::Finish).map_err(|error| {
+        prepared.abandon();
+        DeltaError::from(error)
+    })
 }
 
 impl Staged {
-    pub fn install(self, marker: &Path) -> Result<(), String> {
-        if let Err(error) = record_install(marker, &self.update.version) {
+    pub fn install(self, marker: &Path, launcher: &Path) -> Result<Installed, String> {
+        if let Err(error) = record_install(marker, &self.version) {
             eprintln!("Could not record the update target: {error}");
         }
-        self.update.install(&self.bytes).map_err(|error| {
+        let result = match self.payload {
+            Payload::Full { update, bytes } => update
+                .install(&bytes)
+                .map(|()| Installed::Restart)
+                .map_err(|error| friendly(&error)),
+            Payload::Files(prepared) => hand_off(&prepared, launcher)
+                .map(|()| Installed::HandedOff)
+                .map_err(|error| {
+                    eprintln!("Delta update could not start: {error}");
+                    "The update could not be installed.".to_string()
+                }),
+        };
+        if result.is_err() {
             let _ = fs::remove_file(marker);
-            friendly(&error)
-        })
+        }
+        result
+    }
+}
+
+pub fn delta_platform_keys(target: &str) -> Vec<String> {
+    vec![format!("{target}-nsis"), target.to_string()]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    Skip,
+    FullOnly,
+    Normal,
+}
+
+pub fn retry_plan(failed: Option<&str>, version: &str, manual: bool) -> Retry {
+    match (failed == Some(version), manual) {
+        (false, _) => Retry::Normal,
+        (true, false) => Retry::Skip,
+        (true, true) => Retry::FullOnly,
+    }
+}
+
+pub fn delta_lookup() -> Option<(Vec<String>, String)> {
+    let target = tauri_plugin_updater::target()?;
+    Some((delta_platform_keys(&target), target))
+}
+
+pub fn delta_fallback(result: Result<Prepared, DeltaError>) -> Option<Prepared> {
+    match result {
+        Ok(prepared) => Some(prepared),
+        Err(DeltaError::NotPublished) => None,
+        Err(error) => {
+            eprintln!("Delta update not used, downloading the full update: {error}");
+            None
+        }
     }
 }
 
@@ -216,6 +298,10 @@ pub struct Updates {
     settings: Option<Settings>,
     can_install: bool,
     current_version: String,
+    delta_dir: Option<PathBuf>,
+    failed_version: Option<String>,
+    start_confirmed: AtomicBool,
+    superseded: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -225,6 +311,10 @@ impl Updates {
             settings,
             can_install,
             current_version,
+            delta_dir: None,
+            failed_version: None,
+            start_confirmed: AtomicBool::new(false),
+            superseded: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
                 staged: None,
@@ -233,8 +323,29 @@ impl Updates {
         }
     }
 
+    pub fn with_delta_dir(mut self, install_dir: Option<PathBuf>) -> Self {
+        self.failed_version = install_dir.as_deref().and_then(delta::failed_version);
+        self.delta_dir = install_dir;
+        self
+    }
+
+    pub fn confirm_start(&self) {
+        if self.start_confirmed.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let Some(dir) = &self.delta_dir
+            && let Err(error) = delta::confirm(dir, &self.current_version)
+        {
+            eprintln!("Could not confirm the delta update: {error}");
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         self.settings.is_some()
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::Relaxed)
     }
 
     pub fn view(&self) -> View {
@@ -274,8 +385,14 @@ impl Updates {
         .unwrap_or(false)
     }
 
+    fn with_live_inner(&self, action: impl FnOnce(&mut Inner)) {
+        if !self.superseded() {
+            self.with_inner(action);
+        }
+    }
+
     fn set_phase(&self, phase: Phase) {
-        self.with_inner(|inner| inner.phase = phase);
+        self.with_live_inner(|inner| inner.phase = phase);
     }
 
     pub fn fail(&self, message: String) {
@@ -283,11 +400,13 @@ impl Updates {
     }
 
     pub fn for_channel_change(&self) -> Self {
+        self.superseded.store(true, Ordering::Relaxed);
         Self::new(
             self.settings.clone(),
             self.can_install,
             self.current_version.clone(),
         )
+        .with_delta_dir(self.delta_dir.clone())
     }
 
     pub fn acknowledge_ready(&self, shown_version: &str) {
@@ -315,7 +434,7 @@ impl Updates {
     }
 
     fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
-        self.with_inner(|inner| {
+        self.with_live_inner(|inner| {
             let already = match &inner.phase {
                 Phase::Downloading { downloaded, .. } => *downloaded,
                 _ => 0,
@@ -328,12 +447,20 @@ impl Updates {
         });
     }
 
-    fn stage(&self, update: Update, bytes: Vec<u8>) {
-        self.with_inner(|inner| {
+    fn restart_progress(&self, version: &str, total: Option<u64>) {
+        self.set_phase(Phase::Downloading {
+            version: version.to_string(),
+            downloaded: 0,
+            total,
+        });
+    }
+
+    fn stage(&self, staged: Staged) {
+        self.with_live_inner(|inner| {
             inner.phase = Phase::Ready {
-                version: update.version.clone(),
+                version: staged.version.clone(),
             };
-            inner.staged = Some(Staged { update, bytes });
+            inner.staged = Some(staged);
             inner.ready_notice_shown = false;
         });
     }
@@ -348,7 +475,7 @@ impl Updates {
             }
             let staged = inner.staged.take()?;
             inner.phase = Phase::Installing {
-                version: staged.update.version.clone(),
+                version: staged.version.clone(),
             };
             Some(staged)
         })
@@ -379,16 +506,22 @@ fn friendly(error: &UpdaterError) -> String {
     .to_string()
 }
 
-pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Updates, channel: Channel) {
-    if let Err(message) = check_and_download(app, updates, channel).await {
+pub async fn run_check<R: Runtime>(
+    app: &AppHandle<R>,
+    updates: &Arc<Updates>,
+    channel: Channel,
+    manual: bool,
+) {
+    if let Err(message) = check_and_download(app, updates, channel, manual).await {
         updates.fail(message);
     }
 }
 
 async fn check_and_download<R: Runtime>(
     app: &AppHandle<R>,
-    updates: &Updates,
+    updates: &Arc<Updates>,
     channel: Channel,
+    manual: bool,
 ) -> Result<(), String> {
     let settings = updates
         .settings
@@ -407,7 +540,17 @@ async fn check_and_download<R: Runtime>(
         updates.set_phase(Phase::UpToDate);
         return Ok(());
     };
+    if updates.superseded() {
+        return Ok(());
+    }
     if !updates.can_install {
+        updates.set_phase(Phase::Available {
+            version: update.version.clone(),
+        });
+        return Ok(());
+    }
+    let plan = retry_plan(updates.failed_version.as_deref(), &update.version, manual);
+    if plan == Retry::Skip {
         updates.set_phase(Phase::Available {
             version: update.version.clone(),
         });
@@ -415,6 +558,20 @@ async fn check_and_download<R: Runtime>(
     }
     let version = update.version.clone();
     updates.progress(&version, 0, None);
+    if let Some(install_dir) = updates.delta_dir.clone().filter(|_| plan == Retry::Normal) {
+        let prepared = try_delta(&update, settings, install_dir, updates.clone()).await;
+        if let Some(prepared) = delta_fallback(prepared) {
+            updates.stage(Staged {
+                version,
+                payload: Payload::Files(prepared),
+            });
+            return Ok(());
+        }
+        if updates.superseded() {
+            return Ok(());
+        }
+        updates.restart_progress(&version, None);
+    }
     let bytes = update
         .download(
             |chunk, total| updates.progress(&version, chunk, total),
@@ -422,8 +579,50 @@ async fn check_and_download<R: Runtime>(
         )
         .await
         .map_err(|error| friendly(&error))?;
-    updates.stage(update, bytes);
+    updates.stage(Staged {
+        version,
+        payload: Payload::Full {
+            update: Box::new(update),
+            bytes,
+        },
+    });
     Ok(())
+}
+
+async fn try_delta(
+    update: &Update,
+    settings: &Settings,
+    install_dir: PathBuf,
+    updates: Arc<Updates>,
+) -> Result<Prepared, DeltaError> {
+    let (keys, target) = delta_lookup().ok_or(DeltaError::NotPublished)?;
+    let raw_json = update.raw_json.clone();
+    let version = update.version.clone();
+    let current_version = update.current_version.clone();
+    let pubkey = settings.pubkey.clone();
+    let allow_insecure = settings.allow_insecure;
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = delta::Request {
+            raw_json: &raw_json,
+            platform_keys: &keys,
+            target: &target,
+            version: &version,
+            current_version: &current_version,
+            pubkey: &pubkey,
+            allow_insecure,
+            install_dir: &install_dir,
+        };
+        let fetch = delta::HttpFetch::new()?;
+        delta::prepare(&request, &fetch, &mut |done, total| {
+            updates.set_phase(Phase::Downloading {
+                version: version.clone(),
+                downloaded: done,
+                total: Some(total),
+            });
+        })
+    })
+    .await
+    .map_err(|_| DeltaError::Network("the update".into()))?
 }
 
 #[cfg(test)]
@@ -557,12 +756,12 @@ mod tests {
         assert!(!updates.ready_notice_shown());
         updates.acknowledge_ready("0.2.0");
         assert!(updates.ready_notice_shown());
-        assert!(!updates.for_channel_change().ready_notice_shown());
         updates.set_phase(Phase::Installing {
             version: "0.2.0".into(),
         });
         assert!(!updates.ready_notice_shown());
         assert!(!updates.begin_check());
+        assert!(!updates.for_channel_change().ready_notice_shown());
     }
 
     #[test]
@@ -678,6 +877,73 @@ mod tests {
         experimental.fail("Could not reach the update server.".into());
         assert_eq!(stable.view().phase, Phase::Checking);
         assert!(stable.begin_install(false).is_err());
+    }
+
+    #[test]
+    fn release_manifest_offers_its_file_list_to_the_default_updater_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), serde_json::json!({ "pubkey": "key" }));
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)?;
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let entry = serde_json::json!({
+            "url": "https://updates.example.test/stable/9.9.9/setup.exe",
+            "signature": "installer",
+            "files": {
+                "url": format!("https://updates.example.test/stable/9.9.9/files-{platform}.json"),
+                "signature": "list",
+            },
+        });
+        let raw_json = serde_json::json!({
+            "version": "9.9.9",
+            "platforms": { format!("{platform}-nsis"): entry, platform.clone(): entry },
+        });
+        let update = app
+            .updater_builder()
+            .pubkey("key")
+            .endpoints(vec!["https://updates.example.test/latest.json".parse()?])?
+            .build()?
+            .restore_update(raw_json.clone())?
+            .ok_or("9.9.9 is not offered as an update")?;
+        let (keys, target) = delta_lookup().ok_or("no delta target")?;
+        assert_eq!(update.version, "9.9.9");
+        assert_eq!(target, platform);
+        assert!(
+            keys.iter()
+                .any(|key| raw_json["platforms"][key]["files"].is_object()),
+            "{keys:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_from_before_a_channel_change_cannot_stage_or_report() {
+        let old = enabled();
+        assert!(old.begin_check());
+        let current = old.for_channel_change();
+        assert!(old.superseded());
+        assert!(!current.superseded());
+        old.progress("0.4.0", 10, Some(20));
+        old.set_phase(Phase::Ready {
+            version: "0.4.0".into(),
+        });
+        assert!(!matches!(old.view().phase, Phase::Ready { .. }));
+        assert!(old.begin_install(false).is_err());
+        assert_eq!(current.view().phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_rolled_back_version_is_only_retried_on_request_and_without_delta() {
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.0", false), Retry::Skip);
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.0", true), Retry::FullOnly);
+        assert_eq!(retry_plan(Some("0.4.0"), "0.4.1", false), Retry::Normal);
+        assert_eq!(retry_plan(None, "0.4.0", false), Retry::Normal);
     }
 
     #[test]

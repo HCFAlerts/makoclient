@@ -1,10 +1,9 @@
 use mako_mods::{KeyBind, SettingValue};
 use serde_json::json;
 
+use crate::nbt;
 use crate::testutil::TempDir;
-use crate::{
-    Client, Env, ImportReport, Install, ModChange, Reason, Support, Unmapped, detect, import,
-};
+use crate::{Client, Env, ImportReport, Install, ModChange, Reason, Support, detect, import};
 
 const PROFILES: &str = r#"[
     {"name":"default","displayName":"Default","active":false,"default":true},
@@ -455,21 +454,151 @@ fn dawn_other_versions_import_video_and_mods_but_no_key_binds() {
     assert_eq!(change(&report, mako_mods::CPS).unwrap().enabled, Some(true));
 }
 
+fn hypixel_servers() -> Vec<u8> {
+    nbt::write::servers(&[
+        &[
+            ("name", Some("Hypixel"), None),
+            ("ip", Some("mc.hypixel.net"), None),
+            ("acceptTextures", None, Some(1)),
+        ],
+        &[
+            ("name", Some("Minemen"), None),
+            ("ip", Some("minemen.club"), None),
+        ],
+    ])
+}
+
+const MODERN_OPTIONS: &str = "version:3953\nfov:0.5\nguiScale:2\nmouseSensitivity:0.25\n\
+    soundCategory_master:0.4\nsoundCategory_music:0.0\nsoundCategory_voice:1.0\n\
+    resourcePacks:[\"vanilla\",\"file/Low.zip\",\"file/High\"]\nkey_key.jump:key.keyboard.space\n";
+
 #[test]
-fn badlion_is_detected_but_not_supported_yet() {
+fn badlion_reads_the_game_folder_it_plays_in() {
     let tmp = TempDir::new();
     tmp.write(".minecraft/bac/settings.txt", "anything");
-    let install = find(&tmp, Client::Badlion);
-    assert_eq!(install.support, Support::NotSupportedYet);
-    let report = import(&install);
-    assert!(report.option_lines.is_empty() && report.mod_changes.is_empty());
-    assert_eq!(
-        report.unmapped,
-        [Unmapped {
-            item: "Badlion Client".to_string(),
-            reason: Reason::NotSupportedYet
-        }]
+    tmp.write(
+        ".minecraft/options.txt",
+        "fov:85.0\nguiScale:3\nsoundCategory_master:0.5\nresourcePacks:[\"Top.zip\",\"Base\"]\n",
     );
+    tmp.write_bytes(".minecraft/servers.dat", &hypixel_servers());
+    let install = find(&tmp, Client::Badlion);
+    assert_eq!(install.support, Support::Supported);
+    assert_eq!(install.game_dir, tmp.0.join(".minecraft"));
+    let report = import(&install);
+    assert_eq!(
+        report.option_lines,
+        [
+            "fov:85",
+            "guiScale:3",
+            "resourcePacks:[\"Top.zip\",\"Base\"]"
+        ]
+    );
+    assert_eq!(report.sounds, [("master".to_string(), 0.5)]);
+    assert_eq!(
+        report
+            .servers
+            .iter()
+            .map(|server| server.address.as_str())
+            .collect::<Vec<_>>(),
+        ["mc.hypixel.net", "minemen.club"]
+    );
+    assert_eq!(report.servers[0].accept_textures, Some(true));
+    assert!(listed(
+        &report,
+        "Badlion Client mod settings",
+        Reason::NotSupportedYet
+    ));
+}
+
+#[test]
+fn badlion_markers_on_both_systems_are_found() {
+    for marker in [".badlion/x", "Badlion Client/x"] {
+        let tmp = TempDir::new();
+        tmp.write(marker, "");
+        assert_eq!(
+            find(&tmp, Client::Badlion).game_dir,
+            tmp.0.join(".minecraft")
+        );
+    }
+}
+
+#[test]
+fn labymod_reads_modern_options_and_servers() {
+    for folder in ["LabyMod", "labymod-neo"] {
+        let tmp = TempDir::new();
+        tmp.write(&format!(".minecraft/{folder}/configs/settings.json"), "{}");
+        tmp.write(".minecraft/options.txt", MODERN_OPTIONS);
+        tmp.write_bytes(".minecraft/servers.dat", &hypixel_servers());
+        let report = run(&tmp, Client::Labymod);
+        assert_eq!(
+            report.option_lines,
+            [
+                "fov:90",
+                "guiScale:2",
+                "mouseSensitivity:0.25",
+                "resourcePacks:[\"High\",\"Low.zip\"]",
+                "key_key.jump:57"
+            ]
+        );
+        assert_eq!(
+            report.sounds,
+            [("master".to_string(), 0.4), ("music".to_string(), 0.0)]
+        );
+        assert_eq!(report.servers.len(), 2);
+        assert!(listed(&report, "soundCategory_voice", Reason::NoEquivalent));
+        assert!(listed(
+            &report,
+            "LabyMod mod settings",
+            Reason::NotSupportedYet
+        ));
+    }
+}
+
+#[test]
+fn a_broken_servers_dat_is_reported_and_the_rest_still_imports() {
+    let tmp = TempDir::new();
+    tmp.write(".minecraft/options.txt", "fov:70\n");
+    tmp.write_bytes(".minecraft/servers.dat", &[0x1f, 0x8b, 8, 0, 0]);
+    let report = run(&tmp, Client::Vanilla);
+    assert_eq!(report.option_lines, ["fov:70"]);
+    assert!(report.servers.is_empty());
+    assert!(listed(&report, "servers.dat", Reason::BadFormat));
+}
+
+#[test]
+fn lunar_servers_come_from_its_profile_then_the_shared_folder() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", "[]");
+    tmp.write(
+        ".lunarclient/profiles/1.8/options.txt",
+        "soundCategory_weather:0.2\n",
+    );
+    tmp.write_bytes(".minecraft/servers.dat", &hypixel_servers());
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.sounds, [("weather".to_string(), 0.2)]);
+    assert_eq!(report.servers.len(), 2);
+    tmp.write_bytes(
+        ".lunarclient/profiles/1.8/servers.dat",
+        &nbt::write::servers(&[&[("ip", Some("lunar.gg"), None)]]),
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.servers.len(), 1);
+    assert_eq!(report.servers[0].address, "lunar.gg");
+}
+
+#[test]
+fn feather_reads_sounds_and_servers_from_its_game_folder() {
+    let tmp = TempDir::new();
+    tmp.write(".feather/settings.json", "{}");
+    tmp.write(
+        ".minecraft/feather/mc_options_v2.txt",
+        "soundCategory_hostile:0.6\nresourcePacks:[\"vanilla\",\"file/Pack.zip\"]\n",
+    );
+    tmp.write_bytes(".minecraft/servers.dat", &hypixel_servers());
+    let report = run(&tmp, Client::Feather);
+    assert_eq!(report.option_lines, ["resourcePacks:[\"Pack.zip\"]"]);
+    assert_eq!(report.sounds, [("hostile".to_string(), 0.6)]);
+    assert_eq!(report.servers.len(), 2);
 }
 
 #[test]
@@ -502,6 +631,7 @@ fn detect_finds_every_client_in_a_fixed_order() {
     tmp.write(".feather/settings.json", "{}");
     dawn_profile(&tmp, "p1", "1.8.9");
     tmp.write(".minecraft/bac/x.txt", "");
+    tmp.write(".minecraft/LabyMod/x.txt", "");
     tmp.write(".minecraft/options.txt", "fov:70\n");
     let clients: Vec<Client> = detect(&tmp.env())
         .iter()
@@ -514,6 +644,7 @@ fn detect_finds_every_client_in_a_fixed_order() {
             Client::Feather,
             Client::Dawn,
             Client::Badlion,
+            Client::Labymod,
             Client::Vanilla
         ]
     );

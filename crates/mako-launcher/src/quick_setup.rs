@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::preferences::{GraphicsApi, Preferences};
 
-const WARMUP_SECONDS: &str = "1";
+const WARMUP_SECONDS: &str = "3";
 const MEASURE_SECONDS: &str = "4";
 const RUN_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(100);
@@ -1223,7 +1223,7 @@ mod tests {
         );
         let joined = args.join(" ");
         assert!(joined.starts_with(
-            "--benchmark --quick-setup --step Testing Vulkan, step 1 of 2 --backend vulkan --warmup 1 --seconds 4"
+            "--benchmark --quick-setup --step Testing Vulkan, step 1 of 2 --backend vulkan --warmup 3 --seconds 4"
         ));
         assert!(joined.contains("--render-distance 6 --graphics fast --smooth-lighting off"));
         assert!(joined.ends_with("--result r.json --no-crash-reports"));

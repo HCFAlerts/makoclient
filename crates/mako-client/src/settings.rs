@@ -15,6 +15,8 @@ pub struct Settings {
     pub sound: BTreeMap<String, f32>,
     #[serde(default)]
     pub cape: CapeChoice,
+    #[serde(default)]
+    pub screenshot_publish: bool,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -118,6 +120,19 @@ mod tests {
         assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::MakoBeta);
         std::fs::write(&path, r#"{"cape":"unknown_cape"}"#).unwrap();
         assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn screenshot_publish_is_off_unless_the_file_turns_it_on() {
+        let dir = scratch("publish");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert!(!Settings::load(Some(&path)).screenshot_publish);
+        std::fs::write(&path, r#"{"sound":{}}"#).unwrap();
+        assert!(!Settings::load(Some(&path)).screenshot_publish);
+        std::fs::write(&path, r#"{"screenshot_publish":true}"#).unwrap();
+        assert!(Settings::load(Some(&path)).screenshot_publish);
         let _ = std::fs::remove_dir_all(dir);
     }
 

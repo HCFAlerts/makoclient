@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use mako_assets::Image;
 use mako_integrated_server::{
-    Difficulty, GameMode, MAX_NAME_CHARS, SaveError, Saves, WorldEntry, WorldSettings, WorldType,
-    now_ms, random_seed, seed_from_text,
+    CLASSIC_FLAT, Difficulty, FLAT_PRESETS, FlatTerrain, GameMode, MAX_NAME_CHARS, SaveError,
+    Saves, WorldEntry, WorldSettings, WorldType, now_ms, random_seed, seed_from_text,
 };
 use mako_render::{Ui, rgb};
 use winit::keyboard::KeyCode;
@@ -17,6 +19,9 @@ const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const ICON: f32 = 32.0;
+const TEXT_X: f32 = 35.0;
+const MAX_PRESET_CHARS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -33,6 +38,7 @@ enum Mode {
         settings: WorldSettings,
         cheats_set: bool,
         more: bool,
+        flat: Option<Field>,
     },
     Edit {
         folder: String,
@@ -60,7 +66,11 @@ enum Action {
     ToggleDifficulty,
     CopySeed,
     ToggleMore,
-    Unavailable,
+    ToggleStructures,
+    ToggleType,
+    ToggleBonus,
+    Customize,
+    NextPreset,
     Confirm,
 }
 
@@ -81,14 +91,15 @@ pub struct WorldScreen {
     last_click: Option<(usize, Instant)>,
     message: Option<String>,
     started_at: Instant,
+    icons: HashMap<String, u16>,
+    uploads: Vec<(u16, Image)>,
 }
 
 impl WorldScreen {
     pub fn new(saves: Saves) -> Self {
-        let entries = saves.list();
-        Self {
+        let mut screen = Self {
             saves,
-            entries,
+            entries: Vec::new(),
             selected: None,
             scroll: 0.0,
             mode: Mode::List,
@@ -96,7 +107,38 @@ impl WorldScreen {
             last_click: None,
             message: None,
             started_at: Instant::now(),
+            icons: HashMap::new(),
+            uploads: Vec::new(),
+        };
+        screen.reload();
+        screen
+    }
+
+    fn reload(&mut self) {
+        self.entries = self.saves.list();
+        self.icons.clear();
+        self.uploads.clear();
+        let mut next = 0u16;
+        for entry in self.entries.iter().filter(|e| e.meta.is_ok()) {
+            if next >= crate::importer::ICON_SLOT_BASE {
+                break;
+            }
+            let Some(icon) = self
+                .saves
+                .dir(&entry.folder)
+                .ok()
+                .and_then(|dir| crate::world_icon::load(&dir))
+            else {
+                continue;
+            };
+            self.icons.insert(entry.folder.clone(), next);
+            self.uploads.push((next, icon));
+            next += 1;
         }
+    }
+
+    pub fn take_icon_uploads(&mut self) -> Vec<(u16, Image)> {
+        std::mem::take(&mut self.uploads)
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -129,7 +171,7 @@ impl WorldScreen {
 
     pub fn refresh(&mut self) {
         let keep = self.selected_folder().map(str::to_string);
-        self.entries = self.saves.list();
+        self.reload();
         self.selected =
             keep.and_then(|folder| self.entries.iter().position(|e| e.folder == folder));
     }
@@ -176,6 +218,9 @@ impl WorldScreen {
 
     fn fields((w, _): (f32, f32), mode: &Mode) -> Vec<Rect> {
         match mode {
+            Mode::Create { flat: Some(_), .. } => {
+                vec![Rect::new(w / 2.0 - 155.0, 40.0, 310.0, FIELD_H)]
+            }
             Mode::Create { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
             Mode::Edit { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
             _ => Vec::new(),
@@ -245,28 +290,56 @@ impl WorldScreen {
                 ]
             }
             Mode::Create {
+                flat: Some(code), ..
+            } => vec![
+                item(
+                    cx - 155.0,
+                    h - 52.0,
+                    150.0,
+                    format!("Preset: {}", preset_name(&code.text)),
+                    true,
+                    Action::NextPreset,
+                ),
+                item(
+                    cx - 155.0,
+                    h - 28.0,
+                    150.0,
+                    "Done".into(),
+                    true,
+                    Action::Confirm,
+                ),
+                item(
+                    cx + 5.0,
+                    h - 28.0,
+                    150.0,
+                    "Cancel".into(),
+                    true,
+                    Action::Cancel,
+                ),
+            ],
+            Mode::Create {
                 name,
                 settings,
                 more,
                 ..
             } => {
                 let mut items = if *more {
-                    vec![
+                    let mut page = vec![
                         item(
                             cx - 155.0,
                             100.0,
                             150.0,
                             format!("Generate Structures: {}", on_off(settings.structures)),
-                            false,
-                            Action::Unavailable,
+                            true,
+                            Action::ToggleStructures,
                         ),
                         item(
                             cx + 5.0,
                             100.0,
                             150.0,
                             format!("World Type: {}", type_label(settings.world_type)),
-                            false,
-                            Action::Unavailable,
+                            true,
+                            Action::ToggleType,
                         ),
                         item(
                             cx - 155.0,
@@ -281,8 +354,8 @@ impl WorldScreen {
                             151.0,
                             150.0,
                             format!("Bonus Chest: {}", on_off(settings.bonus_chest)),
-                            false,
-                            Action::Unavailable,
+                            true,
+                            Action::ToggleBonus,
                         ),
                         item(
                             cx - 75.0,
@@ -292,7 +365,21 @@ impl WorldScreen {
                             true,
                             Action::ToggleMore,
                         ),
-                    ]
+                    ];
+                    if settings.world_type == WorldType::Flat {
+                        page.insert(
+                            2,
+                            item(
+                                cx + 5.0,
+                                120.0,
+                                150.0,
+                                "Customize".into(),
+                                true,
+                                Action::Customize,
+                            ),
+                        );
+                    }
+                    page
                 } else {
                     vec![
                         item(
@@ -480,6 +567,9 @@ impl WorldScreen {
     fn focused_field(&mut self) -> Option<&mut Field> {
         match &mut self.mode {
             Mode::Create {
+                flat: Some(code), ..
+            } => Some(code),
+            Mode::Create {
                 name, seed, more, ..
             } => Some(if *more { seed } else { name }),
             Mode::Edit { name, .. } => Some(name),
@@ -491,6 +581,53 @@ impl WorldScreen {
         let playable = self.playable();
         match (action, &mut self.mode) {
             (Action::Cancel, Mode::List) => return Some(Outcome::Close),
+            (Action::Cancel, Mode::Create { flat, .. }) if flat.is_some() => *flat = None,
+            (
+                Action::Confirm,
+                Mode::Create {
+                    flat: Some(code),
+                    settings,
+                    ..
+                },
+            ) => {
+                settings.generator_options = FlatTerrain::normalized(&code.text);
+                if let Mode::Create { flat, .. } = &mut self.mode {
+                    *flat = None;
+                }
+            }
+            (
+                Action::NextPreset,
+                Mode::Create {
+                    flat: Some(code), ..
+                },
+            ) => {
+                let next = FLAT_PRESETS
+                    .iter()
+                    .position(|(_, preset)| *preset == code.text.trim())
+                    .map_or(0, |at| (at + 1) % FLAT_PRESETS.len());
+                *code = Field::new(FLAT_PRESETS[next].1, MAX_PRESET_CHARS);
+            }
+            (Action::Customize, Mode::Create { settings, flat, .. }) => {
+                *flat = Some(Field::new(
+                    &FlatTerrain::normalized(&settings.generator_options),
+                    MAX_PRESET_CHARS,
+                ));
+            }
+            (Action::ToggleStructures, Mode::Create { settings, .. }) => {
+                settings.structures = !settings.structures;
+            }
+            (Action::ToggleBonus, Mode::Create { settings, .. }) => {
+                settings.bonus_chest = !settings.bonus_chest;
+            }
+            (Action::ToggleType, Mode::Create { settings, .. }) => {
+                settings.world_type = match settings.world_type {
+                    WorldType::Default => WorldType::Flat,
+                    WorldType::Flat => WorldType::Default,
+                };
+                if settings.world_type == WorldType::Flat && settings.generator_options.is_empty() {
+                    settings.generator_options = CLASSIC_FLAT.into();
+                }
+            }
             (Action::Cancel, _) => {
                 self.mode = Mode::List;
                 self.message = None;
@@ -506,6 +643,7 @@ impl WorldScreen {
                     settings: WorldSettings::default(),
                     cheats_set: false,
                     more: false,
+                    flat: None,
                 };
             }
             (Action::Recreate, Mode::List) if playable => {
@@ -515,9 +653,13 @@ impl WorldScreen {
                     self.mode = Mode::Create {
                         name: Field::new(&format!("Copy of {}", meta.name), MAX_NAME_CHARS),
                         seed: Field::new(&meta.seed.to_string(), 20),
-                        settings: meta.settings(),
+                        settings: WorldSettings {
+                            bonus_chest: false,
+                            ..meta.settings()
+                        },
                         cheats_set: true,
                         more: false,
+                        flat: None,
                     };
                     self.message = None;
                 }
@@ -598,7 +740,9 @@ impl WorldScreen {
                 },
             ) if !name.text.trim().is_empty() => {
                 let seed = seed_from_text(&seed.text).unwrap_or_else(random_seed);
-                let created = self.saves.create(&name.text, seed, *settings, now_ms());
+                let created = self
+                    .saves
+                    .create(&name.text, seed, settings.clone(), now_ms());
                 match created {
                     Ok((folder, _)) => {
                         self.mode = Mode::List;
@@ -618,7 +762,7 @@ impl WorldScreen {
                     ..
                 },
             ) if !name.text.trim().is_empty() => {
-                let result = self.saves.edit(folder, &name.text, *settings);
+                let result = self.saves.edit(folder, &name.text, settings.clone());
                 let folder = folder.clone();
                 self.mode = Mode::List;
                 match result {
@@ -641,7 +785,7 @@ impl WorldScreen {
     }
 
     fn refresh_to(&mut self, folder: &str) {
-        self.entries = self.saves.list();
+        self.reload();
         self.selected = self.entries.iter().position(|e| e.folder == folder);
     }
 
@@ -683,7 +827,8 @@ impl WorldScreen {
                             0.0,
                         );
                     }
-                    draw_entry(ui, font, entry, rect);
+                    let icon = self.icons.get(&entry.folder).copied();
+                    draw_entry(ui, font, entry, icon, rect);
                 }
                 if self.entries.is_empty() {
                     font.draw_centered(
@@ -700,6 +845,16 @@ impl WorldScreen {
                     let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, 22.0, &shown, rgb(RED));
                 }
+            }
+            Mode::Create {
+                flat: Some(code), ..
+            } => {
+                widgets::background(ui);
+                font.draw_centered(ui, w / 2.0, 12.0, "Superflat Customization", rgb(WHITE));
+                let field = Self::fields(size, &self.mode)[0];
+                font.draw(ui, field.x, 28.0, "Preset code", rgb(GRAY));
+                code.draw(ui, font, field, true, blink);
+                draw_layers(ui, font, &code.text, field, h - 60.0);
             }
             Mode::Create {
                 name,
@@ -789,9 +944,58 @@ impl WorldScreen {
     }
 }
 
-fn draw_entry(ui: &mut Ui, font: &BitmapFont, entry: &WorldEntry, rect: Rect) {
-    let x = rect.x + 4.0;
-    let max = rect.w - 8.0;
+fn draw_layers(ui: &mut Ui, font: &BitmapFont, code: &str, field: Rect, bottom: f32) {
+    let (left, right) = (field.x, field.x + field.w);
+    let Some(flat) = FlatTerrain::parse(code) else {
+        font.draw(
+            ui,
+            left,
+            field.y + 30.0,
+            "Invalid code: Classic Flat will be used",
+            rgb(RED),
+        );
+        return;
+    };
+    let biome = format!("Biome: {}", flat.biome());
+    font.draw(ui, left, field.y + 30.0, &biome, rgb(GRAY));
+    font.draw(ui, left, field.y + 44.0, "Layer Material", rgb(WHITE));
+    let label = "Height";
+    let label_w = font.rendered_width(ui, label);
+    font.draw(ui, right - label_w, field.y + 44.0, label, rgb(WHITE));
+    let mut y = field.y + 58.0;
+    for (id, meta, count) in flat.layers().into_iter().rev() {
+        if y + 9.0 > bottom {
+            font.draw(ui, left, y, "...", rgb(GRAY));
+            break;
+        }
+        let name = mako_world::blocks::block_def(id).name;
+        let line = if meta == 0 {
+            name.to_string()
+        } else {
+            format!("{name}:{meta}")
+        };
+        font.draw(ui, left, y, &line, rgb(GRAY));
+        let count = count.to_string();
+        let count_w = font.rendered_width(ui, &count);
+        font.draw(ui, right - count_w, y, &count, rgb(GRAY));
+        y += 11.0;
+    }
+}
+
+fn preset_name(code: &str) -> &'static str {
+    FLAT_PRESETS
+        .iter()
+        .find(|(_, preset)| *preset == code.trim())
+        .map_or("Custom", |(name, _)| name)
+}
+
+fn draw_entry(ui: &mut Ui, font: &BitmapFont, entry: &WorldEntry, icon: Option<u16>, rect: Rect) {
+    match icon {
+        Some(slot) => ui.icon(rect.x, rect.y, ICON, ICON, slot, rgb(WHITE)),
+        None => ui.rect(rect.x, rect.y, ICON, ICON, rgb(0x202020), 0.0),
+    }
+    let x = rect.x + TEXT_X;
+    let max = rect.w - TEXT_X - 4.0;
     match &entry.meta {
         Ok(meta) => {
             let title = fit(ui, font, &meta.name, max);
@@ -975,16 +1179,152 @@ mod tests {
                     "Generate Structures: ON".to_string(),
                     cx - 155.0,
                     100.0,
-                    false
+                    true
                 ),
-                ("World Type: Default".to_string(), cx + 5.0, 100.0, false),
+                ("World Type: Default".to_string(), cx + 5.0, 100.0, true),
                 ("Allow Cheats: OFF".to_string(), cx - 155.0, 151.0, true),
-                ("Bonus Chest: OFF".to_string(), cx + 5.0, 151.0, false),
+                ("Bonus Chest: OFF".to_string(), cx + 5.0, 151.0, true),
                 ("Done".to_string(), cx - 75.0, 187.0, true),
                 ("Create New World".to_string(), cx - 155.0, 212.0, true),
                 ("Cancel".to_string(), cx + 5.0, 212.0, true),
             ]
         );
+        press(&mut screen, "World Type: Default");
+        let customize = rects(&screen)
+            .into_iter()
+            .find(|r| r.0 == "Customize")
+            .expect("customize");
+        assert_eq!((customize.1, customize.2), (cx + 5.0, 120.0));
+    }
+
+    fn created(screen: &WorldScreen) -> &WorldSettings {
+        match &screen.mode {
+            Mode::Create { settings, .. } => settings,
+            _ => panic!("expected the create screen"),
+        }
+    }
+
+    #[test]
+    fn more_options_choose_structures_bonus_chest_and_a_superflat_preset() {
+        let (_guard, mut screen) = screen();
+        press(&mut screen, "Create New World");
+        type_name(&mut screen, "Flat");
+        press(&mut screen, "More World Options...");
+        press(&mut screen, "Generate Structures: ON");
+        press(&mut screen, "Bonus Chest: OFF");
+        press(&mut screen, "World Type: Default");
+        assert_eq!(created(&screen).generator_options, CLASSIC_FLAT);
+        press(&mut screen, "Customize");
+        assert!(matches!(screen.mode, Mode::Create { flat: Some(_), .. }));
+        press(&mut screen, "Preset: Classic Flat");
+        press(&mut screen, "Preset: Tunnelers' Dream");
+        press(&mut screen, "Cancel");
+        assert_eq!(created(&screen).generator_options, CLASSIC_FLAT);
+        press(&mut screen, "Customize");
+        press(&mut screen, "Preset: Classic Flat");
+        press(&mut screen, "Preset: Tunnelers' Dream");
+        press(&mut screen, "Done");
+        assert_eq!(created(&screen).generator_options, FLAT_PRESETS[2].1);
+        press(&mut screen, "Customize");
+        for _ in 0..200 {
+            screen.key(KeyCode::Backspace, None, SIZE);
+        }
+        screen.key(
+            KeyCode::KeyA,
+            Some("3;minecraft:bedrock,minecraft:glass;4"),
+            SIZE,
+        );
+        assert!(press(&mut screen, "Preset: Custom").is_none());
+        assert!(matches!(screen.mode, Mode::Create { flat: Some(_), .. }));
+        for _ in 0..200 {
+            screen.key(KeyCode::Backspace, None, SIZE);
+        }
+        screen.key(
+            KeyCode::KeyA,
+            Some("3;minecraft:bedrock,minecraft:glass;4"),
+            SIZE,
+        );
+        assert_eq!(screen.key(KeyCode::Enter, None, SIZE), None);
+        assert!(matches!(screen.mode, Mode::Create { flat: None, .. }));
+        assert_eq!(
+            created(&screen).generator_options,
+            "3;minecraft:bedrock,minecraft:glass;4"
+        );
+        let outcome = press(&mut screen, "Create New World");
+        assert_eq!(outcome, Some(Outcome::Play("Flat".into())));
+        let meta = screen.entries[0].meta.as_ref().expect("meta");
+        assert_eq!(meta.world_type, WorldType::Flat);
+        assert_eq!(
+            meta.generator_options,
+            "3;minecraft:bedrock,minecraft:glass;4"
+        );
+        assert!(!meta.structures);
+        assert!(meta.bonus_chest);
+    }
+
+    #[test]
+    fn recreate_copies_the_world_type_preset_and_structures_but_not_the_bonus_chest() {
+        let (_guard, mut screen) = screen();
+        let settings = WorldSettings {
+            world_type: WorldType::Flat,
+            generator_options: FLAT_PRESETS[6].1.into(),
+            structures: false,
+            bonus_chest: true,
+            ..WorldSettings::default()
+        };
+        screen
+            .saves
+            .create("Dunes", -5, settings, 0)
+            .expect("create");
+        screen.refresh();
+        screen.selected = Some(0);
+        press(&mut screen, "Re-Create");
+        let copy = created(&screen).clone();
+        assert_eq!(copy.world_type, WorldType::Flat);
+        assert_eq!(copy.generator_options, FLAT_PRESETS[6].1);
+        assert!(!copy.structures);
+        assert!(!copy.bonus_chest);
+        let outcome = press(&mut screen, "Create New World");
+        assert_eq!(outcome, Some(Outcome::Play("Copy of Dunes".into())));
+        let meta = screen
+            .entries
+            .iter()
+            .find(|e| e.folder == "Copy of Dunes")
+            .and_then(|e| e.meta.as_ref().ok())
+            .expect("copy");
+        assert_eq!(meta.seed, -5);
+        assert_eq!(meta.generator_options, FLAT_PRESETS[6].1);
+    }
+
+    #[test]
+    fn saved_world_icons_get_a_slot_and_are_uploaded_once() {
+        let (_guard, mut screen) = screen();
+        let (with_icon, _) = screen
+            .saves
+            .create("Pictured", 1, GameMode::Survival, 5)
+            .expect("create");
+        screen
+            .saves
+            .create("Plain", 2, GameMode::Survival, 1)
+            .expect("create");
+        let dir = screen.saves.dir(&with_icon).expect("dir");
+        let shot = mako_render::Screenshot {
+            width: 80,
+            height: 60,
+            rgba: vec![200; 80 * 60 * 4],
+        };
+        crate::world_icon::save(&dir, &shot).expect("icon");
+        screen.refresh();
+        assert_eq!(screen.icons.len(), 1);
+        assert_eq!(screen.icons.get(&with_icon), Some(&0));
+        let uploads = screen.take_icon_uploads();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!((uploads[0].1.width, uploads[0].1.height), (64, 64));
+        assert!(screen.take_icon_uploads().is_empty());
+        let mut ui = Ui::new();
+        let font = BitmapFont::from_atlas(&[]);
+        ui.begin(854, 480, 2.0);
+        screen.draw(&mut ui, &font, Instant::now());
     }
 
     #[test]
@@ -1166,6 +1506,7 @@ mod tests {
                 settings: WorldSettings::default(),
                 cheats_set: false,
                 more: false,
+                flat: None,
             },
             Mode::Create {
                 name: Field::new("x", 32),
@@ -1173,6 +1514,23 @@ mod tests {
                 settings: WorldSettings::default(),
                 cheats_set: false,
                 more: true,
+                flat: None,
+            },
+            Mode::Create {
+                name: Field::new("x", 32),
+                seed: Field::new("", 20),
+                settings: WorldSettings::default(),
+                cheats_set: false,
+                more: true,
+                flat: Some(Field::new(FLAT_PRESETS[1].1, MAX_PRESET_CHARS)),
+            },
+            Mode::Create {
+                name: Field::new("x", 32),
+                seed: Field::new("", 20),
+                settings: WorldSettings::default(),
+                cheats_set: false,
+                more: true,
+                flat: Some(Field::new("broken", MAX_PRESET_CHARS)),
             },
             Mode::Edit {
                 folder: "Draw".into(),

@@ -5,10 +5,13 @@ mod config;
 pub mod control;
 mod cooldown;
 mod crosshair;
+mod features;
 mod fly_boost;
 mod freelook;
 mod glint;
+mod hit_particles;
 pub mod keys;
+mod menu_blur;
 mod motion_blur;
 mod nick;
 mod old_animations;
@@ -16,6 +19,7 @@ mod paths;
 mod sneak;
 mod sprint;
 mod stopwatch;
+mod waypoints;
 mod zoom;
 
 pub use catalog::{
@@ -31,10 +35,13 @@ pub use config::{
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
+pub use features::{OTHER_FEATURES, ServerFeature, control_ids, server_features};
 pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
+pub use hit_particles::HitParticles;
 pub use keys::{Capture, KeyBind, KeyCapture};
+pub use menu_blur::MenuBlur;
 pub use motion_blur::{blend_weight, strength as motion_blur_strength};
 pub use nick::{
     DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
@@ -45,6 +52,11 @@ pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
+pub use waypoints::{
+    MAX_PER_WORLD, MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint, WaypointError, WaypointStore,
+    clean_name as clean_waypoint_name, server_key as waypoint_server_key,
+    world_key as waypoint_world_key,
+};
 pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
@@ -78,10 +90,16 @@ pub const HEALTH_INDICATOR: &str = "health_indicator";
 pub const COOLDOWNS: &str = "cooldowns";
 pub const GLINT_COLOR: &str = "glint_color";
 pub const MOTION_BLUR: &str = "motion_blur";
+pub const PARTICLE_CHANGER: &str = "particle_changer";
+pub const MENU_BLUR: &str = "menu_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const WAYPOINTS: &str = "waypoints";
+pub const PACK_DISPLAY: &str = "pack_display";
 pub const FULLBRIGHT: &str = "fullbright";
 pub const FLY_BOOST: &str = "fly_boost";
 pub const BLOCK_INFO: &str = "block_info";
 pub const TNT_COUNTDOWN: &str = "tnt_countdown";
+pub const CHUNK_BORDERS: &str = "chunk_borders";
+pub const SCROLL_TOOLTIPS: &str = "scroll_tooltips";
 pub const ENVIRONMENT: &str = "environment";
 pub const COSMETICS: &str = "cosmetics";
