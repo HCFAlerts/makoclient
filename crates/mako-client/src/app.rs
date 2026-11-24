@@ -2256,7 +2256,7 @@ impl App {
             self.ambient.clear();
             self.mods.zoom.cancel();
             self.mods.cooldowns.reset();
-            self.sim.respawn();
+            self.sim.respawn(changes.dimension.is_none());
             self.vehicle = None;
             self.camera_entity = None;
             self.sleeping = None;
@@ -2484,7 +2484,7 @@ impl App {
         let spawn = survival.respawn(&mut self.world, bed_surroundings.as_ref());
         let bed_missing = survival.take_bed_missing();
         self.sleeping = None;
-        self.sim.respawn();
+        self.sim.respawn(false);
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.clicker = Clicker::default();

@@ -280,6 +280,13 @@ impl<R: Ruleset> Player<R> {
         p
     }
 
+    pub fn respawned(&self) -> Self {
+        let mut p = Self::with_rules(0.0, 0.0, 0.0, 0.0, 0.0);
+        p.sensitivity = self.sensitivity;
+        p.sprinting = self.sprinting;
+        p
+    }
+
     pub fn set_position(&mut self, x: f64, y: f64, z: f64) {
         let half = f64::from(R::WIDTH / 2.0f32);
         let height = f64::from(R::HEIGHT);
