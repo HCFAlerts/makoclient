@@ -1,0 +1,11 @@
+# Teleport while standing, then sprint and jump in the first tick after the teleport.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 10
+12
+chat /tp Bot 212.5 131 -40.5 90 0
+1 forward sprint jump
+25 forward sprint
+end
