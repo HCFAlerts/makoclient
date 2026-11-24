@@ -58,6 +58,7 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
+use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -110,12 +111,14 @@ use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
 use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
+use crate::text_field;
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
 use crate::waypoints::{MarkerStyle, WaypointAction, WaypointMenu};
 use crate::weather::{RainCache, rain_radius};
+use crate::widgets::Field;
 use crate::widgets::Rect;
 use mako_import::HintState;
 
@@ -407,6 +410,7 @@ pub struct App {
     eye_fog: mako_render::daylight::EyeFog,
     dimension: Dimension,
     flat_world: bool,
+    chat_history: ChatHistory,
     weather: WeatherState,
     rain_cache: RainCache,
     mods: Mods,
@@ -437,21 +441,6 @@ fn settings_path() -> Option<std::path::PathBuf> {
 
 fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
-}
-
-fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
-    match code {
-        KeyCode::ArrowLeft => Some(EditKey::Left),
-        KeyCode::ArrowRight => Some(EditKey::Right),
-        KeyCode::Home => Some(EditKey::Home),
-        KeyCode::End => Some(EditKey::End),
-        KeyCode::Delete => Some(EditKey::Delete),
-        KeyCode::KeyA if ctrl => Some(EditKey::SelectAll),
-        KeyCode::KeyC if ctrl => Some(EditKey::Copy),
-        KeyCode::KeyX if ctrl => Some(EditKey::Cut),
-        KeyCode::KeyV if ctrl => Some(EditKey::Paste),
-        _ => None,
-    }
 }
 
 fn wheel_notches(delta: MouseScrollDelta) -> i32 {
@@ -1237,6 +1226,7 @@ impl App {
             eye_fog: mako_render::daylight::EyeFog::default(),
             dimension: Dimension::default(),
             flat_world: false,
+            chat_history: ChatHistory::default(),
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
             mods,
@@ -2641,7 +2631,7 @@ impl App {
                     return true;
                 }
                 if self.containers.wants_text()
-                    && let Some(edit) = edit_key(code, self.ctrl)
+                    && let Some(edit) = text_field::edit_key(code, self.ctrl)
                 {
                     let packets = self.containers.edit(
                         &self.world.inventory,
@@ -3954,10 +3944,10 @@ impl App {
             }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
             Action::Chat if first && self.in_game => {
-                self.open_screen(Screen::Chat(String::new()));
+                self.open_screen(Screen::chat(""));
             }
             Action::Command if first && self.in_game => {
-                self.open_screen(Screen::Chat("/".to_string()));
+                self.open_screen(Screen::chat("/"));
             }
             Action::Inventory if first => self.open_container(),
             Action::PickBlock if first => self.pick_block(),
@@ -4005,6 +3995,7 @@ impl App {
         let playing = screen == Screen::Playing && self.waiting_for_spawn.is_none();
         self.hud.achievements.release();
         if !matches!(screen, Screen::Chat(_)) {
+            self.chat_history.reset();
             self.hud.reset_chat_scroll();
         }
         if !playing {
@@ -4239,8 +4230,7 @@ impl App {
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
                 self.tab_completion.reset();
-                self.hud.screen =
-                    Screen::Chat(text.chars().take(crate::hud::MAX_CHAT_CHARS).collect());
+                self.hud.screen = Screen::chat(text);
             }
         }
     }
@@ -4578,7 +4568,7 @@ impl App {
                 }
                 let edit = match code {
                     KeyCode::Backspace => Some(EditKey::Backspace),
-                    _ => edit_key(code, self.ctrl),
+                    _ => text_field::edit_key(code, self.ctrl),
                 };
                 if let Some(edit) = edit
                     && self
@@ -4844,7 +4834,13 @@ impl App {
                     PhysicalKey::Code(code) => Some(code),
                     PhysicalKey::Unidentified(_) => None,
                 };
-                menu.key(key, event.text.as_deref(), event.repeat)
+                if key.is_some_and(|code| {
+                    menu.edit_text(code, self.ctrl, self.shift, &mut self.clipboard)
+                }) {
+                    WaypointAction::None
+                } else {
+                    menu.key(key, event.text.as_deref(), event.repeat)
+                }
             }
             WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } => {
                 WaypointAction::None
@@ -4961,7 +4957,8 @@ impl App {
         self.hud.push_chat(chat::legacy(&line, white), 0, now);
     }
 
-    fn tab_complete_chat(&mut self, mut text: String) {
+    fn tab_complete_chat(&mut self, line: Field) {
+        let mut text = line.before_cursor();
         let request = self.tab_completion.tab(&mut text);
         let local = request && self.net.is_none();
         if request && !local {
@@ -4973,7 +4970,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.hud.screen = Screen::Chat(text);
+        self.hud.screen = Screen::chat_at(&text, &line.after_cursor());
         if local {
             self.apply_tab_matches(matches, Instant::now());
         }
@@ -5133,11 +5130,14 @@ impl App {
     }
 
     fn apply_tab_matches(&mut self, matches: Vec<String>, now: Instant) {
-        let Screen::Chat(text) = &mut self.hud.screen else {
+        let Screen::Chat(line) = &self.hud.screen else {
             self.tab_completion.reset();
             return;
         };
-        if self.tab_completion.complete(text, matches) {
+        let (mut text, after) = (line.before_cursor(), line.after_cursor());
+        let list = self.tab_completion.complete(&mut text, matches);
+        self.hud.screen = Screen::chat_at(&text, &after);
+        if list {
             let list = self.tab_completion.matches().join(", ");
             self.hud
                 .push_chat(chat::legacy(&list, mako_render::rgb(0xffffff)), 1, now);
@@ -6633,7 +6633,7 @@ impl App {
             if let Some(capture) = &self.options.capture {
                 if capture.open_chat && self.game_frames == 2 {
                     self.mods.zoom.cancel();
-                    self.hud.screen = Screen::Chat(String::new());
+                    self.hud.screen = Screen::chat("");
                 }
                 if !self.capture_requested && self.game_frames >= capture.after_frames {
                     self.capture_requested = true;
@@ -7729,7 +7729,7 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();
                 self.shift = state.shift_key();
-                self.ctrl = state.control_key();
+                self.ctrl = state.control_key() && !state.alt_key();
             }
             WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -7828,6 +7828,13 @@ impl ApplicationHandler for App {
                     self.wait_for_saves();
                 }
                 if event.state == ElementState::Pressed
+                    && self
+                        .menu
+                        .edit(code, self.ctrl, self.shift, &mut self.clipboard)
+                {
+                    return;
+                }
+                if event.state == ElementState::Pressed
                     && let Some(menu_event) =
                         self.menu
                             .key(code, event.text.as_deref(), self.shift, &self.lang)
@@ -7848,7 +7855,7 @@ impl ApplicationHandler for App {
                     self.f3_held = pressed;
                 }
                 match self.hud.screen.clone() {
-                    Screen::Chat(text) => {
+                    Screen::Chat(line) => {
                         if !pressed {
                             return;
                         }
@@ -7858,13 +7865,30 @@ impl ApplicationHandler for App {
                         match code {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
+                                let text = line.text();
+                                self.chat_history.push(&text);
                                 self.send_typed_chat(&text);
                                 self.open_screen(Screen::Playing);
                             }
-                            KeyCode::Tab => self.tab_complete_chat(text),
-                            KeyCode::Backspace => self.hud.backspace(),
+                            KeyCode::Tab => self.tab_complete_chat(line),
+                            KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                                let recalled = if code == KeyCode::ArrowUp {
+                                    self.chat_history.older(&line.text())
+                                } else {
+                                    self.chat_history.newer()
+                                };
+                                if let Some(text) = recalled {
+                                    self.hud.screen = Screen::chat(text);
+                                }
+                            }
                             KeyCode::PageUp => self.hud.page_chat(true),
                             KeyCode::PageDown => self.hud.page_chat(false),
+                            _ if self.hud.edit_chat(
+                                code,
+                                self.ctrl,
+                                self.shift,
+                                &mut self.clipboard,
+                            ) => {}
                             _ => {
                                 if let Some(typed) = &event.text {
                                     self.hud.type_text(typed);
@@ -7964,7 +7988,7 @@ impl ApplicationHandler for App {
                         }
                         match code {
                             KeyCode::Enter if self.in_game => {
-                                self.open_screen(Screen::Chat(String::new()));
+                                self.open_screen(Screen::chat(""));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
                             _ => {}
@@ -8700,7 +8724,7 @@ mod tests {
         app.enter_world_in(&saves, &folder);
         assert!(app.hud.local);
         assert!(app.sky_state().flat);
-        app.hud.screen = Screen::Chat(String::new());
+        app.hud.screen = Screen::chat("");
         app.day.set(1_000);
         let survival = app.survival.as_mut().unwrap();
         survival.set_time(14_000);
@@ -8803,9 +8827,9 @@ mod tests {
             mako_integrated_server::Difficulty::Peaceful
         );
         assert!(meta.rules.keep_inventory);
-        app.hud.screen = Screen::Chat(String::new());
-        app.tab_complete_chat("/gamer".to_string());
-        assert_eq!(app.hud.screen, Screen::Chat("/gamerule".to_string()));
+        app.hud.screen = Screen::chat("");
+        app.tab_complete_chat(Field::new("/gamer", crate::hud::MAX_CHAT_CHARS));
+        assert_eq!(app.hud.screen, Screen::chat("/gamerule"));
         app.world_save.as_mut().unwrap().meta_mut().cheats = false;
         app.send_typed_chat("/time set 100");
         assert_eq!(app.survival.as_ref().unwrap().time_of_day(), 6000);
@@ -8818,7 +8842,7 @@ mod tests {
         let mut app = zoom_app();
         assert!(app.net.is_none());
         assert!(app.bind_event(Bind::Key(KeyCode::KeyT), true, false));
-        assert_eq!(app.hud.screen, Screen::Chat(String::new()));
+        assert_eq!(app.hud.screen, Screen::chat(""));
     }
 
     #[test]

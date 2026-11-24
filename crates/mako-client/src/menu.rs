@@ -20,6 +20,7 @@ use crate::menu_theme::Palette;
 use crate::net::Target;
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
+use mako_inventory::text_edit::Clipboard;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SERVERS: usize = 64;
@@ -1041,7 +1042,7 @@ impl Menu {
                     h / 4.0 + 96.0 + 18.0,
                     200.0,
                     "Done",
-                    !address.text.trim().is_empty() && !name.text.trim().is_empty(),
+                    !address.text().trim().is_empty() && !name.text().trim().is_empty(),
                     Action::Done,
                 ),
                 item(
@@ -1059,7 +1060,7 @@ impl Menu {
                     h / 4.0 + 96.0 + 12.0,
                     200.0,
                     "Join Server",
-                    !address.text.trim().is_empty(),
+                    !address.text().trim().is_empty(),
                     Action::Done,
                 ),
                 item(
@@ -1380,8 +1381,8 @@ impl Menu {
             ) => {
                 let entry = ServerEntry {
                     packs,
-                    name: name.text.trim().to_string(),
-                    address: address.text.trim().to_string(),
+                    name: name.text().trim().to_string(),
+                    address: address.text().trim().to_string(),
                     icon: None,
                 };
                 if entry.address.is_empty() || entry.name.is_empty() {
@@ -1398,7 +1399,7 @@ impl Menu {
                 self.open_servers(lang);
             }
             (Action::Done, Page::Direct { address }) => {
-                self.direct_address = address.text.trim().to_string();
+                self.direct_address = address.text().trim().to_string();
                 let address = self.direct_address.clone();
                 return self.connect_to(address);
             }
@@ -1614,6 +1615,20 @@ impl Menu {
             }
         }
         None
+    }
+
+    pub fn edit(
+        &mut self,
+        code: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        if let Some(worlds) = &mut self.worlds {
+            return worlds.edit(code, ctrl, shift, clipboard);
+        }
+        self.focused_field()
+            .is_some_and(|field| field.press(code, ctrl, shift, clipboard))
     }
 
     fn focused_field(&mut self) -> Option<&mut Field> {

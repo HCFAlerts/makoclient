@@ -5,6 +5,7 @@ use winit::keyboard::KeyCode;
 
 use crate::font::BitmapFont;
 use crate::widgets::{self, BUTTON_H, Field, Rect};
+use mako_inventory::text_edit::Clipboard;
 
 const BEACON_HEIGHT: f32 = 256.0;
 const NEAR_W: f32 = 0.05;
@@ -97,7 +98,7 @@ impl WaypointMenu {
     }
 
     pub fn submit(&self) -> WaypointAction {
-        let name = mako_mods::clean_waypoint_name(&self.field.text);
+        let name = mako_mods::clean_waypoint_name(&self.field.text());
         let color = self.color;
         match &self.editing {
             _ if name.is_empty() => WaypointAction::None,
@@ -109,6 +110,16 @@ impl WaypointMenu {
             },
             None => WaypointAction::Add { name, color },
         }
+    }
+
+    pub fn edit_text(
+        &mut self,
+        code: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        self.field.press(code, ctrl, shift, clipboard)
     }
 
     pub fn key(
