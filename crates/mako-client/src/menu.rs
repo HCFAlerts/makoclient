@@ -549,6 +549,8 @@ impl Menu {
     pub fn open_worlds(&mut self) {
         let mut screen = WorldScreen::new(Saves::new(self.worlds_root.clone()));
         screen.set_cursor(self.cursor.0, self.cursor.1);
+        self.icons.clear();
+        self.icons_dirty = true;
         self.worlds = Some(screen);
     }
 
@@ -654,6 +656,11 @@ impl Menu {
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
         self.icons.pump(renderer);
+        if let Some(worlds) = &mut self.worlds {
+            for (slot, image) in worlds.take_icon_uploads() {
+                renderer.set_server_icon(slot, &image);
+            }
+        }
     }
 
     fn poll_lan(&mut self, now: Instant) {

@@ -117,6 +117,7 @@ mod wallpaper;
 mod waypoints;
 mod weather;
 mod widgets;
+mod world_icon;
 mod world_screen;
 mod world_sounds;
 mod world_start;

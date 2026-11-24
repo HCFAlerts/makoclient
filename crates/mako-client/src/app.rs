@@ -173,6 +173,7 @@ const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
 const CHUNK_BORDER_RADIUS: i32 = 4;
+const ICON_WAIT_FRAMES: u8 = 5;
 pub(crate) const ENCHANT_BOOK_SCALE: f32 = 60.0;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
 const DEFAULT_CAPTURE_FRAMES: u32 = 300;
@@ -264,6 +265,7 @@ pub struct App {
     survival: Option<Survival>,
     mobs: Mobs,
     block_ticks: Option<BlockTicks>,
+    icon_leave: Option<u8>,
     world_save: Option<WorldSave>,
     saves_in_flight: Vec<SaveFlush>,
     world_pause_saved: bool,
@@ -1072,6 +1074,7 @@ impl App {
             survival: None,
             mobs: Mobs::default(),
             block_ticks: None,
+            icon_leave: None,
             world_save: None,
             saves_in_flight: Vec::new(),
             world_pause_saved: false,
@@ -1772,7 +1775,7 @@ impl App {
             }
         };
         let resume = meta.player.filter(|_| !player_data.dead);
-        let terrain = Terrain::with_generator(meta.seed, meta.generator);
+        let terrain = meta.terrain();
         let surface = Arc::new(WorldSurface::new(terrain, &store));
         let view = self.options.benchmark.as_ref().and_then(|b| b.view);
         let start = match view {
@@ -1825,6 +1828,18 @@ impl App {
         }
         survival.restore(&mut self.world, &player_data);
         survival.restore_tiles(&saved_tiles);
+        if meta.bonus_chest && meta.player.is_none() {
+            let mut dirty = Vec::new();
+            let mut rng = crate::survival::Rng::new(meta.seed as u64);
+            crate::survival::place_bonus_chest(
+                &mut self.world,
+                survival.tiles_mut(),
+                world_spawn,
+                &mut rng,
+                &mut dirty,
+            );
+            self.mesh_queue.push(&dirty);
+        }
         let columns: Vec<_> = self
             .world
             .columns()
@@ -2065,7 +2080,34 @@ impl App {
         }
     }
 
+    fn quit_to_title(&mut self) {
+        if self.icon_leave.is_some() {
+            return;
+        }
+        if self.sandbox.is_some() && self.world_save.is_some() && self.gfx.is_some() {
+            self.icon_leave = Some(0);
+            self.request_screenshot();
+        } else {
+            self.leave_game(Page::Title);
+        }
+    }
+
+    fn finish_icon_leave(&mut self, waited: u8) {
+        let shot = self.gfx.as_mut().and_then(|g| g.renderer.take_screenshot());
+        if shot.is_none() && waited < ICON_WAIT_FRAMES {
+            self.icon_leave = Some(waited + 1);
+            return;
+        }
+        if let (Some(shot), Some(save)) = (shot, &self.world_save)
+            && let Err(error) = crate::world_icon::save(save.dir(), &shot)
+        {
+            log::warn!("{error:#}");
+        }
+        self.leave_game(Page::Title);
+    }
+
     fn leave_game(&mut self, page: Page) {
+        self.icon_leave = None;
         self.close_world_save();
         let was_local = self.sandbox.is_some();
         self.menu
@@ -3281,7 +3323,7 @@ impl App {
         )
     }
 
-    fn poll_practice(&mut self) {
+    fn poll_practice(&mut self, paused: bool) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.singleplayer_view();
@@ -3289,6 +3331,7 @@ impl App {
         let Some(session) = self.sandbox.as_mut() else {
             return;
         };
+        session.set_paused(paused);
         session.set_view(view);
         session.set_look(look);
         session.set_ram_cap(self.game_options.chunk_cache_mib);
@@ -4068,7 +4111,7 @@ impl App {
                 self.open_screen(Screen::Playing);
             }
             MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
-            MenuAction::QuitToTitle => self.leave_game(Page::Title),
+            MenuAction::QuitToTitle => self.quit_to_title(),
             MenuAction::ConfirmAccountSwitch => self.open_screen(Screen::ConfirmAccountSwitch),
             MenuAction::SwitchAccount => {
                 self.leave_game(Page::Title);
@@ -6557,6 +6600,10 @@ impl App {
         if self.benchmark_shot_wait.is_some() {
             return;
         }
+        if let Some(waited) = self.icon_leave {
+            self.finish_icon_leave(waited);
+            return;
+        }
         if self.in_game {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
@@ -6804,10 +6851,6 @@ impl App {
 
         self.hud.stats.advance(Instant::now());
 
-        if self.in_game {
-            self.poll_practice();
-            self.sync_far_distance();
-        }
         let world_paused = self.sandbox.is_some()
             && matches!(
                 self.hud.screen,
@@ -6816,6 +6859,10 @@ impl App {
                     | Screen::Statistics
                     | Screen::ConfirmAccountSwitch
             );
+        if self.in_game {
+            self.poll_practice(world_paused);
+            self.sync_far_distance();
+        }
         if self.world_save.is_some() && self.in_game {
             if world_paused != self.world_pause_saved {
                 self.world_pause_saved = world_paused;
@@ -6922,6 +6969,9 @@ impl App {
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
             survival.set_view_distance(view);
+        }
+        if let Some(ticks) = &mut self.block_ticks {
+            ticks.set_radius(view);
         }
         if self.in_game && !world_paused {
             match &self.survival {
@@ -7157,7 +7207,9 @@ impl App {
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
-        let draw_hud = draw_hud && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud);
+        let draw_hud = draw_hud
+            && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
+            && self.icon_leave.is_none();
         let mut preview = None;
         let frame = HudFrame {
             font: &self.font,
@@ -7297,7 +7349,9 @@ impl App {
                 self.mod_menu.is_open(),
                 any_menu,
             )
-            .filter(|_| self.in_game && self.waiting_for_spawn.is_none());
+            .filter(|_| {
+                self.in_game && self.waiting_for_spawn.is_none() && self.icon_leave.is_none()
+            });
         gfx.renderer.set_background_blur(backdrop.is_some());
         if let Some(look) = backdrop {
             gfx.renderer.set_background_look(look);
@@ -8578,6 +8632,48 @@ mod tests {
         assert!(mako_import::list_backups(dir.path()).unwrap().is_empty());
         app.poll_launcher();
         assert_eq!(app.options.session, Some(session));
+    }
+
+    #[test]
+    fn a_new_flat_world_gets_one_bonus_chest_next_to_spawn() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = Saves::new(Some(root.path().to_path_buf()));
+        let settings = mako_integrated_server::WorldSettings {
+            world_type: mako_integrated_server::WorldType::Flat,
+            generator_options: mako_integrated_server::CLASSIC_FLAT.into(),
+            bonus_chest: true,
+            ..Default::default()
+        };
+        let (folder, _) = saves.create("Bonus", 5, settings, 0).unwrap();
+        let chests = |app: &App| {
+            let mut found = Vec::new();
+            for x in -9..=9 {
+                for z in -9..=9 {
+                    if app.world.block(x, 4, z).id() == 54 {
+                        found.push([x, 4, z]);
+                    }
+                }
+            }
+            found
+        };
+        let mut app = zoom_app();
+        app.enter_world_in(&saves, &folder);
+        assert_eq!(app.world.block(0, 3, 0).id(), 2);
+        let placed = chests(&app);
+        assert_eq!(placed.len(), 1);
+        let survival = app.survival.as_ref().unwrap();
+        assert!(
+            survival
+                .tiles()
+                .chest(placed[0])
+                .iter()
+                .any(Option::is_some)
+        );
+        app.leave_game(Page::Title);
+        app.wait_for_saves();
+        let mut again = zoom_app();
+        again.enter_world_in(&saves, &folder);
+        assert_eq!(chests(&again), placed, "the chest is placed once");
     }
 
     #[test]
