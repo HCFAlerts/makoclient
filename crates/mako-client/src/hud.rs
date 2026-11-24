@@ -508,7 +508,11 @@ impl Hud {
             Screen::Paused => self
                 .pause_buttons()
                 .find(|button| Self::button_rect(size, button).contains(self.cursor))
-                .and_then(|button| button.action),
+                .and_then(|button| button.action)
+                .map(|action| match action {
+                    MenuAction::Quit if self.local => MenuAction::QuitToTitle,
+                    action => action,
+                }),
             Screen::Achievements
                 if !self.stats.pending() && Map::done(size).contains(self.cursor) =>
             {
@@ -1220,6 +1224,8 @@ mod tests {
         let quit = Hud::button_rect(size, &BUTTONS[3]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
+        hud.local = true;
+        assert_eq!(hud.click(size), Some(MenuAction::QuitToTitle));
     }
 
     #[test]
