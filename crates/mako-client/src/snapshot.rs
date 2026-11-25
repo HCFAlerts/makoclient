@@ -572,7 +572,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
         | "mods-sidebar" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
-        "crosshair-editor" => Some(ModPage::Mod(
+        "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
                 .position(|info| info.id == mako_mods::CUSTOM_CROSSHAIR)?,
@@ -656,6 +656,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             config.set_value(id, "blur", mako_mods::SettingValue::Bool(true));
         }
     }
+    if name == "crosshair-settings" {
+        config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
         config.set_crosshair_pixels(Some(mako_mods::CrosshairPixels::default()));
@@ -683,6 +686,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open(page);
         }
         menu.pin_sidebar(name == "mods-sidebar");
+        menu.set_crosshair_editor(name == "crosshair-editor");
         if help {
             menu.show_help_now();
         }

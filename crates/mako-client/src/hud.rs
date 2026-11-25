@@ -13,7 +13,7 @@ use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
-use crate::crosshair::Crosshair;
+use crate::crosshair::{Crosshair, CrosshairContext};
 use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
@@ -242,6 +242,7 @@ pub struct Hud {
     pub debug: bool,
     pub hidden: bool,
     pub covered: bool,
+    pub crosshair_context: CrosshairContext,
     pub editing_layout: bool,
     pub hardcore: bool,
     pub border_warning: f32,
@@ -322,6 +323,7 @@ impl Hud {
             debug: false,
             hidden: false,
             covered: false,
+            crosshair_context: CrosshairContext::default(),
             editing_layout: false,
             hardcore: false,
             border_warning: 0.0,
@@ -733,7 +735,16 @@ impl Hud {
             && !self.editing_layout
         {
             if let Some(crosshair) = crosshair {
-                crosshair.draw(ui, (size.0 / 2.0, size.1 / 2.0));
+                if crosshair.visible(
+                    self.crosshair_context,
+                    matches!(self.screen, Screen::Chat(_)),
+                ) {
+                    crosshair.draw(
+                        ui,
+                        (size.0 / 2.0, size.1 / 2.0),
+                        self.crosshair_context.targeting,
+                    );
+                }
             } else {
                 Self::crosshair(ui, size);
             }
