@@ -2106,7 +2106,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 } else {
                     (0.6, 1.95)
                 };
-                mesh.fire(at, w, h, right, Vec3::NEG_Z, 0.0);
+                mesh.fire(at, w, h, right, Vec3::NEG_Z, 0);
             }
         }
         _ => {

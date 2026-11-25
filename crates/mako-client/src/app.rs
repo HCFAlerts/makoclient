@@ -284,7 +284,7 @@ pub struct App {
     free_fly: bool,
     own_burning: bool,
     chat_style: ChatStyle,
-    burning_ticks: f64,
+    fire_ticks: f64,
     input: Input,
     grabbed: bool,
     clicker: Clicker,
@@ -1093,7 +1093,7 @@ impl App {
             free_fly: false,
             own_burning: false,
             chat_style: ChatStyle::default(),
-            burning_ticks: 0.0,
+            fire_ticks: 0.0,
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
@@ -3460,6 +3460,7 @@ impl App {
     }
 
     fn overlay_view(&mut self, dt: f32) -> OverlayView {
+        self.fire_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         if !self.in_game || !self.sim.is_active() {
             return OverlayView::default();
         }
@@ -3468,11 +3469,10 @@ impl App {
             && !self.free_fly;
         let burning = first && self.gamemode != 3 && self.is_burning();
         let fire = burning.then_some(FireView {
-            frame: self.burning_ticks as u64,
+            frame: self.fire_ticks as u64,
             drop: self.mods.visual.fire_drop,
             alpha: FIRE_ALPHA * self.mods.visual.fire_alpha,
         });
-        self.burning_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         let helmet = self
             .world
             .inventory
@@ -5869,6 +5869,7 @@ impl App {
         let t = self.animator.partial();
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let tick = self.fire_ticks as u64;
         for (id, entity) in self.world.entities.iter() {
             if !entity.is_burning() {
                 continue;
@@ -5887,7 +5888,11 @@ impl App {
                 _ => continue,
             };
             let sample = motion.sample(t);
-            mesh.fire(sample.position, width, height, right, -forward, sample.age);
+            mesh.fire(sample.position, width, height, right, -forward, tick);
+        }
+        if self.is_burning() && self.view_perspective().is_third() && self.sim.is_active() {
+            let feet = self.sim.eye_position() - Vec3::Y * self.sim.player.eye_height();
+            mesh.fire(feet, 0.6, 1.8, right, -forward, tick);
         }
     }
 
