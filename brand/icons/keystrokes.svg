@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <g transform="translate(1 1.5)">
+    <g fill="#eef4fa" shape-rendering="crispEdges"><rect x="1" y="11" width="1" height="1"/><rect x="2" y="11" width="1" height="1"/><rect x="6" y="11" width="1" height="1"/><rect x="7" y="11" width="1" height="1"/><rect x="11" y="11" width="1" height="1"/><rect x="12" y="11" width="1" height="1"/><rect x="0" y="10" width="1" height="1"/><rect x="3" y="10" width="1" height="1"/><rect x="5" y="10" width="1" height="1"/><rect x="8" y="10" width="1" height="1"/><rect x="10" y="10" width="1" height="1"/><rect x="13" y="10" width="1" height="1"/><rect x="0" y="9" width="1" height="1"/><rect x="3" y="9" width="1" height="1"/><rect x="5" y="9" width="1" height="1"/><rect x="8" y="9" width="1" height="1"/><rect x="10" y="9" width="1" height="1"/><rect x="13" y="9" width="1" height="1"/><rect x="0" y="8" width="1" height="1"/><rect x="3" y="8" width="1" height="1"/><rect x="5" y="8" width="1" height="1"/><rect x="8" y="8" width="1" height="1"/><rect x="10" y="8" width="1" height="1"/><rect x="13" y="8" width="1" height="1"/><rect x="1" y="7" width="1" height="1"/><rect x="2" y="7" width="1" height="1"/><rect x="6" y="7" width="1" height="1"/><rect x="7" y="7" width="1" height="1"/><rect x="11" y="7" width="1" height="1"/><rect x="12" y="7" width="1" height="1"/><rect x="6" y="5" width="1" height="1"/><rect x="7" y="5" width="1" height="1"/><rect x="5" y="4" width="1" height="1"/><rect x="8" y="4" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="8" y="3" width="1" height="1"/><rect x="5" y="2" width="1" height="1"/><rect x="8" y="2" width="1" height="1"/><rect x="6" y="1" width="1" height="1"/><rect x="7" y="1" width="1" height="1"/></g>
+    <g fill="none" stroke="#eef4fa" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6.35 2.8L6.6 4.2L7 3.4L7.4 4.2L7.65 2.8"/>
+      <path d="M1.35 10.2L2 8.8L2.65 10.2M1.6 9.7H2.4"/>
+      <path d="M7.6 8.95Q7.4 8.8 7 8.8Q6.4 8.8 6.4 9.2Q6.4 9.5 7 9.5Q7.6 9.5 7.6 9.85Q7.6 10.2 7 10.2Q6.6 10.2 6.4 10.05"/>
+      <path d="M11.4 8.8V10.2H11.8Q12.6 10.2 12.6 9.5Q12.6 8.8 11.8 8.8Z"/>
+    </g>
+  </g>
+</svg>
