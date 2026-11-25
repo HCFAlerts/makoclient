@@ -605,7 +605,7 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 p.item(0.0, y, &ItemStack::new(item, 1, 0));
                 let mut buffer = itoa::Buffer::new();
                 let x = p.text(19.0, y + 4.0, buffer.format(seconds), p.ink);
-                p.text(x + 1.0, y + 4.0, "s", p.label);
+                p.text(19.0 + x + 1.0, y + 4.0, "s", p.label);
                 y += 17.0;
             }
             if y == 0.0 {
@@ -653,8 +653,8 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                         (true, false) => HARVEST_NO,
                         (false, _) => p.ink,
                     };
-                    let left = p.text(x, tool_y, "Tool", p.label);
-                    p.text(left + 4.0, tool_y, tool.name, color);
+                    let left = p.text(x, tool_y, "Tool:", p.label);
+                    p.text(x + left + 4.0, tool_y, tool.name, color);
                 }
                 None => {
                     p.text(x, if icon { 4.0 } else { 0.0 }, info.name, p.ink);
