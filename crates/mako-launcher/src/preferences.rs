@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::account::DEV_BUILD;
 use crate::mods::{self, ModKey};
 use crate::quick_setup::Mode;
+use crate::servers;
 use crate::update::Channel;
 use crate::versions;
 
@@ -24,7 +25,7 @@ pub enum GraphicsApi {
 }
 
 impl GraphicsApi {
-    pub fn offered() -> &'static [Self] {
+    pub const fn offered() -> &'static [Self] {
         if cfg!(windows) {
             &[Self::Dx12, Self::Vulkan]
         } else {
@@ -65,6 +66,9 @@ pub struct Preferences {
     pub quick_setup_offered: bool,
     pub quick_setup_mode: Mode,
     pub import_hint: HintState,
+    pub start_server: Option<String>,
+    pub keep_open: bool,
+    pub vertical_sync: bool,
 }
 
 impl Default for Preferences {
@@ -84,6 +88,9 @@ impl Default for Preferences {
             quick_setup_offered: false,
             quick_setup_mode: Mode::default(),
             import_hint: HintState::Open,
+            start_server: None,
+            keep_open: false,
+            vertical_sync: true,
         }
     }
 }
@@ -100,6 +107,13 @@ impl Preferences {
         }
         if versions::playable(&self.game_version).is_none() {
             bail!("Choose an available Minecraft version.");
+        }
+        if self
+            .start_server
+            .as_deref()
+            .is_some_and(|address| !servers::valid_address(address))
+        {
+            bail!("That server address is not valid.");
         }
         for (index, key) in self.enabled_mods.iter().enumerate() {
             if !mods::usable(key) || self.enabled_mods[..index].contains(key) {
@@ -148,6 +162,10 @@ impl Preferences {
         if versions::playable(&self.game_version).is_none() {
             self.game_version = versions::DEFAULT.into();
         }
+        self.start_server = self
+            .start_server
+            .take()
+            .filter(|address| servers::valid_address(address));
         let mut kept: Vec<ModKey> = Vec::new();
         for key in std::mem::take(&mut self.enabled_mods) {
             if mods::usable(&key) && !kept.contains(&key) {
@@ -220,6 +238,19 @@ mod tests {
             id: "keystrokes".into(),
         }];
         assert!(preferences.validate().is_err());
+    }
+
+    #[test]
+    fn start_server_is_validated_and_settled() {
+        let mut preferences = Preferences {
+            start_server: Some("mc.example.org:25570".into()),
+            ..Preferences::default()
+        };
+        assert!(preferences.validate().is_ok());
+        preferences.start_server = Some("--headless".into());
+        assert!(preferences.validate().is_err());
+        preferences.settle();
+        assert_eq!(preferences.start_server, None);
     }
 
     #[test]

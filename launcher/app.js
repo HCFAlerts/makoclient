@@ -39,9 +39,12 @@ let updateNotice = null;
 let sessionNotice = null;
 let shownCrash = null;
 let launchAfterSignIn = false;
-let startAfterSignIn = "launch_client";
+let startAfterSignIn = null;
 let startAfterDownload = null;
 let fileSamples = [];
+let savedServers = [];
+const serverReach = new Map();
+const SERVER_POLL = 60000;
 
 const defaults = {
   player_name: "MakoDev",
@@ -53,6 +56,9 @@ const defaults = {
   analytics: null,
   crash_reports: true,
   graphics_api: null,
+  start_server: null,
+  keep_open: false,
+  vertical_sync: true,
   failed_sessions: 0,
   safe_mode: false,
   quick_setup_offered: false,
@@ -60,24 +66,20 @@ const defaults = {
   import_hint: "open",
 };
 
-
+const previewReleases = `
+  26.3 26.2 26.1.2 26.1.1 26.1 1.21.11 1.21.10 1.21.9 1.21.8
+  1.21.7 1.21.6 1.21.5 1.21.4 1.21.3 1.21.2 1.21.1 1.21 1.8.9
+`
+  .trim()
+  .split(/\s+/);
 const previewCatalogue = {
-  versions: [
-    {
-      id: "1.8.9",
-      name: "Minecraft 1.8.9",
-      summary: "Legacy PvP",
-      protocol: 47,
-      available: true,
-    },
-    {
-      id: "1.21.11",
-      name: "Minecraft 1.21.11",
-      summary: "Modern SMP",
-      protocol: 774,
-      available: false,
-    },
-  ],
+  versions: previewReleases.map((id) => ({
+    id,
+    name: `Minecraft ${id}`,
+    summary: { "1.8.9": "Legacy PvP", "1.21.11": "Modern SMP" }[id] ?? "",
+    available: id === "1.8.9",
+  })),
+  graphics_apis: ["dx12", "vulkan"],
 };
 
 decorate();
@@ -173,7 +175,9 @@ function page(name) {
 }
 
 function settingInputs() {
-  return document.querySelectorAll("#settings-form input, #instance-dialog input");
+  return document.querySelectorAll(
+    "#settings-form input, #version-settings input, #version-settings select",
+  );
 }
 
 function fillSettings(includeName = true) {
@@ -182,14 +186,46 @@ function fillSettings(includeName = true) {
   if (includeName) $("#player-name").value = preferences.player_name;
   $("#checker").checked = preferences.checker;
   $("#instance-checker").checked = preferences.checker;
+  $("#instance-vsync").checked = preferences.vertical_sync ?? true;
   $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
   $("#analytics").checked = preferences.analytics === true;
   $("#graphics-api").value = preferences.graphics_api ?? "";
+  fillLaunchSettings();
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
   syncStateLabels();
+}
+
+function fillSelect(select, choices, value) {
+  select.replaceChildren(
+    ...choices.map(([choice, label]) => new Option(label, choice)),
+  );
+  select.value = value;
+}
+
+function fillLaunchSettings() {
+  const { graphics_api, start_server, keep_open } = state.preferences;
+  const apis = state.catalogue.graphics_apis;
+  $("#version-graphics-api-row").hidden = apis.length === 0;
+  fillSelect(
+    $("#version-graphics-api"),
+    [["", "Auto"], ...apis.map((api) => [api, API_NAMES[api]])],
+    graphics_api ?? "",
+  );
+  const servers = savedServers.map(({ name, address }) => [
+    address,
+    name || address,
+  ]);
+  if (start_server && !servers.some(([address]) => address === start_server))
+    servers.push([start_server, start_server]);
+  fillSelect(
+    $("#start-server"),
+    [["", "Title screen"], ...servers],
+    start_server ?? "",
+  );
+  $("#keep-open").value = keep_open ? "keep" : "hide";
 }
 
 function syncStateLabels() {
@@ -254,8 +290,8 @@ function renderBetaGate() {
   const gate = betaState();
   const locked = gate === "locked";
   $("#beta-gate").hidden = !locked;
-  $(".launch-main").hidden = locked;
-  $(".launch-row").hidden = locked;
+  $(".launch-split").hidden = locked;
+  $("#singleplayer").hidden = locked;
   $("#servers-launch").hidden = locked;
   $("#beta-gate-text").textContent = account().beta?.offline
     ? "Could not reach the beta server. Check your connection."
@@ -338,6 +374,9 @@ function updateSession() {
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   $("#stop").disabled = busy;
   $("#game-version").disabled = busy || session.running || filesRunning();
+  document.querySelectorAll(".quick-server").forEach((button) => {
+    button.disabled = launch.disabled;
+  });
   renderSessionNotice(session);
   maybeShowCrash();
   renderUpdate();
@@ -400,6 +439,7 @@ function renderUpdate() {
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
+  $("#news-release").textContent = `Mako Launcher ${version}`;
   const badge = environment(version);
   $("#env-badge").hidden = !badge;
   if (badge) {
@@ -562,66 +602,192 @@ function popover(button, panel, allowed = () => true) {
   return { close };
 }
 
-const versionMenu = popover($("#game-version"), $("#version-list"));
+const versionDialog = $("#version-dialog");
+$("#game-version").addEventListener("click", () => {
+  showVersionLine(null);
+  versionDialog.showModal();
+  $("#version-list [aria-current=true]")?.focus();
+});
+$("#version-settings").addEventListener("submit", (event) =>
+  event.preventDefault(),
+);
+$("#close-versions").addEventListener("click", () => versionDialog.close());
+$("#version-back").addEventListener("click", () => {
+  const line = $("#version-exact").dataset.line;
+  showVersionLine(null);
+  $(`#version-list [data-line="${line}"]`)?.focus();
+});
+
+const VERSION_ART = {
+  1.8: ["breach", "128,62"],
+  26: ["storm", "120,70"],
+  1.21: ["isle", "124,70"],
+};
+
+function artFor(line) {
+  return VERSION_ART[line] ?? ["dusk", "120,70"];
+}
+
+function versionLine(id) {
+  const [major, minor] = id.split(".");
+  return major === "1" ? `1.${minor}` : major;
+}
+
+function lineName(line, versions) {
+  return versions.length === 1 ? versions[0].id : `${line}.x`;
+}
+
+function versionLines() {
+  const lines = new Map();
+  for (const version of state.catalogue.versions) {
+    const line = versionLine(version.id);
+    if (!lines.has(line)) lines.set(line, []);
+    lines.get(line).push(version);
+  }
+  const ready = ([, versions]) => versions.some(({ available }) => available);
+  return new Map([...lines].sort((a, b) => ready(b) - ready(a)));
+}
+
+function span(className, textContent = "") {
+  return Object.assign(document.createElement("span"), {
+    className,
+    textContent,
+  });
+}
+
+function versionCard(line, versions, selected) {
+  const ready = versions.some((version) => version.available);
+  const item = document.createElement("li");
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "version-card";
+  card.dataset.line = line;
+  card.classList.toggle("soon", !ready);
+  card.setAttribute("aria-current", String(versionLine(selected) === line));
+  const picture = span("version-art");
+  [picture.dataset.art, picture.dataset.focus] = artFor(line);
+  const summary =
+    versions.length === 1 ? versions[0].summary : `${versions.length} versions`;
+  const info = span("version-info");
+  info.append(
+    span("option-name", `Mako ${lineName(line, versions)}`),
+    span("option-summary", summary),
+  );
+  card.append(picture, info);
+  if (!ready) card.append(span("version-soon", "Coming soon"));
+  item.append(card);
+  return item;
+}
 
 function versionOption(version, selected) {
   const item = document.createElement("li");
-  item.className = "menu-item version-option";
+  item.className = "exact-option";
   item.setAttribute("role", "option");
-  item.tabIndex = -1;
+  item.tabIndex = 0;
   item.dataset.value = version.id;
   item.setAttribute("aria-selected", String(version.id === selected));
   if (!version.available) item.setAttribute("aria-disabled", "true");
-  const text = document.createElement("span");
-  text.className = "option-text";
-  text.append(
-    Object.assign(document.createElement("span"), {
-      className: "option-name",
-      textContent: version.name,
-    }),
-    Object.assign(document.createElement("span"), {
-      className: "option-summary",
-      textContent: version.summary,
-    }),
-  );
-  const mark = document.createElement("span");
-  mark.className = "option-state";
-  if (!version.available) mark.textContent = "Coming soon";
-  else if (version.id === selected) mark.dataset.icon = "check";
-  item.append(text, mark);
+  item.append(span("option-name", version.id));
+  if (version.available) {
+    const mark = span("option-state");
+    mark.dataset.icon = version.id === selected ? "check" : "play";
+    item.append(mark);
+  }
   return item;
+}
+
+function showVersionLine(line) {
+  const exact = $("#version-exact");
+  const versions = versionLines().get(line) ?? [];
+  $("#version-title").textContent = line
+    ? `Mako ${lineName(line, versions)}`
+    : "Choose a version";
+  $("#version-back").hidden = !line;
+  $("#version-list").hidden = Boolean(line);
+  $("#version-detail").hidden = !line;
+  if (!line) return;
+  const ready = versions.some((version) => version.available);
+  const poster = $("#version-poster");
+  [poster.dataset.art, poster.dataset.focus] = artFor(line);
+  poster.classList.toggle("soon", !ready);
+  fitArt(poster);
+  exact.hidden = versions.length === 1;
+  $("#version-settings").hidden = !ready;
+  $("#version-detail").classList.toggle("upcoming", !ready);
+  $("#version-note").hidden = ready;
+  exact.dataset.line = line;
+  exact.replaceChildren(
+    ...versions.map((version) =>
+      versionOption(version, state.preferences.game_version),
+    ),
+  );
+  decorate(exact);
+  settingsFeedback("");
+  fillSettings(false);
 }
 
 function renderVersions() {
   const selected = state.preferences.game_version;
   $("#version-list").replaceChildren(
-    ...state.catalogue.versions.map((version) =>
-      versionOption(version, selected),
+    ...[...versionLines()].map(([line, versions]) =>
+      versionCard(line, versions, selected),
     ),
   );
-  decorate($("#version-list"));
-  const name = currentVersion()?.name ?? `Minecraft ${selected}`;
+  document
+    .querySelectorAll("#version-list [data-art]")
+    .forEach((art) => artObserver.observe(art));
   $("#game-version").dataset.value = selected;
-  $("#version-name").textContent = name;
-  $("#launch-version").textContent = name;
-  $("#instance-version").textContent = name;
+  $("#launch-version").textContent = `Mako Client ${selected}`;
   $("#about-game").textContent = selected;
 }
 
-$("#version-list").addEventListener("click", async (event) => {
-  const item = event.target.closest("[role=option]");
-  if (!item) return;
-  if (item.getAttribute("aria-disabled") === "true") {
-    notify(`${item.querySelector(".option-name").textContent} is coming soon.`);
+$("#version-list").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-line]");
+  if (!card) return;
+  const { line } = card.dataset;
+  const versions = versionLines().get(line);
+  showVersionLine(line);
+  if (versions.length === 1) {
+    if (versions[0].available) chooseVersion(versions[0].id);
+    $("#version-back").focus();
     return;
   }
-  versionMenu.close();
-  if (actionBusy() || item.dataset.value === state.preferences.game_version)
+  (
+    $("#version-exact [aria-selected=true]") ??
+    $("#version-exact [role=option]")
+  )?.focus();
+});
+
+$("#version-exact").addEventListener("keydown", (event) => {
+  const options = [...$("#version-exact").children];
+  const at = options.indexOf(document.activeElement);
+  if (at < 0) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    options[at].click();
     return;
+  }
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[
+    event.key
+  ];
+  if (!step) return;
+  event.preventDefault();
+  options[(at + step + options.length) % options.length].focus();
+});
+
+$("#version-exact").addEventListener("click", (event) => {
+  const item = event.target.closest("[role=option]");
+  if (!item || item.getAttribute("aria-disabled") === "true") return;
+  chooseVersion(item.dataset.value);
+});
+
+async function chooseVersion(id) {
+  if (actionBusy() || id === state.preferences.game_version) return;
   pending = "version";
   updateSession();
   try {
-    await save({ ...state.preferences, game_version: item.dataset.value });
+    await save({ ...state.preferences, game_version: id });
+    showVersionLine(versionLine(id));
     notify(`${currentVersion().name} selected.`);
   } catch (error) {
     notice(errorText(error), true);
@@ -630,7 +796,7 @@ $("#version-list").addEventListener("click", async (event) => {
     pending = null;
     updateSession();
   }
-});
+}
 
 let lastAccountError = null;
 const accountDrawer = $("#account-drawer");
@@ -733,10 +899,10 @@ function resumeLaunch(current) {
   if (!launchAfterSignIn || pending !== null) return;
   if (current.phase === "signed_in") {
     launchAfterSignIn = false;
-    const start = startAfterSignIn;
-    startAfterSignIn = "launch_client";
+    const next = startAfterSignIn ?? { command: "launch_client" };
+    startAfterSignIn = null;
     if (accountDrawer.open) accountDrawer.close();
-    setTimeout(() => launch(start));
+    setTimeout(() => launch(next.command, next.args));
   } else if (["signed_out", "failed"].includes(current.phase)) {
     launchAfterSignIn = false;
   }
@@ -948,11 +1114,11 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch(start = "launch_client") {
+async function launch(command = "launch_client", args = undefined) {
   if (state.session.running) return;
   if (needsSignIn()) {
     launchAfterSignIn = true;
-    startAfterSignIn = start;
+    startAfterSignIn = { command, args };
     openAccountDrawer();
     updateSession();
     if (["signed_out", "failed"].includes(account().phase))
@@ -970,13 +1136,102 @@ async function launch(start = "launch_client") {
     updateSession();
     return;
   }
-  if (!(await prepareGameFiles(start))) return;
-  await run(
-    "launch",
-    start,
-    undefined,
-    () => notice(null),
+  if (!(await prepareGameFiles({ command, args }))) return;
+  await run("launch", command, args, () => notice(null));
+}
+
+const previewServers = [
+  { name: "Local test server", address: "127.0.0.1:25570", icon: null },
+  { name: "Practice", address: "practice.example", icon: null },
+  { name: "Bridge duels", address: "duels.example", icon: null },
+];
+
+function reachText(reach) {
+  if (reach === undefined) return ["checking", "Checking…"];
+  if (reach === null) return ["offline", "Offline"];
+  const players = reach.online.toLocaleString("en-US");
+  return ["online", `${players} online`];
+}
+
+function serverButton(server) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "quick-server";
+  const reach = serverReach.get(server.address);
+  button.title = reach
+    ? `Join ${server.address} · ${reach.latency_ms} ms`
+    : `Join ${server.address}`;
+  button.dataset.address = server.address;
+  const icon = document.createElement(server.icon ? "img" : "span");
+  icon.className = "server-icon";
+  if (server.icon) {
+    icon.src = server.icon;
+    icon.alt = "";
+  } else icon.dataset.icon = "server";
+  const name = document.createElement("span");
+  name.className = "server-name";
+  name.textContent = server.name || server.address;
+  const meta = document.createElement("span");
+  meta.className = "server-meta";
+  const [phase, label] = reachText(reach);
+  meta.dataset.state = phase;
+  meta.textContent = label;
+  button.append(icon, name, meta);
+  button.addEventListener("click", () =>
+    launch("join_server", { address: server.address }),
   );
+  return button;
+}
+
+function renderServers() {
+  const box = $("#quick-servers");
+  if (savedServers.length === 0) {
+    const empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "quick-empty";
+    empty.textContent = "No saved servers yet";
+    empty.title = "Save servers in the game's Multiplayer screen to join them from here";
+    empty.addEventListener("click", () => page("servers"));
+    box.replaceChildren(empty);
+  } else box.replaceChildren(...savedServers.map(serverButton));
+  decorate(box);
+  box.hidden = false;
+  $("#servers-note").textContent = savedServers.length
+    ? `${savedServers.length} saved`
+    : "";
+  updateSession();
+}
+
+async function pingServers() {
+  await Promise.all(
+    savedServers.map(async ({ address }) => {
+      try {
+        serverReach.set(
+          address,
+          preview
+            ? { online: 3 + address.length * 37, max: 500, latency_ms: 24 }
+            : await invoke("ping_server", { address }),
+        );
+      } catch {
+        serverReach.set(address, null);
+      }
+    }),
+  );
+  renderServers();
+}
+
+async function loadServers() {
+  try {
+    savedServers = preview
+      ? previewOptions.has("servers")
+        ? previewServers
+        : []
+      : await invoke("saved_servers");
+  } catch {
+    savedServers = [];
+  }
+  renderServers();
+  await pingServers();
 }
 
 async function prepareGameFiles(start) {
@@ -995,7 +1250,7 @@ async function prepareGameFiles(start) {
 }
 
 $("#files-retry").addEventListener("click", () =>
-  launch(startAfterDownload ?? "launch_client"),
+  launch(startAfterDownload?.command, startAfterDownload?.args),
 );
 $("#files-cancel").addEventListener("click", () => {
   startAfterDownload = null;
@@ -1004,7 +1259,9 @@ $("#files-cancel").addEventListener("click", () => {
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
-$("#singleplayer").addEventListener("click", () => launch("launch_singleplayer"));
+$("#singleplayer").addEventListener("click", () =>
+  launch("launch_singleplayer"),
+);
 
 async function openBetaPage(target) {
   if (preview) {
@@ -1164,12 +1421,9 @@ $("#crash-open").addEventListener("click", async () => {
 $("#close-crash").addEventListener("click", () => crashDialog.close());
 
 $("#instance-settings").addEventListener("click", () => {
-  fillSettings(false);
-  $("#instance-dialog").showModal();
+  showVersionLine(versionLine(state.preferences.game_version));
+  versionDialog.showModal();
 });
-$("#close-instance").addEventListener("click", () =>
-  $("#instance-dialog").close(),
-);
 
 for (const dialog of document.querySelectorAll("dialog")) {
   if (
@@ -1298,6 +1552,9 @@ if (appWindow) {
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
+$("[data-news=changelog]").addEventListener("click", () =>
+  $("#build-dialog").showModal(),
+);
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
 
@@ -1345,6 +1602,7 @@ function saveSetting(key, value, label) {
 const settings = {
   checker: ["checker", "checker textures"],
   "instance-checker": ["checker", "checker textures"],
+  "instance-vsync": ["vertical_sync", "vertical sync"],
   "auto-update": ["auto_update", "automatic updates"],
   "crash-reports": ["crash_reports", "crash reports"],
   analytics: ["analytics", "usage statistics and benchmark results"],
@@ -1355,6 +1613,16 @@ for (const [id, [key, label]] of Object.entries(settings)) {
     syncStateLabels();
     saveSetting(key, control.checked, label);
   });
+}
+for (const [id, key, label, read] of [
+  ["version-graphics-api", "graphics_api", "the graphics API", (v) => v || null],
+  ["start-server", "start_server", "where PLAY starts", (v) => v || null],
+  ["keep-open", "keep_open", "the launcher window", (v) => v === "keep"],
+]) {
+  const control = document.getElementById(id);
+  control.addEventListener("change", () =>
+    saveSetting(key, read(control.value), label),
+  );
 }
 for (const radio of document.querySelectorAll("input[name=update-channel]")) {
   radio.addEventListener("change", () => {
@@ -1584,7 +1852,7 @@ async function refresh() {
       const outcome = gameFiles().progress.state;
       if (outcome === "finished") {
         startAfterDownload = null;
-        setTimeout(() => launch(next));
+        setTimeout(() => launch(next.command, next.args));
       } else if (outcome === "cancelled") {
         startAfterDownload = null;
       }
@@ -2259,6 +2527,10 @@ try {
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
+  loadServers();
+  setInterval(() => {
+    if (!document.hidden && document.body.dataset.page === "play") loadServers();
+  }, SERVER_POLL);
   setInterval(() => {
     if (!document.hidden) refresh();
   }, STATE_POLL);

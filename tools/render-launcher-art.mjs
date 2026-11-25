@@ -114,6 +114,8 @@ function ocean() {
     "#0e274b",
     "#11305a",
     "#153a6a",
+    "#1a4479",
+    "#215089",
   ]);
   const WATER = inks([
     "#0f3060",
@@ -153,7 +155,9 @@ function ocean() {
       const v = y / HORIZON;
       for (let x = 0; x < W; x++) {
         const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
-        put(x, y, band(SKY, v * (0.62 + 0.38 * v) + glow * glow * 0.16, x, y));
+        const horizon = Math.exp(-(HORIZON - y) / 16) * 0.2;
+        const base = Math.pow(v, 1.25) * 0.8;
+        put(x, y, band(SKY, base + horizon + glow * glow * 0.16, x, y));
       }
     }
   }
@@ -161,7 +165,7 @@ function ocean() {
   function drawStars() {
     const clear = MOON.r * 2.7;
     const bright = [];
-    for (let i = 0; i < 340; i++) {
+    for (let i = 0; i < 230; i++) {
       const x = Math.floor(random() * W);
       const y = Math.floor((1 - Math.sqrt(random())) * (HORIZON - 14));
       const roll = random();
@@ -188,17 +192,6 @@ function ocean() {
         put(x, y + 1, STAR[1]);
       }
     });
-    const meteor = [
-      [262, 24, C.white],
-      [261, 24, STAR[1]],
-      [260, 25, STAR[1]],
-      [259, 25, STAR[2]],
-      [258, 26, STAR[2]],
-      [257, 26, STAR[2]],
-      [255, 27, STAR[2]],
-      [253, 28, C.haloFaint],
-    ];
-    meteor.forEach(([x, y, c]) => put(x, y, c));
   }
 
   function drawMoon() {
@@ -381,32 +374,31 @@ function ocean() {
   }
 
   function drawMilkyWay() {
-    for (let y = 0; y < HORIZON - 12; y++) {
+    for (let y = 0; y < HORIZON - 20; y++) {
       const v = y / HORIZON;
       for (let x = 0; x < W; x++) {
-        const center = 122 - x * 0.36 + (noise(x / 38, 0.5, 77) - 0.5) * 18;
-        const off = Math.abs(y - center) / 24;
-        if (off > 1.3) continue;
-        const moon = distance(x, y, MOON.x, MOON.y) / (MOON.r * 3.2);
+        const center = 118 - x * 0.34 + (noise(x / 44, 0.5, 77) - 0.5) * 14;
+        const off = Math.abs(y - center) / 20;
+        if (off > 1) continue;
+        const moon = distance(x, y, MOON.x, MOON.y) / (MOON.r * 3.4);
         if (moon < 1) continue;
-        const fade = Math.min(1, (340 - x) / 80) * Math.min(1, moon - 1 + 0.4);
+        const fade = Math.min(1, (330 - x) / 90) * Math.min(1, moon - 1 + 0.3);
         if (fade <= 0) continue;
-        const cloud = noise(x / 16, y / 9, 501) * 0.6 + noise(x / 5, y / 4, 913) * 0.4;
-        const dust = noise(x / 9, y / 5, 377);
-        const k = (1 - off / 1.3) * cloud * fade;
-        const lane = dust > 0.68 && off < 0.5 ? 0.1 : 0;
-        if (k < 0.12) continue;
+        const cloud = noise(x / 22, y / 12, 501);
+        const k = smooth(1 - off) * cloud * fade;
+        if (k < 0.2) continue;
         const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
-        const base = v * (0.62 + 0.38 * v) + glow * glow * 0.16;
-        put(x, y, band(SKY, base + k * 0.42 - lane, x, y));
+        const horizon = Math.exp(-(HORIZON - y) / 16) * 0.2;
+        const base = Math.pow(v, 1.25) * 0.8 + horizon + glow * glow * 0.16;
+        put(x, y, band(SKY, base + k * 0.2, x, y));
       }
     }
-    for (let i = 0; i < 260; i++) {
-      const x = Math.floor(random() * 340);
-      const center = 122 - x * 0.36 + (noise(x / 38, 0.5, 77) - 0.5) * 18;
-      const y = Math.round(center + (random() + random() - 1) * 22);
-      if (y < 0 || y > HORIZON - 16) continue;
-      put(x, y, STAR[random() < 0.2 ? 1 : 2]);
+    for (let i = 0; i < 90; i++) {
+      const x = Math.floor(random() * 330);
+      const center = 118 - x * 0.34 + (noise(x / 44, 0.5, 77) - 0.5) * 14;
+      const y = Math.round(center + (random() + random() - 1) * 16);
+      if (y < 0 || y > HORIZON - 20) continue;
+      put(x, y, STAR[2]);
     }
   }
 
