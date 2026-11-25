@@ -25,8 +25,9 @@ Checked on the founder's Windows PC on 2026-11-20. Linux paths are the same fold
   - Child objects (`KEYSTROKE_KEY_W`, `ARMORSTATUS_HELMET_CHILD`, ...) hold sub-element positions. Use only the parent position.
   - Colours: `{"value": <signed ARGB int>, "chroma": bool}`.
   - Crosshair: `customCrosshair` is a `LCCH-<n>-<base64>` string. Decoding is a later step.
-- Video settings and keys: `~/.lunarclient/profiles/1.8/options.txt` (vanilla format) and `optionsLC.txt` (one JSON object with the same keys as strings, plus Lunar mod keys such as `"key_Zoom Key"`, `"key_Freelook"`).
-  - Lunar writes key names in the modern form (`key_key.forward:key.keyboard.w`) even in the 1.8 profile. We must convert these names to 1.8.9 LWJGL 2 key codes.
+- Video settings and keys: the game folder named by `settings.gameDirectory` in `~/.lunarclient/settings/launcher.json` (usually the standard `.minecraft`), files `options.txt` and `optionsLC.txt` (one JSON object with the same keys as strings, plus Lunar mod keys such as `"key_Zoom Key"`, `"key_Freelook"`, `"key_Waypoint Menu"`). Without that setting we use the newer of `profiles/1.8` and the standard `.minecraft`; `profiles/1.8` holds only old copies on current Lunar.
+  - A 1.8 file (no `version:` line, or a version below 1519) uses LWJGL 2 key codes (`key_key.forward:17`). A modern file uses names (`key_key.forward:key.keyboard.w`). Names are converted to LWJGL 2 codes. Numbers are trusted only in 1.8-style files.
+  - Lunar's own mod keys are also in the profile `mods.json` as `options` (`FREELOOK.freelook`, `ZOOM.zoomKeybind`) in LWJGL names such as `KEY_R`. The profile `controls.json` holds Lunar-only keys (emote wheel and so on), which are only listed as not imported.
 
 ### Feather Client
 

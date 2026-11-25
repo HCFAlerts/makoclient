@@ -1,3 +1,5 @@
+use std::time::{Duration, SystemTime};
+
 use mako_mods::{KeyBind, SettingValue};
 use serde_json::json;
 
@@ -317,7 +319,7 @@ fn feather_fixture(tmp: &TempDir, game: &str) {
     );
     tmp.write(
         &format!("{game}/feather/mc_options_v2.txt"),
-        "fov:90\nkey_key.forward:key.keyboard.up\nkey_key.jump:57\n",
+        "version:4671\nfov:90\nkey_key.forward:key.keyboard.up\nkey_key.jump:57\n",
     );
 }
 
@@ -715,4 +717,291 @@ fn account_files_are_never_opened() {
         tmp.write(path, &huge);
     }
     assert_eq!(collect(&tmp), before);
+}
+
+const LEGACY_OPTIONS: &str = "fov:0.625\nguiScale:2\nrenderDistance:64\nmaxFps:260\n\
+    soundCategory_master:0.5\nkey_key.forward:17\nkey_key.sprint:29\nkey_key.attack:-100\n\
+    key_of.key.zoom:46\nkey_Waypoint Menu:50\nkey_Mod Menu:54\nkey_Sprint Keybind:0\n\
+    resourcePacks:[\"Top.zip\",\"Bottom.zip\"]\n";
+
+fn key_setting(report: &ImportReport, id: &str) -> Option<SettingValue> {
+    change(report, id)?
+        .settings
+        .iter()
+        .find(|(key, _)| *key == "key")
+        .map(|(_, value)| *value)
+}
+
+fn launcher_game_folder(tmp: &TempDir, folder: &str) {
+    let path = tmp.0.join(folder);
+    tmp.write(
+        ".lunarclient/settings/launcher.json",
+        &json!({"settings": {"gameDirectory": path.to_str().unwrap()}}).to_string(),
+    );
+}
+
+#[test]
+fn lunar_reads_the_game_folder_named_in_the_launcher_settings() {
+    let tmp = TempDir::new();
+    launcher_game_folder(&tmp, "custom game");
+    tmp.write("custom game/options.txt", LEGACY_OPTIONS);
+    tmp.write(
+        "custom game/optionsLC.txt",
+        r#"{"key_Freelook":"19","lastLaunchedVersion":"v1_8"}"#,
+    );
+    tmp.write_bytes("custom game/servers.dat", &hypixel_servers());
+    tmp.write(
+        ".lunarclient/profiles/1.8/options.txt",
+        "version:4790\nguiScale:0\nfov:0.0\nkey_key.forward:key.keyboard.w\n",
+    );
+    tmp.write_bytes(
+        ".minecraft/servers.dat",
+        &nbt::write::servers(&[&[("ip", Some("old.example"), None)]]),
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        report.option_lines,
+        [
+            "fov:95",
+            "guiScale:2",
+            "renderDistance:64",
+            "maxFps:260",
+            "key_key.forward:17",
+            "key_key.sprint:29",
+            "key_key.attack:-100",
+            "resourcePacks:[\"Top.zip\",\"Bottom.zip\"]",
+        ]
+    );
+    assert_eq!(report.sounds, [("master".to_string(), 0.5)]);
+    let addresses: Vec<&str> = report
+        .servers
+        .iter()
+        .map(|server| server.address.as_str())
+        .collect();
+    assert_eq!(addresses, ["mc.hypixel.net", "minemen.club"]);
+}
+
+#[test]
+fn lunar_mod_keys_accept_legacy_key_codes() {
+    let tmp = TempDir::new();
+    launcher_game_folder(&tmp, "game");
+    tmp.write("game/options.txt", LEGACY_OPTIONS);
+    tmp.write(
+        "game/optionsLC.txt",
+        r#"{"key_Freelook":"19","key_Zoom Key":"key.keyboard.z","lastLaunchedVersion":"v1_8"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        key_setting(&report, mako_mods::ZOOM),
+        Some(SettingValue::Key(KeyBind::single(44)))
+    );
+    assert_eq!(
+        key_setting(&report, mako_mods::FREELOOK),
+        Some(SettingValue::Key(KeyBind::single(19)))
+    );
+    assert_eq!(
+        key_setting(&report, mako_mods::WAYPOINTS),
+        Some(SettingValue::Key(KeyBind::single(50)))
+    );
+    assert!(listed(&report, "key_Mod Menu", Reason::NoEquivalent));
+    assert!(
+        !report
+            .unmapped
+            .iter()
+            .any(|u| u.item == "key_Sprint Keybind")
+    );
+}
+
+#[test]
+fn lunar_optifine_zoom_key_is_used_when_lunar_has_none() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", "[]");
+    tmp.write(
+        ".lunarclient/profiles/1.8/options.txt",
+        "key_of.key.zoom:46\n",
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        key_setting(&report, mako_mods::ZOOM),
+        Some(SettingValue::Key(KeyBind::single(46)))
+    );
+}
+
+#[test]
+fn lunar_numeric_key_codes_are_ignored_in_modern_option_files() {
+    let tmp = TempDir::new();
+    tmp.write(
+        ".lunarclient/profiles/1.8/options.txt",
+        "version:4790\nkey_key.jump:57\nkey_key.forward:key.keyboard.w\n",
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(report.option_lines, ["key_key.forward:17"]);
+    assert!(listed(&report, "key_key.jump", Reason::KeyCodesUnknown));
+}
+
+#[test]
+fn lunar_without_launcher_settings_uses_the_freshest_options_folder() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", "[]");
+    tmp.write(".lunarclient/profiles/1.8/options.txt", "guiScale:1\n");
+    tmp.write(".minecraft/options.txt", "guiScale:3\n");
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let new = old + Duration::from_secs(1000);
+    tmp.set_modified(".lunarclient/profiles/1.8/options.txt", old);
+    tmp.set_modified(".minecraft/options.txt", new);
+    assert_eq!(run(&tmp, Client::Lunar).option_lines, ["guiScale:3"]);
+    tmp.set_modified(
+        ".lunarclient/profiles/1.8/options.txt",
+        new + Duration::from_secs(1000),
+    );
+    assert_eq!(run(&tmp, Client::Lunar).option_lines, ["guiScale:1"]);
+}
+
+#[test]
+fn lunar_launcher_game_folder_wins_even_when_another_folder_is_newer() {
+    let tmp = TempDir::new();
+    launcher_game_folder(&tmp, "game");
+    tmp.write("game/options.txt", "guiScale:2\n");
+    tmp.write(".minecraft/options.txt", "guiScale:3\n");
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    tmp.set_modified("game/options.txt", old);
+    tmp.set_modified(".minecraft/options.txt", old + Duration::from_secs(1000));
+    assert_eq!(run(&tmp, Client::Lunar).option_lines, ["guiScale:2"]);
+}
+
+#[test]
+fn lunar_launcher_settings_that_are_unusable_fall_back_to_the_profile_folder() {
+    for launcher in [
+        r#"{"settings":{"gameDirectory":"relative/path"}}"#,
+        r#"{"settings":{"gameDirectory":5}}"#,
+        r#"{"settings":{}}"#,
+    ] {
+        let tmp = TempDir::new();
+        tmp.write(".lunarclient/settings/launcher.json", launcher);
+        tmp.write(".lunarclient/profiles/1.8/options.txt", "guiScale:1\n");
+        assert_eq!(run(&tmp, Client::Lunar).option_lines, ["guiScale:1"]);
+    }
+}
+
+#[test]
+fn lunar_profile_mod_keys_override_the_options_file_and_ignore_unbound_ones() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"ZOOM":{"options":{"zoomKeybind":"KEY_Z"}},
+            "FREELOOK":{"options":{"freelook":"KEY_NONE"}},
+            "WAYPOINTS":{"options":{"addWaypoint":"KEY_N"}}}"#,
+    );
+    tmp.write(
+        ".lunarclient/profiles/1.8/optionsLC.txt",
+        r#"{"key_Zoom Key":"key.keyboard.c","key_Freelook":"key.keyboard.left.alt"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        key_setting(&report, mako_mods::ZOOM),
+        Some(SettingValue::Key(KeyBind::single(44)))
+    );
+    assert_eq!(
+        key_setting(&report, mako_mods::FREELOOK),
+        Some(SettingValue::Key(KeyBind::single(56)))
+    );
+    assert_eq!(key_setting(&report, mako_mods::WAYPOINTS), None);
+}
+
+#[test]
+fn lunar_own_controls_are_listed_when_bound() {
+    let tmp = TempDir::new();
+    lunar_fixture(&tmp, "{}");
+    tmp.write(
+        ".lunarclient/settings/game/pvp/controls.json",
+        r#"{"emoteWheelKeybind":"KEY_G","toggleChat":"KEY_NONE","toggleChatShift":false,"addWaypoint":"KEY_NONE"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert!(listed(&report, "emoteWheelKeybind", Reason::NoEquivalent));
+    for quiet in ["toggleChat", "toggleChatShift", "addWaypoint"] {
+        assert!(!report.unmapped.iter().any(|u| u.item == quiet), "{quiet}");
+    }
+}
+
+#[test]
+fn toggle_options_turn_on_the_toggle_mods_without_overriding_a_choice_made_in_the_client() {
+    let tmp = TempDir::new();
+    tmp.write(".lunarclient/settings/game/profile_manager.json", "[]");
+    tmp.write(
+        ".lunarclient/profiles/1.8/optionsLC.txt",
+        r#"{"toggleSprint":"true","toggleCrouch":"true"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    for id in [mako_mods::TOGGLE_SPRINT, mako_mods::TOGGLE_SNEAK] {
+        assert_eq!(change(&report, id).unwrap().enabled, Some(true), "{id}");
+    }
+
+    let tmp = TempDir::new();
+    lunar_fixture(&tmp, r#"{"TOGGLE_SNEAK":{"enabled":false}}"#);
+    tmp.write(
+        ".lunarclient/profiles/1.8/optionsLC.txt",
+        r#"{"toggleSprint":"true","toggleCrouch":"false"}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    for id in [mako_mods::TOGGLE_SPRINT, mako_mods::TOGGLE_SNEAK] {
+        assert_eq!(change(&report, id).unwrap().enabled, Some(false), "{id}");
+    }
+}
+
+#[test]
+fn lunar_hud_scale_comes_from_the_mod_options() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"POTION_EFFECTS":{"enabled":true,"position":"middleLeft","x":2.0,"y":-27.0,
+            "options":{"scale":1.5}},
+            "PING":{"enabled":true,"position":"topLeft","x":1.0,"y":1.0}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let scale = |id| change(&report, id).unwrap().placement.unwrap().scale;
+    assert_eq!(scale(mako_mods::POTION_STATUS), 1.5);
+    assert_eq!(scale(mako_mods::PING), 1.0);
+}
+
+#[test]
+fn feather_reads_the_freshest_of_its_options_file_and_the_game_options() {
+    let tmp = TempDir::new();
+    tmp.write(".feather/settings.json", "{}");
+    tmp.write(
+        ".minecraft/feather/mc_options_v2.txt",
+        "version:4671\nguiScale:1\ntoggleSprint:true\n",
+    );
+    tmp.write(".minecraft/options.txt", "guiScale:2\nkey_key.jump:57\n");
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let new = old + Duration::from_secs(1000);
+    tmp.set_modified(".minecraft/feather/mc_options_v2.txt", old);
+    tmp.set_modified(".minecraft/options.txt", new);
+    let report = run(&tmp, Client::Feather);
+    assert_eq!(report.option_lines, ["guiScale:2", "key_key.jump:57"]);
+    assert!(change(&report, mako_mods::TOGGLE_SPRINT).is_none());
+    tmp.set_modified(
+        ".minecraft/feather/mc_options_v2.txt",
+        new + Duration::from_secs(1000),
+    );
+    let report = run(&tmp, Client::Feather);
+    assert_eq!(report.option_lines, ["guiScale:1"]);
+    assert_eq!(
+        change(&report, mako_mods::TOGGLE_SPRINT).unwrap().enabled,
+        Some(true)
+    );
+}
+
+#[test]
+fn badlion_gui_scale_above_the_vanilla_steps_is_clamped() {
+    let tmp = TempDir::new();
+    tmp.write(".minecraft/bac/settings.txt", "anything");
+    tmp.write(
+        ".minecraft/options.txt",
+        "guiScale:5\nrenderDistance:48\nforceUnicodeFont:true\n",
+    );
+    let report = run(&tmp, Client::Badlion);
+    assert_eq!(
+        report.option_lines,
+        ["guiScale:3", "renderDistance:48", "forceUnicodeFont:true"]
+    );
 }
