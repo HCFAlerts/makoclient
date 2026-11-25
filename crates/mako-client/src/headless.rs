@@ -286,7 +286,7 @@ pub fn run(config: &Config) -> Result<()> {
                 return Err(anyhow::anyhow!(reason));
             }
             if changes.respawned {
-                sim.respawn();
+                sim.respawn(changes.dimension.is_none());
             }
             apply_windows(&mut world, std::mem::take(&mut changes.windows));
             if changes.health.is_some_and(|health| health <= 0.0) {

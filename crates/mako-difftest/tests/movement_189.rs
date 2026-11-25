@@ -402,6 +402,12 @@ fn apply_wire(
     let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
     let mut body = bytes.as_slice();
     match int(&message["id"])? {
+        0x07 => {
+            *player = player.respawned();
+            *max_health = Attribute::max_health();
+            world.effects.clear();
+            world.inventory = mako_world::Inventory::default();
+        }
         0x08 => {
             let packet = ServerTeleport::decode_body(&mut body)?;
             let pose = Pose {

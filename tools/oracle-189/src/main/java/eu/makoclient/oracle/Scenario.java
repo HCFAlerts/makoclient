@@ -92,6 +92,8 @@ final class Scenario {
 		Boolean fallingHit;
 		Float damage;
 		Blast explosion;
+		@SerializedName("server_respawn")
+		Integer serverRespawn;
 		@SerializedName("server_flags")
 		Integer serverFlags;
 		@SerializedName("server_speed")
