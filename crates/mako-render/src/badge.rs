@@ -54,8 +54,8 @@ mod tests {
         for run in BADGE_RUNS {
             assert!(run.x >= 0.0 && run.x + run.width <= BADGE_WIDTH);
             assert_eq!(run.color, WHITE);
-            for x in run.x as usize..(run.x + run.width) as usize {
-                let pixel = &mut drawn[run.y as usize][x];
+            let row = &mut drawn[run.y as usize];
+            for pixel in &mut row[run.x as usize..(run.x + run.width) as usize] {
                 assert_eq!(*pixel, b'.');
                 *pixel = b'#';
             }
@@ -63,6 +63,6 @@ mod tests {
         for (row, expected) in drawn.iter().zip(PIXELS) {
             assert_eq!(row, expected);
         }
-        assert!(BADGE_ADVANCE > BADGE_WIDTH);
+        const { assert!(BADGE_ADVANCE > BADGE_WIDTH) };
     }
 }

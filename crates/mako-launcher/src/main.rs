@@ -392,7 +392,9 @@ fn edit_server(
     name: String,
     address: String,
 ) -> std::result::Result<Vec<servers::Saved>, String> {
-    change_servers(state, |dir| servers::edit(dir, index, &current, &name, &address))
+    change_servers(state, |dir| {
+        servers::edit(dir, index, &current, &name, &address)
+    })
 }
 
 #[tauri::command]

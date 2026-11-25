@@ -404,7 +404,7 @@ mod tests {
         ui.sync(&world, &font, &lang, 0.016, 427.0, |_| true);
         let mut canvas = Ui::new();
         canvas.begin(854, 480, 2.0);
-        ui.draw(&mut canvas, &font);
+        ui.draw(&mut canvas, &font, false);
         assert_eq!(ui.local_name(), "Me");
         ui.set_local_name("You");
         assert_eq!(ui.local_name(), "You");
