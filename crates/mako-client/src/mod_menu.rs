@@ -43,6 +43,7 @@ const TAB_SECONDS: f32 = 0.18;
 const HELP_DELAY: f32 = 0.35;
 const HELP_W: f32 = 176.0;
 const HELP_TEXT: f32 = 5.4;
+const INFO_R: f32 = 3.4;
 const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 24.0;
 const GEAR_BUTTON: f32 = 18.0;
@@ -588,6 +589,7 @@ enum Hit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Help {
     Mod(usize),
+    Section(usize),
     Setting(usize, usize),
     Row(Row),
 }
@@ -1289,6 +1291,20 @@ fn chevron_left(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
 fn chevron_right(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     ui.line((cx - r * 0.5, cy - r), (cx + r * 0.5, cy), 1.3, color);
     ui.line((cx + r * 0.5, cy), (cx - r * 0.5, cy + r), 1.3, color);
+}
+
+fn info_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    ring(ui, (cx, cy), r, 0.8, 0.0, TAU, color);
+    let dot = r * 0.32;
+    ui.rect(
+        cx - dot / 2.0,
+        cy - r * 0.52 - dot / 2.0,
+        dot,
+        dot,
+        color,
+        dot / 2.0,
+    );
+    ui.line((cx, cy - r * 0.12), (cx, cy + r * 0.55), 0.9, color);
 }
 
 fn lock_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
@@ -3608,6 +3624,10 @@ impl ModMenu {
                 (def.label, def.help, looks.then_some(info.id))
             }
             Help::Row(row) => (row.text().0, row.help(), None),
+            Help::Section(i) => {
+                let (_, title, about, _) = SECTIONS[i.min(SECTIONS.len() - 1)];
+                (title, about, None)
+            }
         };
         let sample = HudFrame {
             sample: true,
@@ -4472,6 +4492,21 @@ impl ModMenu {
         }
     }
 
+    fn info_button(&mut self, ui: &mut Ui, (cx, cy): (f32, f32), target: Help) {
+        let hit = Hit::Help(target);
+        let color = if self.is_hovered(hit) {
+            rgb(TEXT)
+        } else {
+            alpha(self.palette.muted, 0.7)
+        };
+        info_icon(ui, (cx, cy), INFO_R, color);
+        let reach = INFO_R + 3.0;
+        self.push(
+            Rect::new(cx - reach, cy - reach, 2.0 * reach, 2.0 * reach),
+            hit,
+        );
+    }
+
     fn help_row(
         &mut self,
         ui: &mut Ui,
@@ -4643,7 +4678,8 @@ impl ModMenu {
     }
 
     fn draw_settings(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
-        let (section, title, about, _) = SECTIONS[self.section.min(SECTIONS.len() - 1)];
+        let index = self.section.min(SECTIONS.len() - 1);
+        let (section, title, _, _) = SECTIONS[index];
         let (rows, column) = if self.themes_only {
             let w = body.w.min(300.0);
             let x = body.x + ((body.w - w) / 2.0).round();
@@ -4654,7 +4690,7 @@ impl ModMenu {
         } else {
             (section_rows(section), body)
         };
-        ui.text(
+        let title_w = ui.text(
             column.x,
             column.y - 1.0,
             title,
@@ -4662,16 +4698,12 @@ impl ModMenu {
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let about_y = column.y + ui.line_height(8.4) - 1.0;
-        ui.text(
-            column.x,
-            about_y,
-            about,
-            5.4,
-            Weight::Regular,
-            self.palette.muted,
+        let center = (
+            column.x + title_w + 4.0 + INFO_R,
+            column.y - 1.0 + ui.line_height(8.4) / 2.0,
         );
-        let top = about_y + ui.line_height(5.4) + 8.0;
+        self.info_button(ui, center, Help::Section(index));
+        let top = column.y + ui.line_height(8.4) + 8.0;
         let list = Rect::new(column.x, top, column.w, column.y + column.h - top);
         let step = ROW_H + ROW_GAP;
         let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
@@ -7276,6 +7308,48 @@ mod tests {
         menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
         vertices(&mut menu, &mods, &fixture);
         assert_eq!(menu.help, None);
+    }
+
+    #[test]
+    fn section_info_icon_shows_the_description_on_hover() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        for (index, (section, ..)) in SECTIONS.iter().enumerate() {
+            click(&mut menu, &mut mods, &fixture, section_hit(*section));
+            menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
+            settle(&mut menu);
+            draw(&mut menu, &mods, &fixture);
+            let info = Hit::Help(Help::Section(index));
+            let rect = menu
+                .hits
+                .iter()
+                .find(|(_, hit)| *hit == info)
+                .map(|(rect, _)| *rect)
+                .unwrap_or_else(|| panic!("{info:?} is not on screen"));
+            assert!(rect.w <= 2.0 * (INFO_R + 3.0) && rect.h <= 2.0 * (INFO_R + 3.0));
+            assert!(
+                menu.hits
+                    .iter()
+                    .filter(|(_, hit)| matches!(hit, Hit::Flag(_) | Hit::Theme(_)))
+                    .all(|(row, _)| row.y >= rect.y + rect.h),
+                "the rows start below the title"
+            );
+            assert_eq!(menu.help, None);
+            let (x, y) = center_of(&menu, info);
+            menu.cursor(x, y, VIEW, &mut mods, &frame);
+            draw(&mut menu, &mods, &fixture);
+            assert_eq!(menu.help, Some(Help::Section(index)));
+            menu.advance(Some(HELP_DELAY * 1.1));
+            assert!(menu.help_visible());
+            let s = VIEW.menu_scale();
+            menu.cursor(x + (INFO_R + 6.0) * s, y, VIEW, &mut mods, &frame);
+            draw(&mut menu, &mods, &fixture);
+            assert_eq!(menu.help, None, "the hover area stays small");
+        }
     }
 
     #[test]
