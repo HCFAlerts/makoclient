@@ -10,8 +10,8 @@ use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, FrameContent,
-    HandArm, INVENTORY_MODEL_SCALE, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
-    PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
+    HandArm, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook, PlayerInstance,
+    PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
 };
 
 use crate::app::{
@@ -2840,6 +2840,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         server_pack: None,
         speed: None,
         saturation: None,
+        doll: false,
         sample: false,
     };
     if let Some((mods, Some(menu))) = &mut mod_scene {
@@ -3136,7 +3137,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &own,
             preview.anchor,
             preview.mouse,
-            INVENTORY_MODEL_SCALE,
+            preview.scale,
             held.as_ref(),
         );
     }

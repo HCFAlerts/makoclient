@@ -154,6 +154,7 @@ const INVISIBILITY: u8 = 14;
 const OWN_FLAG_INVISIBLE: u8 = 0x20;
 const OWN_FLAG_BURNING: u8 = 0x01;
 const PUMPKIN: u16 = 86;
+const DOLL_TURN: f32 = 30.0;
 const EFFECT_BLINDNESS: u8 = 15;
 const EFFECT_NIGHT_VISION: u8 = 16;
 const ENCHANTMENT_RESPIRATION: i16 = 5;
@@ -3457,6 +3458,43 @@ impl App {
         })
     }
 
+    fn hud_doll(&self) -> bool {
+        if !self.mods.active(mako_mods::PAPER_DOLL) || !self.sim.is_active() {
+            return false;
+        }
+        let player = &self.sim.player;
+        self.mods.config.choice(mako_mods::PAPER_DOLL, "show") == 0
+            || player.sprinting
+            || player.sneaking
+            || player.abilities.flying
+            || self.is_burning()
+    }
+
+    fn doll_preview(&self) -> Option<PlayerPreview> {
+        if !self.game_focused() && !matches!(self.hud.screen, Screen::Chat(_)) {
+            return None;
+        }
+        let (_, rect, scale) = self
+            .hud_layout
+            .iter()
+            .find(|(id, ..)| *id == mako_mods::PAPER_DOLL)?;
+        let (x, y) = hud_mods::DOLL_FEET;
+        let left = self.mods.config.choice(mako_mods::PAPER_DOLL, "side") == 1;
+        let pitch = self.sim.player.pitch.clamp(-75.0, 75.0).to_radians();
+        let side = rect.w - hud_mods::DOLL_SIZE.0 * scale;
+        Some(PlayerPreview {
+            anchor: (
+                rect.x + side / 2.0 + x * scale,
+                rect.y + side / 2.0 + y * scale,
+            ),
+            mouse: (
+                if left { DOLL_TURN } else { -DOLL_TURN },
+                -pitch.tan() * 40.0,
+            ),
+            scale: INVENTORY_MODEL_SCALE * scale,
+        })
+    }
+
     fn hud_saturation(&self) -> Option<f32> {
         self.has_vitals().then_some(self.saturation)
     }
@@ -4538,6 +4576,7 @@ impl App {
         self.mod_menu.set_options(&self.game_options);
         let info = self.hud_info();
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
+        let hud_doll = self.hud_doll();
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
@@ -4577,6 +4616,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            doll: hud_doll,
             sample: false,
         };
         let outcome = match event {
@@ -6474,7 +6514,7 @@ impl App {
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
-                INVENTORY_MODEL_SCALE,
+                preview.scale,
                 held.as_ref(),
             );
         }
@@ -7317,6 +7357,7 @@ impl App {
         let marker_style = self.marker_style().zip(waypoint_scope.clone());
         let waypoint_view = self.marker_view(&render_camera);
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
+        let hud_doll = self.hud_doll();
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7374,6 +7415,7 @@ impl App {
         let draw_hud = draw_hud
             && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
             && self.icon_leave.is_none();
+        let doll_shown = draw_hud && hud_doll && !self.hud.hidden;
         let mut preview = None;
         let frame = HudFrame {
             font: &self.font,
@@ -7409,6 +7451,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            doll: hud_doll,
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
@@ -7542,6 +7585,7 @@ impl App {
                 self.skins_loaded,
             );
         } else {
+            let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));
             self.push_inventory_player(&mut gui_models, preview);
             if let Some((anchor, pose)) = self.containers.book() {
                 gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);

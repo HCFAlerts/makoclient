@@ -86,6 +86,7 @@ Sent once, right after the client's `REGISTER`:
 | `saturation` | Saturation | No. It shows the saturation value the server sends with the food level. |
 | `compass` | Compass | No. It shows the own heading as a strip. |
 | `inventory_hud` | Inventory HUD | No. It shows the own inventory, which the client already has. |
+| `paper_doll` | Paper doll | No. It draws the own player model on the HUD. |
 | `low_fire` | Low fire | No. Drawing only: the flames on the screen while the own player burns sit lower or are more transparent. |
 | `view_model` | View model | No. Drawing only: moves and resizes the hand and the held item. |
 | `low_health` | Low health warning | No. It tints the screen edges from the own health the server sends. |

@@ -11,7 +11,7 @@ use mako_inventory::text_edit::{Clipboard, EditKey};
 use mako_inventory::{Kind, Session, TABS};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::EnchantItem;
-use mako_render::{BookPose, Ui, rgb, rgba};
+use mako_render::{BookPose, INVENTORY_MODEL_SCALE, Ui, rgb, rgba};
 use mako_world::{Effect, Effects, Inventory, ItemStack};
 
 use crate::anvil::AnvilField;
@@ -45,6 +45,7 @@ const ANVIL_FIELD: (i32, i32, i32, i32) = (62, 24, 103, 12);
 const ANVIL_FIELD_SHEET_V: f32 = 166.0;
 const ANVIL_DISABLED: u32 = 0x707070;
 const ANVIL_NAME_UNITS: usize = 40;
+const CREATIVE_MODEL_SCALE: f32 = 20.0;
 const BEACON_TEXT: u32 = 0xe0e0e0;
 const TRADE_TOOLTIP: usize = 100;
 const KNOB_U: f32 = 232.0;
@@ -70,6 +71,7 @@ const TICKS_PER_SECOND: i32 = 20;
 pub struct PlayerPreview {
     pub anchor: (f32, f32),
     pub mouse: (f32, f32),
+    pub scale: f32,
 }
 
 pub struct ContainerUi {
@@ -663,6 +665,7 @@ impl ContainerUi {
                         anchor.0 - self.mouse.0 as f32,
                         anchor.1 - PLAYER_EYE_LIFT - self.mouse.1 as f32,
                     ),
+                    scale: INVENTORY_MODEL_SCALE,
                 });
             }
             Kind::Beacon => {
@@ -1084,6 +1087,7 @@ impl ContainerUi {
                     anchor.0 - self.mouse.0 as f32,
                     anchor.1 - 30.0 - self.mouse.1 as f32,
                 ),
+                scale: CREATIVE_MODEL_SCALE,
             });
         }
         let slots = self.creative.slots(inv);

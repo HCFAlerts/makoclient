@@ -1223,6 +1223,7 @@ const MODS = [
   ["Saturation", "PvP HUD", "Shows the saturation the server sent with your food level."],
   ["Compass", "PvP HUD", "A compass strip that turns with you."],
   ["Inventory HUD", "PvP HUD", "Shows the items of your inventory on the screen."],
+  ["Paper doll", "PvP HUD", "Shows your own player model on the screen."],
   ["Low fire", "Visual", "Lowers the flames on your screen while you burn."],
   ["View model", "Visual", "Moves and resizes your hand and the item in it. Drawing only."],
   ["Low health warning", "Visual", "Tints the edges of the screen red while your health is low."],

@@ -51,6 +51,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `saturation` | Saturation | Shows the saturation the server sent with your food level. | Off |
 | `compass` | Compass | A compass strip that turns with you. | Off |
 | `inventory_hud` | Inventory HUD | Shows the items of your inventory on the screen. | Off |
+| `paper_doll` | Paper doll | Shows your own player model on the screen. | Off |
 | `low_fire` | Low fire | Lowers the flames on your screen while you burn. | Off |
 | `view_model` | View model | Moves and resizes your hand and the item in it. Drawing only. | Off |
 | `low_health` | Low health warning | Tints the edges of the screen red while your health is low. | Off |

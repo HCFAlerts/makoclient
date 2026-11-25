@@ -1614,6 +1614,13 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
                 color,
             );
         }
+        mako_mods::PAPER_DOLL => {
+            ring(ui, p(0.0, -0.58), 0.26 * r, w, 0.0, TAU, color);
+            ui.line(p(0.0, -0.3), p(0.0, 0.26), w * 1.3, color);
+            ui.line(p(-0.46, -0.1), p(0.46, -0.1), w * 1.3, color);
+            ui.line(p(0.0, 0.26), p(-0.3, 0.84), w * 1.3, color);
+            ui.line(p(0.0, 0.26), p(0.3, 0.84), w * 1.3, color);
+        }
         mako_mods::SPEEDOMETER => {
             ring(
                 ui,
@@ -5794,6 +5801,7 @@ mod tests {
                 server_pack: None,
                 speed: None,
                 saturation: None,
+                doll: false,
                 sample: false,
             }
         }

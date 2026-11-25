@@ -26,6 +26,16 @@ const HARVEST_NO: u32 = 0xff5555;
 const PANEL: u32 = 0x0f1217;
 const KEY: f32 = 20.0;
 const GAP: f32 = 2.0;
+pub const DOLL_SIZE: (f32, f32) = (40.0, 66.0);
+pub const DOLL_FEET: (f32, f32) = (20.0, 62.0);
+const DOLL_SHAPE: [(f32, f32, f32, f32); 6] = [
+    (12.5, 6.0, 15.0, 15.0),
+    (12.5, 22.0, 15.0, 21.0),
+    (4.0, 22.0, 7.5, 21.0),
+    (28.5, 22.0, 7.5, 21.0),
+    (12.5, 44.0, 7.0, 18.0),
+    (20.5, 44.0, 7.0, 18.0),
+];
 const DURATION_MAX: i32 = 32767;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,6 +94,7 @@ pub struct HudFrame<'a> {
     pub server_pack: Option<&'a str>,
     pub speed: Option<(f32, f32)>,
     pub saturation: Option<f32>,
+    pub doll: bool,
     pub sample: bool,
 }
 
@@ -754,6 +765,17 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             let x = p.text(0.0, 0.0, "Saturation", p.label);
             p.text(x + 4.0, 0.0, &format!("{saturation:.1}"), p.ink);
         }
+        mako_mods::PAPER_DOLL => {
+            if !frame.sample && !frame.doll {
+                return None;
+            }
+            p.grow(DOLL_SIZE.0, DOLL_SIZE.1);
+            if frame.sample {
+                for (x, y, w, h) in DOLL_SHAPE {
+                    p.rect(Rect::new(x, y, w, h), rgba(p.ink, 0.35), 1.0);
+                }
+            }
+        }
         mako_mods::COMPASS => compass(config, frame, p)?,
         mako_mods::INVENTORY_HUD => inventory_grid(config, frame, p)?,
         mako_mods::KEYSTROKES => keystrokes(config, frame, p),
@@ -1238,6 +1260,7 @@ mod tests {
             server_pack: None,
             speed: None,
             saturation: None,
+            doll: false,
             sample,
         }
     }
