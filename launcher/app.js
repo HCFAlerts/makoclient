@@ -86,7 +86,10 @@ const previewCatalogue = {
 
 decorate();
 startInfoTips();
-applyHero(document.getElementById("hero"), heroById(DEFAULT_HERO));
+applyHero(
+  document.getElementById("hero"),
+  heroById(preview ? previewOptions.get("hero") : DEFAULT_HERO),
+);
 
 const ART = {
   ocean: [480, 270],
