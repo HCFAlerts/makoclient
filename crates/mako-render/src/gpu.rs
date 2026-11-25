@@ -274,15 +274,17 @@ impl Worker {
                 run_worker(
                     &device,
                     &queue,
-                    &gate,
-                    &render_presenting,
+                    &WorkerSync {
+                        gate,
+                        presenting: render_presenting,
+                        low_latency,
+                    },
                     &render_stats,
                     &encoded,
                     &Replies {
                         delays: delay_sender,
                         spares: spare_sender,
                     },
-                    &low_latency,
                 );
             });
         let Ok(render) = render else {
@@ -378,16 +380,25 @@ struct Replies {
     spares: mpsc::Sender<Writes>,
 }
 
+struct WorkerSync {
+    gate: Arc<Gate>,
+    presenting: Arc<Gate>,
+    low_latency: Arc<AtomicBool>,
+}
+
 fn run_worker(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    gate: &Gate,
-    presenting: &Gate,
+    sync: &WorkerSync,
     stats: &WorkerStats,
     receiver: &mpsc::Receiver<Encoded>,
     replies: &Replies,
-    low_latency: &AtomicBool,
 ) {
+    let WorkerSync {
+        gate,
+        presenting,
+        low_latency,
+    } = sync;
     let mut limit = frames_in_flight(low_latency.load(Ordering::Relaxed));
     let mut in_flight = InFlight::new(limit);
     let mut limited = false;

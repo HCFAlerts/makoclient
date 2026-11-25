@@ -22,3 +22,14 @@ Run `mako-bench` before and after, with Low Latency Mode on and off: FPS, frame-
 - Try `QUEUED_FRAMES` 2 as a middle value if 1 costs FPS.
 - `GetRawInputBuffer` batching on Windows for 8 kHz mice, so one syscall returns many events.
 - Apply mouse look closer to the present (late latch) after the tick, using the newest accumulator value.
+
+## Benchmark: low latency mode (2026-11-25)
+
+Windows 11, AMD Radeon RX 6650 XT, DX12, `mako-bench --size 1280x720 --frames 20000`, hills scene, radius 12, vsync off. Four alternating pairs with the same binary, `--low-latency` off and on.
+
+| low latency | avg FPS (drawn) | presented FPS | 1 % low | 0.1 % low | p99 frame ms |
+|---|---|---|---|---|---|
+| off (3 queued, 3 in flight) | 4215 | 813 | 830 | 683 | 1.11-1.14 |
+| on (1 queued, 1 in flight) | 3768 | 866 | 1006 | 547 | 0.49-0.88 |
+
+Reading it: frames that reach the screen go up 6.5 % and the p99 frame time drops by 25-55 %, so the picture is newer when it is shown. Drawn FPS drops 11 % because fewer frames are encoded ahead and thrown away; those frames were never shown. The 0.1 % low is worse and varies a lot between runs (373-900), so it needs a longer run on Linux and on a weak iGPU before we tune further. Low latency mode stays on by default; players can turn it off in Video Settings.
