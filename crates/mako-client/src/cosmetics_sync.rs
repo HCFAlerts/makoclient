@@ -3,9 +3,11 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mako_auth::{Auth, AuthError, Endpoints, GameSession, MAX_LOOKUP, PlayerCosmetics, Secret};
+use mako_auth::{
+    Auth, AuthError, Endpoints, GameSession, MAX_LOOKUP, PlayerCosmetics, Redeem, Secret,
+};
 
-use crate::cosmetics::{CapeChoice, Owned, unlocked_in};
+use crate::cosmetics::{CapeChoice, Claim, Owned, item_label, unlocked_in};
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -13,17 +15,21 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 const TOKEN_REUSE: Duration = Duration::from_secs(50 * 60);
 const MAX_BATCHES_PER_SCAN: usize = 2;
 const MAX_KNOWN: usize = 4096;
+const NO_SESSION: &str = "Sign in with your Minecraft account to claim a code.";
+const NO_SERVER: &str = "The Mako server did not answer. Try again later.";
 const OWNED_EVERY: Duration = Duration::from_secs(5 * 60);
 
 enum Job {
     Equip(CapeChoice),
     Lookup(Vec<u128>),
     Refresh,
+    Redeem(String),
 }
 
 enum Answer {
     Capes(Found),
     Owned(Owned),
+    Claim(Claim),
 }
 
 impl From<Found> for Answer {
@@ -101,9 +107,17 @@ impl CosmeticsSync {
         players: impl Iterator<Item = u128>,
     ) {
         let Some(jobs) = self.jobs.clone() else {
+            if crate::cosmetics::take_claim().is_some() {
+                crate::cosmetics::set_claim(Claim::Failed(NO_SESSION));
+            }
             return;
         };
         self.receive(now);
+        if let Some(code) = crate::cosmetics::take_claim()
+            && jobs.send(Job::Redeem(code)).is_err()
+        {
+            crate::cosmetics::set_claim(Claim::Failed(NO_SERVER));
+        }
         if self.next_refresh.is_none_or(|at| now >= at) && jobs.send(Job::Refresh).is_ok() {
             self.next_refresh = Some(now + OWNED_EVERY);
         }
@@ -167,12 +181,21 @@ impl CosmeticsSync {
                     crate::cosmetics::set_owned(owned);
                     self.owned = Some(owned);
                 }
+                Ok(Answer::Claim(claim)) => {
+                    if matches!(claim, Claim::Done(_)) {
+                        self.next_refresh = Some(now);
+                    }
+                    crate::cosmetics::set_claim(claim);
+                }
                 Err(TryRecvError::Empty) => {
                     self.found = Some(found);
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.jobs = None;
+                    if crate::cosmetics::claim() == Claim::Sending {
+                        crate::cosmetics::set_claim(Claim::Failed(NO_SERVER));
+                    }
                     return;
                 }
             }
@@ -257,6 +280,14 @@ fn worker(
                     Err(error) => log::info!("cannot read owned cosmetics: {error}"),
                 }
             }
+            Job::Redeem(code) => {
+                let answer = signed_in(&auth, &session, &mut token, |secret| {
+                    auth.backend_redeem(secret, &code)
+                });
+                if outbox.send(Answer::Claim(claim_text(answer))).is_err() {
+                    return;
+                }
+            }
             Job::Lookup(asked) => {
                 let capes = lookup(&auth, &asked);
                 if outbox.send(Found { asked, capes }.into()).is_err() {
@@ -264,6 +295,25 @@ fn worker(
                 }
             }
         }
+    }
+}
+
+fn claim_text(answer: Result<Redeem, AuthError>) -> Claim {
+    match answer {
+        Ok(Redeem::Granted(items)) => {
+            let names: Vec<&str> = items.iter().filter_map(|item| item_label(item)).collect();
+            if names.is_empty() {
+                Claim::Done("Code claimed.".into())
+            } else {
+                Claim::Done(format!("Claimed: {}.", names.join(", ")))
+            }
+        }
+        Ok(Redeem::Invalid) => Claim::Failed("This code is not valid."),
+        Ok(Redeem::Used) => Claim::Failed("You already used this code."),
+        Ok(Redeem::Owned) => Claim::Failed("You already own everything this code gives."),
+        Err(AuthError::RateLimited) => Claim::Failed("Too many tries. Wait a minute."),
+        Err(AuthError::InvalidSession) => Claim::Failed("Restart the game and try again."),
+        Err(_) => Claim::Failed(NO_SERVER),
     }
 }
 
@@ -329,7 +379,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Lookup(uuids) => Some(uuids),
-                Job::Equip(_) | Job::Refresh => None,
+                Job::Equip(_) | Job::Refresh | Job::Redeem(_) => None,
             })
             .collect()
     }
@@ -380,7 +430,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Equip(cape) => Some(cape),
-                Job::Lookup(_) | Job::Refresh => None,
+                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
             })
             .collect();
         assert_eq!(equips, [CapeChoice::None]);
@@ -397,7 +447,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Equip(cape) => Some(cape),
-                Job::Lookup(_) | Job::Refresh => None,
+                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
             })
             .collect();
         assert_eq!(equips, [CapeChoice::MakoBeta, CapeChoice::None]);
@@ -481,6 +531,32 @@ mod tests {
         assert!(lookups(&inbox).is_empty());
         sync.tick(after + RETRY_AFTER, CapeChoice::None, None, [1].into_iter());
         assert_eq!(lookups(&inbox), [vec![1]]);
+    }
+
+    #[test]
+    fn claim_answers_are_clear() {
+        assert_eq!(
+            claim_text(Ok(Redeem::Granted(vec![
+                "beta".into(),
+                "mako_beta".into(),
+                "future".into()
+            ]))),
+            Claim::Done("Claimed: Beta access, Mako Beta.".into())
+        );
+        assert_eq!(
+            claim_text(Ok(Redeem::Granted(vec!["future".into()]))),
+            Claim::Done("Code claimed.".into())
+        );
+        for answer in [
+            Ok(Redeem::Invalid),
+            Ok(Redeem::Used),
+            Ok(Redeem::Owned),
+            Err(AuthError::RateLimited),
+            Err(AuthError::InvalidSession),
+            Err(AuthError::Offline),
+        ] {
+            assert!(matches!(claim_text(answer), Claim::Failed(_)));
+        }
     }
 
     #[test]

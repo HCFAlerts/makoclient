@@ -4698,6 +4698,9 @@ impl App {
             self.sounds.ui_click();
         }
         self.apply_mod_menu_options();
+        if outcome.save_settings {
+            self.save_settings();
+        }
         if let Some(page) = outcome.store {
             let url = crate::store::checkout_url(page, &self.player_name);
             if let Err(error) = crate::links::open(&url) {
