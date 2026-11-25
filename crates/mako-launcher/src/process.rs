@@ -69,10 +69,11 @@ pub struct ClientProcess {
     ended: Option<Session>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     Multiplayer,
     Singleplayer,
+    Join(String),
 }
 
 pub fn arguments(
@@ -108,9 +109,19 @@ pub fn arguments(
         args.push("--prefer-backend".into());
         args.push(api.flag().into());
     }
+    if !preferences.vertical_sync {
+        args.push("--no-vsync".into());
+    }
     match start {
         Start::Multiplayer => {}
         Start::Singleplayer => args.push("--singleplayer".into()),
+        Start::Join(address) => {
+            if !crate::servers::valid_address(&address) {
+                anyhow::bail!("That server address is not valid.");
+            }
+            args.push("--connect".into());
+            args.push(address);
+        }
     }
     Ok(args)
 }
@@ -584,6 +595,28 @@ mod tests {
             arguments(&preferences, None, Start::Singleplayer)?,
             singleplayer
         );
+        let joined: Vec<String> = expected
+            .iter()
+            .map(|item| (*item).to_string())
+            .chain(["--connect".into(), "mc.example.org:25570".into()])
+            .collect();
+        assert_eq!(
+            arguments(
+                &preferences,
+                None,
+                Start::Join("mc.example.org:25570".into())
+            )?,
+            joined
+        );
+        assert!(arguments(&preferences, None, Start::Join("--headless".into())).is_err());
+        preferences.vertical_sync = false;
+        let mut without_vsync = expected.clone();
+        without_vsync.push("--no-vsync");
+        assert_eq!(
+            arguments(&preferences, None, Start::Multiplayer)?,
+            without_vsync
+        );
+        preferences.vertical_sync = true;
         preferences.graphics_api = Some(crate::preferences::GraphicsApi::offered()[0]);
         let args = arguments(&preferences, None, Start::Multiplayer)?;
         let flag = args.iter().position(|arg| arg == "--prefer-backend");

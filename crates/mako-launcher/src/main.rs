@@ -16,6 +16,7 @@ mod preferences;
 mod process;
 mod quick_setup;
 mod roster;
+mod servers;
 mod update;
 mod versions;
 
@@ -25,7 +26,7 @@ use std::time::Instant;
 
 use account::Accounts;
 use anyhow::{Context, Result};
-use preferences::Preferences;
+use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -60,12 +61,14 @@ struct Catalogue {
     versions: &'static [versions::GameVersion],
     mods: &'static [mods::Mod],
     categories: &'static [mods::CategoryInfo],
+    graphics_apis: &'static [GraphicsApi],
 }
 
 const CATALOGUE: Catalogue = Catalogue {
     versions: versions::VERSIONS,
     mods: mods::MODS,
     categories: mods::CATEGORIES,
+    graphics_apis: GraphicsApi::offered(),
 };
 
 #[derive(Serialize)]
@@ -99,7 +102,9 @@ impl Launcher {
             .map(|root| {
                 versions::VERSIONS
                     .iter()
-                    .filter(|version| download::is_version_installed(&root, version.id))
+                    .filter(|version| {
+                        version.available && download::is_version_installed(&root, version.id)
+                    })
                     .map(|version| version.id.to_string())
                     .collect()
             })
@@ -344,6 +349,31 @@ async fn launch_singleplayer(
     start_client(app, state, process::Start::Singleplayer).await
 }
 
+#[tauri::command]
+async fn join_server(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    address: String,
+) -> CommandResult {
+    if !servers::valid_address(&address) {
+        return Err("That server address is not valid.".into());
+    }
+    start_client(app, state, process::Start::Join(address)).await
+}
+
+#[tauri::command]
+fn saved_servers() -> Vec<servers::Saved> {
+    servers::load(servers::game_config_dir().as_deref())
+}
+
+#[tauri::command]
+async fn ping_server(address: String) -> std::result::Result<servers::Reach, String> {
+    tauri::async_runtime::spawn_blocking(move || servers::ping(&address))
+        .await
+        .map_err(|_| "Could not reach the server.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
 async fn start_client(
     app: tauri::AppHandle,
     state: State<'_, Mutex<Launcher>>,
@@ -385,6 +415,10 @@ async fn start_client(
                 "The Minecraft 1.8.9 files are missing. Press Play again to download them."
             ),
         };
+        let start = match (start, launcher.preferences.start_server.clone()) {
+            (process::Start::Multiplayer, Some(address)) => process::Start::Join(address),
+            (start, _) => start,
+        };
         let args = process::arguments(&launcher.preferences, session.as_ref(), start)?;
         let provider: Arc<dyn link::Provider> = launcher.accounts.clone();
         launcher.process.launch(
@@ -397,7 +431,9 @@ async fn start_client(
         )?;
         launcher.snapshot()
     })?;
-    process::hide_until_exit(&app, client_running);
+    if !snapshot.preferences.keep_open {
+        process::hide_until_exit(&app, client_running);
+    }
     Ok(snapshot)
 }
 
@@ -903,7 +939,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer, join_server, saved_servers, ping_server, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }
