@@ -121,7 +121,36 @@ $bb = New-Grid
 Add-Rows $bb @{ 0 = @(2, 6, 7, 11); 1 = @(2, 3, 5, 8, 10, 11); 2 = @(2, 4, 9, 11); 3 = @(2, 11); 4 = @(2..11) }
 Add-Box $bb 0 7 13 10; Add-Fill $bb 1 8 8 9
 New-Icon 'boss-bar' $bb '' 1 2.5
-$batch = 'combo', 'scoreboard', 'chat', 'tab-list', 'titles', 'boss-bar'
+$sm = New-Grid
+for ($r = 1; $r -le 11; $r++) { $e = [Math]::Min($r - 1, 11 - $r); Add-Cell $sm 0 $r; Add-Cell $sm $e $r; Add-Cell $sm 7 $r; Add-Cell $sm (7 + $e) $r }
+New-Icon 'speedometer' $sm '' 1.5 1.5
+
+$st = New-Grid
+$in = { param($x, $y) for ($k = 0; $k -le 20; $k++) { $q = $k / 20; $mx = 9.2 + $q * (4.2 - 9.2); $my = 4.4 + $q * (8.8 - 4.4); $rr = 4.0 * (1 - $q) + 0.8 * $q; if ([Math]::Pow($x + 0.5 - $mx, 2) + [Math]::Pow($y + 0.5 - $my, 2) -le $rr * $rr) { return $true } }; $false }
+for ($c = 0; $c -le 13; $c++) { for ($r = 0; $r -le 12; $r++) { if ((& $in $c $r) -and (-not (& $in ($c - 1) $r) -or -not (& $in ($c + 1) $r) -or -not (& $in $c ($r - 1)) -or -not (& $in $c ($r + 1)))) { Add-Cell $st $c $r } } }
+Add-Rows $st @{ 9 = @(3); 10 = @(0, 2); 11 = @(0, 1); 12 = @(1, 2) }
+New-Icon 'saturation' $st '      <path d="M8.6 2.4Q10.6 1.9 11.4 3.9"/>' 1 1.5
+
+$cp = New-Grid
+Add-Rows $cp @{ 0 = @(4..8); 1 = @(2, 3, 9, 10); 2 = @(1, 11); 3 = @(1, 11); 4 = @(0, 12); 5 = @(0, 12); 6 = @(0, 12); 7 = @(0, 12); 8 = @(0, 12); 9 = @(1, 11); 10 = @(1, 11); 11 = @(2, 3, 9, 10); 12 = @(4..8) }
+$in = { param($x, $y) $u = (($x - 6) - ($y - 6)) / 2; $v = (($x - 6) + ($y - 6)) / 2; [Math]::Abs($u) / 3.7 + [Math]::Abs($v) / 1.8 -le 1 }
+for ($c = 0; $c -le 12; $c++) { for ($r = 0; $r -le 12; $r++) { if (& $in $c $r) { $u = ($c - $r) / 2; if ($u -ge 0 -or -not (& $in ($c - 1) $r) -or -not (& $in ($c + 1) $r) -or -not (& $in $c ($r - 1)) -or -not (& $in $c ($r + 1))) { Add-Cell $cp $c $r } } } }
+New-Icon 'compass' $cp '      <path d="M6.5 1.4V2.4M6.5 10.6V11.6M1.4 6.5H2.4M10.6 6.5H11.6"/>' 1.5 1.5
+
+$iv = New-Grid
+foreach ($c in 0, 4, 8, 12) { Add-Fill $iv $c 0 $c 8 }
+foreach ($r in 0, 4, 8) { Add-Fill $iv 0 $r 12 $r }
+Add-Rows $iv @{ 1 = @(2); 2 = @(1, 3); 3 = @(2); 5 = @(11); 6 = @(10); 7 = @(9) }
+New-Icon 'inventory-hud' $iv '' 1.5 3.5
+
+$lf = New-Grid
+Add-Rows $lf @{ 1 = @(6); 2 = @(5, 7); 3 = @(4, 7, 9); 4 = @(3, 8, 9); 5 = @(2, 9); 6 = @(1, 9); 7 = @(1, 9); 8 = @(0, 9); 9 = @(0, 9); 10 = @(1, 8); 11 = @(2..7) }
+New-Icon 'low-fire' $lf '      <path d="M4.8 10.8Q2.6 9.8 4.6 6.4Q5.4 8.4 6.8 9.2Q7 10.8 4.8 10.8Z"/><path d="M12.2 4V11.4M10.6 9.8L12.2 11.4L13.8 9.8"/>' 0.8 1.5
+
+$vb = New-Grid
+Add-Rows $vb @{ 0 = @(6); 1 = @(4, 5, 7, 8); 2 = @(3, 5, 7, 9, 10); 3 = @(3, 5, 7, 9, 11); 4 = @(0, 1, 3, 5, 7, 9, 11); 5 = @(0, 2, 3, 11); 6 = @(1, 3, 11); 7 = @(2, 11); 8 = @(3, 10); 9 = @(4, 9); 10 = @(4, 9); 11 = @(4, 9); 12 = @(4, 9) }
+New-Icon 'view-model' $vb '' 1 1.5
+$batch = 'speedometer', 'saturation', 'compass', 'inventory-hud', 'low-fire', 'view-model'
 $html = "$s\batch.html"
 $imgs = ($batch | ForEach-Object { $u = ([Uri]"$Root\$_.svg").AbsoluteUri; $q = ([Uri]"$Root\$_-24.png").AbsoluteUri; "<div style='text-align:center;width:130px'><img src='$u' width='110'><div style='display:flex;justify-content:center;align-items:center;gap:14px;height:56px'><img src='$u' width='48'><img src='$q' width='24'></div><div style='color:#7d8796;font:11px sans-serif;margin-top:6px'>$_</div></div>" }) -join ''
 "<!doctype html><html><body style='margin:0;background:#151a22;display:flex;gap:20px;align-items:flex-start;padding:20px'>$imgs</body></html>" | Set-Content $html
