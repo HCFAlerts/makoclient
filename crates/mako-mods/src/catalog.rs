@@ -301,6 +301,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Adds the item in your hand under the armor.",
                 true,
             ),
+            toggle(
+                "held_tools_only",
+                "Held item: tools and weapons only",
+                "Shows the item in your hand only if it has durability, like swords, tools and bows.",
+                false,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
