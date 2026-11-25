@@ -317,6 +317,7 @@ pub struct GameOptions {
     pub max_fps: u32,
     pub chunk_cache_mib: u32,
     pub vsync: bool,
+    pub low_latency: bool,
     pub inactivity_fps: InactivityFps,
     pub gui_scale: u8,
     pub fullscreen: bool,
@@ -365,6 +366,7 @@ impl Default for GameOptions {
             max_fps: 120,
             chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
+            low_latency: true,
             inactivity_fps: InactivityFps::default(),
             gui_scale: 0,
             fullscreen: false,
@@ -468,6 +470,7 @@ impl GameOptions {
         self.max_fps = defaults.max_fps;
         self.chunk_cache_mib = defaults.chunk_cache_mib;
         self.vsync = defaults.vsync;
+        self.low_latency = defaults.low_latency;
         self.inactivity_fps = defaults.inactivity_fps;
         self.fullscreen = defaults.fullscreen;
         self.fullscreen_mode = defaults.fullscreen_mode;
@@ -565,6 +568,10 @@ impl GameOptions {
 
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
+    }
+
+    pub fn low_latency_label(&self) -> String {
+        format!("Low Latency Mode: {}", on_off(self.low_latency))
     }
 
     pub fn inactivity_fps_label(&self) -> String {
@@ -869,6 +876,11 @@ impl GameOptions {
                     self.vsync = v;
                 }
             }
+            "makoLowLatency" => {
+                if let Some(v) = parse_bool(value) {
+                    self.low_latency = v;
+                }
+            }
             "fullscreen" => {
                 if let Some(v) = parse_bool(value) {
                     self.fullscreen = v;
@@ -1061,6 +1073,7 @@ impl GameOptions {
         line("maxFps", self.max_fps.to_string());
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
+        line("makoLowLatency", self.low_latency.to_string());
         line(
             "makoInactivityFps",
             self.inactivity_fps.as_str().to_string(),
@@ -1167,6 +1180,7 @@ mod tests {
             render_distance: 24,
             max_fps: UNLIMITED_FPS,
             vsync: !defaults.vsync,
+            low_latency: !defaults.low_latency,
             inactivity_fps: InactivityFps::Off,
             fullscreen: !defaults.fullscreen,
             fancy_graphics: !defaults.fancy_graphics,
@@ -1203,6 +1217,7 @@ mod tests {
             render_distance: 6,
             max_fps: UNLIMITED_FPS,
             vsync: false,
+            low_latency: false,
             inactivity_fps: InactivityFps::Minimized,
             gui_scale: 2,
             fullscreen: true,
@@ -1277,6 +1292,7 @@ mod tests {
         assert_eq!(options.render_distance, 2);
         assert_eq!(options.max_fps, UNLIMITED_FPS);
         assert_eq!(options.vsync, defaults.vsync);
+        assert!(options.low_latency);
         assert_eq!(options.inactivity_fps, defaults.inactivity_fps);
         assert_eq!(options.gui_scale, 0);
         assert_eq!(options.gamma, 0.0);

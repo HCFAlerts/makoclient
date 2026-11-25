@@ -1,0 +1,24 @@
+# Mouse look once per frame and lower frame latency
+
+## Findings
+
+- Raw motion arrived in `device_event` and turned the player on every event. Vanilla 1.8.9 (LWJGL2) sums the integer mouse counts between frames and applies sensitivity, invert and the `0.15` factor once per frame. Per-event float rounding differs from that, which an anticheat could see. At 8000 Hz it also cost CPU.
+- `mark_input` pushed an `Instant` for every motion event.
+- The surface config never set `desired_maximum_frame_latency`, so wgpu used 2. `QUEUED_FRAMES` and `MAX_FRAMES_IN_FLIGHT` were fixed at 3.
+
+## Done in this change
+
+- A motion event only adds to `cinematic_mouse` (`App::mouse_motion`). `App::cinematic_frame` applies the sum once per render frame through `CinematicCamera::frame` and `Player::turn_scaled`, the same path smooth camera already used. Freelook still turns per event because it is not vanilla behaviour. Clicks are unchanged.
+- `Renderer::mark_input` and `mark_input_now` keep only the first stamp since the last present. A motion event does no `Instant::now()` once a stamp is pending.
+- New video setting "Low Latency Mode" (`makoLowLatency` in `options.txt`, on by default). On: `QUEUED_FRAMES` 1, `MAX_FRAMES_IN_FLIGHT` 1, `desired_maximum_frame_latency` 1. Off: 3, 3, 2 (the old values). The values are runtime config (`Renderer::set_low_latency`); the render worker reads an `AtomicBool`.
+- Difftest: `per_frame_mouse_turn_matches_java_for_summed_counts` in `crates/mako-difftest/tests/java_math.rs` with the `mouse` mode of `MathOracle.java`. 6776 cases of sensitivity, invert, summed counts and start angles, compared bit for bit with Java float/double math. Counts are fed as two partial sums to prove the accumulation.
+
+## Must happen before the Dev build
+
+Run `mako-bench` before and after, with Low Latency Mode on and off: FPS, frame-time p99 and input-to-present latency. Frame latency 1 with VSync on can lower throughput on some drivers. This change was not built or benchmarked locally; CI with difftest is the check.
+
+## Remaining ideas
+
+- Try `QUEUED_FRAMES` 2 as a middle value if 1 costs FPS.
+- `GetRawInputBuffer` batching on Windows for 8 kHz mice, so one syscall returns many events.
+- Apply mouse look closer to the present (late latch) after the tick, using the newest accumulator value.

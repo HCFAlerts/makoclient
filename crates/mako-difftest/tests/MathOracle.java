@@ -11,6 +11,7 @@ class MathOracle {
             case "floor" -> floors();
             case "skylight" -> skylight();
             case "atan2" -> atans();
+            case "mouse" -> mouse();
             default -> throw new IllegalArgumentException(args[0]);
         }
         OUT.flush();
@@ -80,6 +81,48 @@ class MathOracle {
             bits = bits * 1664525 + 1013904223;
             rootCase(Float.intBitsToFloat(bits & 0x7fffffff));
         }
+    }
+
+    private static void mouse() throws IOException {
+        float[] sensitivities = {0.0F, 0.25F, 0.5F, 0.75F, 1.0F, 0.3333F, 0.85F};
+        int[] counts = {0, 1, -1, 3, -7, 16, -60, 127, 500, -2048, 8001};
+        float[][] starts = {{0.0F, 0.0F}, {12.5F, -4.0F}, {-179.9F, 89.5F}, {359.9F, -89.9F}};
+        for (float sensitivity : sensitivities) {
+            for (boolean invert : new boolean[] {false, true}) {
+                for (int dx : counts) {
+                    for (int dy : counts) {
+                        for (float[] start : starts) {
+                            mouseCase(sensitivity, invert, dx, dy, start[0], start[1]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void mouseCase(
+            float sensitivity, boolean invert, int dx, int dy, float yaw, float pitch)
+            throws IOException {
+        float base = sensitivity * 0.6F + 0.2F;
+        float scale = base * base * base * 8.0F;
+        float yawDelta = (float) dx * scale;
+        float pitchDelta = (float) dy * scale * (float) (invert ? -1 : 1);
+        float newYaw = (float) ((double) yaw + (double) yawDelta * 0.15D);
+        float newPitch = (float) ((double) pitch - (double) pitchDelta * 0.15D);
+        if (newPitch < -90.0F) {
+            newPitch = -90.0F;
+        }
+        if (newPitch > 90.0F) {
+            newPitch = 90.0F;
+        }
+        OUT.writeInt(Float.floatToIntBits(sensitivity));
+        OUT.writeByte(invert ? 1 : 0);
+        OUT.writeInt(dx);
+        OUT.writeInt(dy);
+        OUT.writeInt(Float.floatToIntBits(yaw));
+        OUT.writeInt(Float.floatToIntBits(pitch));
+        OUT.writeInt(Float.floatToIntBits(newYaw));
+        OUT.writeInt(Float.floatToIntBits(newPitch));
     }
 
     private static void rootCase(float value) throws IOException {
