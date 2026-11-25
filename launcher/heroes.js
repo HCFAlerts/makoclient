@@ -1,10 +1,11 @@
 export const HEROES = [
+  { id: "ocean", name: "Night ocean", art: "ocean", focus: "240,110", top: 30 },
   { id: "glow", name: "Glow" },
   { id: "grid", name: "Grid" },
   { id: "plain", name: "Plain" },
 ];
 
-export const DEFAULT_HERO = "glow";
+export const DEFAULT_HERO = "ocean";
 
 export function heroById(id) {
   return (
@@ -15,4 +16,16 @@ export function heroById(id) {
 
 export function applyHero(element, hero) {
   element.dataset.hero = hero.id;
+  const art = element.querySelector(".banner-art");
+  if (!art) return;
+  if (hero.art === undefined) {
+    delete art.dataset.art;
+    delete art.dataset.focus;
+    delete art.dataset.top;
+    return;
+  }
+  art.dataset.art = hero.art;
+  art.dataset.focus = hero.focus;
+  if (hero.top === undefined) delete art.dataset.top;
+  else art.dataset.top = String(hero.top);
 }
