@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -5,11 +6,12 @@ use serde_json::{Map, Value};
 use crate::mods::{Column, RawMod, map_mods};
 use crate::options::{self, KeyMode};
 use crate::reader::{Scan, read_text, valid_name};
-use crate::report::{Client, ImportReport, Install, Reason, Unmapped, note};
+use crate::report::{Client, ImportReport, Install, Reason, Unmapped, enable_all, note};
 use crate::servers;
 
 const DEFAULT_PROFILE: &str = "default";
 const LEGACY_VERSION: &str = "1.8.9";
+const OPTION_FILES: &[&str] = &["feather/mc_options_v2.txt", "options.txt"];
 
 pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     let mut scan = Scan::default();
@@ -29,22 +31,33 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     }
 
     let dawn = install.client == Client::Dawn;
-    let mode = if !dawn || install.minecraft_version.as_deref() == Some(LEGACY_VERSION) {
-        KeyMode::Names
-    } else {
-        KeyMode::Skip
-    };
-    let mut text = scan.text(
-        &game.join("feather").join("mc_options_v2.txt"),
-        "feather/mc_options_v2.txt",
-    );
-    if text.is_none() && dawn {
-        text = scan.text(&game.join("options.txt"), "options.txt");
-    }
+    let keys_allowed = !dawn || install.minecraft_version.as_deref() == Some(LEGACY_VERSION);
+    let mut files: Vec<&str> = OPTION_FILES
+        .iter()
+        .copied()
+        .filter(|name| game.join(name).is_file())
+        .collect();
+    files.sort_by_key(|name| {
+        Reverse(
+            std::fs::metadata(game.join(name))
+                .and_then(|meta| meta.modified())
+                .ok(),
+        )
+    });
+    let text = files
+        .first()
+        .and_then(|name| scan.text(&game.join(name), name));
     if let Some(text) = text {
-        let mapped = options::map_options(&options::parse_pairs(&text), mode);
+        let pairs = options::parse_pairs(&text);
+        let mode = if keys_allowed {
+            options::key_mode(&pairs)
+        } else {
+            KeyMode::Skip
+        };
+        let mapped = options::map_options(&pairs, mode);
         report.option_lines = mapped.lines;
         report.sounds = mapped.sounds;
+        enable_all(&mut report.mod_changes, &mapped.enable);
         scan.unmapped.extend(mapped.unmapped);
     }
     report.servers = servers::read_first(&mut scan, &[(game, "servers.dat")]);

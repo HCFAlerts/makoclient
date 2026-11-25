@@ -69,6 +69,76 @@ pub(crate) fn from_name(name: &str) -> Option<i32> {
     name.strip_prefix("key.mouse.").and_then(mouse)
 }
 
+const LWJGL_NAMED: &[(&str, i32)] = &[
+    ("NONE", 0),
+    ("ESCAPE", 1),
+    ("MINUS", 12),
+    ("EQUALS", 13),
+    ("BACK", 14),
+    ("TAB", 15),
+    ("LBRACKET", 26),
+    ("RBRACKET", 27),
+    ("RETURN", 28),
+    ("LCONTROL", 29),
+    ("SEMICOLON", 39),
+    ("APOSTROPHE", 40),
+    ("GRAVE", 41),
+    ("LSHIFT", 42),
+    ("BACKSLASH", 43),
+    ("COMMA", 51),
+    ("PERIOD", 52),
+    ("SLASH", 53),
+    ("RSHIFT", RESERVED_CODE),
+    ("MULTIPLY", 55),
+    ("LMENU", 56),
+    ("SPACE", 57),
+    ("CAPITAL", 58),
+    ("NUMLOCK", 69),
+    ("SCROLL", 70),
+    ("SUBTRACT", 74),
+    ("ADD", 78),
+    ("DECIMAL", 83),
+    ("NUMPADEQUALS", 141),
+    ("NUMPADENTER", 156),
+    ("RCONTROL", 157),
+    ("DIVIDE", 181),
+    ("SYSRQ", 183),
+    ("RMENU", 184),
+    ("PAUSE", 197),
+    ("HOME", 199),
+    ("UP", 200),
+    ("PRIOR", 201),
+    ("LEFT", 203),
+    ("RIGHT", 205),
+    ("END", 207),
+    ("DOWN", 208),
+    ("NEXT", 209),
+    ("INSERT", 210),
+    ("DELETE", 211),
+    ("LMETA", 219),
+    ("RMETA", 220),
+];
+
+pub(crate) fn from_lwjgl_name(name: &str) -> Option<i32> {
+    let key = name.trim().strip_prefix("KEY_")?;
+    if let Some(pad) = key.strip_prefix("NUMPAD")
+        && let &[c] = pad.as_bytes()
+        && c.is_ascii_digit()
+    {
+        return Some(KEYPAD_DIGITS[usize::from(c - b'0')]);
+    }
+    match key.as_bytes() {
+        [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => {
+            return keyboard(&key.to_ascii_lowercase());
+        }
+        [b'F', rest @ ..] if !rest.is_empty() && rest.iter().all(u8::is_ascii_digit) => {
+            return keyboard(&key.to_ascii_lowercase());
+        }
+        _ => {}
+    }
+    lookup(LWJGL_NAMED, key)
+}
+
 pub(crate) fn is_code(code: i32) -> bool {
     code == 0
         || (1..=255).contains(&code)
@@ -191,6 +261,31 @@ mod tests {
         assert_eq!(code("key.mouse.99"), None);
         assert_eq!(code("key.mouse.0"), None);
         assert_eq!(code("key.mouse.x"), None);
+    }
+
+    #[test]
+    fn lwjgl_constant_names_convert_to_codes() {
+        let lwjgl = from_lwjgl_name;
+        assert_eq!(lwjgl("KEY_R"), Some(19));
+        assert_eq!(lwjgl("KEY_Z"), Some(44));
+        assert_eq!(lwjgl("KEY_1"), Some(2));
+        assert_eq!(lwjgl("KEY_0"), Some(11));
+        assert_eq!(lwjgl("KEY_F4"), Some(62));
+        assert_eq!(lwjgl("KEY_F12"), Some(88));
+        assert_eq!(lwjgl("KEY_NUMPAD0"), Some(82));
+        assert_eq!(lwjgl("KEY_NUMPAD9"), Some(73));
+        assert_eq!(lwjgl("KEY_LSHIFT"), Some(42));
+        assert_eq!(lwjgl("KEY_RSHIFT"), Some(54));
+        assert_eq!(lwjgl("KEY_LCONTROL"), Some(29));
+        assert_eq!(lwjgl("KEY_LMENU"), Some(56));
+        assert_eq!(lwjgl("KEY_SPACE"), Some(57));
+        assert_eq!(lwjgl("KEY_GRAVE"), Some(41));
+        assert_eq!(lwjgl("KEY_UP"), Some(200));
+        assert_eq!(lwjgl("KEY_NONE"), Some(0));
+        assert_eq!(lwjgl("KEY_NOPE"), None);
+        assert_eq!(lwjgl("KEY_F99X"), None);
+        assert_eq!(lwjgl("R"), None);
+        assert_eq!(lwjgl("key.keyboard.r"), None);
     }
 
     #[test]

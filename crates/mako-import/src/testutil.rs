@@ -28,6 +28,14 @@ impl TempDir {
         std::fs::write(path, content).unwrap();
     }
 
+    pub fn set_modified(&self, relative: &str, time: std::time::SystemTime) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(self.0.join(relative))
+            .unwrap();
+        file.set_modified(time).unwrap();
+    }
+
     pub fn env(&self) -> Env {
         Env {
             home: Some(self.0.clone()),
