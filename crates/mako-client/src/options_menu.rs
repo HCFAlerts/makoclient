@@ -41,6 +41,7 @@ enum Id {
     Language,
     GuiScale,
     Vsync,
+    LowLatency,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -84,6 +85,7 @@ enum VideoItem {
     Slider(Slider),
     GuiScale,
     Vsync,
+    LowLatency,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -114,7 +116,7 @@ const VIDEO: [VideoItem; 20] = [
     VideoItem::Vsync,
     VideoItem::Slider(Slider::Mipmap),
     VideoItem::AlternateBlocks,
-    VideoItem::Fixed("Use VBOs: ON"),
+    VideoItem::LowLatency,
     VideoItem::EntityShadows,
     VideoItem::FarDistance,
     VideoItem::ExactDistance,
@@ -408,6 +410,9 @@ impl OptionsMenu {
                         VideoItem::Slider(kind) => (Id::Slider(kind), options.label(kind), true),
                         VideoItem::GuiScale => (Id::GuiScale, options.gui_scale_label(), true),
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
+                        VideoItem::LowLatency => {
+                            (Id::LowLatency, options.low_latency_label(), true)
+                        }
                         VideoItem::InactivityFps => {
                             (Id::InactivityFps, options.inactivity_fps_label(), true)
                         }
@@ -748,6 +753,10 @@ impl OptionsMenu {
             }
             Id::Vsync => {
                 options.vsync = !options.vsync;
+                outcome.video = true;
+            }
+            Id::LowLatency => {
+                options.low_latency = !options.low_latency;
                 outcome.video = true;
             }
             Id::InactivityFps => options.cycle_inactivity_fps(),
@@ -1528,7 +1537,7 @@ mod tests {
         click(&mut menu, &mut options, Id::EntityShadows);
         assert!(!options.entity_shadows);
         assert!(!label(&menu, &options, "3D Anaglyph: OFF").enabled);
-        assert!(!label(&menu, &options, "Use VBOs: ON").enabled);
+        assert!(label(&menu, &options, "Low Latency Mode: ON").enabled);
     }
 
     #[test]

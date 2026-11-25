@@ -12,18 +12,26 @@ pub(crate) enum KeyMode {
     Skip,
 }
 
+const FIRST_NAMED_KEYS_VERSION: i32 = 1519;
+const MAX_GUI_SCALE: i32 = 3;
+const TOGGLES: &[(&str, &str)] = &[
+    ("toggleSprint", mako_mods::TOGGLE_SPRINT),
+    ("toggleCrouch", mako_mods::TOGGLE_SNEAK),
+];
+
 enum Kind {
     Bool,
     Unit,
     Int(i32, i32),
     Fov,
+    GuiScale,
 }
 
 const FIELDS: &[(&str, Kind)] = &[
     ("fov", Kind::Fov),
-    ("renderDistance", Kind::Int(2, 32)),
+    ("renderDistance", Kind::Int(2, 64)),
     ("maxFps", Kind::Int(10, 260)),
-    ("guiScale", Kind::Int(0, 3)),
+    ("guiScale", Kind::GuiScale),
     ("mipmapLevels", Kind::Int(0, 4)),
     ("particles", Kind::Int(0, 2)),
     ("chatVisibility", Kind::Int(0, 2)),
@@ -45,6 +53,8 @@ const FIELDS: &[(&str, Kind)] = &[
     ("chatLinks", Kind::Bool),
     ("chatLinksPrompt", Kind::Bool),
     ("reducedDebugInfo", Kind::Bool),
+    ("forceUnicodeFont", Kind::Bool),
+    ("advancedItemTooltips", Kind::Bool),
     ("modelPart_cape", Kind::Bool),
     ("modelPart_jacket", Kind::Bool),
     ("modelPart_left_sleeve", Kind::Bool),
@@ -94,6 +104,7 @@ const ACTION_IDS: &[&str] = &[
 pub(crate) struct Mapped {
     pub lines: Vec<String>,
     pub sounds: Vec<(String, f32)>,
+    pub enable: Vec<&'static str>,
     pub unmapped: Vec<Unmapped>,
 }
 
@@ -122,6 +133,52 @@ fn int(text: &str, low: i32, high: i32) -> Option<i32> {
     }
     let number = value as i32;
     (low..=high).contains(&number).then_some(number)
+}
+
+fn gui_scale(text: &str) -> Option<i32> {
+    let value = plain(text).parse::<f64>().ok()?;
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 {
+        return None;
+    }
+    Some(value.min(f64::from(MAX_GUI_SCALE)) as i32)
+}
+
+fn named_keys(version: &str) -> bool {
+    let mut parts = plain(version)
+        .trim_start_matches('v')
+        .split('_')
+        .map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(1)), Some(Ok(minor))) => minor >= 13,
+        (Some(Ok(major)), _) => major > 1,
+        _ => false,
+    }
+}
+
+pub(crate) fn key_mode(pairs: &[(String, String)]) -> KeyMode {
+    let last = |name: &str| {
+        pairs
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let named = match last("version").and_then(|text| plain(text).parse::<i32>().ok()) {
+        Some(version) => version >= FIRST_NAMED_KEYS_VERSION,
+        None => last("lastLaunchedVersion").is_some_and(named_keys),
+    };
+    if named {
+        KeyMode::Names
+    } else {
+        KeyMode::NamesAndCodes
+    }
+}
+
+pub(crate) fn key_code(value: &str, mode: KeyMode) -> Option<i32> {
+    match key_outcome(value, mode) {
+        KeyOutcome::Code(code) => Some(code),
+        KeyOutcome::Skipped(_) | KeyOutcome::Ignore => None,
+    }
 }
 
 fn unit(text: &str) -> Option<f32> {
@@ -193,6 +250,7 @@ fn video(key: &str, value: &str) -> Option<(String, String)> {
                 Kind::Unit => unit(value)?.to_string(),
                 Kind::Int(low, high) => int(value, *low, *high)?.to_string(),
                 Kind::Fov => fov(value)?,
+                Kind::GuiScale => gui_scale(value)?.to_string(),
             };
             Some((key.to_string(), text))
         }
@@ -286,6 +344,7 @@ pub(crate) fn map_options(pairs: &[(String, String)], mode: KeyMode) -> Mapped {
     let mut entries = Vec::new();
     let mut unmapped = Vec::new();
     let mut sounds: Vec<(String, f32)> = Vec::new();
+    let mut toggles: Vec<(&'static str, bool)> = Vec::new();
     let mut keys_skipped = false;
     for (key, value) in pairs {
         if let Some(category) = key.strip_prefix("soundCategory_") {
@@ -325,6 +384,14 @@ pub(crate) fn map_options(pairs: &[(String, String)], mode: KeyMode) -> Mapped {
                 KeyOutcome::Skipped(reason) => unmapped.push(note(key, reason)),
                 KeyOutcome::Ignore => {}
             }
+        } else if let Some(&(_, id)) = TOGGLES.iter().find(|(name, _)| *name == key.as_str()) {
+            if let Some(on) = flag(value) {
+                let on = on == "true";
+                match toggles.iter_mut().find(|entry| entry.0 == id) {
+                    Some(entry) => entry.1 = on,
+                    None => toggles.push((id, on)),
+                }
+            }
         } else if let Some((name, text)) = video(key, value) {
             set(&mut entries, name, text);
         }
@@ -338,6 +405,10 @@ pub(crate) fn map_options(pairs: &[(String, String)], mode: KeyMode) -> Mapped {
             .map(|(key, value)| format!("{key}:{value}"))
             .collect(),
         sounds,
+        enable: toggles
+            .into_iter()
+            .filter_map(|(id, on)| on.then_some(id))
+            .collect(),
         unmapped,
     }
 }
@@ -450,8 +521,8 @@ mod tests {
     #[test]
     fn values_outside_the_known_range_or_unit_are_skipped() {
         let mapped = map(
-            "fov:1.5\nfov:NaN\nfov:200\nmouseSensitivity:7\nrenderDistance:99\nmaxFps:5\nguiScale:4\n\
-             enableVsync:maybe\nunknownOption:1\nparticles:x\n::\n",
+            "fov:1.5\nfov:NaN\nfov:200\nmouseSensitivity:7\nrenderDistance:99\nmaxFps:5\nguiScale:-1\n\
+             guiScale:x\nenableVsync:maybe\nunknownOption:1\nparticles:x\ntoggleSprint:maybe\n::\n",
             KeyMode::Names,
         );
         assert!(mapped.lines.is_empty());
@@ -562,6 +633,101 @@ mod tests {
             mapped.unmapped,
             [note("key binds", Reason::KeyBindsSkipped)]
         );
+    }
+
+    #[test]
+    fn gui_scale_keeps_the_four_vanilla_steps_and_clamps_bigger_modern_ones() {
+        let scale = |text: &str| map(text, KeyMode::Names).lines;
+        assert_eq!(scale("guiScale:0"), ["guiScale:0"]);
+        assert_eq!(scale("guiScale:2"), ["guiScale:2"]);
+        assert_eq!(scale("guiScale:3"), ["guiScale:3"]);
+        assert_eq!(scale("guiScale:4"), ["guiScale:3"]);
+        assert_eq!(scale("guiScale:\"6\""), ["guiScale:3"]);
+        assert!(scale("guiScale:1.5").is_empty());
+    }
+
+    #[test]
+    fn render_distance_goes_up_to_the_mako_limit() {
+        let distance = |text: &str| map(text, KeyMode::Names).lines;
+        assert_eq!(distance("renderDistance:64"), ["renderDistance:64"]);
+        assert_eq!(distance("renderDistance:2"), ["renderDistance:2"]);
+        assert!(distance("renderDistance:65").is_empty());
+        assert!(distance("renderDistance:1").is_empty());
+    }
+
+    #[test]
+    fn text_and_tooltip_options_are_imported() {
+        let mapped = map(
+            "forceUnicodeFont:true\nadvancedItemTooltips:true\nchatColors:false\n",
+            KeyMode::Names,
+        );
+        assert_eq!(
+            mapped.lines,
+            [
+                "forceUnicodeFont:true",
+                "advancedItemTooltips:true",
+                "chatColors:false"
+            ]
+        );
+    }
+
+    #[test]
+    fn toggle_options_enable_the_matching_mods_only_when_on() {
+        let on = map("toggleSprint:true\ntoggleCrouch:false\n", KeyMode::Names);
+        assert_eq!(on.enable, [mako_mods::TOGGLE_SPRINT]);
+        let both = map("toggleSprint:true\ntoggleCrouch:true\n", KeyMode::Names);
+        assert_eq!(
+            both.enable,
+            [mako_mods::TOGGLE_SPRINT, mako_mods::TOGGLE_SNEAK]
+        );
+        let later_off = map("toggleSprint:true\ntoggleSprint:false\n", KeyMode::Names);
+        assert!(later_off.enable.is_empty());
+        assert!(later_off.lines.is_empty());
+    }
+
+    #[test]
+    fn key_format_follows_the_game_version_of_the_file() {
+        let mode = |text: &str| key_mode(&parse_pairs(text));
+        assert_eq!(mode("fov:0.0\nkey_key.jump:57\n"), KeyMode::NamesAndCodes);
+        assert_eq!(mode("version:922\n"), KeyMode::NamesAndCodes);
+        assert_eq!(mode("version:1519\n"), KeyMode::Names);
+        assert_eq!(mode("version:4790\n"), KeyMode::Names);
+        assert_eq!(mode("lastLaunchedVersion:v1_8\n"), KeyMode::NamesAndCodes);
+        assert_eq!(mode("lastLaunchedVersion:v1_12\n"), KeyMode::NamesAndCodes);
+        assert_eq!(mode("lastLaunchedVersion:v1_21_4\n"), KeyMode::Names);
+        assert_eq!(mode("lastLaunchedVersion:v26_2\n"), KeyMode::Names);
+        assert_eq!(
+            mode("version:922\nlastLaunchedVersion:v1_21_4\n"),
+            KeyMode::NamesAndCodes
+        );
+    }
+
+    #[test]
+    fn legacy_key_codes_import_when_the_file_is_a_1_8_file() {
+        let text = "version:922\nkey_key.forward:17\nkey_key.sprint:29\nkey_key.attack:-100\n\
+                    key_key.jump:key.keyboard.space\n";
+        let pairs = parse_pairs(text);
+        let mapped = map_options(&pairs, key_mode(&pairs));
+        assert_eq!(
+            mapped.lines,
+            [
+                "key_key.forward:17",
+                "key_key.sprint:29",
+                "key_key.attack:-100",
+                "key_key.jump:57"
+            ]
+        );
+        assert!(mapped.unmapped.is_empty());
+    }
+
+    #[test]
+    fn mod_keys_resolve_names_and_codes() {
+        assert_eq!(key_code("key.keyboard.c", KeyMode::Names), Some(46));
+        assert_eq!(key_code("46", KeyMode::NamesAndCodes), Some(46));
+        assert_eq!(key_code("46", KeyMode::Names), None);
+        assert_eq!(key_code("-98", KeyMode::NamesAndCodes), Some(-98));
+        assert_eq!(key_code("9999", KeyMode::NamesAndCodes), None);
+        assert_eq!(key_code("nonsense", KeyMode::NamesAndCodes), None);
     }
 
     #[test]

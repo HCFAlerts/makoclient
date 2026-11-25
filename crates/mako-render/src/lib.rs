@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod atlas;
+pub mod badge;
 pub mod biome_colors;
 pub mod block_models;
 mod blur;

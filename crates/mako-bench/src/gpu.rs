@@ -34,6 +34,7 @@ pub struct Settings {
     pub radius: i32,
     pub size: (u32, u32),
     pub vsync: bool,
+    pub low_latency: bool,
     pub scene: crate::terrain::Scene,
     pub occlusion: bool,
     pub far: Option<u32>,
@@ -150,6 +151,7 @@ impl Run<'_> {
         let gpu_init_ms = gpu_start.elapsed().as_secs_f64() * 1e3;
 
         renderer.set_occlusion_culling(self.settings.occlusion);
+        renderer.set_low_latency(self.settings.low_latency);
         let mesh_start = Instant::now();
         let meshes = mesh_sections(self.world, self.positions);
         let mesh_ms = mesh_start.elapsed().as_secs_f64() * 1e3;
@@ -376,6 +378,7 @@ pub fn run(
         "frames": frames,
         "warmup_frames": WARMUP_FRAMES,
         "vsync": settings.vsync,
+        "low_latency": settings.low_latency,
         "scene": settings.scene.name(),
         "stream": format!("{:?}", settings.stream),
         "occlusion": settings.occlusion,

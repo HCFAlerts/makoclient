@@ -7,6 +7,15 @@ const FULLSCREEN_MIN_INTERVAL: Duration = Duration::from_micros(500);
 const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
+pub const LOW_LATENCY_FRAMES_IN_FLIGHT: usize = 1;
+
+pub fn frames_in_flight(low_latency: bool) -> usize {
+    if low_latency {
+        LOW_LATENCY_FRAMES_IN_FLIGHT
+    } else {
+        MAX_FRAMES_IN_FLIGHT
+    }
+}
 
 fn present_interval(refresh_millihertz: Option<u32>, fullscreen: bool) -> Duration {
     let millihertz = refresh_millihertz

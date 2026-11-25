@@ -47,7 +47,7 @@ pub use report::{
 pub use saved::{SERVERS_FILE, SETTINGS_FILE, SavedFiles};
 
 use options::KeyMode;
-use report::note;
+use report::{enable_all, note};
 
 pub fn import(install: &Install) -> ImportReport {
     let mut report = ImportReport::new(install);
@@ -72,6 +72,7 @@ fn import_vanilla(install: &Install, report: &mut ImportReport) {
         let mapped = options::map_options(&options::parse_pairs(&text), KeyMode::NamesAndCodes);
         report.option_lines = mapped.lines;
         report.sounds = mapped.sounds;
+        enable_all(&mut report.mod_changes, &mapped.enable);
         scan.unmapped.extend(mapped.unmapped);
     }
     report.servers = servers::read_first(&mut scan, &[(&install.game_dir, "servers.dat")]);

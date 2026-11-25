@@ -2,6 +2,8 @@ use std::error::Error;
 use std::path::Path;
 use std::process::Command;
 
+use mako_physics::{CinematicCamera, Player};
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn oracle(mode: &str, record_size: usize, records: usize) -> Result<Vec<u8>> {
@@ -96,6 +98,38 @@ fn skylight_subtracted_matches_java_for_two_days() -> Result {
             i32::from(mako_physics::skylight_subtracted(time)),
             expected,
             "time {time}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn per_frame_mouse_turn_matches_java_for_summed_counts() -> Result {
+    let bytes = oracle("mouse", 29, 7 * 2 * 11 * 11 * 4)?;
+    for record in bytes.as_chunks::<29>().0 {
+        let sensitivity = f32::from_bits(u32::from_be_bytes(record[0..4].try_into()?));
+        let invert = record[4] != 0;
+        let dx = i32::from_be_bytes(record[5..9].try_into()?);
+        let dy = i32::from_be_bytes(record[9..13].try_into()?);
+        let yaw = f32::from_bits(u32::from_be_bytes(record[13..17].try_into()?));
+        let pitch = f32::from_bits(u32::from_be_bytes(record[17..21].try_into()?));
+        let expected_yaw = u32::from_be_bytes(record[21..25].try_into()?);
+        let expected_pitch = u32::from_be_bytes(record[25..29].try_into()?);
+
+        let mut accumulated = [0.0f64; 2];
+        for (axis, total) in accumulated.iter_mut().zip([dx, dy]) {
+            let first = total / 2;
+            *axis += f64::from(first);
+            *axis += f64::from(total - first);
+        }
+        let mut camera = CinematicCamera::default();
+        let mut player = Player::new(0.0, 64.0, 0.0, yaw, pitch);
+        let [turn_yaw, turn_pitch] = camera.frame(accumulated, sensitivity, 0.0, invert);
+        player.turn_scaled(turn_yaw, turn_pitch);
+        assert_eq!(
+            (player.yaw.to_bits(), player.pitch.to_bits()),
+            (expected_yaw, expected_pitch),
+            "sensitivity {sensitivity:?} invert {invert} counts ({dx}, {dy}) from ({yaw:?}, {pitch:?})"
         );
     }
     Ok(())

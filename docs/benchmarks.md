@@ -4,8 +4,10 @@ Dated 2026-11-10. Tool: `crates/mako-bench` (a separate binary, not a client `--
 
 ```
 cargo build --release -p mako-bench
-target/release/mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--no-multi-draw]
+target/release/mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--low-latency] [--no-multi-draw]
 ```
+
+`--low-latency` turns on the client's Low Latency Mode (`Renderer::set_low_latency(true)`) for the GPU part. Off by default, as in the client. The JSON and the table print `low_latency` next to `vsync`, so runs with and without the flag can be told apart.
 
 It prints a human table to stderr and one JSON line to stdout.
 
