@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use crate::lod_layout::{FarDetail, LodConfig, lod_cull_projection, lod_projectio
 use crate::lod_mesh::{LodPalette, SurfaceSource};
 use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
-use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::pacing::{InFlight, PresentPacer, frames_in_flight};
 use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN, Writes};
@@ -44,6 +44,25 @@ use mako_sysmem::threads::{self, FrameThread};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const QUEUED_FRAMES: u32 = 3;
+const LOW_LATENCY_QUEUED_FRAMES: u32 = 1;
+const FRAME_LATENCY: u32 = 2;
+const LOW_LATENCY_FRAME_LATENCY: u32 = 1;
+
+fn queued_frames(low_latency: bool) -> u32 {
+    if low_latency {
+        LOW_LATENCY_QUEUED_FRAMES
+    } else {
+        QUEUED_FRAMES
+    }
+}
+
+fn frame_latency(low_latency: bool) -> u32 {
+    if low_latency {
+        LOW_LATENCY_FRAME_LATENCY
+    } else {
+        FRAME_LATENCY
+    }
+}
 const OCCLUSION_REFRESH: Duration = Duration::from_millis(200);
 const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -144,6 +163,8 @@ pub struct Renderer {
     present_modes: Vec<wgpu::PresentMode>,
     refresh_millihertz: Option<u32>,
     vsync: bool,
+    low_latency: bool,
+    latency: Arc<AtomicBool>,
     fullscreen: bool,
     last_fog: Option<FogUniform>,
     hit_colour: ([f32; 3], f32),
@@ -228,7 +249,12 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Option<Self> {
+    fn spawn(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        gate: Arc<Gate>,
+        low_latency: Arc<AtomicBool>,
+    ) -> Option<Self> {
         let (sender, receiver) = mpsc::channel::<Job>();
         let (encoded_sender, encoded) = mpsc::channel::<Encoded>();
         let (delay_sender, delays) = mpsc::channel();
@@ -248,8 +274,11 @@ impl Worker {
                 run_worker(
                     &device,
                     &queue,
-                    &gate,
-                    &render_presenting,
+                    &WorkerSync {
+                        gate,
+                        presenting: render_presenting,
+                        low_latency,
+                    },
                     &render_stats,
                     &encoded,
                     &Replies {
@@ -351,18 +380,34 @@ struct Replies {
     spares: mpsc::Sender<Writes>,
 }
 
+struct WorkerSync {
+    gate: Arc<Gate>,
+    presenting: Arc<Gate>,
+    low_latency: Arc<AtomicBool>,
+}
+
 fn run_worker(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    gate: &Gate,
-    presenting: &Gate,
+    sync: &WorkerSync,
     stats: &WorkerStats,
     receiver: &mpsc::Receiver<Encoded>,
     replies: &Replies,
 ) {
-    let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+    let WorkerSync {
+        gate,
+        presenting,
+        low_latency,
+    } = sync;
+    let mut limit = frames_in_flight(low_latency.load(Ordering::Relaxed));
+    let mut in_flight = InFlight::new(limit);
     let mut limited = false;
     while let Some(mut job) = next(receiver, FrameThread::Render) {
+        let wanted = frames_in_flight(low_latency.load(Ordering::Relaxed));
+        if wanted != limit {
+            limit = wanted;
+            in_flight = InFlight::new(limit);
+        }
         let started = Instant::now();
         job.writes.apply(queue);
         let _ = replies.spares.send(job.writes);
@@ -402,7 +447,7 @@ fn run_worker(
             }
         } else if limited {
             limited = false;
-            in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+            in_flight = InFlight::new(limit);
         }
     }
 }
@@ -475,6 +520,7 @@ fn create_pacing(
     vsync: bool,
     refresh_millihertz: Option<u32>,
     fullscreen: bool,
+    low_latency: bool,
 ) -> Option<Pacing> {
     let paced = matches!(
         config.present_mode,
@@ -488,7 +534,7 @@ fn create_pacing(
         );
         Pacing {
             pacer,
-            in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+            in_flight: InFlight::new(frames_in_flight(low_latency)),
             unpresented: create_unpresented_view(device, config),
         }
     })
@@ -601,7 +647,7 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz, false);
+        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz, false, false);
         let gpu = Gpu {
             device,
             queue,
@@ -613,6 +659,7 @@ impl Renderer {
             renderer.device.clone(),
             renderer.queue.raw().clone(),
             renderer.gate.clone(),
+            renderer.latency.clone(),
         );
         renderer.queue.set_deferred(renderer.worker.is_some());
         renderer.present_modes = capabilities.present_modes;
@@ -642,7 +689,7 @@ impl Renderer {
             width: size.0.max(1),
             height: size.1.max(1),
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: FRAME_LATENCY,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: Vec::new(),
@@ -812,6 +859,8 @@ impl Renderer {
             presents: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
+            low_latency: false,
+            latency: Arc::new(AtomicBool::new(false)),
             fullscreen: false,
         }
     }
@@ -833,8 +882,31 @@ impl Renderer {
             vsync,
             self.refresh_millihertz,
             self.fullscreen,
+            self.low_latency,
         );
         self.reconfigure();
+    }
+
+    pub fn low_latency(&self) -> bool {
+        self.low_latency
+    }
+
+    pub fn set_low_latency(&mut self, low_latency: bool) {
+        if self.low_latency == low_latency {
+            return;
+        }
+        self.low_latency = low_latency;
+        self.latency.store(low_latency, Ordering::Relaxed);
+        self.config.desired_maximum_frame_latency = frame_latency(low_latency);
+        if let Some(pacing) = &mut self.pacing {
+            pacing.in_flight = InFlight::new(frames_in_flight(low_latency));
+        }
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.in_flight = InFlight::new(frames_in_flight(low_latency));
+        }
+        if self.surface.is_some() {
+            self.reconfigure();
+        }
     }
 
     pub fn set_fullscreen(&mut self, fullscreen: bool) {
@@ -900,8 +972,14 @@ impl Renderer {
     }
 
     pub fn mark_input(&mut self, at: Instant) {
-        if self.track_presents {
+        if self.track_presents && self.input_stamps.is_empty() {
             self.input_stamps.push(at);
+        }
+    }
+
+    pub fn mark_input_now(&mut self) {
+        if self.track_presents && self.input_stamps.is_empty() {
+            self.input_stamps.push(Instant::now());
         }
     }
 
@@ -1895,7 +1973,7 @@ impl Renderer {
                     pacing.pacer.presented(now);
                 }
             }
-            if self.gate.wait_below(QUEUED_FRAMES) {
+            if self.gate.wait_below(queued_frames(self.low_latency)) {
                 threads::slept(FrameThread::Main);
             }
             let spare = worker.spares.try_recv().unwrap_or_default();
@@ -1978,7 +2056,7 @@ impl Renderer {
     fn render_offscreen(&mut self, camera: &Camera) {
         let offscreen = self.offscreen.get_or_insert_with(|| Offscreen {
             view: create_unpresented_view(&self.device, &self.config),
-            in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+            in_flight: InFlight::new(frames_in_flight(self.low_latency)),
         });
         let view = offscreen.view.clone();
         let t1 = Instant::now();

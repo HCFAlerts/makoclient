@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion] [--stream sync|queued] [--far CHUNKS]";
+const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--low-latency] [--scene hills|caves] [--no-occlusion] [--stream sync|queued] [--far CHUNKS]";
 
 pub fn peak_rss_kb() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
@@ -102,11 +102,12 @@ fn table(report: &Value) {
     }
     let s = &g["setup"];
     eprintln!(
-        "\nGPU  {} ({}, {})  vsync {}  {}x{}",
+        "\nGPU  {} ({}, {})  vsync {}  low latency {}  {}x{}",
         s["adapter"],
         s["backend"],
         s["device_type"],
         g["vsync"],
+        g["low_latency"],
         g["resolution_end"][0],
         g["resolution_end"][1]
     );
@@ -205,6 +206,7 @@ fn main() -> Result<()> {
         radius: 12,
         size: (1280, 720),
         vsync: false,
+        low_latency: false,
         scene: terrain::Scene::Hills,
         occlusion: true,
         stream: gpu::Stream::Off,
@@ -217,6 +219,7 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--cpu-only" => cpu_only = true,
             "--vsync" => settings.vsync = true,
+            "--low-latency" => settings.low_latency = true,
             "--stream" => {
                 settings.stream = match value()?.as_str() {
                     "sync" => gpu::Stream::Sync,

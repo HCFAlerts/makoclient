@@ -137,9 +137,24 @@ pub struct ServerUi {
     local_name: String,
     nick: Option<String>,
     style: UiStyle,
+    badge_key: Option<BadgeKey>,
 }
 
+pub type BadgeKey = (u64, bool, Option<u128>);
+
 impl ServerUi {
+    pub fn set_badges(&mut self, key: BadgeKey, uuids: impl Iterator<Item = u128>) {
+        if self.badge_key == Some(key) {
+            return;
+        }
+        self.badge_key = Some(key);
+        self.tab.set_badges(uuids);
+    }
+
+    pub fn has_badge(&self, uuid: u128) -> bool {
+        self.tab.has_badge(uuid)
+    }
+
     pub fn local_name(&self) -> &str {
         &self.local_name
     }
@@ -233,13 +248,15 @@ impl ServerUi {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, covered: bool) {
         self.sidebar.draw(ui, font, self.style.board);
         self.boss.draw(ui, font, self.style.boss);
-        if self.style.titles.action_bar {
-            self.action_bar.draw(ui, font);
+        if !covered {
+            if self.style.titles.action_bar {
+                self.action_bar.draw(ui, font);
+            }
+            self.titles.draw(ui, font, self.style.titles);
         }
-        self.titles.draw(ui, font, self.style.titles);
         if self.tab_down {
             self.tab.draw(ui, font, self.style.tab);
         }
@@ -387,9 +404,21 @@ mod tests {
         ui.sync(&world, &font, &lang, 0.016, 427.0, |_| true);
         let mut canvas = Ui::new();
         canvas.begin(854, 480, 2.0);
-        ui.draw(&mut canvas, &font);
+        ui.draw(&mut canvas, &font, false);
         assert_eq!(ui.local_name(), "Me");
         ui.set_local_name("You");
         assert_eq!(ui.local_name(), "You");
+    }
+
+    #[test]
+    fn badges_change_only_with_a_new_key() {
+        let mut ui = ServerUi::default();
+        ui.set_badges((1, true, None), [5].into_iter());
+        assert!(ui.has_badge(5));
+        ui.set_badges((1, true, None), [6].into_iter());
+        assert!(ui.has_badge(5));
+        assert!(!ui.has_badge(6));
+        ui.set_badges((1, false, None), std::iter::empty());
+        assert!(!ui.has_badge(5));
     }
 }

@@ -8,6 +8,7 @@ use mako_assets::{
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
+use crate::badge::{BADGE_ADVANCE, BADGE_RUNS};
 use crate::daylight::FogUniform;
 use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
@@ -571,12 +572,39 @@ impl EntityMesh {
     pub fn inventory_player_held(
         &mut self,
         player: &PlayerInstance,
-        (x, y): (f32, f32),
+        anchor: (f32, f32),
         (mouse_dx, mouse_dy): (f32, f32),
         scale: f32,
         held: Option<&HeldItem<'_>>,
     ) {
         let look = InventoryLook::new(mouse_dx, mouse_dy);
+        self.posed_player(player, anchor, look, scale, held);
+    }
+
+    pub fn showcase_player(
+        &mut self,
+        player: &PlayerInstance,
+        anchor: (f32, f32),
+        yaw: f32,
+        scale: f32,
+    ) {
+        let look = InventoryLook {
+            body_yaw: yaw,
+            head_yaw: 0.0,
+            head_pitch: 0.0,
+            tilt: 0.0,
+        };
+        self.posed_player(player, anchor, look, scale, None);
+    }
+
+    fn posed_player(
+        &mut self,
+        player: &PlayerInstance,
+        (x, y): (f32, f32),
+        look: InventoryLook,
+        scale: f32,
+        held: Option<&HeldItem<'_>>,
+    ) {
         let gui = inventory_matrix(x, y, scale, look);
         let sneaking = player.pose.sneaking;
         let player = PlayerInstance {
@@ -923,6 +951,21 @@ impl EntityMesh {
         ),
         sneaking: bool,
     ) {
+        self.label_badged(anchor, (right, up), width, (glyphs, lines), sneaking, false);
+    }
+
+    pub fn label_badged(
+        &mut self,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        width: f32,
+        (glyphs, lines): (
+            impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
+            impl Iterator<Item = LabelLine> + Clone,
+        ),
+        sneaking: bool,
+        badge: bool,
+    ) {
         let s = NAME_TAG_SCALE;
         let anchor = if sneaking {
             anchor - up * (SNEAK_LABEL_SHIFT * s)
@@ -932,7 +975,8 @@ impl EntityMesh {
         let at = |x: f32, y: f32| anchor + right * (x * s) - up * (y * s);
         let rect =
             |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
-        let half = (width / 2.0).trunc();
+        let badge_width = if badge { BADGE_ADVANCE } else { 0.0 };
+        let half = ((width + badge_width) / 2.0).trunc();
         let background = if sneaking {
             Layer::DepthOnly
         } else {
@@ -950,11 +994,37 @@ impl EntityMesh {
         } else {
             Layer::SeeThrough
         };
-        self.text(faint, &rect, -half, glyphs.clone(), LABEL_FAINT_ALPHA);
-        self.lines(faint, &rect, -half, lines.clone(), LABEL_FAINT_ALPHA);
+        let left = -half + badge_width;
+        if badge {
+            self.badge(faint, &rect, -half, LABEL_FAINT_ALPHA);
+        }
+        self.text(faint, &rect, left, glyphs.clone(), LABEL_FAINT_ALPHA);
+        self.lines(faint, &rect, left, lines.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
-            self.text(Layer::Label, &rect, -half, glyphs, 1.0);
-            self.lines(Layer::Label, &rect, -half, lines, 1.0);
+            if badge {
+                self.badge(Layer::Label, &rect, -half, 1.0);
+            }
+            self.text(Layer::Label, &rect, left, glyphs, 1.0);
+            self.lines(Layer::Label, &rect, left, lines, 1.0);
+        }
+    }
+
+    fn badge(
+        &mut self,
+        layer: Layer,
+        rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
+        left: f32,
+        alpha: f32,
+    ) {
+        for run in BADGE_RUNS {
+            let [r, g, b, a] = run.color;
+            self.quad(
+                layer,
+                rect(left + run.x, run.y, left + run.x + run.width, run.y + 1.0),
+                [[0.0; 2]; 4],
+                [r, g, b, a * alpha],
+                [0.0, 0.0],
+            );
         }
     }
 
@@ -2676,6 +2746,51 @@ mod tests {
         let faint = &mesh.batches[Layer::SeeThrough as usize].vertices;
         let last = faint.last().unwrap();
         assert_eq!(last.color, [0.0, 1.0, 0.0, LABEL_FAINT_ALPHA]);
+    }
+
+    #[test]
+    fn a_badged_label_draws_the_badge_left_of_the_shifted_name() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0; 4], false)];
+        mesh.label_badged(
+            Vec3::ZERO,
+            (Vec3::X, Vec3::Y),
+            8.0,
+            (glyphs.into_iter(), std::iter::empty()),
+            false,
+            true,
+        );
+        let s = NAME_TAG_SCALE;
+        let half = ((8.0 + BADGE_ADVANCE) / 2.0_f32).trunc();
+        let background = &mesh.batches[Layer::SeeThrough as usize].vertices[0..4];
+        assert!((background[0].pos[0] + (half + 1.0) * s).abs() < 1e-6);
+        assert!((background[1].pos[0] - (half + 1.0) * s).abs() < 1e-6);
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(solid.len(), (BADGE_RUNS.len() + 1) * 4);
+        let first = &solid[0..4];
+        assert!((first[0].pos[0] - (-half + BADGE_RUNS[0].x) * s).abs() < 1e-6);
+        assert_eq!(first[0].color, BADGE_RUNS[0].color);
+        let text = &solid[BADGE_RUNS.len() * 4..];
+        assert!((text[0].pos[0] - (-half + BADGE_ADVANCE) * s).abs() < 1e-6);
+
+        mesh.clear();
+        mesh.label_badged(
+            Vec3::ZERO,
+            (Vec3::X, Vec3::Y),
+            8.0,
+            (
+                vec![(b'a', 0.0, [1.0; 4], false)].into_iter(),
+                std::iter::empty(),
+            ),
+            true,
+            true,
+        );
+        let faint = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(faint.len(), (BADGE_RUNS.len() + 1) * 4);
+        assert_eq!(
+            faint[0].color[3],
+            BADGE_RUNS[0].color[3] * LABEL_FAINT_ALPHA
+        );
     }
 
     #[test]

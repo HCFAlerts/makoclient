@@ -452,6 +452,27 @@ mod tests {
     }
 
     #[test]
+    fn lookup_keeps_mako_players_without_a_cape() {
+        let other = "f".repeat(32);
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({"players": [{"uuid": "F".repeat(32)}]}),
+            )
+        });
+        let players = auth(&server)
+            .backend_lookup(&[UUID.to_string(), other.clone()])
+            .unwrap();
+        assert_eq!(
+            players,
+            [PlayerCosmetics {
+                uuid: other,
+                cape: None
+            }]
+        );
+    }
+
+    #[test]
     fn lookup_rejects_bad_requests_and_answers() {
         let server = MockServer::start(|_| panic!("must not be called"));
         let too_many = vec![UUID.to_string(); MAX_LOOKUP + 1];

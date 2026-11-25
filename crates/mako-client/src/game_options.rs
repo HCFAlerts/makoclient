@@ -317,6 +317,7 @@ pub struct GameOptions {
     pub max_fps: u32,
     pub chunk_cache_mib: u32,
     pub vsync: bool,
+    pub low_latency: bool,
     pub inactivity_fps: InactivityFps,
     pub gui_scale: u8,
     pub fullscreen: bool,
@@ -336,6 +337,7 @@ pub struct GameOptions {
     pub lang: String,
     pub force_unicode_font: bool,
     pub record_packets: bool,
+    pub own_name_tag: bool,
     pub chat_visibility: ChatVisibility,
     pub chat_colors: bool,
     pub chat_links: bool,
@@ -364,6 +366,7 @@ impl Default for GameOptions {
             max_fps: 120,
             chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
+            low_latency: true,
             inactivity_fps: InactivityFps::default(),
             gui_scale: 0,
             fullscreen: false,
@@ -383,6 +386,7 @@ impl Default for GameOptions {
             lang: "en_US".into(),
             force_unicode_font: false,
             record_packets: false,
+            own_name_tag: true,
             chat_visibility: ChatVisibility::Shown,
             chat_colors: true,
             chat_links: true,
@@ -466,6 +470,7 @@ impl GameOptions {
         self.max_fps = defaults.max_fps;
         self.chunk_cache_mib = defaults.chunk_cache_mib;
         self.vsync = defaults.vsync;
+        self.low_latency = defaults.low_latency;
         self.inactivity_fps = defaults.inactivity_fps;
         self.fullscreen = defaults.fullscreen;
         self.fullscreen_mode = defaults.fullscreen_mode;
@@ -563,6 +568,10 @@ impl GameOptions {
 
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
+    }
+
+    pub fn low_latency_label(&self) -> String {
+        format!("Low Latency Mode: {}", on_off(self.low_latency))
     }
 
     pub fn inactivity_fps_label(&self) -> String {
@@ -867,6 +876,11 @@ impl GameOptions {
                     self.vsync = v;
                 }
             }
+            "makoLowLatency" => {
+                if let Some(v) = parse_bool(value) {
+                    self.low_latency = v;
+                }
+            }
             "fullscreen" => {
                 if let Some(v) = parse_bool(value) {
                     self.fullscreen = v;
@@ -951,6 +965,11 @@ impl GameOptions {
             "makoRecordPackets" => {
                 if let Some(v) = parse_bool(value) {
                     self.record_packets = v;
+                }
+            }
+            "makoOwnNameTag" => {
+                if let Some(v) = parse_bool(value) {
+                    self.own_name_tag = v;
                 }
             }
             "chatVisibility" => {
@@ -1054,6 +1073,7 @@ impl GameOptions {
         line("maxFps", self.max_fps.to_string());
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
+        line("makoLowLatency", self.low_latency.to_string());
         line(
             "makoInactivityFps",
             self.inactivity_fps.as_str().to_string(),
@@ -1079,6 +1099,7 @@ impl GameOptions {
         line("lang", self.lang.clone());
         line("forceUnicodeFont", self.force_unicode_font.to_string());
         line("makoRecordPackets", self.record_packets.to_string());
+        line("makoOwnNameTag", self.own_name_tag.to_string());
         line("chatVisibility", (self.chat_visibility as u8).to_string());
         line("chatColors", self.chat_colors.to_string());
         line("chatLinks", self.chat_links.to_string());
@@ -1159,6 +1180,7 @@ mod tests {
             render_distance: 24,
             max_fps: UNLIMITED_FPS,
             vsync: !defaults.vsync,
+            low_latency: !defaults.low_latency,
             inactivity_fps: InactivityFps::Off,
             fullscreen: !defaults.fullscreen,
             fancy_graphics: !defaults.fancy_graphics,
@@ -1195,6 +1217,7 @@ mod tests {
             render_distance: 6,
             max_fps: UNLIMITED_FPS,
             vsync: false,
+            low_latency: false,
             inactivity_fps: InactivityFps::Minimized,
             gui_scale: 2,
             fullscreen: true,
@@ -1269,6 +1292,7 @@ mod tests {
         assert_eq!(options.render_distance, 2);
         assert_eq!(options.max_fps, UNLIMITED_FPS);
         assert_eq!(options.vsync, defaults.vsync);
+        assert!(options.low_latency);
         assert_eq!(options.inactivity_fps, defaults.inactivity_fps);
         assert_eq!(options.gui_scale, 0);
         assert_eq!(options.gamma, 0.0);
@@ -1511,6 +1535,7 @@ mod tests {
             lang: "cs_CZ".into(),
             force_unicode_font: true,
             record_packets: true,
+            own_name_tag: false,
             chat_visibility: ChatVisibility::CommandsOnly,
             chat_colors: false,
             chat_links: false,
@@ -1535,6 +1560,7 @@ mod tests {
         assert!(text.contains("allowBlockAlternatives:false\n"));
         assert!(text.contains("lang:cs_CZ\n"));
         assert!(text.contains("forceUnicodeFont:true\n"));
+        assert!(text.contains("makoOwnNameTag:false\n"));
         assert!(text.contains("makoRecordPackets:true\n"));
         assert!(text.contains("chatVisibility:1\n"));
         assert!(text.contains("chatColors:false\n"));

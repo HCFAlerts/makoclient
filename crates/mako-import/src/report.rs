@@ -139,6 +139,28 @@ pub(crate) fn note(item: &str, reason: Reason) -> Unmapped {
     }
 }
 
+pub(crate) fn set_setting(
+    changes: &mut Vec<ModChange>,
+    id: &'static str,
+    key: &'static str,
+    value: SettingValue,
+) {
+    let change = change_for(changes, id);
+    match change.settings.iter_mut().find(|(known, _)| *known == key) {
+        Some(entry) => entry.1 = value,
+        None => change.settings.push((key, value)),
+    }
+}
+
+pub(crate) fn enable_all(changes: &mut Vec<ModChange>, ids: &[&'static str]) {
+    for &id in ids {
+        let change = change_for(changes, id);
+        if change.enabled.is_none() {
+            change.enabled = Some(true);
+        }
+    }
+}
+
 pub(crate) fn change_for<'a>(
     changes: &'a mut Vec<ModChange>,
     id: &'static str,
