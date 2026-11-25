@@ -684,7 +684,7 @@ struct ClientAssets {
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     underwater: Option<Image>,
-    overlays: Option<[Image; 2]>,
+    overlays: [Option<Image>; 2],
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
 }
@@ -722,10 +722,7 @@ impl ClientAssets {
             .underwater_texture()
             .map_err(|e| log::warn!("cannot load the 1.8.9 underwater overlay texture: {e}"))
             .ok();
-        let overlays = jar
-            .screen_overlay_textures()
-            .map_err(|e| log::warn!("cannot load the 1.8.9 screen overlay textures: {e}"))
-            .ok();
+        let overlays = jar.screen_overlay_textures();
         let particles = if checker {
             None
         } else {
@@ -775,9 +772,8 @@ impl ClientAssets {
         {
             log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
         }
-        if let Some([fire, pumpkin]) = &self.overlays {
-            renderer.set_screen_overlay_textures(fire, pumpkin);
-        }
+        let [fire, pumpkin] = &self.overlays;
+        renderer.set_screen_overlay_textures(fire.as_ref(), pumpkin.as_ref());
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
         {
@@ -3445,14 +3441,14 @@ impl App {
 
     fn is_burning(&self) -> bool {
         match &self.survival {
-            Some(survival) => survival.vitals().is_burning(),
+            Some(survival) => survival.is_survival() && survival.vitals().is_burning(),
             None => self.own_burning,
         }
     }
 
     fn hud_speed(&self) -> Option<(f32, f32)> {
         let player = &self.sim.player;
-        self.sim.is_active().then(|| {
+        self.physics_active().then(|| {
             let per_second = mako_render::daylight::TICKS_PER_SECOND;
             let flat = (player.x - player.prev_x).hypot(player.z - player.prev_z) * per_second;
             let height = (player.y - player.prev_y) * per_second;
@@ -3521,7 +3517,7 @@ impl App {
             .slot(mako_world::inventory::ARMOR_START);
         OverlayView {
             fire,
-            pumpkin: first && helmet.is_some_and(|stack| stack.item == PUMPKIN),
+            pumpkin: first && !self.hud.hidden && helmet.is_some_and(|stack| stack.item == PUMPKIN),
         }
     }
 

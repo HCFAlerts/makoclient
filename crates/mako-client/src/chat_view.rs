@@ -131,12 +131,6 @@ impl Message {
             .chain(counter)
             .collect()
     }
-
-    fn same_text(&self, pieces: &[Styled]) -> bool {
-        let text =
-            |pieces: &[Styled]| -> String { pieces.iter().map(|p| p.span.text.as_str()).collect() };
-        text(&self.pieces) == text(pieces)
-    }
 }
 
 struct ChatLine {
@@ -220,7 +214,7 @@ impl ChatView {
             && let Some(last) = self.messages.back_mut()
             && last.position == position
             && now.saturating_duration_since(last.at) < STACK_WITHIN
-            && last.same_text(pieces)
+            && last.pieces == pieces
         {
             last.repeats += 1;
             last.at = now;

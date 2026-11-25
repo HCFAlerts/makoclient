@@ -718,11 +718,17 @@ impl VersionJar {
         decode_png(&self.read(UNDERWATER_TEXTURE)?)
     }
 
-    pub fn screen_overlay_textures(&mut self) -> Result<[Image; 2]> {
-        Ok([
-            decode_png(&self.read("assets/minecraft/textures/blocks/fire_layer_1.png")?)?,
-            decode_png(&self.read("assets/minecraft/textures/misc/pumpkinblur.png")?)?,
-        ])
+    pub fn screen_overlay_textures(&mut self) -> [Option<Image>; 2] {
+        [
+            "assets/minecraft/textures/blocks/fire_layer_1.png",
+            "assets/minecraft/textures/misc/pumpkinblur.png",
+        ]
+        .map(|path| {
+            self.read(path)
+                .and_then(|bytes| decode_png(&bytes))
+                .map_err(|e| log::warn!("cannot load {path}: {e}"))
+                .ok()
+        })
     }
 
     pub fn shadow_texture(&mut self) -> Result<Image> {
