@@ -1319,10 +1319,16 @@ img.client-logo {
 }
 .entry-text {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.entry-text .option-summary {
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
 }
 .news-body {
   display: flex;
@@ -2133,9 +2139,6 @@ dialog::backdrop {
 .import-welcome .import-list {
   gap: 0.5rem;
   margin: 0.5rem 0 1.25rem;
-}
-.import-welcome .entry-text span {
-  white-space: normal;
 }
 .import-welcome .dialog-actions {
   justify-content: flex-end;
