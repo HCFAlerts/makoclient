@@ -7317,6 +7317,8 @@ impl App {
         let marker_style = self.marker_style().zip(waypoint_scope.clone());
         let waypoint_view = self.marker_view(&render_camera);
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
+        let physics_active = self.physics_active();
+        let third_person = self.view_perspective() != Perspective::First;
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7417,7 +7419,7 @@ impl App {
                 let spectator = self.gamemode == 3;
                 let targeting = !spectator
                     && self.mods.crosshair.is_some_and(|c| c.highlights())
-                    && self.physics_active()
+                    && physics_active
                     && {
                         let player = &self.sim.player;
                         let (x, y, z) = player.interpolated_position(self.sim.alpha());
@@ -7432,7 +7434,7 @@ impl App {
                         )
                     };
                 self.hud.crosshair_context = crate::crosshair::CrosshairContext {
-                    third_person: self.view_perspective() != Perspective::First,
+                    third_person,
                     spectator,
                     targeting,
                 };
