@@ -95,7 +95,33 @@ $hi = New-Grid
 Add-Rows $hi @{ 0 = @(3, 4, 9, 10); 1 = @(2, 5, 8, 11); 2 = @(2, 6, 7, 11); 3 = @(3, 10); 4 = @(4, 9); 5 = @(5, 8); 6 = @(6, 7) }
 Add-Box $hi 1 8 12 12; Add-Fill $hi 3 10 8 10
 New-Icon 'health-indicator' $hi '' 1 1.5
-$batch = 'toggle-sneak', 'toggle-sprint', 'freelook', 'custom-crosshair'
+$cb = New-Grid
+Add-Rows $cb @{ 0 = @(11, 12); 1 = @(10, 11); 2 = @(9, 10); 3 = @(8, 9); 4 = @(7, 8); 5 = @(2, 6, 7); 6 = @(3, 5, 6); 7 = @(4); 8 = @(3, 5); 9 = @(2, 6) }
+Add-Fill $cb 0 10 1 11
+New-Icon 'combo' $cb '      <path d="M1.2 1.2L2.3 2.3M3.8 0.2V1.6M0.2 3.8H1.6"/>' 1.5 2
+
+$sb = New-Grid
+Add-Box $sb 2 0 11 12; Add-Rows $sb @{ 2 = @(5..8); 5 = @(4, 5, 6, 7, 9); 7 = @(4, 5, 6, 7, 9); 9 = @(4, 5, 6, 7, 9) }
+New-Icon 'scoreboard' $sb '' 1 1.5
+
+$tb = New-Grid
+Add-Fill $tb 0 0 2 2; Add-Fill $tb 0 5 2 7; Add-Fill $tb 0 10 2 12; Add-Rows $tb @{ 1 = @(5..13); 6 = @(5..13); 11 = @(5..13) }
+New-Icon 'tab-list' $tb '' 1 1.5
+
+$ct = New-Grid
+Add-Box $ct 0 0 13 9; Add-Rows $ct @{ 10 = @(3, 5); 11 = @(3, 4); 3 = @(3..10); 6 = @(3..7) }
+[void]$ct.Remove('4,9')
+New-Icon 'chat' $ct '' 1 2
+
+$tt = New-Grid
+Add-Rows $tt @{ 0 = @(1..12); 1 = @(1, 12); 2 = @(1..5 + 8..12); 3 = @(5, 8); 4 = @(5, 8); 5 = @(5, 8); 6 = @(5, 8); 7 = @(5, 8); 8 = @(5, 8); 9 = @(5, 8); 10 = @(5, 8); 11 = @(5, 8); 12 = @(5..8) }
+New-Icon 'titles' $tt '' 1 1.5
+
+$bb = New-Grid
+Add-Rows $bb @{ 0 = @(2, 6, 7, 11); 1 = @(2, 3, 5, 8, 10, 11); 2 = @(2, 4, 9, 11); 3 = @(2, 11); 4 = @(2..11) }
+Add-Box $bb 0 7 13 10; Add-Fill $bb 1 8 8 9
+New-Icon 'boss-bar' $bb '' 1 2.5
+$batch = 'combo', 'scoreboard', 'chat', 'tab-list', 'titles', 'boss-bar'
 $html = "$s\batch.html"
 $imgs = ($batch | ForEach-Object { $u = ([Uri]"$Root\$_.svg").AbsoluteUri; $q = ([Uri]"$Root\$_-24.png").AbsoluteUri; "<div style='text-align:center;width:130px'><img src='$u' width='110'><div style='display:flex;justify-content:center;align-items:center;gap:14px;height:56px'><img src='$u' width='48'><img src='$q' width='24'></div><div style='color:#7d8796;font:11px sans-serif;margin-top:6px'>$_</div></div>" }) -join ''
 "<!doctype html><html><body style='margin:0;background:#151a22;display:flex;gap:20px;align-items:flex-start;padding:20px'>$imgs</body></html>" | Set-Content $html
