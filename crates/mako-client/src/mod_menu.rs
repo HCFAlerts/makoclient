@@ -15,7 +15,7 @@ use winit::keyboard::KeyCode;
 use crate::brand;
 use crate::cosmetics::CapeChoice;
 use crate::crosshair::Crosshair;
-use crate::game_options::{GameOptions, Slider};
+use crate::game_options::{GameOptions, PerformancePreset, Slider};
 use crate::hud_mods::{self, HudFrame};
 use crate::importer::{self, Importer, Status};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
@@ -296,6 +296,10 @@ enum Flag {
     ReducedDebug,
     RecordPackets,
     OwnNameTag,
+    Vsync,
+    LowLatency,
+    EntityShadows,
+    AnimatedTextures,
 }
 
 impl Flag {
@@ -307,6 +311,10 @@ impl Flag {
             Self::ChatLinks => options.chat_links,
             Self::ChatLinksPrompt => options.chat_links_prompt,
             Self::ReducedDebug => options.reduced_debug_info,
+            Self::Vsync => options.vsync,
+            Self::LowLatency => options.low_latency,
+            Self::EntityShadows => options.entity_shadows,
+            Self::AnimatedTextures => options.animated_textures,
         }
     }
 
@@ -318,6 +326,10 @@ impl Flag {
             Self::ChatLinks => &mut options.chat_links,
             Self::ChatLinksPrompt => &mut options.chat_links_prompt,
             Self::ReducedDebug => &mut options.reduced_debug_info,
+            Self::Vsync => &mut options.vsync,
+            Self::LowLatency => &mut options.low_latency,
+            Self::EntityShadows => &mut options.entity_shadows,
+            Self::AnimatedTextures => &mut options.animated_textures,
         };
         *value = !*value;
     }
@@ -329,6 +341,13 @@ enum Cycle {
     ExactDistance,
     FarDetail,
     ChatVisibility,
+    Graphics,
+    SmoothLighting,
+    Clouds,
+    Particles,
+    EntityDistance,
+    MeshThreads,
+    InactivityFps,
 }
 
 impl Cycle {
@@ -338,6 +357,13 @@ impl Cycle {
             Self::ExactDistance => options.cycle_exact_distance(),
             Self::FarDetail => options.cycle_far_detail(),
             Self::ChatVisibility => options.cycle_chat_visibility(),
+            Self::Graphics => options.cycle_graphics(),
+            Self::SmoothLighting => options.cycle_smooth_lighting(),
+            Self::Clouds => options.cycle_clouds(),
+            Self::Particles => options.cycle_particles(),
+            Self::EntityDistance => options.cycle_entity_distance(),
+            Self::MeshThreads => options.cycle_mesh_threads(),
+            Self::InactivityFps => options.cycle_inactivity_fps(),
         }
     }
 
@@ -360,6 +386,13 @@ impl Cycle {
             Self::ExactDistance => options.exact_distance_label(),
             Self::FarDetail => options.far_detail_label(),
             Self::ChatVisibility => options.chat_visibility_label(),
+            Self::Graphics => options.graphics_label(),
+            Self::SmoothLighting => options.smooth_lighting_label(),
+            Self::Clouds => options.clouds_label(),
+            Self::Particles => options.particles_label(),
+            Self::EntityDistance => options.entity_distance_label(),
+            Self::MeshThreads => options.mesh_threads_label(),
+            Self::InactivityFps => options.inactivity_fps_label(),
         };
         label_value(label)
     }
@@ -382,6 +415,7 @@ enum Row {
     Guides,
     Snap,
     ResetLayout,
+    Preset,
     Slider(Slider),
     Flag(Flag),
     Cycle(Cycle),
@@ -400,6 +434,9 @@ impl Row {
             Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
             Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
             Self::ResetLayout => "Moves every HUD mod back to where it started.",
+            Self::Preset => {
+                "Sets many speed options at once. Max FPS is for weak laptops. Changing any option after that shows Custom."
+            }
             Self::Slider(slider) => match slider {
                 Slider::Fov => "How much of the world you see. 70 is normal.",
                 Slider::Gamma => "Makes dark places lighter. It does not change the sky.",
@@ -426,6 +463,18 @@ impl Row {
                 Flag::OwnNameTag => {
                     "Shows your own name tag above your head in third person. Only you see it."
                 }
+                Flag::Vsync => {
+                    "Matches the frame rate to your screen. Stops tearing but can add delay."
+                }
+                Flag::LowLatency => {
+                    "Keeps fewer frames waiting so your clicks show sooner. Can lower FPS a little."
+                }
+                Flag::EntityShadows => {
+                    "Draws the dark spots under mobs and players. Off saves GPU time."
+                }
+                Flag::AnimatedTextures => {
+                    "Moves water, lava, fire and portals. Off freezes them and saves some GPU time."
+                }
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => "Draws simple land past the normal render distance.",
@@ -436,6 +485,23 @@ impl Row {
                     "Low keeps block-shaped far terrain only just past the exact chunks. Faster on laptops."
                 }
                 Cycle::ChatVisibility => "Shows all chat, only commands, or nothing.",
+                Cycle::Graphics => {
+                    "Fast draws simpler leaves, grass and clouds. It gives more frames."
+                }
+                Cycle::SmoothLighting => "Blends the light between blocks. OFF is the fastest.",
+                Cycle::Clouds => "Fancy has thick clouds, Fast has flat ones. OFF draws none.",
+                Cycle::Particles => {
+                    "How many particles show. Minimal keeps frames steady in big fights."
+                }
+                Cycle::EntityDistance => {
+                    "Hides mobs and items that are farther than this. Players are always shown."
+                }
+                Cycle::MeshThreads => {
+                    "How many threads build chunks. Fewer leaves CPU for the game. Auto picks for you."
+                }
+                Cycle::InactivityFps => {
+                    "Slows the game to 30 FPS when the window is not in focus. Saves CPU and battery."
+                }
             },
         }
     }
@@ -450,6 +516,7 @@ impl Row {
             Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
             Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
             Self::ResetLayout => ("Reset HUD layout", "Every HUD mod back to its place"),
+            Self::Preset => ("Preset", ""),
             Self::Slider(slider) => match slider {
                 Slider::Fov => ("Field of view", "How wide the camera sees"),
                 Slider::Gamma => ("Brightness", "Lighter dark areas"),
@@ -470,12 +537,23 @@ impl Row {
                 Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
                 Flag::RecordPackets => ("Record server packets", "Saves what the server sends"),
                 Flag::OwnNameTag => ("Show own nametag", "Your name above you in third person"),
+                Flag::Vsync => ("VSync", "Match the screen refresh rate"),
+                Flag::LowLatency => ("Low latency mode", "Show clicks sooner"),
+                Flag::EntityShadows => ("Entity shadows", "Dark spots under mobs and players"),
+                Flag::AnimatedTextures => ("Animated textures", "Moving water, lava and fire"),
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
                 Cycle::ExactDistance => ("Exact distance", "Full-detail chunks with far terrain"),
                 Cycle::FarDetail => ("Far detail", "Shape detail of the far terrain"),
                 Cycle::ChatVisibility => ("Chat", "Which messages are shown"),
+                Cycle::Graphics => ("Graphics", "Fast or fancy leaves and grass"),
+                Cycle::SmoothLighting => ("Smooth lighting", "Soft light between blocks"),
+                Cycle::Clouds => ("Clouds", "Fancy, fast or off"),
+                Cycle::Particles => ("Particles", "How many particles are drawn"),
+                Cycle::EntityDistance => ("Entity distance", "How far mobs and items are drawn"),
+                Cycle::MeshThreads => ("Chunk builder threads", "CPU threads that build chunks"),
+                Cycle::InactivityFps => ("Inactivity FPS", "Slow the game when out of focus"),
             },
         }
     }
@@ -494,6 +572,21 @@ fn section_rows(section: Section) -> &'static [Row] {
     match section {
         Section::General => &GENERAL_ROWS,
         Section::Performance => &[
+            Row::Preset,
+            Row::Slider(Slider::RenderDistance),
+            Row::Slider(Slider::MaxFps),
+            Row::Flag(Flag::Vsync),
+            Row::Flag(Flag::LowLatency),
+            Row::Cycle(Cycle::Graphics),
+            Row::Cycle(Cycle::SmoothLighting),
+            Row::Cycle(Cycle::Clouds),
+            Row::Cycle(Cycle::Particles),
+            Row::Slider(Slider::Mipmap),
+            Row::Flag(Flag::EntityShadows),
+            Row::Flag(Flag::AnimatedTextures),
+            Row::Cycle(Cycle::EntityDistance),
+            Row::Cycle(Cycle::MeshThreads),
+            Row::Cycle(Cycle::InactivityFps),
             Row::Cycle(Cycle::FarDistance),
             Row::Cycle(Cycle::ExactDistance),
             Row::Cycle(Cycle::FarDetail),
@@ -547,6 +640,7 @@ enum Hit {
     Setting(usize, usize, i8),
     ResetMod(usize),
     ResetLayout,
+    PerfPreset(PerformancePreset),
     EditorMods,
     Shop,
     Locker,
@@ -615,6 +709,7 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::EditorGuides => Some(Help::Row(Row::Guides)),
         Hit::EditorSnap => Some(Help::Row(Row::Snap)),
         Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
+        Hit::PerfPreset(_) => Some(Help::Row(Row::Preset)),
         _ => None,
     }
 }
@@ -682,6 +777,7 @@ impl Hit {
                 | Self::Setting(..)
                 | Self::ResetMod(_)
                 | Self::ResetLayout
+                | Self::PerfPreset(_)
                 | Self::EditorMods
                 | Self::EditorBlur
                 | Self::EditorGuides
@@ -3088,6 +3184,11 @@ impl ModMenu {
                 }
                 self.select_section(n);
             }
+            Hit::PerfPreset(preset) => {
+                self.game.apply_preset(preset);
+                self.game_changed = true;
+                self.pending_save = true;
+            }
             Hit::Flag(flag) => {
                 flag.flip(&mut self.game);
                 self.game_changed = true;
@@ -5050,6 +5151,11 @@ impl ModMenu {
 
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
         let (label, hint) = row.text();
+        let status = (row == Row::Preset).then(|| match self.game.performance_preset() {
+            Some(preset) => format!("{} is on", preset.label()),
+            None => "Custom".to_string(),
+        });
+        let hint = status.as_deref().unwrap_or(hint);
         let text = (label, (!hint.is_empty()).then_some(hint));
         self.help_row(ui, rect, text, Help::Row(row));
         let editor = mods.config.hud_editor;
@@ -5120,6 +5226,18 @@ impl ModMenu {
             Row::ResetLayout => {
                 let button = Self::right_control(rect, 52.0, 15.0);
                 self.button(ui, button, Hit::ResetLayout, "Reset", false);
+            }
+            Row::Preset => {
+                let seg = Self::right_control(rect, 150.0, 14.0);
+                let active = self.game.performance_preset();
+                let parts = PerformancePreset::ALL.map(|preset| {
+                    (
+                        Hit::PerfPreset(preset),
+                        preset.label(),
+                        active == Some(preset),
+                    )
+                });
+                self.segmented(ui, seg, &parts);
             }
             Row::Slider(slider) => {
                 let track = Self::right_control(rect, SLIDER_W, SLIDER_H);
@@ -5967,6 +6085,20 @@ mod tests {
 
     fn filter_hit(filter: Filter) -> Hit {
         Hit::Filter(FILTERS.iter().position(|(f, ..)| *f == filter).unwrap())
+    }
+
+    fn reveal(menu: &mut ModMenu, mods: &Mods, fixture: &Fixture, hit: Hit) -> bool {
+        menu.list_scroll.reset();
+        draw(menu, mods, fixture);
+        for _ in 0..64 {
+            if menu.hits.iter().any(|&(_, h)| h == hit) {
+                return true;
+            }
+            menu.list_scroll.by(60.0);
+            settle(menu);
+            draw(menu, mods, fixture);
+        }
+        false
     }
 
     fn click(menu: &mut ModMenu, mods: &mut Mods, fixture: &Fixture, hit: Hit) -> Outcome {
@@ -7079,10 +7211,11 @@ mod tests {
                     Row::Flag(flag) => Hit::Flag(flag),
                     Row::Cycle(cycle) => Hit::Cycle(cycle, 1),
                     Row::Slider(slider) => Hit::Slider(SliderTarget::Game(slider)),
+                    Row::Preset => Hit::PerfPreset(PerformancePreset::MaxFps),
                     _ => continue,
                 };
                 assert!(
-                    menu.hits.iter().any(|&(_, h)| h == hit),
+                    reveal(&mut menu, &mods, &fixture, hit),
                     "{row:?} is not reachable"
                 );
             }
@@ -7094,6 +7227,12 @@ mod tests {
             &fixture,
             section_hit(Section::Performance),
         );
+        assert!(reveal(
+            &mut menu,
+            &mods,
+            &fixture,
+            Hit::Cycle(Cycle::FarDistance, 1)
+        ));
         click(
             &mut menu,
             &mut mods,
@@ -7102,6 +7241,49 @@ mod tests {
         );
         assert_eq!(menu.take_options().unwrap().far_distance, 64);
         assert!(menu.take_save());
+    }
+
+    #[test]
+    fn performance_presets_apply_and_show_custom_after_a_change() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        menu.set_options(&GameOptions::default());
+        draw(&mut menu, &mods, &fixture);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            section_hit(Section::Performance),
+        );
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::PerfPreset(PerformancePreset::MaxFps),
+        );
+        let options = menu.take_options().unwrap();
+        assert_eq!(
+            options.performance_preset(),
+            Some(PerformancePreset::MaxFps)
+        );
+        assert!(menu.take_save());
+        assert!(reveal(
+            &mut menu,
+            &mods,
+            &fixture,
+            Hit::Cycle(Cycle::Particles, 1)
+        ));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Cycle(Cycle::Particles, 1),
+        );
+        let options = menu.take_options().unwrap();
+        assert_eq!(options.performance_preset(), None);
+        assert_eq!(options.render_distance, 6);
     }
 
     #[test]
@@ -7339,6 +7521,13 @@ mod tests {
             Cycle::ExactDistance,
             Cycle::FarDetail,
             Cycle::ChatVisibility,
+            Cycle::Graphics,
+            Cycle::SmoothLighting,
+            Cycle::Clouds,
+            Cycle::Particles,
+            Cycle::EntityDistance,
+            Cycle::MeshThreads,
+            Cycle::InactivityFps,
         ] {
             let start = options.clone();
             cycle.next(&mut options);

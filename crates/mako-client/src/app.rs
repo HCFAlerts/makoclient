@@ -586,6 +586,7 @@ pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_cloud_settings(cloud_settings(options));
     renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
     renderer.set_view_bobbing(options.view_bobbing);
+    mako_render::mesh_queue::set_worker_limit(usize::from(options.mesh_threads));
 }
 pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
     let load = || -> Result<_> {
@@ -5278,11 +5279,18 @@ impl App {
             mako_particles::death_puff(&mut self.particles.system, [x, y, z], width, height);
         }
     }
+    fn entity_distance_squared(&self) -> Option<f32> {
+        self.game_options
+            .entity_distance_blocks()
+            .map(|blocks| blocks * blocks)
+    }
+
     fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
         }
         let t = self.animator.partial();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let health = (self.mods.active(mako_mods::HEALTH_INDICATOR)
             && self.mods.config.flag(mako_mods::HEALTH_INDICATOR, "mobs"))
@@ -5298,6 +5306,9 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if cap.is_some_and(|cap| sample.position.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && sample.position.distance_squared(camera.position) >= range * range
             {
@@ -5499,6 +5510,7 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
         let viewer = self.label_viewer(camera);
@@ -5531,6 +5543,9 @@ impl App {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            if cap.is_some_and(|cap| pos.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && pos.distance_squared(camera.position) >= range * range
             {
@@ -7197,7 +7212,9 @@ impl App {
         let water_view = self.water_view(&sky_state);
         let overlay_view = self.overlay_view(dt);
         if let Some(gfx) = &mut self.gfx {
-            gfx.renderer.advance_block_animations(f64::from(dt));
+            if self.game_options.animated_textures {
+                gfx.renderer.advance_block_animations(f64::from(dt));
+            }
             gfx.renderer.set_sky_state(sky_state);
             gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_screen_overlay(overlay_view);
