@@ -4378,8 +4378,8 @@ impl App {
         self.mod_menu.open(crate::mod_menu::Page::HudEditor);
         self.mod_menu.set_options(&self.game_options);
         self.hud.server_ui.set_tab_down(false);
-        self.center_mod_menu_cursor();
         self.set_grab(false);
+        self.center_mod_menu_cursor();
     }
 
     fn pack_names(&self) -> Vec<String> {
@@ -6696,6 +6696,14 @@ impl App {
                 log::warn!("cannot release cursor: {error}");
             }
             gfx.window.set_cursor_visible(true);
+            if self.grabbed {
+                let (width, height) = gfx.renderer.size();
+                let center =
+                    winit::dpi::PhysicalPosition::new(f64::from(width / 2), f64::from(height / 2));
+                if let Err(error) = gfx.window.set_cursor_position(center) {
+                    log::debug!("cannot move the cursor to the centre: {error}");
+                }
+            }
             self.grabbed = false;
             self.mods.freelook.end();
             self.clicks = 0;
@@ -7413,7 +7421,7 @@ impl App {
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
-                self.hud.covered = self.options_menu.is_open();
+                self.hud.covered = self.options_menu.is_open() || self.mod_menu.is_open();
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud.tick_alpha = self.sim.alpha() as f32;
                 if !self.hud.hidden
