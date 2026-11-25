@@ -1483,6 +1483,7 @@ impl App {
     fn apply_options_to(&self, gfx: &mut Gfx) {
         let options = &self.game_options;
         gfx.renderer.set_vsync(self.options.vsync && options.vsync);
+        gfx.renderer.set_low_latency(options.low_latency);
         gfx.renderer
             .set_render_distance(Some(u32::from(self.view_chunks())));
         gfx.renderer.set_brightness(options.gamma);
@@ -4414,8 +4415,8 @@ impl App {
         self.mod_menu.open(crate::mod_menu::Page::HudEditor);
         self.mod_menu.set_options(&self.game_options);
         self.hud.server_ui.set_tab_down(false);
-        self.center_mod_menu_cursor();
         self.set_grab(false);
+        self.center_mod_menu_cursor();
     }
 
     fn pack_names(&self) -> Vec<String> {
@@ -4636,7 +4637,6 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
-                crate::cosmetics::pointer(x / view.menu_scale(), y / view.menu_scale());
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
                 self.apply_mod_menu_options();
                 return true;
@@ -4645,13 +4645,7 @@ impl App {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => {
-                if *button == MouseButton::Left && crate::cosmetics::click() {
-                    self.save_settings();
-                    return true;
-                }
-                self.mod_menu.press(*button, view, &mut self.mods, &frame)
-            }
+            } => self.mod_menu.press(*button, view, &mut self.mods, &frame),
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button,
@@ -6114,18 +6108,19 @@ impl App {
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_decorated(
+            mesh.label_badged(
                 line,
-                right,
-                up,
+                (right, up),
                 spans_width(&self.font, &tag.name),
                 (
                     colored_glyphs(&self.font, &tag.name),
                     span_lines(&self.font, &tag.name),
                 ),
                 sneaking,
+                self.hud.server_ui.has_badge(uuid),
             );
         }
+        self.push_own_name_tag(mesh, (right, up));
         if (self.view_perspective().is_third()
             || self.camera_entity.is_some()
             || self.sleeping.is_some())
@@ -6148,6 +6143,47 @@ impl App {
             }
             mesh.set_lamp([1.0; 3]);
         }
+    }
+
+    fn shows_own_name_tag(&self) -> bool {
+        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
+    }
+
+    fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
+        if !self.shows_own_name_tag()
+            || self.hud.hidden
+            || !self.view_perspective().is_third()
+            || self.camera_entity.is_some()
+            || self.sleeping.is_some()
+            || !self.sim.is_active()
+        {
+            return;
+        }
+        let ui = &self.hud.server_ui;
+        let local = ui.local_name();
+        let Some(info) = self.world.players.iter().find(|info| info.name == local) else {
+            return;
+        };
+        let Some(tag) = ui.tags.get(info.uuid) else {
+            return;
+        };
+        if !name_tag_visible(&self.world.scoreboard, local, local, false) {
+            return;
+        }
+        let player = &self.sim.player;
+        let sneaking = player.sneaking;
+        let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
+        mesh.label_badged(
+            name_tag_anchor(feet, sneaking),
+            axes,
+            spans_width(&self.font, &tag.name),
+            (
+                colored_glyphs(&self.font, &tag.name),
+                span_lines(&self.font, &tag.name),
+            ),
+            sneaking,
+            ui.has_badge(info.uuid),
+        );
     }
 
     fn bed_head(&self, bed: [i32; 3]) -> [f32; 2] {
@@ -6737,6 +6773,14 @@ impl App {
                 log::warn!("cannot release cursor: {error}");
             }
             gfx.window.set_cursor_visible(true);
+            if self.grabbed {
+                let (width, height) = gfx.renderer.size();
+                let center =
+                    winit::dpi::PhysicalPosition::new(f64::from(width / 2), f64::from(height / 2));
+                if let Err(error) = gfx.window.set_cursor_position(center) {
+                    log::debug!("cannot move the cursor to the centre: {error}");
+                }
+            }
             self.grabbed = false;
             self.mods.freelook.end();
             self.clicks = 0;
@@ -6892,12 +6936,18 @@ impl App {
         }
     }
 
+    fn mark_input_now(&mut self) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.mark_input_now();
+        }
+    }
+
     fn mouse_motion(&mut self, delta: (f64, f64)) {
         if self.camera_entity.is_some() && self.physics_active() {
             return;
         }
         if self.physics_active() {
-            if self.cinematic.buffers_motion() && !self.mods.freelook.is_active() {
+            if !self.mods.freelook.is_active() {
                 self.cinematic_sample_pending = true;
                 self.cinematic_mouse[0] += delta.0;
                 self.cinematic_mouse[1] -= delta.1;
@@ -6905,14 +6955,9 @@ impl App {
             }
             let (dx, dy) = self.game_options.mouse_delta(delta);
             self.sim.player.sensitivity = self.game_options.sensitivity;
-            if !self
-                .mods
+            self.mods
                 .freelook
-                .turn(dx, dy, self.game_options.sensitivity)
-            {
-                self.sim.player.turn(dx, dy);
-                self.sim.sync_angles(&mut self.camera);
-            }
+                .turn(dx, dy, self.game_options.sensitivity);
         } else {
             self.camera.rotate(delta.0 as f32, delta.1 as f32);
         }
@@ -7359,6 +7404,8 @@ impl App {
         let waypoint_view = self.marker_view(&render_camera);
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
         let hud_doll = self.hud_doll();
+        let physics_active = self.physics_active();
+        let third_person = self.view_perspective() != Perspective::First;
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7457,7 +7504,29 @@ impl App {
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
-                self.hud.covered = self.options_menu.is_open();
+                self.hud.covered = self.options_menu.is_open() || self.mod_menu.is_open();
+                let spectator = self.gamemode == 3;
+                let targeting = !spectator
+                    && self.mods.crosshair.is_some_and(|c| c.highlights())
+                    && physics_active
+                    && {
+                        let player = &self.sim.player;
+                        let (x, y, z) = player.interpolated_position(self.sim.alpha());
+                        let eye = [x, y + f64::from(player.eye_height()), z];
+                        crosshair_over_entity(
+                            &self.world,
+                            eye,
+                            (player.head_yaw, player.pitch),
+                            self.gamemode == 1,
+                            self.vehicle,
+                            &mut self.outline_boxes,
+                        )
+                    };
+                self.hud.crosshair_context = crate::crosshair::CrosshairContext {
+                    third_person,
+                    spectator,
+                    targeting,
+                };
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud.tick_alpha = self.sim.alpha() as f32;
                 if !self.hud.hidden
@@ -7517,7 +7586,6 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         let health_preview = self.mod_menu.draw(ui, view, &self.mods, &frame);
-        crate::cosmetics::end_frame();
         if let Some(settings) = &self.options.benchmark {
             let gui_scale = scale_for(width, height, self.game_options.gui_scale);
             draw_quick_setup_overlay(ui, &self.font, settings, width as f32 / gui_scale);
@@ -7585,6 +7653,15 @@ impl App {
                 &self.own_skin_look(),
                 self.skins_loaded,
             );
+        } else if let Some(preview) = self.mod_menu.locker_preview() {
+            gui_models.clear();
+            let look = self.own_skin_look();
+            let cape = preview
+                .cape()
+                .texture()
+                .and_then(|(key, png)| self.skins.embedded_cape(key, png))
+                .or(look.cape);
+            preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
         } else {
             let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));
             self.push_inventory_player(&mut gui_models, preview);
@@ -7610,6 +7687,16 @@ impl App {
                 .iter()
                 .filter(|_| allowed)
                 .map(|player| player.uuid),
+        );
+        let badge_owner = own_uuid.or_else(|| {
+            let session = self.options.session.as_ref();
+            session.and_then(|s| parse_uuid(&s.uuid))
+        });
+        self.hud.server_ui.set_badges(
+            (self.cosmetics_sync.badge_generation(), allowed, badge_owner),
+            self.cosmetics_sync
+                .mako_players(badge_owner)
+                .filter(|_| allowed),
         );
         self.menu.pump_icons(&gfx.renderer);
         self.mod_menu.pump_icons(&gfx.renderer);
@@ -8201,7 +8288,7 @@ impl ApplicationHandler for App {
             && self.grabbed
             && self.in_game
         {
-            self.mark_input(Instant::now());
+            self.mark_input_now();
             self.mouse_motion(delta);
         }
     }
@@ -8450,6 +8537,28 @@ fn block_outline_where(
         Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
         Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
     ))
+}
+
+fn crosshair_over_entity(
+    world: &World,
+    eye: [f64; 3],
+    (yaw, pitch): (f32, f32),
+    creative: bool,
+    vehicle: Option<i32>,
+    scratch: &mut Vec<Aabb>,
+) -> bool {
+    matches!(
+        pick(
+            world,
+            eye,
+            yaw,
+            pitch,
+            creative,
+            attack_targets(&world.entities, vehicle),
+            scratch,
+        ),
+        Pick::Entity { .. }
+    )
 }
 
 fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
@@ -9063,9 +9172,12 @@ mod tests {
         app.run_physics(0.05).unwrap();
         app.cinematic_frame();
         assert!(!app.cinematic.enabled());
+        let yaw_before_direct = app.sim.player.yaw;
         let mut direct = app.sim.player.clone();
         direct.turn(3.0, -2.0);
         app.mouse_motion((3.0, 2.0));
+        assert_eq!(app.sim.player.yaw, yaw_before_direct);
+        app.cinematic_frame();
         assert_eq!(app.sim.player.yaw, direct.yaw);
         assert_eq!(app.sim.player.pitch, direct.pitch);
     }
@@ -9137,10 +9249,12 @@ mod tests {
         assert!(app.physics_active());
         let yaw = app.sim.player.yaw;
         app.mouse_motion((40.0, 0.0));
+        app.cinematic_frame();
         assert_ne!(app.sim.player.yaw, yaw);
         let turned = app.sim.player.yaw;
         app.camera_entity = Some(7);
         app.mouse_motion((40.0, 0.0));
+        app.cinematic_frame();
         assert_eq!(app.sim.player.yaw, turned);
     }
 
@@ -9380,6 +9494,7 @@ mod tests {
     fn freelook_does_not_change_the_look_sent_to_the_server() {
         let (mut app, key) = hold_freelook_app();
         app.mouse_motion((50.0, 10.0));
+        app.cinematic_frame();
         let sent = sent_look(&mut app);
         assert!(sent.is_some());
         let angles = (app.sim.player.yaw, app.sim.player.pitch);
@@ -9394,6 +9509,7 @@ mod tests {
         assert_eq!(sent_look(&mut app), None);
 
         app.mouse_motion((120.0, -40.0));
+        app.cinematic_frame();
         assert_ne!(sent_look(&mut app), sent);
     }
 
@@ -9751,6 +9867,23 @@ mod tests {
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 66.5, 0.5)), Some(65.0));
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 68.0, 0.5)), None);
         assert_eq!(shadow_ground(&world, Vec3::new(5.5, 65.0, 5.5)), None);
+    }
+
+    #[test]
+    fn the_own_name_tag_follows_the_setting_and_the_cosmetics_control() {
+        let mut app = zoom_app();
+        assert!(app.game_options.own_name_tag);
+        assert!(app.shows_own_name_tag());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["cosmetics"]}"#,
+        );
+        assert!(!app.mods.cosmetics_allowed());
+        assert!(!app.shows_own_name_tag());
+        app.mods.leave_server();
+        assert!(app.shows_own_name_tag());
+        app.game_options.own_name_tag = false;
+        assert!(!app.shows_own_name_tag());
     }
 
     #[test]

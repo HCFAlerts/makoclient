@@ -2,11 +2,12 @@ use glam::Vec3;
 use mako_mods::{HEALTH_INDICATOR, SettingValue};
 use mako_render::hearts::HeartColor;
 use mako_render::{
-    ARMOUR_SLOTS, Color, EntityMesh, HealthLabel, MobInstance, MobKind, MobLook, PlayerInstance,
-    PlayerPose, Ui, rgb, rgba,
+    ARMOUR_SLOTS, Cape, CapeSwing, Color, EntityMesh, HealthLabel, MobInstance, MobKind, MobLook,
+    PlayerInstance, PlayerPose, Ui, rgb, rgba,
 };
 use mako_world::{Enchantment, ItemStack, SKIN_PARTS_ALL};
 
+use crate::cosmetics::CapeChoice;
 use crate::font::BitmapFont;
 use crate::health_tag;
 use crate::hud_mods::HudFrame;
@@ -23,11 +24,17 @@ const STONE: u32 = 0x7d7d7d;
 const ORE: u32 = 0x5decf5;
 const SKY: u32 = 0x8fb6ff;
 const LABEL: u32 = 0xa0a0a0;
+const FLAME: u32 = 0xe8761a;
+const FLAME_CORE: u32 = 0xf6c744;
+const FLAME_HEIGHTS: [f32; 12] = [
+    22.0, 28.0, 18.0, 30.0, 24.0, 32.0, 20.0, 28.0, 22.0, 30.0, 18.0, 26.0,
+];
 const TAG_BACK: f32 = 0.25;
 const TAG_H: f32 = 10.0;
 const HURT_TILT_DEGREES: f32 = 14.0;
 const DIAMOND_SWORD: u16 = 276;
 const BOW: u16 = 261;
+const PLAYER_UNITS: f32 = 2.0;
 
 pub fn size(id: &str) -> Option<(f32, f32)> {
     Some(match id {
@@ -39,6 +46,7 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
         mako_mods::FULLBRIGHT => (116.0, 46.0),
         mako_mods::GLINT_COLOR => (40.0, 18.0),
         mako_mods::TNT_COUNTDOWN => (90.0, 48.0),
+        mako_mods::LOW_FIRE => (116.0, 46.0),
         _ => return None,
     })
 }
@@ -54,6 +62,7 @@ pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f3
         mako_mods::FULLBRIGHT => fullbright(&mut p, mods),
         mako_mods::GLINT_COLOR => glint(&mut p, mods),
         mako_mods::TNT_COUNTDOWN => tnt(&mut p),
+        mako_mods::LOW_FIRE => low_fire(&mut p, mods),
         _ => {}
     }
 }
@@ -229,6 +238,58 @@ impl HealthPreview {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LockerPreview {
+    anchor: (f32, f32),
+    scale: f32,
+    yaw: f32,
+    cape: CapeChoice,
+}
+
+impl LockerPreview {
+    pub fn new(
+        ui: &Ui,
+        (x, y): (f32, f32),
+        height: f32,
+        yaw: f32,
+        cape: CapeChoice,
+        gui_scale: f32,
+    ) -> Self {
+        let factor = ui.scale() / gui_scale;
+        Self {
+            anchor: (x * factor, y * factor),
+            scale: height * factor / PLAYER_UNITS,
+            yaw,
+            cape,
+        }
+    }
+
+    pub fn cape(self) -> CapeChoice {
+        self.cape
+    }
+
+    pub fn draw(self, mesh: &mut EntityMesh, look: &Look, cape: Option<u16>, textured: bool) {
+        let player = PlayerInstance {
+            position: Vec3::ZERO,
+            body_yaw: 0.0,
+            pose: PlayerPose::default(),
+            model: look.model,
+            textured,
+            hurt: false,
+            death: 0.0,
+            skin: look.skin,
+            cape: cape.map(|slot| Cape {
+                slot,
+                swing: CapeSwing::new([0.0; 3], 0.0, 0.0, 0.0, false),
+            }),
+            layers: SKIN_PARTS_ALL,
+            local: true,
+            armour: [None; ARMOUR_SLOTS],
+        };
+        mesh.showcase_player(&player, self.anchor, self.yaw, self.scale);
+    }
+}
+
 fn hit_colour(p: &mut Painter, mods: &Mods) {
     let id = mako_mods::HIT_COLOUR;
     let strength = number(mods, id, "strength", 30.0) / 100.0;
@@ -326,6 +387,28 @@ fn fullbright(p: &mut Painter, mods: &Mods) {
     p.label(88.0, 38.0, "On");
 }
 
+fn low_fire(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::LOW_FIRE;
+    let lower = number(mods, id, "lower", 50.0) / 100.0;
+    let opacity = number(mods, id, "opacity", 100.0) / 100.0;
+    let (w, h) = (48.0, 34.0);
+    for (start, drop, alpha, name) in [(4.0, 0.0, 1.0, "Off"), (64.0, lower, opacity, "On")] {
+        p.rect(start, 2.0, w, h, rgb(SKY));
+        let shift = drop * 0.4 * h;
+        for (i, height) in FLAME_HEIGHTS.into_iter().enumerate() {
+            let x = start + i as f32 * 4.0;
+            let top = h - height * 0.8 + shift;
+            if top >= h {
+                continue;
+            }
+            p.rect(x, 2.0 + top, 4.0, h - top, rgba(FLAME, alpha));
+            let core = top + (h - top) * 0.45;
+            p.rect(x + 1.0, 2.0 + core, 2.0, h - core, rgba(FLAME_CORE, alpha));
+        }
+        p.label(start + w / 2.0, 38.0, name);
+    }
+}
+
 fn tnt(p: &mut Painter) {
     let side = 24.0;
     for (i, fuse) in [70, 30, 10].into_iter().enumerate() {
@@ -405,6 +488,7 @@ mod tests {
             mako_mods::FULLBRIGHT,
             mako_mods::GLINT_COLOR,
             mako_mods::TNT_COUNTDOWN,
+            mako_mods::LOW_FIRE,
         ] {
             assert!(mako_mods::find(id).is_some(), "{id}");
             assert!(size(id).is_some(), "{id}");

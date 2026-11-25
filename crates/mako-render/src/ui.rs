@@ -99,6 +99,7 @@ pub struct Ui {
     vertices: Vec<UiVertex>,
     indices: Vec<u32>,
     model_split: Option<u32>,
+    invert: std::ops::Range<u32>,
     scale: f32,
     width: f32,
     height: f32,
@@ -131,6 +132,7 @@ impl Ui {
             vertices: Vec::new(),
             indices: Vec::new(),
             model_split: None,
+            invert: 0..0,
             scale: 1.0,
             width: 1.0,
             height: 1.0,
@@ -161,6 +163,7 @@ impl Ui {
         self.indices.clear();
         self.blurs = false;
         self.model_split = None;
+        self.invert = 0..0;
         self.clip = NO_CLIP;
         if self.cells_full {
             self.cells_full = false;
@@ -235,6 +238,15 @@ impl Ui {
             });
         }
         self.push_quad(base);
+    }
+
+    pub fn begin_invert(&mut self) {
+        let at = self.indices.len() as u32;
+        self.invert = at..at;
+    }
+
+    pub fn end_invert(&mut self) {
+        self.invert.end = self.indices.len() as u32;
     }
 
     pub fn split_for_models(&mut self) {
@@ -743,6 +755,8 @@ struct ScreenUniform {
 pub struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
     pipeline_in_depth_pass: wgpu::RenderPipeline,
+    invert_pipeline: wgpu::RenderPipeline,
+    invert_pipeline_in_depth_pass: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     screen: wgpu::Buffer,
@@ -763,6 +777,7 @@ pub struct UiRenderer {
     repeat: wgpu::Sampler,
     index_count: u32,
     split: u32,
+    invert: std::ops::Range<u32>,
 }
 
 fn cover(target: f32, image: f32) -> (f32, f32) {
@@ -960,7 +975,8 @@ impl UiRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
-        let make_pipeline = |depth_stencil: Option<wgpu::DepthStencilState>| {
+        let make_pipeline = |depth_stencil: Option<wgpu::DepthStencilState>,
+                             blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("ui"),
                 layout: Some(&pipeline_layout),
@@ -987,7 +1003,7 @@ impl UiRenderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: color_format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -995,17 +1011,35 @@ impl UiRenderer {
                 cache: None,
             })
         };
-        let pipeline = make_pipeline(None);
-        let pipeline_in_depth_pass = make_pipeline(Some(wgpu::DepthStencilState {
+        let premultiplied = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let invert = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::OneMinusDst,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let depth_state = || wgpu::DepthStencilState {
             format: depth_format,
             depth_write_enabled: Some(false),
             depth_compare: Some(wgpu::CompareFunction::Always),
             stencil: Default::default(),
             bias: Default::default(),
-        }));
+        };
+        let pipeline = make_pipeline(None, premultiplied);
+        let pipeline_in_depth_pass = make_pipeline(Some(depth_state()), premultiplied);
+        let invert_pipeline = make_pipeline(None, invert);
+        let invert_pipeline_in_depth_pass = make_pipeline(Some(depth_state()), invert);
         Self {
             pipeline,
             pipeline_in_depth_pass,
+            invert_pipeline,
+            invert_pipeline_in_depth_pass,
             layout,
             bind_group,
             screen,
@@ -1026,6 +1060,7 @@ impl UiRenderer {
             repeat,
             index_count: 0,
             split: 0,
+            invert: 0..0,
         }
     }
 
@@ -1379,37 +1414,60 @@ impl UiRenderer {
         self.split = ui
             .model_split
             .map_or(self.index_count, |s| s.min(self.index_count));
+        let end = ui.invert.end.min(self.index_count);
+        self.invert = ui.invert.start.min(end)..end;
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(&self.pipeline, pass, 0..self.index_count);
+        self.draw_range(false, pass, 0..self.index_count);
     }
 
     pub fn draw_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.index_count);
+        self.draw_range(true, pass, 0..self.index_count);
     }
 
     pub fn draw_before_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(&self.pipeline, pass, 0..self.split);
+        self.draw_range(false, pass, 0..self.split);
     }
 
     pub fn draw_after_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(&self.pipeline, pass, self.split..self.index_count);
+        self.draw_range(false, pass, self.split..self.index_count);
     }
 
     pub fn draw_before_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.split);
+        self.draw_range(true, pass, 0..self.split);
     }
 
     pub fn draw_after_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(
-            &self.pipeline_in_depth_pass,
-            pass,
-            self.split..self.index_count,
-        );
+        self.draw_range(true, pass, self.split..self.index_count);
     }
 
     fn draw_range(
+        &self,
+        in_depth_pass: bool,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: std::ops::Range<u32>,
+    ) {
+        let (normal, invert) = if in_depth_pass {
+            (
+                &self.pipeline_in_depth_pass,
+                &self.invert_pipeline_in_depth_pass,
+            )
+        } else {
+            (&self.pipeline, &self.invert_pipeline)
+        };
+        let start = self.invert.start.clamp(range.start, range.end);
+        let end = self.invert.end.clamp(start, range.end);
+        if start == end {
+            self.draw_indices(normal, pass, range);
+            return;
+        }
+        self.draw_indices(normal, pass, range.start..start);
+        self.draw_indices(invert, pass, start..end);
+        self.draw_indices(normal, pass, end..range.end);
+    }
+
+    fn draw_indices(
         &self,
         pipeline: &wgpu::RenderPipeline,
         pass: &mut wgpu::RenderPass<'_>,

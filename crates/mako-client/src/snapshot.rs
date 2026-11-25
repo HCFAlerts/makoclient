@@ -572,7 +572,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
         | "mods-sidebar" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
-        "crosshair-editor" => Some(ModPage::Mod(
+        "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
                 .position(|info| info.id == mako_mods::CUSTOM_CROSSHAIR)?,
@@ -603,6 +603,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
             Some(ModPage::Store)
         }
+        "locker" => Some(ModPage::Locker),
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
             Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
@@ -663,6 +664,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             config.set_value(id, "blur", mako_mods::SettingValue::Bool(true));
         }
     }
+    if name == "crosshair-settings" {
+        config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
         config.set_crosshair_pixels(Some(mako_mods::CrosshairPixels::default()));
@@ -690,6 +694,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open(page);
         }
         menu.pin_sidebar(name == "mods-sidebar");
+        menu.set_crosshair_editor(name == "crosshair-editor");
         if help {
             menu.show_help_now();
         }
@@ -2999,6 +3004,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
     let mut health_preview = None;
+    let mut locker_preview = None;
     if let Some((mods, menu)) = &mut mod_scene {
         let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
         if menu.is_none() || live {
@@ -3011,6 +3017,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         if let Some(menu) = menu {
             health_preview = menu.draw(ui, view, mods, &frame);
+            locker_preview = menu.locker_preview();
         }
     }
     if scene.name == Some("screenshot-panel") {
@@ -3122,6 +3129,18 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 skin: custom.0,
                 cape: None,
             },
+            textured,
+        );
+    }
+    if let Some(preview) = locker_preview {
+        preview.draw(
+            renderer.gui_entities_mut(),
+            &crate::skins::Look {
+                model: SkinModel::Classic,
+                skin: custom.0,
+                cape: None,
+            },
+            custom.1,
             textured,
         );
     }

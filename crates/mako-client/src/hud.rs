@@ -13,7 +13,7 @@ use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
-use crate::crosshair::Crosshair;
+use crate::crosshair::{Crosshair, CrosshairContext};
 use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
@@ -242,6 +242,7 @@ pub struct Hud {
     pub debug: bool,
     pub hidden: bool,
     pub covered: bool,
+    pub crosshair_context: CrosshairContext,
     pub editing_layout: bool,
     pub hardcore: bool,
     pub border_warning: f32,
@@ -322,6 +323,7 @@ impl Hud {
             debug: false,
             hidden: false,
             covered: false,
+            crosshair_context: CrosshairContext::default(),
             editing_layout: false,
             hardcore: false,
             border_warning: 0.0,
@@ -733,7 +735,16 @@ impl Hud {
             && !self.editing_layout
         {
             if let Some(crosshair) = crosshair {
-                crosshair.draw(ui, (size.0 / 2.0, size.1 / 2.0));
+                if crosshair.visible(
+                    self.crosshair_context,
+                    matches!(self.screen, Screen::Chat(_)),
+                ) {
+                    crosshair.draw(
+                        ui,
+                        (size.0 / 2.0, size.1 / 2.0),
+                        self.crosshair_context.targeting,
+                    );
+                }
             } else {
                 Self::crosshair(ui, size);
             }
@@ -751,7 +762,7 @@ impl Hud {
             self.debug_screen(ui, size, info);
         }
         self.draw_chat(ui, size, now);
-        self.server_ui.draw(ui, &self.font);
+        self.server_ui.draw(ui, &self.font, self.covered);
         if let Screen::Chat(_) = self.screen {
             self.chat
                 .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
@@ -773,10 +784,10 @@ impl Hud {
                     .draw(ui, &self.font, &self.lang, &self.items, self.cursor)
             }
             Screen::ConfirmLink(url) => self.confirm_link(ui, size, url),
-            Screen::Dead { buttons_at } => {
+            Screen::Dead { buttons_at } if !self.covered => {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
-            Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::ConfirmDeathQuit if !self.covered => self.death_quit(ui, size),
             Screen::ConfirmAccountSwitch => self.confirm_account_switch(ui, size),
             Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
             Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),

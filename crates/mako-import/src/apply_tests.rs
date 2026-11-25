@@ -435,6 +435,45 @@ fn source_folders_are_unchanged_after_apply() {
 }
 
 #[test]
+fn a_lunar_import_from_the_launcher_game_folder_applies_once_and_then_changes_nothing() {
+    let source = TempDir::new();
+    let game = source.0.join("game");
+    source.write(
+        ".lunarclient/settings/launcher.json",
+        &json!({"settings": {"gameDirectory": game.to_str().unwrap()}}).to_string(),
+    );
+    source.write(
+        "game/options.txt",
+        "fov:0.625\nguiScale:3\nrenderDistance:64\nkey_key.sprint:29\nkey_of.key.zoom:44\n\
+         toggleSprint:true\nsoundCategory_master:0.3\n",
+    );
+    let config = TempDir::new();
+    let install = detect(&source.env())
+        .into_iter()
+        .find(|install| install.client == Client::Lunar)
+        .unwrap();
+    let report = import(&install);
+    let plan = preview(&report, &config.0, &player()).unwrap();
+    let applied = apply_at(&plan, &config.0, &player(), false, at(0)).unwrap();
+    for id in [
+        "option:fov",
+        "option:guiScale",
+        "option:renderDistance",
+        "key:key.sprint",
+        "mod:zoom:key",
+        "sound:master",
+    ] {
+        assert!(applied.applied.contains(&id.to_string()), "{id}");
+    }
+    let options = String::from_utf8(read(&config.0.join("options.txt"))).unwrap();
+    assert!(options.contains("guiScale:3\n"));
+    assert!(options.contains("renderDistance:64\n"));
+    assert!(options.contains("key_key.sprint:29\n"));
+    let again = preview(&report, &config.0, &player()).unwrap();
+    assert_eq!(again.pending().count(), 0);
+}
+
+#[test]
 fn the_player_file_matches_the_client_rules() {
     let file = |uuid: Option<&str>, name: &str| {
         Player {

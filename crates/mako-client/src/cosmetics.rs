@@ -1,20 +1,7 @@
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mako_render::{Color, Ui, Weight, rgb};
 use serde::{Deserialize, Serialize};
-
-use crate::menu_theme::Palette;
-use crate::widgets::Rect;
-
-const ROW_H: f32 = 24.0;
-const TWO_COLUMNS: f32 = 240.0;
-const SWATCH: f32 = 1.2;
-const CHOSEN_TEXT: u32 = 0xff_ff_ff;
-const LOCKED_ALPHA: f32 = 0.45;
-const ROW_GAP: f32 = 5.0;
-const ROW_MARGIN: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,7 +101,7 @@ impl CapeChoice {
     }
 
     pub fn label(self) -> &'static str {
-        self.info().map_or("None", |info| info.label)
+        self.info().map_or("Profile cape", |info| info.label)
     }
 
     pub fn hint(self) -> &'static str {
@@ -138,6 +125,25 @@ impl CapeChoice {
 
     pub fn texture(self) -> Option<(&'static str, &'static [u8])> {
         self.info().map(|info| (info.key, info.png))
+    }
+
+    pub fn thumbnail(self) -> &'static [(u8, u8, u32)] {
+        crate::store::cape_back(self)
+    }
+
+    fn store_item(self) -> Option<&'static crate::store::Item> {
+        let item = self.item()?;
+        crate::store::ITEMS.iter().find(|entry| entry.grant == item)
+    }
+
+    pub fn store_page(self) -> Option<&'static str> {
+        self.store_item()
+            .map(|entry| entry.page)
+            .filter(|page| !page.is_empty())
+    }
+
+    pub fn offer(self) -> Option<crate::store::Offer> {
+        self.store_item().map(|entry| entry.offer)
     }
 
     fn index(self) -> u8 {
@@ -274,138 +280,6 @@ pub fn unlocked_in(choice: CapeChoice, owned: Option<Owned>) -> bool {
     }
 }
 
-struct Layout {
-    building: Vec<(Rect, CapeChoice)>,
-    active: Vec<(Rect, CapeChoice)>,
-    pointer: (f32, f32),
-}
-
-thread_local! {
-    static LAYOUT: RefCell<Layout> = const {
-        RefCell::new(Layout {
-            building: Vec::new(),
-            active: Vec::new(),
-            pointer: (-1.0, -1.0),
-        })
-    };
-}
-
-fn alpha(color: Color, amount: f32) -> Color {
-    [color[0], color[1], color[2], color[3] * amount]
-}
-
-pub fn draw(ui: &mut Ui, area: Rect, palette: &Palette) {
-    let selected = current();
-    LAYOUT.with(|layout| {
-        let mut layout = layout.borrow_mut();
-        let pointer = layout.pointer;
-        for (n, &choice) in CapeChoice::ALL.iter().enumerate() {
-            let columns = if area.w >= TWO_COLUMNS { 2 } else { 1 };
-            let width = (area.w - ROW_MARGIN - ROW_GAP * (columns as f32 - 1.0)) / columns as f32;
-            let rect = Rect::new(
-                area.x + (n % columns) as f32 * (width + ROW_GAP),
-                area.y + (n / columns) as f32 * (ROW_H + ROW_GAP),
-                width.max(0.0),
-                ROW_H,
-            );
-            let open = unlocked(choice);
-            let fill = if open && choice == selected {
-                alpha(palette.accent, 0.85)
-            } else if open && rect.contains(pointer) {
-                palette.card_hover
-            } else {
-                palette.card
-            };
-            ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
-            let line = ui.line_height(5.8);
-            let pixels = crate::store::cape_back(choice);
-            let scale = ui.scale().max(1.0);
-            let unit = (SWATCH * scale).floor().max(1.0) / scale;
-            let snap = |v: f32| (v * scale).round() / scale;
-            let left = snap(rect.x + 8.0);
-            let top = snap(rect.y + (ROW_H - crate::store::CAPE_H as f32 * unit) / 2.0);
-            for &(px, py, color) in pixels {
-                let color = alpha(rgb(color), if open { 1.0 } else { LOCKED_ALPHA });
-                ui.rect(
-                    left + f32::from(px) * unit,
-                    top + f32::from(py) * unit,
-                    unit,
-                    unit,
-                    color,
-                    0.0,
-                );
-            }
-            let text_x = if pixels.is_empty() {
-                rect.x + 8.0
-            } else {
-                rect.x + 8.0 + crate::store::CAPE_W as f32 * unit + 7.0
-            };
-            let chosen = open && choice == selected;
-            let (title, hint) = if chosen {
-                (rgb(CHOSEN_TEXT), choice.hint())
-            } else if open {
-                (palette.accent_text, choice.hint())
-            } else {
-                (palette.muted, choice.locked_hint())
-            };
-            ui.text(
-                text_x,
-                rect.y + 3.0,
-                choice.label(),
-                5.8,
-                Weight::SemiBold,
-                title,
-            );
-            ui.text(
-                text_x,
-                rect.y + 3.0 + line,
-                hint,
-                4.4,
-                Weight::Regular,
-                if chosen {
-                    rgb(CHOSEN_TEXT)
-                } else {
-                    palette.muted
-                },
-            );
-            if !open {
-                continue;
-            }
-            layout.building.push((rect, choice));
-        }
-    });
-}
-
-pub fn end_frame() {
-    LAYOUT.with(|layout| {
-        let layout = &mut *layout.borrow_mut();
-        layout.active = std::mem::take(&mut layout.building);
-    });
-}
-
-pub fn pointer(x: f32, y: f32) {
-    LAYOUT.with(|layout| layout.borrow_mut().pointer = (x, y));
-}
-
-pub fn click() -> bool {
-    let hit = LAYOUT.with(|layout| {
-        let layout = layout.borrow();
-        let pointer = layout.pointer;
-        layout
-            .active
-            .iter()
-            .find(|(rect, _)| rect.contains(pointer))
-            .map(|&(_, choice)| choice)
-    });
-    match hit {
-        Some(choice) => {
-            set(choice);
-            true
-        }
-        None => false,
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -463,6 +337,14 @@ mod tests {
         assert!(!unlocked_in(CapeChoice::MakoBeta, Some(none)));
         assert!(unlocked_in(CapeChoice::None, Some(none)));
         assert!(unlocked_in(CapeChoice::MakoBeta, Some(beta)));
+    }
+
+    #[test]
+    fn locked_capes_point_to_a_store_page() {
+        assert_eq!(CapeChoice::MakoBeta.store_page(), Some("beta"));
+        assert_eq!(CapeChoice::None.store_page(), None);
+        assert!(!CapeChoice::MakoBeta.thumbnail().is_empty());
+        assert!(CapeChoice::None.thumbnail().is_empty());
     }
 
     #[test]
