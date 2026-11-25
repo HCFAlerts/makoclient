@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +15,12 @@ const TOKEN_REUSE: Duration = Duration::from_secs(50 * 60);
 const MAX_BATCHES_PER_SCAN: usize = 2;
 const MAX_KNOWN: usize = 4096;
 const OWNED_EVERY: Duration = Duration::from_secs(5 * 60);
+
+static BADGE_GENERATIONS: AtomicU64 = AtomicU64::new(0);
+
+fn next_badge_generation() -> u64 {
+    BADGE_GENERATIONS.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 enum Job {
     Equip(CapeChoice),
@@ -34,10 +41,11 @@ impl From<Found> for Answer {
 
 struct Found {
     asked: Vec<u128>,
-    capes: Option<Vec<(u128, CapeChoice)>>,
+    players: Option<Vec<(u128, Option<CapeChoice>)>>,
 }
 
 struct Entry {
+    mako: bool,
     cape: Option<CapeChoice>,
     until: Instant,
 }
@@ -51,6 +59,7 @@ pub struct CosmeticsSync {
     next_scan: Option<Instant>,
     next_refresh: Option<Instant>,
     owned: Option<Owned>,
+    badge_generation: u64,
 }
 
 impl CosmeticsSync {
@@ -64,7 +73,25 @@ impl CosmeticsSync {
             next_scan: None,
             next_refresh: None,
             owned: None,
+            badge_generation: next_badge_generation(),
         }
+    }
+
+    pub fn badge_generation(&self) -> u64 {
+        self.badge_generation
+    }
+
+    fn bump_badges(&mut self) {
+        self.badge_generation = next_badge_generation();
+    }
+
+    pub fn mako_players(&self, own_uuid: Option<u128>) -> impl Iterator<Item = u128> + '_ {
+        let own = own_uuid.filter(|_| self.owned.is_some());
+        self.known
+            .iter()
+            .filter(|(_, entry)| entry.mako)
+            .map(|(&uuid, _)| uuid)
+            .chain(own)
     }
 
     pub fn start(endpoints: Endpoints, session: Option<GameSession>) -> Self {
@@ -165,6 +192,9 @@ impl CosmeticsSync {
                 Ok(Answer::Capes(found)) => self.apply(found, now),
                 Ok(Answer::Owned(owned)) => {
                     crate::cosmetics::set_owned(owned);
+                    if self.owned.is_none() {
+                        self.bump_badges();
+                    }
                     self.owned = Some(owned);
                 }
                 Err(TryRecvError::Empty) => {
@@ -183,23 +213,27 @@ impl CosmeticsSync {
         for uuid in &answer.asked {
             self.pending.remove(uuid);
         }
-        match answer.capes {
-            Some(capes) => {
-                let capes: HashMap<u128, CapeChoice> = capes.into_iter().collect();
+        match answer.players {
+            Some(players) => {
+                let players: HashMap<u128, Option<CapeChoice>> = players.into_iter().collect();
                 for uuid in answer.asked {
-                    let cape = capes.get(&uuid).copied();
-                    self.known.insert(
-                        uuid,
-                        Entry {
-                            cape,
-                            until: now + FRESH_FOR,
-                        },
-                    );
+                    let found = players.get(&uuid).copied();
+                    let mako = found.is_some();
+                    let entry = Entry {
+                        mako,
+                        cape: found.flatten(),
+                        until: now + FRESH_FOR,
+                    };
+                    let was = self.known.insert(uuid, entry).is_some_and(|old| old.mako);
+                    if was != mako {
+                        self.bump_badges();
+                    }
                 }
             }
             None => {
                 for uuid in answer.asked {
                     let entry = self.known.entry(uuid).or_insert(Entry {
+                        mako: false,
                         cape: None,
                         until: now,
                     });
@@ -213,6 +247,7 @@ impl CosmeticsSync {
         if self.known.len() <= MAX_KNOWN {
             return;
         }
+        self.bump_badges();
         self.known.retain(|_, entry| now < entry.until);
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
@@ -258,8 +293,8 @@ fn worker(
                 }
             }
             Job::Lookup(asked) => {
-                let capes = lookup(&auth, &asked);
-                if outbox.send(Found { asked, capes }.into()).is_err() {
+                let players = lookup(&auth, &asked);
+                if outbox.send(Found { asked, players }.into()).is_err() {
                     return;
                 }
             }
@@ -291,10 +326,10 @@ fn signed_in<T>(
     Err(AuthError::InvalidSession)
 }
 
-fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, CapeChoice)>> {
+fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, Option<CapeChoice>)>> {
     let uuids: Vec<String> = asked.iter().map(|uuid| format!("{uuid:032x}")).collect();
     match auth.backend_lookup(&uuids) {
-        Ok(players) => Some(players.iter().filter_map(remote_cape).collect()),
+        Ok(players) => Some(players.iter().filter_map(remote_player).collect()),
         Err(error) => {
             log::debug!("cosmetics lookup failed: {error}");
             None
@@ -302,9 +337,9 @@ fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, CapeChoice)>> {
     }
 }
 
-fn remote_cape(player: &PlayerCosmetics) -> Option<(u128, CapeChoice)> {
+fn remote_player(player: &PlayerCosmetics) -> Option<(u128, Option<CapeChoice>)> {
     let uuid = u128::from_str_radix(&player.uuid, 16).ok()?;
-    let cape = CapeChoice::from_item(player.cape.as_deref()?)?;
+    let cape = player.cape.as_deref().and_then(CapeChoice::from_item);
     Some((uuid, cape))
 }
 
@@ -421,7 +456,7 @@ mod tests {
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1, 2],
-                capes: Some(vec![(1, CapeChoice::MakoBeta)]),
+                players: Some(vec![(1, Some(CapeChoice::MakoBeta))]),
             }))
             .unwrap();
         let later = now + SCAN_EVERY * 2;
@@ -463,7 +498,7 @@ mod tests {
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1],
-                capes: Some(vec![(1, CapeChoice::MakoBeta)]),
+                players: Some(vec![(1, Some(CapeChoice::MakoBeta))]),
             }))
             .unwrap();
         let stale = now + FRESH_FOR + SCAN_EVERY;
@@ -472,7 +507,7 @@ mod tests {
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1],
-                capes: None,
+                players: None,
             }))
             .unwrap();
         let after = stale + SCAN_EVERY;
@@ -484,18 +519,68 @@ mod tests {
     }
 
     #[test]
-    fn remote_capes_need_a_known_item_and_a_hex_uuid() {
+    fn remote_players_need_a_hex_uuid_and_capes_a_known_item() {
         let player = |uuid: &str, cape: Option<&str>| PlayerCosmetics {
             uuid: uuid.into(),
             cape: cape.map(Into::into),
         };
         let uuid = "069a79f444e94726a5befca90e38aaf5";
+        let id = 0x069a79f444e94726a5befca90e38aaf5;
         assert_eq!(
-            remote_cape(&player(uuid, Some("mako_beta"))),
-            Some((0x069a79f444e94726a5befca90e38aaf5, CapeChoice::MakoBeta))
+            remote_player(&player(uuid, Some("mako_beta"))),
+            Some((id, Some(CapeChoice::MakoBeta)))
         );
-        assert_eq!(remote_cape(&player(uuid, Some("future_cape"))), None);
-        assert_eq!(remote_cape(&player(uuid, None)), None);
-        assert_eq!(remote_cape(&player("zz", Some("mako_beta"))), None);
+        assert_eq!(
+            remote_player(&player(uuid, Some("future_cape"))),
+            Some((id, None))
+        );
+        assert_eq!(remote_player(&player(uuid, None)), Some((id, None)));
+        assert_eq!(remote_player(&player("zz", Some("mako_beta"))), None);
+    }
+
+    #[test]
+    fn every_answered_player_is_a_mako_player_and_the_own_one_after_sign_in() {
+        let (mut sync, _inbox, outbox) = sync();
+        sync.owned = None;
+        let now = Instant::now();
+        let start = sync.badge_generation();
+        assert_eq!(sync.mako_players(Some(7)).count(), 0);
+        outbox
+            .send(Answer::Capes(Found {
+                asked: vec![1, 2, 3],
+                players: Some(vec![(1, Some(CapeChoice::MakoBeta)), (2, None)]),
+            }))
+            .unwrap();
+        outbox
+            .send(Answer::Owned(Owned::from_items(["mako_beta"])))
+            .unwrap();
+        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        let mut players: Vec<u128> = sync.mako_players(Some(7)).collect();
+        players.sort_unstable();
+        assert_eq!(players, [1, 2, 7]);
+        assert_eq!(sync.cape(2), None);
+        let changed = sync.badge_generation();
+        assert!(changed > start);
+
+        outbox
+            .send(Answer::Capes(Found {
+                asked: vec![1, 2],
+                players: Some(vec![(1, None), (2, None)]),
+            }))
+            .unwrap();
+        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        assert_eq!(sync.badge_generation(), changed);
+
+        outbox
+            .send(Answer::Capes(Found {
+                asked: vec![2],
+                players: Some(Vec::new()),
+            }))
+            .unwrap();
+        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        assert!(sync.badge_generation() > changed);
+        let mut players: Vec<u128> = sync.mako_players(Some(7)).collect();
+        players.sort_unstable();
+        assert_eq!(players, [1, 7]);
     }
 }
