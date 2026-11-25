@@ -12,6 +12,9 @@ use crate::shapes::{self, Kind};
 const WALK_SPEED: f32 = 0.1;
 const SPEED_IN_AIR: f32 = 0.02;
 const SPRINT_MODIFIER: f64 = 0.30000001192092896;
+const PUSH_SIDE: f64 = 0.35;
+const PUSH_HEIGHT: f64 = 0.5;
+const PUSH_SPEED: f32 = 0.1;
 const WATER_JUMP: f64 = 0.03999999910593033;
 const LIQUID_HOP: f64 = 0.30000001192092896;
 const LIQUID_HOP_LIFT: f64 = 0.6000000238418579;
@@ -440,6 +443,42 @@ impl<R: Ruleset> Player<R> {
         self.in_water = wet;
     }
 
+    fn push_out_of_blocks(&mut self, world: &World) {
+        let side = f64::from(R::WIDTH) * PUSH_SIDE;
+        let y = floor_double(self.bb.min_y + PUSH_HEIGHT);
+        let closed = |x: i32, z: i32| {
+            shapes::pushes_players_out(world.block(x, y, z).id())
+                || shapes::pushes_players_out(world.block(x, y + 1, z).id())
+        };
+        for (px, pz) in [(-side, side), (-side, -side), (side, -side), (side, side)] {
+            let (x, z) = (self.x + px, self.z + pz);
+            let (cx, cz) = (floor_double(x), floor_double(z));
+            if !closed(cx, cz) {
+                continue;
+            }
+            let (fx, fz) = (x - f64::from(cx), z - f64::from(cz));
+            let ways = [
+                (fx, [-1.0f32, 0.0], (cx - 1, cz)),
+                (1.0 - fx, [1.0, 0.0], (cx + 1, cz)),
+                (fz, [0.0, -1.0], (cx, cz - 1)),
+                (1.0 - fz, [0.0, 1.0], (cx, cz + 1)),
+            ];
+            let mut best = None;
+            let mut nearest = f64::MAX;
+            for (distance, way, (nx, nz)) in ways {
+                if distance < nearest && !closed(nx, nz) {
+                    nearest = distance;
+                    best = Some(way);
+                }
+            }
+            match best {
+                Some([way, _]) if way != 0.0 => self.motion_x = f64::from(PUSH_SPEED * way),
+                Some([_, way]) => self.motion_z = f64::from(PUSH_SPEED * way),
+                None => {}
+            }
+        }
+    }
+
     fn in_lava(&self, world: &World) -> bool {
         let probe = self.bb.expand(
             -0.10000000149011612,
@@ -484,6 +523,10 @@ impl<R: Ruleset> Player<R> {
             self.move_strafe *= 0.2f32;
             self.move_forward *= 0.2f32;
             self.sprint_toggle_timer = 0;
+        }
+
+        if R::VERSION == crate::Version::V1_8_9 && !self.spectator {
+            self.push_out_of_blocks(world);
         }
 
         let can_sprint = self.food_level > 6 || self.abilities.allow_flying;
@@ -975,8 +1018,9 @@ impl<R: Ruleset> Player<R> {
             for y in y0..=y1 {
                 for z in z0..=z1 {
                     let id = world.block(x, y, z).id();
-                    if id != 0 {
-                        self.block_effect(R::block_effect(id));
+                    let effect = R::block_effect(id);
+                    if effect != BlockEffect::Slime {
+                        self.block_effect(effect);
                     }
                 }
             }

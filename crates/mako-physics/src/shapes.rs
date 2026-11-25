@@ -139,6 +139,20 @@ pub fn is_opaque_cube(id: u16) -> bool {
     }
 }
 
+pub fn pushes_players_out(id: u16) -> bool {
+    const TNT: u16 = 46;
+    const GLOWSTONE: u16 = 89;
+    const REDSTONE_BLOCK: u16 = 152;
+    const SLIME: u16 = 165;
+    const BARRIER: u16 = 166;
+    const SEA_LANTERN: u16 = 169;
+    match id {
+        TNT | GLOWSTONE | REDSTONE_BLOCK | SEA_LANTERN => false,
+        SLIME | BARRIER => true,
+        _ => is_opaque_cube(id),
+    }
+}
+
 fn is_fence_solid(id: u16) -> bool {
     is_opaque_cube(id) && !GOURD_GLASS[usize::from(id)]
 }
