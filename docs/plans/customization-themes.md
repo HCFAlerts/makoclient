@@ -88,3 +88,12 @@ Share format: one file only, or file plus code?
 - [docs/14-peakstone.md](../14-peakstone.md): marketplace and gallery
 - [docs/wishlist.md](../wishlist.md): player requests that touch themes
 - [docs/decisions.md](../decisions.md): decisions log
+
+## Ecosystem direction (2026-11-25)
+
+The founder wants Mako to grow into an ecosystem like Steam, not only a launcher with a PLAY button. After the beta, the Theme system becomes part of it:
+
+- **Player profiles**: play time, owned cosmetics, badges (beta tester, early supporter), favourite servers, shared themes and HUD layouts. Profiles are private by default and public only when the player turns it on (many players are under 16; GDPR).
+- **Sharing**: themes, HUD layouts and crosshairs can be published to a profile and installed by others in one click.
+- **Friends**: online status, current server (only if the friend allows it), party invites.
+- **Peakstone**: the marketplace for mods and themes, like a workshop.
