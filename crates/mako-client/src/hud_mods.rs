@@ -957,6 +957,10 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
         p.rect(Rect::new(width / 2.0 - 10.0, y + 4.0, 20.0, 2.0), bar, 1.0);
     }
 }
+fn held_shows(config: &ModConfig, stack: &ItemStack) -> bool {
+    !config.flag(mako_mods::ARMOR_STATUS, "held_tools_only") || max_damage(stack.item) > 0
+}
+
 fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
     let sample = sample_armor();
     let mut stacks: Vec<&ItemStack> = Vec::with_capacity(5);
@@ -965,7 +969,12 @@ fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
     } else {
         stacks.extend((0..ARMOR_SLOTS).filter_map(|i| frame.inventory.slot(ARMOR_START + i)));
         if config.flag(mako_mods::ARMOR_STATUS, "held") {
-            stacks.extend(frame.inventory.held());
+            stacks.extend(
+                frame
+                    .inventory
+                    .held()
+                    .filter(|stack| held_shows(config, stack)),
+            );
         }
     }
     if stacks.is_empty() {
@@ -1288,6 +1297,25 @@ mod tests {
         assert!(hud_ids().any(|hud| hud == id));
         assert!(element_size(id, &config, &live).is_some());
         assert!(!config.enabled(id));
+    }
+
+    #[test]
+    fn held_tools_only_hides_items_without_durability() {
+        let mut config = ModConfig::default();
+        let sword = ItemStack::new(276, 1, 0);
+        let stone = ItemStack::new(1, 64, 0);
+        let potion = ItemStack::new(373, 1, 0);
+        assert!(!config.flag(mako_mods::ARMOR_STATUS, "held_tools_only"));
+        assert!(held_shows(&config, &stone));
+        assert!(held_shows(&config, &potion));
+        assert!(config.set_value(
+            mako_mods::ARMOR_STATUS,
+            "held_tools_only",
+            mako_mods::SettingValue::Bool(true)
+        ));
+        assert!(held_shows(&config, &sword));
+        assert!(!held_shows(&config, &stone));
+        assert!(!held_shows(&config, &potion));
     }
 
     #[test]
