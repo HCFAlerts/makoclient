@@ -7309,6 +7309,7 @@ mod tests {
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
         for (index, (section, ..)) in SECTIONS.iter().enumerate() {
             click(&mut menu, &mut mods, &fixture, section_hit(*section));
             menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
