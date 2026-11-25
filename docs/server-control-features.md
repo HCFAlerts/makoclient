@@ -54,6 +54,11 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `low_fire` | Low fire | Lowers the flames on your screen while you burn. | Off |
 | `view_model` | View model | Moves and resizes your hand and the item in it. Drawing only. | Off |
 | `low_health` | Low health warning | Tints the edges of the screen red while your health is low. | Off |
+| `scoreboard` | Scoreboard | Changes the scoreboard on the side of the screen. | Off |
+| `chat` | Chat | Adds times, stacked repeats and a smooth chat. | Off |
+| `tab_list` | Tab list | Changes the player list that the Tab key opens. | Off |
+| `titles` | Titles | Changes the big titles and the text above the hotbar. | Off |
+| `boss_bar` | Boss bar | Changes the boss bar at the top of the screen. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
 | `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |

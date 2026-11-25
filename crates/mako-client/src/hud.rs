@@ -1388,7 +1388,7 @@ mod tests {
             );
         }
         hud.push_chat(Vec::new(), 0, now);
-        assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
+        assert_eq!(hud.chat.len(), crate::ui_style::VANILLA_CHAT_KEEP);
     }
 
     #[test]

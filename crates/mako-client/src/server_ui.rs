@@ -10,6 +10,7 @@ use crate::font::BitmapFont;
 use crate::net::UiEvent;
 use crate::scoreboard_ui::{Sidebar, TabList, formatted_name};
 use crate::titles::{ActionBar, TitleState};
+use crate::ui_style::UiStyle;
 
 const WHITE: u32 = 0xffffff;
 
@@ -135,6 +136,7 @@ pub struct ServerUi {
     header_generation: u64,
     local_name: String,
     nick: Option<String>,
+    style: UiStyle,
 }
 
 impl ServerUi {
@@ -168,6 +170,10 @@ impl ServerUi {
                     })
             })
             .collect();
+    }
+
+    pub fn set_style(&mut self, style: UiStyle) {
+        self.style = style;
     }
 
     pub fn set_tab_down(&mut self, down: bool) {
@@ -228,12 +234,14 @@ impl ServerUi {
     }
 
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
-        self.sidebar.draw(ui, font);
-        self.boss.draw(ui, font);
-        self.action_bar.draw(ui, font);
-        self.titles.draw(ui, font);
+        self.sidebar.draw(ui, font, self.style.board);
+        self.boss.draw(ui, font, self.style.boss);
+        if self.style.titles.action_bar {
+            self.action_bar.draw(ui, font);
+        }
+        self.titles.draw(ui, font, self.style.titles);
         if self.tab_down {
-            self.tab.draw(ui, font);
+            self.tab.draw(ui, font, self.style.tab);
         }
     }
 }

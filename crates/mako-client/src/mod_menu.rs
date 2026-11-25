@@ -1557,6 +1557,63 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line(p(-0.8, -0.2), p(0.0, -0.8), w * 1.4, color);
             ui.line(p(0.0, -0.8), p(0.8, -0.2), w * 1.4, color);
         }
+        mako_mods::SCOREBOARD => {
+            let (x, y) = p(-0.7, -0.8);
+            ui.stroke(x, y, 1.4 * r, 1.6 * r, color, 0.12 * r, w);
+            ui.line(p(-0.3, -0.46), p(0.3, -0.46), w * 1.3, color);
+            for row in [-0.08, 0.24, 0.54] {
+                ui.line(p(-0.42, row), p(0.14, row), w, color);
+                dot(ui, p(0.4, row), 0.07 * r);
+            }
+        }
+        mako_mods::CHAT => {
+            poly(
+                ui,
+                &[
+                    p(-0.86, -0.66),
+                    p(0.86, -0.66),
+                    p(0.86, 0.4),
+                    p(-0.16, 0.4),
+                    p(-0.5, 0.8),
+                    p(-0.5, 0.4),
+                    p(-0.86, 0.4),
+                ],
+                w,
+                color,
+            );
+            ui.line(p(-0.5, -0.28), p(0.5, -0.28), w, color);
+            ui.line(p(-0.5, 0.04), p(0.2, 0.04), w, color);
+        }
+        mako_mods::TAB_LIST => {
+            for row in [-0.56, 0.0, 0.56] {
+                dot(ui, p(-0.64, row), 0.14 * r);
+                ui.line(p(-0.3, row), p(0.8, row), w * 1.2, color);
+            }
+        }
+        mako_mods::TITLES => {
+            ui.line(p(-0.6, -0.66), p(0.6, -0.66), w * 1.6, color);
+            ui.line(p(0.0, -0.66), p(0.0, 0.34), w * 1.6, color);
+            ui.line(p(-0.5, 0.74), p(0.5, 0.74), w, color);
+        }
+        mako_mods::BOSS_BAR => {
+            let (x, y) = p(-0.9, 0.06);
+            ui.stroke(x, y, 1.8 * r, 0.42 * r, color, 0.1 * r, w);
+            ui.line(p(-0.68, 0.27), p(0.24, 0.27), w * 1.4, color);
+            poly(
+                ui,
+                &[
+                    p(-0.44, -0.22),
+                    p(-0.54, -0.74),
+                    p(-0.18, -0.46),
+                    p(0.0, -0.82),
+                    p(0.18, -0.46),
+                    p(0.54, -0.74),
+                    p(0.44, -0.22),
+                ],
+                w,
+                color,
+            );
+        }
         mako_mods::SPEEDOMETER => {
             ring(
                 ui,

@@ -114,6 +114,7 @@ use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
 use crate::text_field;
 use crate::tile_view::TileView;
+use crate::ui_style::ChatStyle;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
@@ -282,6 +283,7 @@ pub struct App {
     cinematic_sample_pending: bool,
     free_fly: bool,
     own_burning: bool,
+    chat_style: ChatStyle,
     burning_ticks: f64,
     input: Input,
     grabbed: bool,
@@ -1090,6 +1092,7 @@ impl App {
             cinematic_sample_pending: false,
             free_fly: false,
             own_burning: false,
+            chat_style: ChatStyle::default(),
             burning_ticks: 0.0,
             input: Input::default(),
             grabbed: false,
@@ -1642,7 +1645,7 @@ impl App {
         let mut hud = Hud::new(self.font.clone());
         hud.items = self.item_icons.clone();
         hud.set_lang(self.lang.clone());
-        hud.set_chat_settings(ChatSettings::from_options(&self.game_options));
+        hud.set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
         hud.local = self.sandbox.is_some();
         hud
     }
@@ -3660,7 +3663,7 @@ impl App {
         if self.game_options != before {
             self.apply_options();
             self.hud
-                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
             self.send_client_settings();
         }
         if outcome.language {
@@ -4683,7 +4686,7 @@ impl App {
             }
             self.apply_options();
             self.hud
-                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
         }
         if self.mod_menu.take_save() {
             self.save_options();
@@ -7192,6 +7195,12 @@ impl App {
         self.hud.advance(dt, &info);
         self.hud.border_warning = self.border_warning(now);
         self.hud.low_health = self.low_health(now);
+        self.hud.server_ui.set_style(self.mods.ui);
+        if self.chat_style != self.mods.ui.chat {
+            self.chat_style = self.mods.ui.chat;
+            self.hud
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.chat_style));
+        }
         let render_camera = self.render_camera(dt);
         #[cfg(feature = "frame-log")]
         let camera_read = Instant::now();

@@ -6,6 +6,7 @@ use crate::chat::{self, Span, Translations};
 use crate::font::BitmapFont;
 use crate::hud::icon;
 use crate::text::{draw_spans, spans_width};
+use crate::ui_style::BossStyle;
 
 pub const MOB_ENDER_DRAGON: u8 = 63;
 pub const MOB_WITHER: u8 = 64;
@@ -128,17 +129,31 @@ impl BossBar {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
-        let Some(shown) = self.shown.as_ref().filter(|_| self.frames > 0) else {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: BossStyle) {
+        let Some(shown) = self
+            .shown
+            .as_ref()
+            .filter(|_| self.frames > 0 && !style.hidden)
+        else {
             return;
         };
+        let base = ui.scale();
+        if style.scale != 1.0 {
+            ui.set_scale(base * style.scale);
+        }
+        Self::draw_at(shown, ui, font, style);
+        ui.set_scale(base);
+    }
+
+    fn draw_at(shown: &Shown, ui: &mut Ui, font: &BitmapFont, style: BossStyle) {
+        let top = BAR_TOP + style.offset;
         let (w, _) = ui.size();
         let w = w.ceil();
         let x = (w / 2.0 - BAR_WIDTH / 2.0).floor();
         let filled = (shown.ratio * (BAR_WIDTH + 1.0)).floor().min(BAR_WIDTH);
         ui.sprite(
             x,
-            BAR_TOP,
+            top,
             BAR_WIDTH,
             5.0,
             icon(0.0, 74.0, BAR_WIDTH, 5.0),
@@ -147,18 +162,21 @@ impl BossBar {
         if filled > 0.0 {
             ui.sprite(
                 x,
-                BAR_TOP,
+                top,
                 filled,
                 5.0,
                 icon(0.0, 79.0, filled, 5.0),
                 rgb(WHITE),
             );
         }
+        if !style.name {
+            return;
+        }
         let half = ((spans_width(font, &shown.name) as i32) / 2) as f32;
         draw_spans(
             font,
             ui,
-            ((w / 2.0).floor() - half, BAR_TOP - 10.0),
+            ((w / 2.0).floor() - half, top - 10.0),
             &shown.name,
             1.0,
             true,
@@ -283,6 +301,10 @@ mod tests {
         bar.update(&entities, &lang(), |_| true);
         let mut ui = Ui::new();
         ui.begin(1280, 720, 3.0);
-        bar.draw(&mut ui, &BitmapFont::from_atlas(&[]));
+        bar.draw(
+            &mut ui,
+            &BitmapFont::from_atlas(&[]),
+            crate::ui_style::UiStyle::default().boss,
+        );
     }
 }

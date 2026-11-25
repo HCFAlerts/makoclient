@@ -112,6 +112,7 @@ mod titles;
 mod tnt_timer;
 mod tooltip;
 mod trade_ui;
+mod ui_style;
 mod unicode_font;
 mod view;
 mod view_bob;

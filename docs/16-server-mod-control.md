@@ -89,6 +89,11 @@ Sent once, right after the client's `REGISTER`:
 | `low_fire` | Low fire | No. Drawing only: the flames on the screen while the own player burns sit lower or are more transparent. |
 | `view_model` | View model | No. Drawing only: moves and resizes the hand and the held item. |
 | `low_health` | Low health warning | No. It tints the screen edges from the own health the server sends. |
+| `scoreboard` | Scoreboard | No. Drawing only: size, side, background and numbers of the sidebar. |
+| `chat` | Chat | No. Drawing only: times, stacked repeats, smooth chat, background and history length. |
+| `tab_list` | Tab list | No. Drawing only: the ping the server already sends as numbers, header, footer, size and background. |
+| `titles` | Titles | No. Drawing only: size, opacity and place of titles, and hiding titles or the action bar. |
+| `boss_bar` | Boss bar | No. Drawing only: size, place and hiding of the boss bar. |
 | `tnt_countdown` | TNT countdown | No. It counts down the vanilla 4-second fuse from when the client saw the lit TNT spawn. |
 | `environment` | Environment | No. It changes only the drawn time of day, weather, fog and clouds. The world time and weather the server sends are kept. |
 | `clock` | Clock | No |
