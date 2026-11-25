@@ -115,7 +115,7 @@ const ROWS: &[Row] = &[
         &["TOGGLE_SNEAK"],
         &["toggleSprint"],
     ),
-    row_without_position(mako_mods::TOGGLE_SNEAK, &["TOGGLE_SNEAK"], &[]),
+    row(mako_mods::TOGGLE_SNEAK, &["TOGGLE_SNEAK"], &[]),
     row(mako_mods::FREELOOK, &["FREELOOK"], &[]),
     row(mako_mods::CUSTOM_CROSSHAIR, &["CROSSHAIR"], &["crosshair"]),
     row(mako_mods::ZOOM, &["ZOOM"], &["zoom"]),
