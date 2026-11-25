@@ -67,10 +67,19 @@ mod tests {
 
     #[test]
     fn a_small_grid_is_centered() {
-        let plus = [(2, 0), (2, 1), (0, 2), (1, 2), (2, 2), (3, 2), (4, 2), (2, 3), (2, 4)];
+        let plus = [
+            (2, 0),
+            (2, 1),
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (3, 2),
+            (4, 2),
+            (2, 3),
+            (2, 4),
+        ];
         let pixels = decode(&encode(5, &plus)).unwrap();
-        let mut expected: Vec<(usize, usize)> =
-            plus.iter().map(|&(x, y)| (x + 5, y + 5)).collect();
+        let mut expected: Vec<(usize, usize)> = plus.iter().map(|&(x, y)| (x + 5, y + 5)).collect();
         expected.sort_by_key(|&(x, y)| (y, x));
         assert_eq!(lit(pixels), expected);
         assert!(pixels.is_set(7, 7));

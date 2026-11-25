@@ -1,7 +1,11 @@
-use mako_mods::Placement;
+use mako_mods::{Placement, SettingValue};
+use serde_json::{Map, Value};
 
-use crate::hud;
+use crate::hud::{self, Screen, Spot};
 use crate::report::{ModChange, Reason, Unmapped, note};
+
+const DAY_TICKS: f32 = 24_000.0;
+const CUSTOM_TIME: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawMod {
@@ -11,6 +15,8 @@ pub(crate) struct RawMod {
     pub x: Option<f32>,
     pub y: Option<f32>,
     pub scale: Option<f32>,
+    pub options: Map<String, Value>,
+    pub children: Vec<RawMod>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +29,6 @@ struct Row {
     mako: &'static str,
     lunar: &'static [&'static str],
     feather: &'static [&'static str],
-    place: bool,
 }
 
 const fn row(
@@ -35,22 +40,62 @@ const fn row(
         mako,
         lunar,
         feather,
-        place: true,
     }
 }
 
-const fn row_without_position(
+const ARMOR_BOOTS: &str = "ARMORSTATUS_BOOTS_CHILD";
+const ARMOR_HELMET: &str = "ARMORSTATUS_HELMET_CHILD";
+
+const CHILD_SPOTS: &[(&str, &str)] = &[
+    (mako_mods::PING, "PING_HUD"),
+    (mako_mods::TOGGLE_SPRINT, "TOGGLE_SNEAK_HUD_CHILD"),
+    (mako_mods::TOGGLE_SNEAK, "TOGGLE_SNEAK_HUD_CHILD"),
+];
+
+#[derive(Clone, Copy)]
+enum Conv {
+    Flag,
+    Number,
+    Argb,
+    Time,
+}
+
+struct OptionRow {
+    lunar: &'static str,
+    option: &'static str,
     mako: &'static str,
-    lunar: &'static [&'static str],
-    feather: &'static [&'static str],
-) -> Row {
-    Row {
-        mako,
+    conv: Conv,
+}
+
+const fn opt(
+    lunar: &'static str,
+    option: &'static str,
+    mako: &'static str,
+    conv: Conv,
+) -> OptionRow {
+    OptionRow {
         lunar,
-        feather,
-        place: false,
+        option,
+        mako,
+        conv,
     }
 }
+
+const OPTIONS: &[OptionRow] = &[
+    opt("*", "background", "background", Conv::Flag),
+    opt("*", "backgroundColor", "background_color", Conv::Argb),
+    opt("CPS", "rightClick", "right", Conv::Flag),
+    opt("COORDINATES", "showDirection", "facing", Conv::Flag),
+    opt("CROSSHAIR", "crosshairOutline", "outline", Conv::Flag),
+    opt("BLOCK_OUTLINE", "blockOutlineColor", "color", Conv::Argb),
+    opt(
+        "BLOCK_OUTLINE",
+        "blockOutlineWidth",
+        "thickness",
+        Conv::Number,
+    ),
+    opt("TIME_CHANGER", "timeChangerTime", "custom_time", Conv::Time),
+];
 
 const ROWS: &[Row] = &[
     row(mako_mods::FPS, &["FPS"], &["fps"]),
@@ -132,11 +177,112 @@ const CHECK_FEATHER: &[(&str, &str)] = &[
     ("brightness", mako_mods::FULLBRIGHT),
 ];
 
-fn placement_of(raw: &RawMod) -> Option<Placement> {
-    hud::placement(raw.anchor.as_deref()?, raw.x?, raw.y?, raw.scale)
+fn spot_of(raw: &RawMod) -> Option<Spot> {
+    Some(Spot::new(
+        raw.anchor.as_deref()?,
+        raw.x.unwrap_or(0.0),
+        raw.y.unwrap_or(0.0),
+    ))
 }
 
-pub(crate) fn map_mods(raws: &[RawMod], column: Column) -> (Vec<ModChange>, Vec<Unmapped>) {
+fn child_of<'a>(mako: &str, raw: &'a RawMod) -> Option<&'a RawMod> {
+    let find = |name: &str| raw.children.iter().find(|child| child.id == name);
+    if mako == mako_mods::ARMOR_STATUS {
+        return find(ARMOR_BOOTS)
+            .filter(|boots| boots.anchor.as_deref().is_some_and(hud::anchors_bottom))
+            .or_else(|| find(ARMOR_HELMET));
+    }
+    let &(_, name) = CHILD_SPOTS.iter().find(|(id, _)| *id == mako)?;
+    find(name)
+}
+
+fn placement_of(mako: &str, raw: &RawMod, screen: Screen) -> Option<Placement> {
+    let holder = if spot_of(raw).is_none() {
+        child_of(mako, raw)?
+    } else {
+        raw
+    };
+    let mut spot = spot_of(holder)?;
+    if mako == mako_mods::TOGGLE_SNEAK {
+        spot = spot.stacked_below();
+    }
+    hud::placement(mako, &spot, holder.scale.or(raw.scale), screen)
+}
+
+fn flag_of(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(on) => Some(*on),
+        Value::String(text) => match text.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn number_of(value: &Value) -> Option<f32> {
+    let number = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    Some(number as f32).filter(|n| n.is_finite())
+}
+
+fn rgba_of(value: &Value) -> Option<u32> {
+    if value.get("chroma").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let argb = value.get("value")?.as_i64()? as i32 as u32;
+    Some((argb << 8) | (argb >> 24))
+}
+
+fn settings_of(mako: &'static str, raw: &RawMod) -> Vec<(&'static str, SettingValue)> {
+    let Some(info) = mako_mods::find(mako) else {
+        return Vec::new();
+    };
+    let child = child_of(mako, raw);
+    let mut settings = Vec::new();
+    for row in OPTIONS
+        .iter()
+        .filter(|row| row.lunar == "*" || row.lunar == raw.id)
+    {
+        let Some(value) = child
+            .and_then(|child| child.options.get(row.option))
+            .or_else(|| raw.options.get(row.option))
+        else {
+            continue;
+        };
+        if info.setting(row.mako).is_none() {
+            continue;
+        }
+        match row.conv {
+            Conv::Flag => {
+                settings.extend(flag_of(value).map(|on| (row.mako, SettingValue::Bool(on))))
+            }
+            Conv::Number => {
+                settings.extend(number_of(value).map(|n| (row.mako, SettingValue::Number(n))));
+            }
+            Conv::Argb => {
+                settings.extend(rgba_of(value).map(|c| (row.mako, SettingValue::Color(c))))
+            }
+            Conv::Time => {
+                if let (Some(time), Some(true)) = (number_of(value), raw.enabled) {
+                    settings.push(("time", SettingValue::Choice(CUSTOM_TIME)));
+                    settings.push((row.mako, SettingValue::Number(time.rem_euclid(DAY_TICKS))));
+                }
+            }
+        }
+    }
+    settings
+}
+
+pub(crate) fn map_mods(
+    raws: &[RawMod],
+    column: Column,
+    screen: Screen,
+) -> (Vec<ModChange>, Vec<Unmapped>) {
     let mut changes = Vec::new();
     let mut unmapped = Vec::new();
     let mut used = vec![false; raws.len()];
@@ -168,17 +314,28 @@ pub(crate) fn map_mods(raws: &[RawMod], column: Column) -> (Vec<ModChange>, Vec<
             .iter()
             .filter_map(|raw| raw.enabled)
             .reduce(|a, b| a || b);
-        let placement = if row.place && info.hud.is_some() {
-            matched.iter().find_map(|raw| placement_of(raw))
+        let placement = if info.hud.is_some() {
+            matched
+                .iter()
+                .find_map(|raw| placement_of(row.mako, raw, screen))
         } else {
             None
         };
-        if enabled.is_some() || placement.is_some() {
+        let mut settings: Vec<(&'static str, SettingValue)> = Vec::new();
+        if column == Column::Lunar {
+            for (key, value) in matched.iter().flat_map(|raw| settings_of(row.mako, raw)) {
+                if !settings.iter().any(|(known, _)| *known == key) {
+                    settings.push((key, value));
+                }
+            }
+        }
+        if enabled.is_some() || placement.is_some() || !settings.is_empty() {
             changes.push(ModChange {
                 id: row.mako,
                 enabled,
                 placement,
-                settings: Vec::new(),
+                crosshair: None,
+                settings,
             });
         }
     }

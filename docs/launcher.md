@@ -442,7 +442,7 @@ Step 3 of #332, slimmed down after the first founder test. The launcher import i
   - The state is shared with the game: `import-hint.txt` in the Mako config folder (`mako_mods::config_dir()`, next to `options.txt`) holds one word, `open`, `shown`, `dismissed` or `imported` (`mako_import::{load_hint, mark_hint}`). It only moves forward and never leaves `imported`; a broken file counts as seen. The launcher also mirrors it in the preference `import_hint` (serde default `open`). Commands: `import_hint` returns the file state, `import_hint_mark {state}` writes it. `import_apply` marks `imported` itself after a real change.
 - **Icons** (`launcher/icons.js`): generic shapes for clients (`moon` Lunar, `quill` Feather, `sunrise` Dawn, `shield` Badlion, `blocks` LabyMod, `cube` Minecraft), never their logos; `undo`.
 - **Browser preview fixtures:** a Lunar, Badlion, LabyMod and Minecraft install with items in all seven groups. `?import=none` for the empty state, `?import=running` for "Close the game first", `?import=signin` for "Sign in first".
-- Still missing: Badlion and LabyMod mod settings (need sample files), Lunar crosshair codes, Feather key codes, and an import card in quick setup (#333).
+- Still missing: Badlion and LabyMod mod settings (need sample files), Feather key codes, and an import card in quick setup (#333).
 
 ## Minecraft 1.8.9 files download: 2026-11-20
 

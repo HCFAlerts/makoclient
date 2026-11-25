@@ -43,8 +43,6 @@ pub(crate) struct Spot {
     pub anchor: String,
     pub x: f32,
     pub y: f32,
-    pub row_height: Option<f32>,
-    pub lift: f32,
 }
 
 impl Spot {
@@ -53,8 +51,18 @@ impl Spot {
             anchor: anchor.to_string(),
             x,
             y,
-            row_height: None,
-            lift: 0.0,
+        }
+    }
+
+    pub(crate) fn stacked_below(&self) -> Self {
+        Self {
+            y: self.y
+                + if anchors_bottom(&self.anchor) {
+                    -TEXT_BOX.1
+                } else {
+                    TEXT_BOX.1
+                },
+            ..self.clone()
         }
     }
 }
@@ -90,6 +98,10 @@ fn anchor_of(name: &str) -> Option<Anchor> {
     })
 }
 
+pub(crate) fn anchors_bottom(name: &str) -> bool {
+    anchor_of(name).is_some_and(|anchor| anchor.edge.1 > 0.5)
+}
+
 pub(crate) fn size_of(id: &str) -> (f32, f32) {
     match id {
         mako_mods::KEYSTROKES => (64.0, 88.0),
@@ -112,10 +124,10 @@ pub(crate) fn top_left(
     let anchor = anchor_of(&spot.anchor)?;
     let scale = scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
     let width = size.0 * scale;
-    let height = spot.row_height.unwrap_or(size.1) * scale;
+    let height = size.1 * scale;
     Some((
         anchor.point.0 * screen.width + spot.x - anchor.edge.0 * width,
-        anchor.point.1 * screen.height + spot.y - anchor.edge.1 * height - spot.lift * scale,
+        anchor.point.1 * screen.height + spot.y - anchor.edge.1 * height,
     ))
 }
 
@@ -129,11 +141,7 @@ pub(crate) fn placement_at(
     let room_x = (screen.width - size.0 * scale - 2.0 * MARGIN).max(0.0);
     let room_y = (screen.height - size.1 * scale - 2.0 * MARGIN).max(0.0);
     let fraction = |v: f32, room: f32| {
-        if room > 0.0 {
-            (v - MARGIN) / room
-        } else {
-            0.0
-        }
+        if room > 0.0 { (v - MARGIN) / room } else { 0.0 }
     };
     Placement {
         x: fraction(top_left.0, room_x),
@@ -282,14 +290,19 @@ mod tests {
     }
 
     #[test]
-    fn stacked_rows_lift_the_block_above_the_row() {
-        let mut spot = Spot::new("bottomRight", 0.0, -60.0);
-        spot.row_height = Some(15.0);
-        spot.lift = 0.0;
-        let (left, top) = top_left(&spot, (46.0, 90.0), SCREEN, None).unwrap();
-        assert!(near(left + 46.0, 480.0) && near(top, 270.0 - 60.0 - 15.0));
-        spot.lift = 15.0;
-        let (_, lifted) = top_left(&spot, (46.0, 90.0), SCREEN, None).unwrap();
-        assert!(near(lifted, top - 15.0));
+    fn only_bottom_anchors_count_as_bottom() {
+        assert!(anchors_bottom("bottomRight") && anchors_bottom("bottom_center_left"));
+        assert!(!anchors_bottom("topLeft") && !anchors_bottom("middleCenter"));
+        assert!(!anchors_bottom("nowhere"));
+    }
+
+    #[test]
+    fn a_stacked_spot_moves_one_text_row_away_from_the_edge() {
+        let down = Spot::new("topRight", -28.0, 15.0).stacked_below();
+        assert!(near(down.y, 15.0 + TEXT_BOX.1) && near(down.x, -28.0));
+        let up = Spot::new("bottomCenterLeft", -130.5, -4.0).stacked_below();
+        assert!(near(up.y, -4.0 - TEXT_BOX.1));
+        let middle = Spot::new("middleLeft", 0.0, 0.0).stacked_below();
+        assert!(near(middle.y, TEXT_BOX.1));
     }
 }

@@ -1,4 +1,5 @@
 mod apply;
+mod crosshair;
 mod detect;
 mod env;
 mod feather;

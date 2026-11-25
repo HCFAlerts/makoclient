@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use crate::hud::Screen;
 use crate::mods::{Column, RawMod, map_mods};
 use crate::options::{self, KeyMode};
 use crate::reader::{Scan, read_text, valid_name};
@@ -22,7 +23,7 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     let file = config.join("profiles").join(format!("{name}.json"));
     if let Some(Value::Object(mods)) = scan.json(&file, &label) {
         let raws = raw_mods(&mods, &mut scan.unmapped);
-        let (changes, unmapped) = map_mods(&raws, Column::Feather);
+        let (changes, unmapped) = map_mods(&raws, Column::Feather, Screen::default());
         report.mod_changes = changes;
         scan.unmapped.extend(unmapped);
     }
@@ -116,6 +117,8 @@ fn raw_mods(mods: &Map<String, Value>, unmapped: &mut Vec<Unmapped>) -> Vec<RawM
             x: float(entry.get("hudRelativeX")),
             y: float(entry.get("hudRelativeY")),
             scale: float(entry.get("hudScale")),
+            options: Map::new(),
+            children: Vec::new(),
         });
     }
     raws
