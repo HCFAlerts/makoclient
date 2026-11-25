@@ -67,7 +67,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `waypoints` | Waypoints | Marks places you save yourself, with a name, a color, the distance and a beacon line. Saved per server and per world. | Off |
 | `old_animations` | 1.7 animations | Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only. | Off |
 | `reconnect` | Reconnect button | Shows a Reconnect button on the Connection Lost and Failed to connect screens. The player has no setting for it. | On |
-| `cosmetics` | Mako cosmetics | Shows Mako capes on players and asks the Mako backend which capes the players on the server wear. The player's pick stays saved. | On |
+| `cosmetics` | Mako cosmetics | Shows Mako capes on players and the Mako icon on name tags and in the tab list, and asks the Mako backend which players on the server use Mako and which capes they wear. The player's pick stays saved. | On |
 <!-- server-features:end -->
 
 ## Example

@@ -119,7 +119,7 @@ Sent once, right after the client's `REGISTER`:
 | `waypoints` | Waypoints | No. It draws markers the player saved by hand (name, color, distance, beacon line), stored per server and per world on the player's computer. It never creates waypoints from deaths or other players and reads no server state beyond the dimension. Turning it off hides the markers and closes the waypoint list. |
 | `pack_display` | Pack display | No. It lists the active resource packs in the HUD and opens the existing resource pack screen with a key. |
 
-`cosmetics` is not a mod menu entry either. Disabling it hides Mako cosmetics (capes) on that connection: other players' and the local player's. The client also stops asking the Mako backend which cosmetics the players on that server wear. The player's pick stays saved.
+`cosmetics` is not a mod menu entry either. Disabling it hides Mako cosmetics (capes) and the Mako icon before names (name tags and tab list) on that connection: other players' and the local player's. The client also stops asking the Mako backend which cosmetics the players on that server wear. The player's pick stays saved.
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 
