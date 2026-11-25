@@ -5,6 +5,7 @@ use crate::chat::{self, Span, Translations};
 use crate::font::BitmapFont;
 use crate::server_ui::mask_spans;
 use crate::text::{draw_spans_scaled, spans_width};
+use crate::ui_style::TitleStyle;
 
 const TICKS_PER_SECOND: f32 = 20.0;
 const DEFAULT_FADE_IN: i32 = 10;
@@ -115,8 +116,8 @@ impl TitleState {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
-        if self.timer <= 0.0 {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: TitleStyle) {
+        if self.timer <= 0.0 || !style.titles {
             return;
         }
         let alpha = title_alpha(self.timer, self.fade_in, self.stay, self.fade_out);
@@ -125,31 +126,36 @@ impl TitleState {
         }
         let (w, h) = ui.size();
         let (w, h) = (w.ceil(), h.ceil());
-        let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
-        let alpha = alpha as f32 / 255.0;
+        let (cx, cy) = (
+            (w / 2.0).floor(),
+            (h / 2.0).floor() + (h * style.offset).round(),
+        );
+        let alpha = alpha as f32 / 255.0 * style.opacity;
+        let (title_scale, subtitle_scale) =
+            (TITLE_SCALE * style.scale, SUBTITLE_SCALE * style.scale);
         let half = |spans: &[Span]| ((spans_width(font, spans) as i32) / 2) as f32;
         draw_spans_scaled(
             font,
             ui,
             (
-                cx - half(&self.title) * TITLE_SCALE,
-                cy - 10.0 * TITLE_SCALE,
+                cx - half(&self.title) * title_scale,
+                cy - 10.0 * title_scale,
             ),
             &self.title,
             alpha,
-            TITLE_SCALE,
+            title_scale,
             true,
         );
         draw_spans_scaled(
             font,
             ui,
             (
-                cx - half(&self.subtitle) * SUBTITLE_SCALE,
-                cy + 5.0 * SUBTITLE_SCALE,
+                cx - half(&self.subtitle) * subtitle_scale,
+                cy + 5.0 * subtitle_scale,
             ),
             &self.subtitle,
             alpha,
-            SUBTITLE_SCALE,
+            subtitle_scale,
             true,
         );
     }
@@ -316,7 +322,11 @@ mod tests {
         assert!(state.total().is_finite());
         let mut ui = Ui::new();
         ui.begin(800, 600, 2.0);
-        state.draw(&mut ui, &BitmapFont::from_atlas(&[]));
+        state.draw(
+            &mut ui,
+            &BitmapFont::from_atlas(&[]),
+            crate::ui_style::UiStyle::default().titles,
+        );
     }
 
     #[test]

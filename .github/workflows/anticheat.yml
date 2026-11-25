@@ -76,6 +76,7 @@ jobs:
         id: run
         env:
           GRIM_CHANNEL: ${{ inputs.grim_channel || 'release' }}
+          MAKO_TICK_TRACE: ${{ inputs.scenarios != '' && '1' || '' }}
         run: |
           set +e
           bash tools/anticheat-test.sh --scenarios "${{ steps.list.outputs.scenarios }}" --grim-channel "$GRIM_CHANNEL" 2>&1 | tee anticheat.txt

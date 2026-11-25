@@ -5,6 +5,7 @@ use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
+use mako_inventory::merchant::Trade;
 use mako_physics::{
     Abilities, Attribute, DigStatus, EntityAction, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier,
     MovePacket, TickOutput,
@@ -228,6 +229,10 @@ pub enum WindowUpdate {
         action: i16,
         accepted: bool,
     },
+    Trades {
+        window_id: i32,
+        trades: Vec<Trade>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +275,7 @@ pub struct Changes {
     pub time_of_day: Option<i64>,
     pub spawn: Option<[i32; 3]>,
     pub dimension: Option<i32>,
+    pub flat: Option<bool>,
     pub respawned: bool,
     pub finished_use: bool,
     pub own_potion: Option<i32>,
@@ -490,6 +496,7 @@ impl NetSession {
                 dimension,
                 difficulty,
                 reduced_debug,
+                level_type,
                 ..
             } => {
                 changes.difficulty = Some(difficulty);
@@ -499,6 +506,7 @@ impl NetSession {
                 self.dimension = i32::from(dimension);
                 world.set_has_sky_light(has_sky_light(self.dimension));
                 changes.dimension = Some(self.dimension);
+                changes.flat = Some(is_flat(&level_type));
                 world.inventory = Inventory::default();
                 changes.windows.push(WindowUpdate::Joined);
                 world.effects.clear();
@@ -689,10 +697,13 @@ impl NetSession {
                 dimension,
                 difficulty,
                 gamemode,
-                ..
+                level_type,
             } => {
                 log::info!("respawn in dimension {dimension}");
                 apply_respawn(world, changes, self.dimension, dimension);
+                if changes.dimension.is_some() {
+                    changes.flat = Some(is_flat(&level_type));
+                }
                 self.dimension = dimension;
                 changes.difficulty = Some(difficulty);
                 changes.gamemode = Some(gamemode);
@@ -772,6 +783,13 @@ impl NetSession {
                     changes.plugin.push((channel, data));
                 } else if channel == "MC|BOpen" {
                     changes.book_open = true;
+                } else if channel == crate::trade_ui::LIST_CHANNEL {
+                    match crate::trade_ui::read_list(&data) {
+                        Some((window_id, trades)) => changes
+                            .windows
+                            .push(WindowUpdate::Trades { window_id, trades }),
+                        None => log::warn!("ignoring a broken trade list"),
+                    }
                 } else if channel != crate::plugin_channels::UNREGISTER
                     && !self.channels.contains(&channel)
                 {
@@ -1435,6 +1453,10 @@ const MAX_SIGN_CHARS: usize = 384;
 fn sign_line(json: &str) -> String {
     let translations = Translations::default();
     chat::sign_text(&chat::parse(json, &translations), MAX_SIGN_CHARS)
+}
+
+fn is_flat(level_type: &str) -> bool {
+    level_type.eq_ignore_ascii_case("flat")
 }
 
 fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {

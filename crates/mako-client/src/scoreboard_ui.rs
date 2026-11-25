@@ -10,6 +10,7 @@ use crate::heads;
 use crate::hud::icon;
 use crate::server_ui::mask_spans;
 use crate::text::{draw_spans, spans_width, wrap_spans};
+use crate::ui_style::{BoardStyle, TabStyle};
 
 const WHITE: u32 = 0xffffff;
 const RED: u32 = 0xff5555;
@@ -19,6 +20,7 @@ const TAB_MAX_ROWS: usize = 20;
 const TAB_MAX_PLAYERS: usize = 80;
 const TAB_COLUMN_GAP: f32 = 5.0;
 const TAB_HEARTS_WIDTH: f32 = 90.0;
+const PING_NUMBER_WIDTH: f32 = 14.0;
 const SPECTATOR_ALPHA: f32 = 144.0 / 255.0;
 const GAMEMODE_SPECTATOR: i32 = 3;
 
@@ -46,6 +48,7 @@ pub struct Sidebar {
     title: Vec<Span>,
     title_width: f32,
     width: f32,
+    plain_width: f32,
 }
 
 pub fn sidebar_objective<'a>(board: &'a Scoreboard, local: &str) -> Option<&'a str> {
@@ -84,6 +87,7 @@ impl Sidebar {
         let mut scores = Vec::new();
         board.sidebar_scores(objective_name, &mut scores);
         self.width = self.title_width;
+        self.plain_width = self.title_width;
         for (owner, value) in scores {
             let mut name = formatted_name(board, owner);
             mask_spans(&mut name, local, nick);
@@ -91,6 +95,7 @@ impl Sidebar {
             let score = value.to_string();
             let score_width = font.width(&score);
             self.width = self.width.max(name_width + separator + score_width);
+            self.plain_width = self.plain_width.max(name_width);
             self.lines.push(SidebarLine {
                 name,
                 score,
@@ -103,29 +108,51 @@ impl Sidebar {
         self.lines.is_empty()
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
-        if self.is_empty() {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: BoardStyle) {
+        if self.is_empty() || style.hidden {
             return;
         }
+        let base = ui.scale();
+        if style.scale != 1.0 {
+            ui.set_scale(base * style.scale);
+        }
+        self.draw_at(ui, font, style);
+        ui.set_scale(base);
+    }
+
+    fn draw_at(&self, ui: &mut Ui, font: &BitmapFont, style: BoardStyle) {
         let (w, h) = ui.size();
         let (w, h) = (w.ceil(), h.ceil());
         let count = self.lines.len();
         let total = count as f32 * LINE;
-        let bottom = (h / 2.0).floor() + (total / 3.0).floor();
-        let left = w - self.width - SIDEBAR_MARGIN;
-        let right = w - SIDEBAR_MARGIN + 2.0;
-        let row = rgba(0, 80.0 / 255.0);
-        let head = rgba(0, 96.0 / 255.0);
+        let bottom = (h / 2.0).floor() + (total / 3.0).floor() + (h * style.offset).round();
+        let width = if style.numbers {
+            self.width
+        } else {
+            self.plain_width
+        };
+        let left = if style.left {
+            SIDEBAR_MARGIN
+        } else {
+            w - width - SIDEBAR_MARGIN
+        };
+        let right = left + width + 2.0;
+        let dark = |alpha: f32| rgba(0, (alpha / 255.0 * style.background).min(1.0));
+        let row = dark(80.0);
+        let head = dark(96.0);
+        let shadow = style.shadow;
         for (index, line) in self.lines.iter().enumerate() {
             let y = bottom - (index + 1) as f32 * LINE;
             ui.rect(left - 2.0, y, right - left + 2.0, LINE, row, 0.0);
-            draw_spans(font, ui, (left, y), &line.name, 1.0, false);
-            let score = [Span {
-                text: line.score.clone(),
-                color: rgb(RED),
-                format: Format::default(),
-            }];
-            draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, false);
+            draw_spans(font, ui, (left, y), &line.name, 1.0, shadow);
+            if style.numbers {
+                let score = [Span {
+                    text: line.score.clone(),
+                    color: rgb(RED),
+                    format: Format::default(),
+                }];
+                draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, shadow);
+            }
             if index + 1 == count {
                 ui.rect(
                     left - 2.0,
@@ -136,8 +163,8 @@ impl Sidebar {
                     0.0,
                 );
                 ui.rect(left - 2.0, y - 1.0, right - left + 2.0, 1.0, row, 0.0);
-                let tx = left + (self.width / 2.0).floor() - (self.title_width / 2.0).floor();
-                draw_spans(font, ui, (tx, y - LINE), &self.title, 1.0, false);
+                let tx = left + (width / 2.0).floor() - (self.title_width / 2.0).floor();
+                draw_spans(font, ui, (tx, y - LINE), &self.title, 1.0, shadow);
             }
         }
     }
@@ -184,6 +211,23 @@ pub fn ping_icon(ping: i32) -> f32 {
         300..=599 => 2.0,
         600..=999 => 3.0,
         _ => 4.0,
+    }
+}
+
+fn ping_text(ping: i32) -> String {
+    if ping < 0 {
+        "--".to_string()
+    } else {
+        ping.min(9999).to_string()
+    }
+}
+
+fn ping_color(ping: i32) -> u32 {
+    match ping {
+        0..=99 => 0x55ff55,
+        100..=199 => YELLOW,
+        200..=399 => 0xffaa00,
+        _ => RED,
     }
 }
 
@@ -271,6 +315,7 @@ impl TabList {
         lines: &[Vec<Span>],
         y: &mut f32,
         (w, list_width): (f32, f32),
+        background: f32,
     ) {
         if lines.is_empty() {
             return;
@@ -285,7 +330,7 @@ impl TabList {
             *y - 1.0,
             half * 2.0 + 2.0,
             lines.len() as f32 * LINE + 1.0,
-            rgba(0, 0.5),
+            rgba(0, (0.5 * background).min(1.0)),
             0.0,
         );
         for line in lines {
@@ -311,9 +356,23 @@ impl TabList {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: TabStyle) {
+        let base = ui.scale();
+        if style.scale != 1.0 {
+            ui.set_scale(base * style.scale);
+        }
+        self.draw_at(ui, font, style);
+        ui.set_scale(base);
+    }
+
+    fn draw_at(&self, ui: &mut Ui, font: &BitmapFont, style: TabStyle) {
         let (w, _) = ui.size();
         let w = w.ceil();
+        let ping_width = if style.ping_numbers {
+            PING_NUMBER_WIDTH
+        } else {
+            0.0
+        };
         let count = self.entries.len();
         let (cols, rows) = columns(count);
         let value_width = match self.hearts {
@@ -322,15 +381,15 @@ impl TabList {
             None => 0.0,
         };
         let head_width = if self.heads { 9.0 } else { 0.0 };
-        let cell = ((cols as f32 * (head_width + self.max_name + value_width + 13.0))
+        let cell = ((cols as f32 * (head_width + self.max_name + value_width + 13.0 + ping_width))
             .min(w - 50.0)
             / cols as f32)
             .floor();
         let total = cell * cols as f32 + (cols - 1) as f32 * TAB_COLUMN_GAP;
         let left = (w / 2.0).floor() - (total / 2.0).floor();
         let mut y = 10.0;
-        self.banner(ui, font, &self.header, &mut y, (w, total));
-        if !self.header.is_empty() {
+        if style.header && !self.header.is_empty() {
+            self.banner(ui, font, &self.header, &mut y, (w, total), style.background);
             y += 1.0;
         }
         let half = (total / 2.0).floor();
@@ -339,7 +398,7 @@ impl TabList {
             y - 1.0,
             half * 2.0 + 2.0,
             rows as f32 * LINE + 1.0,
-            rgba(0, 0.5),
+            rgba(0, (0.5 * style.background).min(1.0)),
             0.0,
         );
         for slot in 0..cols * rows {
@@ -367,6 +426,16 @@ impl TabList {
                     self.draw_value(ui, font, entry.score, (x1, x2), cy);
                 }
             }
+            if style.ping_numbers {
+                let text = [Span {
+                    text: ping_text(entry.ping),
+                    color: rgb(ping_color(entry.ping)),
+                    format: Format::default(),
+                }];
+                let tw = spans_width(font, &text);
+                draw_spans(font, ui, (x + cell - 1.0 - tw, cy), &text, 1.0, true);
+                continue;
+            }
             ui.sprite(
                 x + cell - 11.0,
                 cy,
@@ -377,7 +446,9 @@ impl TabList {
             );
         }
         y += rows as f32 * LINE + 1.0;
-        self.banner(ui, font, &self.footer, &mut y, (w, total));
+        if style.footer {
+            self.banner(ui, font, &self.footer, &mut y, (w, total), style.background);
+        }
     }
 
     fn draw_value(&self, ui: &mut Ui, font: &BitmapFont, score: i32, (x1, x2): (f32, f32), y: f32) {
@@ -480,7 +551,7 @@ mod tests {
         assert_eq!(sidebar.key, key);
         let mut ui = Ui::new();
         ui.begin(1280, 720, 3.0);
-        sidebar.draw(&mut ui, &font());
+        sidebar.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().board);
     }
 
     #[test]
@@ -515,8 +586,8 @@ mod tests {
         assert!(sidebar.is_empty());
         let mut ui = Ui::new();
         ui.begin(800, 600, 2.0);
-        sidebar.draw(&mut ui, &font());
-        TabList::default().draw(&mut ui, &font());
+        sidebar.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().board);
+        TabList::default().draw(&mut ui, &font(), crate::ui_style::UiStyle::default().tab);
     }
 
     #[test]
@@ -616,7 +687,7 @@ mod tests {
         assert!(tab.footer.is_empty());
         let mut ui = Ui::new();
         ui.begin(854, 480, 2.0);
-        tab.draw(&mut ui, &font());
+        tab.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().tab);
     }
 
     #[test]
@@ -697,6 +768,6 @@ mod tests {
         assert_eq!(tab.entries[0].score, 7);
         let mut ui = Ui::new();
         ui.begin(854, 480, 2.0);
-        tab.draw(&mut ui, &font());
+        tab.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().tab);
     }
 }

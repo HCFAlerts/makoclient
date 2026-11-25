@@ -2,9 +2,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
+use mako_inventory::text_edit::Clipboard;
 use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
 use mako_world::inventory::{HOTBAR_START, POP_TICKS};
+use winit::keyboard::KeyCode;
 
 use crate::achievements::Map;
 use crate::book::{Book, BookAction};
@@ -19,7 +21,7 @@ use crate::server_ui::ServerUi;
 use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
-use crate::widgets::{self, BUTTON_H, Rect};
+use crate::widgets::{self, BUTTON_H, Field, Rect};
 use mako_protocol::play::ClientPacket;
 
 const WHITE: u32 = 0xffffff;
@@ -36,7 +38,7 @@ pub enum Screen {
     Paused,
     Achievements,
     Statistics,
-    Chat(String),
+    Chat(Field),
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
@@ -46,6 +48,25 @@ pub enum Screen {
 }
 
 impl Screen {
+    pub fn chat(text: &str) -> Self {
+        Self::Chat(Field::new(text, MAX_CHAT_CHARS))
+    }
+
+    pub fn chat_at(before: &str, after: &str) -> Self {
+        let room = MAX_CHAT_CHARS.saturating_sub(after.encode_utf16().count());
+        let mut used = 0;
+        let before: String = before
+            .chars()
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= room
+            })
+            .collect();
+        let mut line = Field::new(&format!("{before}{after}"), MAX_CHAT_CHARS);
+        line.place_cursor(before.chars().count());
+        Self::Chat(line)
+    }
+
     pub fn dead(now: Instant) -> Self {
         Self::Dead {
             buttons_at: now + DEATH_BUTTON_DELAY,
@@ -224,6 +245,7 @@ pub struct Hud {
     pub editing_layout: bool,
     pub hardcore: bool,
     pub border_warning: f32,
+    pub low_health: f32,
     pub local: bool,
     pub account_switch: bool,
     pub stats: Stats,
@@ -303,6 +325,7 @@ impl Hud {
             editing_layout: false,
             hardcore: false,
             border_warning: 0.0,
+            low_health: 0.0,
             local: false,
             account_switch: false,
             stats: Stats::default(),
@@ -413,24 +436,29 @@ impl Hud {
 
     pub fn type_text(&mut self, text: &str) {
         match &mut self.screen {
-            Screen::Chat(line) => {
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    if line.chars().count() < MAX_CHAT_CHARS {
-                        line.push(c);
-                    }
-                }
-            }
+            Screen::Chat(line) => line.type_text(text),
             Screen::Sign(edit) => edit.type_text(&self.font, text),
             Screen::Book(book) => book.type_text(&self.font, text),
             _ => {}
         }
     }
 
+    pub fn edit_chat(
+        &mut self,
+        code: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        match &mut self.screen {
+            Screen::Chat(line) => line.press(code, ctrl, shift, clipboard),
+            _ => false,
+        }
+    }
+
     pub fn backspace(&mut self) {
         match &mut self.screen {
-            Screen::Chat(line) => {
-                line.pop();
-            }
+            Screen::Chat(line) => line.backspace(),
             Screen::Sign(edit) => edit.backspace(),
             Screen::Book(book) => book.backspace(),
             _ => {}
@@ -508,7 +536,11 @@ impl Hud {
             Screen::Paused => self
                 .pause_buttons()
                 .find(|button| Self::button_rect(size, button).contains(self.cursor))
-                .and_then(|button| button.action),
+                .and_then(|button| button.action)
+                .map(|action| match action {
+                    MenuAction::Quit if self.local => MenuAction::QuitToTitle,
+                    action => action,
+                }),
             Screen::Achievements
                 if !self.stats.pending() && Map::done(size).contains(self.cursor) =>
             {
@@ -647,6 +679,15 @@ impl Hud {
         }
     }
 
+    fn low_health_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.low_health <= 0.0 || self.editing_layout {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.low_health) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
     fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
         widgets::dim(ui);
         let title = self.text("sign.edit", "Edit sign message:");
@@ -698,6 +739,7 @@ impl Hud {
             }
         }
         self.border_vignette(ui, size);
+        self.low_health_vignette(ui, size);
         self.hotbar(ui, size, inventory);
         if let Some(power) = info.horse_jump {
             Self::horse_jump_bar(ui, size, power);
@@ -1042,25 +1084,11 @@ impl Hud {
     fn draw_chat(&self, ui: &mut Ui, (w, h): (f32, f32), now: Instant) {
         let open = matches!(self.screen, Screen::Chat(_));
         self.chat.draw(ui, &self.font, open, now);
-        if let Screen::Chat(text) = &self.screen {
+        if let Screen::Chat(line) = &self.screen {
             ui.rect(2.0, h - 14.0, w - 4.0, 12.0, rgba(0, 0.5), 0.0);
-            let shown = self.fit_tail(text, w - 12.0);
-            let tw = self.font.draw(ui, 4.0, h - 12.0, shown, rgb(0xe0e0e0));
-            if (now.elapsed().as_millis() / 300).is_multiple_of(2) {
-                self.font.draw(ui, 4.0 + tw, h - 12.0, "_", rgb(0xe0e0e0));
-            }
+            let blink = (now.elapsed().as_millis() / 300).is_multiple_of(2);
+            line.draw_line(ui, &self.font, (4.0, h - 12.0, w - 12.0), 0xe0e0e0, blink);
         }
-    }
-
-    fn fit_tail<'a>(&self, text: &'a str, max: f32) -> &'a str {
-        let mut start = 0;
-        while self.font.width(&text[start..]) > max {
-            match text[start..].chars().next() {
-                Some(c) => start += c.len_utf8(),
-                None => break,
-            }
-        }
-        &text[start..]
     }
 
     fn confirm_link(&self, ui: &mut Ui, size: (f32, f32), url: &str) {
@@ -1220,6 +1248,8 @@ mod tests {
         let quit = Hud::button_rect(size, &BUTTONS[3]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
+        hud.local = true;
+        assert_eq!(hud.click(size), Some(MenuAction::QuitToTitle));
     }
 
     #[test]
@@ -1317,19 +1347,29 @@ mod tests {
     }
 
     #[test]
+    fn a_completion_keeps_the_text_after_the_cursor() {
+        let after = format!(" {}", "k".repeat(91));
+        let Screen::Chat(line) = Screen::chat_at("/gamerule", &after) else {
+            panic!()
+        };
+        assert_eq!(line.text().chars().count(), MAX_CHAT_CHARS);
+        assert_eq!(line.after_cursor(), after);
+        assert_eq!(line.before_cursor(), "/gamerul");
+    }
+
+    #[test]
     fn chat_typing_is_limited_and_filtered() {
         let mut hud = hud();
         hud.type_text("ignored");
-        hud.screen = Screen::Chat(String::new());
+        hud.screen = Screen::chat("");
         hud.type_text("hi\u{7}\n");
         hud.backspace();
-        assert_eq!(hud.screen, Screen::Chat("h".into()));
+        assert_eq!(hud.screen, Screen::chat("h"));
         hud.type_text(&"x".repeat(500));
         let Screen::Chat(text) = &hud.screen else {
             panic!()
         };
-        assert_eq!(text.chars().count(), MAX_CHAT_CHARS);
-        assert!(hud.font.width(hud.fit_tail(text, 50.0)) <= 50.0);
+        assert_eq!(text.text().chars().count(), MAX_CHAT_CHARS);
     }
 
     #[test]
@@ -1348,7 +1388,7 @@ mod tests {
             );
         }
         hud.push_chat(Vec::new(), 0, now);
-        assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
+        assert_eq!(hud.chat.len(), crate::ui_style::VANILLA_CHAT_KEEP);
     }
 
     #[test]
@@ -1403,7 +1443,7 @@ mod tests {
             for screen in [
                 Screen::Playing,
                 Screen::Paused,
-                Screen::Chat("/help".into()),
+                Screen::chat("/help"),
                 Screen::ConfirmLink("https://example.com".into()),
                 Screen::dead(now),
                 Screen::Dead { buttons_at: now },

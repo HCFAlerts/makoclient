@@ -1,0 +1,74 @@
+{
+ "name": "speed2_sprint_server_flags_in_air",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -16,
+    3,
+    -16
+   ],
+   "to": [
+    24,
+    3,
+    24
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 5,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 3,
+   "keys": "W"
+  },
+  {
+   "ticks": 10,
+   "keys": "WR"
+  },
+  {
+   "ticks": 1,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 4,
+   "keys": "WR"
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "effects": [
+  {
+   "id": 1,
+   "amplifier": 1,
+   "duration": 1000000
+  }
+ ],
+ "events": [
+  {
+   "tick": 6,
+   "server_flags": 0
+  },
+  {
+   "tick": 20,
+   "server_flags": 0
+  }
+ ]
+}

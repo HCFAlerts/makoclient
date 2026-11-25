@@ -9,8 +9,11 @@ use crate::font::{BitmapFont, LINE};
 use crate::game_options::{ChatVisibility, GameOptions};
 use crate::text::{draw_spans, spans_width, with_alpha, wrap_spans, wrap_styled};
 use crate::tooltip;
+use crate::ui_style::ChatStyle;
 
-pub const CHAT_KEEP: usize = 100;
+const SLIDE: Duration = Duration::from_millis(140);
+const STACK_WITHIN: Duration = Duration::from_secs(60);
+const NOTE_COLOR: u32 = 0xaaaaaa;
 const CHAT_SHOW: Duration = Duration::from_secs(10);
 const BOTTOM_MARGIN: f32 = 28.0;
 const TEXT_LEFT: f32 = 2.0;
@@ -32,6 +35,7 @@ pub struct ChatSettings {
     pub width: f32,
     pub height_focused: f32,
     pub height_unfocused: f32,
+    pub style: ChatStyle,
 }
 
 impl Default for ChatSettings {
@@ -46,13 +50,15 @@ impl Default for ChatSettings {
             width: 1.0,
             height_focused: 1.0,
             height_unfocused: 0.44366196,
+            style: ChatStyle::default(),
         }
     }
 }
 
 impl ChatSettings {
-    pub fn from_options(options: &GameOptions) -> Self {
+    pub fn new(options: &GameOptions, style: ChatStyle) -> Self {
         Self {
+            style,
             visibility: options.chat_visibility,
             colors: options.chat_colors,
             links: options.chat_links,
@@ -99,6 +105,38 @@ struct Message {
     pieces: Vec<Styled>,
     position: i8,
     at: Instant,
+    clock: Option<String>,
+    repeats: u32,
+}
+
+fn note(text: String) -> Styled {
+    Styled {
+        span: Span {
+            text,
+            color: rgb(NOTE_COLOR),
+            format: Default::default(),
+        },
+        click: None,
+        hover: None,
+    }
+}
+
+impl Message {
+    fn shown(&self) -> Vec<Styled> {
+        let clock = self.clock.as_ref().map(|clock| note(format!("[{clock}] ")));
+        let counter = (self.repeats > 1).then(|| note(format!(" (x{})", self.repeats)));
+        clock
+            .into_iter()
+            .chain(self.pieces.iter().cloned())
+            .chain(counter)
+            .collect()
+    }
+
+    fn same_text(&self, pieces: &[Styled]) -> bool {
+        let text =
+            |pieces: &[Styled]| -> String { pieces.iter().map(|p| p.span.text.as_str()).collect() };
+        text(&self.pieces) == text(pieces)
+    }
 }
 
 struct ChatLine {
@@ -113,6 +151,12 @@ pub struct ChatView {
     lines: VecDeque<ChatLine>,
     scroll: usize,
     settings: ChatSettings,
+    newest: Option<Instant>,
+}
+
+fn clock_text() -> String {
+    let now = jiff::Zoned::now().time();
+    format!("{:02}:{:02}", now.hour(), now.minute())
 }
 
 fn bottom_of(height: f32) -> f32 {
@@ -170,23 +214,41 @@ impl ChatView {
         if pieces.is_empty() {
             return;
         }
-        self.messages.push_back(Message {
+        let style = self.settings.style;
+        let clock = style.timestamps.then(clock_text);
+        if style.stack
+            && let Some(last) = self.messages.back_mut()
+            && last.position == position
+            && now.saturating_duration_since(last.at) < STACK_WITHIN
+            && last.same_text(pieces)
+        {
+            last.repeats += 1;
+            last.at = now;
+            last.clock = clock.or(last.clock.take());
+            self.rebuild(font);
+            return;
+        }
+        let message = Message {
             pieces: pieces.to_vec(),
             position,
             at: now,
-        });
-        while self.messages.len() > CHAT_KEEP {
+            clock,
+            repeats: 1,
+        };
+        let wrapped = self.wrap_message(font, &message.shown(), position, now);
+        self.messages.push_back(message);
+        while self.messages.len() > style.keep {
             self.messages.pop_front();
         }
-        let wrapped = self.wrap_message(font, pieces, position, now);
         let added = wrapped.len();
         self.lines.extend(wrapped);
         if self.scroll > 0 {
             self.scroll += added;
         }
-        while self.lines.len() > CHAT_KEEP {
+        while self.lines.len() > style.keep {
             self.lines.pop_front();
         }
+        self.newest = Some(now);
         self.clamp_scroll();
     }
 
@@ -242,9 +304,9 @@ impl ChatView {
     fn rebuild(&mut self, font: &BitmapFont) {
         let mut lines = VecDeque::new();
         for message in &self.messages {
-            lines.extend(self.wrap_message(font, &message.pieces, message.position, message.at));
+            lines.extend(self.wrap_message(font, &message.shown(), message.position, message.at));
         }
-        while lines.len() > CHAT_KEEP {
+        while lines.len() > self.settings.style.keep {
             lines.pop_front();
         }
         self.lines = lines;
@@ -316,6 +378,18 @@ impl ChatView {
         })
     }
 
+    fn slide(&self, scroll: usize, now: Instant) -> f32 {
+        let Some(newest) = self
+            .newest
+            .filter(|_| self.settings.style.smooth && scroll == 0)
+        else {
+            return 0.0;
+        };
+        let age = now.saturating_duration_since(newest);
+        let left = 1.0 - (age.as_secs_f32() / SLIDE.as_secs_f32()).min(1.0);
+        left * left
+    }
+
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, open: bool, now: Instant) {
         let (_, h) = ui.size();
         let scale = self.settings.scale;
@@ -323,18 +397,20 @@ impl ChatView {
         let scroll = if open { self.scroll } else { 0 };
         let bottom = bottom_of(h);
         let width = self.settings.width_px();
+        let slide = self.slide(scroll, now) * LINE * scale;
+        let background = self.settings.style.background;
         let rows = self.visible_lines().rev().skip(scroll).take(limit);
         for (i, line) in rows.enumerate() {
             let Some(alpha) = self.line_alpha(line, open, now) else {
                 continue;
             };
-            let y = bottom - (i + 1) as f32 * LINE * scale;
+            let y = bottom - (i + 1) as f32 * LINE * scale + slide;
             ui.rect(
                 TEXT_LEFT,
                 y,
                 (width + 4.0) * scale,
                 LINE * scale,
-                rgba(0, 0.5 * alpha),
+                rgba(0, (0.5 * background).min(1.0) * alpha),
                 0.0,
             );
             let mut pen = TEXT_LEFT;
@@ -527,7 +603,7 @@ mod tests {
     #[test]
     fn history_keeps_one_hundred_display_lines() {
         let view = filled(250);
-        assert_eq!(view.len(), CHAT_KEEP);
+        assert_eq!(view.len(), crate::ui_style::VANILLA_CHAT_KEEP);
         assert_eq!(
             view.lines.back().map(|l| l.pieces[0].span.text.as_str()),
             Some("m249")
@@ -702,7 +778,7 @@ mod tests {
         assert_eq!(defaults.width, 1.0);
         assert_eq!(defaults.height_focused, 1.0);
         assert_eq!(
-            ChatSettings::from_options(&GameOptions::default()),
+            ChatSettings::new(&GameOptions::default(), ChatStyle::default()),
             defaults
         );
 
@@ -716,7 +792,7 @@ mod tests {
         options.chat_width = 0.5;
         options.chat_height_focused = 0.5;
         options.chat_height_unfocused = 0.25;
-        let s = ChatSettings::from_options(&options);
+        let s = ChatSettings::new(&options, ChatStyle::default());
         assert_eq!(s.visibility, ChatVisibility::Hidden);
         assert!(!s.colors && !s.links && !s.links_prompt);
         assert_eq!(s.opacity, 0.5);
@@ -936,5 +1012,79 @@ mod tests {
             },
         );
         assert!(!view.links_prompt());
+    }
+
+    fn styled(style: ChatStyle) -> ChatView {
+        let mut view = ChatView::default();
+        view.set_settings(
+            &font(),
+            ChatSettings {
+                style,
+                ..ChatSettings::default()
+            },
+        );
+        view
+    }
+
+    fn say(view: &mut ChatView, text: &str, at: Instant) {
+        view.push(&font(), &[note(text.to_string())], 0, at);
+    }
+
+    fn shown(view: &ChatView) -> Vec<String> {
+        view.lines
+            .iter()
+            .map(|line| line.pieces.iter().map(|p| p.span.text.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn repeats_are_stacked_only_when_the_mod_is_on() {
+        let start = Instant::now();
+        let mut plain = styled(ChatStyle::default());
+        let mut stacked = styled(ChatStyle {
+            stack: true,
+            ..ChatStyle::default()
+        });
+        for view in [&mut plain, &mut stacked] {
+            for text in ["a", "a", "a", "b", "a"] {
+                say(view, text, start);
+            }
+        }
+        assert_eq!(shown(&plain), ["a", "a", "a", "b", "a"]);
+        assert_eq!(shown(&stacked), ["a (x3)", "b", "a"]);
+        say(&mut stacked, "a", start + Duration::from_secs(61));
+        assert_eq!(shown(&stacked), ["a (x3)", "b", "a", "a"]);
+    }
+
+    #[test]
+    fn the_history_length_and_the_slide_follow_the_mod() {
+        let start = Instant::now();
+        let mut long = styled(ChatStyle {
+            keep: 300,
+            smooth: true,
+            ..ChatStyle::default()
+        });
+        for i in 0..350 {
+            say(&mut long, &i.to_string(), start);
+        }
+        assert_eq!(long.len(), 300);
+        assert_eq!(long.slide(0, start), 1.0);
+        assert_eq!(long.slide(1, start), 0.0);
+        assert_eq!(long.slide(0, start + SLIDE), 0.0);
+        let mut plain = styled(ChatStyle::default());
+        say(&mut plain, "x", start);
+        assert_eq!(plain.slide(0, start), 0.0);
+    }
+
+    #[test]
+    fn timestamps_stand_in_front_of_new_messages() {
+        let mut view = styled(ChatStyle {
+            timestamps: true,
+            ..ChatStyle::default()
+        });
+        say(&mut view, "hello", Instant::now());
+        let line = &shown(&view)[0];
+        assert!(line.starts_with('[') && line.ends_with("] hello"), "{line}");
+        assert_eq!(view.message_texts(), ["hello"]);
     }
 }

@@ -2106,7 +2106,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 } else {
                     (0.6, 1.95)
                 };
-                mesh.fire(at, w, h, right, Vec3::NEG_Z, 0.0);
+                mesh.fire(at, w, h, right, Vec3::NEG_Z, 0);
             }
         }
         _ => {
@@ -2838,6 +2838,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         block: None,
         packs: &[],
         server_pack: None,
+        speed: None,
+        saturation: None,
         sample: false,
     };
     if let Some((mods, Some(menu))) = &mut mod_scene {
@@ -2950,7 +2952,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/chat-show-item.json"))?;
         hud.set_lang(lang.clone());
-        hud.screen = crate::hud::Screen::Chat(String::new());
+        hud.screen = crate::hud::Screen::chat("");
         let message = serde_json::json!({
             "text": "Harbor found ",
             "extra": [fixture["enchanted"]["component"]]

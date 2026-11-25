@@ -11,7 +11,7 @@ const STATIONARY: [f32; 3] = [0.125, 0.625, 1.0];
 const ALPHA_POWER: i32 = 4;
 const VIGNETTE_RED: u32 = 0xff2020;
 const VIGNETTE_PEAK: f32 = 0.6;
-const VIGNETTE_STEPS: u32 = 12;
+const VIGNETTE_STEPS: u32 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wall {

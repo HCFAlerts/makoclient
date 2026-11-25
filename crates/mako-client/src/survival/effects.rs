@@ -11,6 +11,9 @@ pub const REGENERATION: u8 = 10;
 pub const RESISTANCE: u8 = 11;
 pub const FIRE_RESISTANCE: u8 = 12;
 pub const WATER_BREATHING: u8 = 13;
+pub const NAUSEA: u8 = 9;
+pub const HUNGER: u8 = 17;
+pub const SATURATION: u8 = 23;
 pub const INVISIBILITY: u8 = 14;
 pub const NIGHT_VISION: u8 = 16;
 pub const WEAKNESS: u8 = 18;
@@ -191,7 +194,11 @@ pub struct Pulse {
     pub heal: f32,
     pub poison: f32,
     pub wither: f32,
+    pub exhaustion: f32,
+    pub food: i32,
 }
+
+const HUNGER_EXHAUSTION: f32 = 0.025;
 
 pub fn pulse(effects: &Effects) -> Pulse {
     let mut out = Pulse::default();
@@ -202,6 +209,8 @@ pub fn pulse(effects: &Effects) -> Pulse {
             REGENERATION if due(REGENERATION_INTERVAL) => out.heal += 1.0,
             POISON if due(POISON_INTERVAL) => out.poison += 1.0,
             WITHER if due(WITHER_INTERVAL) => out.wither += 1.0,
+            HUNGER => out.exhaustion += HUNGER_EXHAUSTION * levels(*effect) as f32,
+            SATURATION => out.food += levels(*effect),
             _ => {}
         }
     }

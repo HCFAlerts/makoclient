@@ -1,9 +1,9 @@
 use std::time::Instant;
 
 use mako_assets::{
-    GUI_ANVIL, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_CREATIVE_INVENTORY, GUI_CREATIVE_ITEMS,
-    GUI_CREATIVE_SEARCH, GUI_CREATIVE_TABS, GUI_DISPENSER, GUI_ENCHANTING, GUI_FURNACE, GUI_HOPPER,
-    GUI_INVENTORY, GuiSheet,
+    GUI_ANVIL, GUI_BEACON, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_CREATIVE_INVENTORY,
+    GUI_CREATIVE_ITEMS, GUI_CREATIVE_SEARCH, GUI_CREATIVE_TABS, GUI_DISPENSER, GUI_ENCHANTING,
+    GUI_FURNACE, GUI_HOPPER, GUI_INVENTORY, GUI_VILLAGER, GuiSheet,
 };
 use mako_inventory::creative::{self, Creative, KeyPress, Tooltips};
 use mako_inventory::progress::{self, AnvilCost, RowState};
@@ -15,6 +15,7 @@ use mako_render::{BookPose, Ui, rgb, rgba};
 use mako_world::{Effect, Effects, Inventory, ItemStack};
 
 use crate::anvil::AnvilField;
+use crate::beacon_ui::{self, Action, Button};
 use crate::chat::{self, Translations};
 use crate::enchant_book::BookAnim;
 use crate::enchant_ui::{self, Hint, NameParts};
@@ -23,6 +24,7 @@ use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
 use crate::text_field::{self, FieldView};
 use crate::tooltip::{self, TooltipScroll};
+use crate::trade_ui;
 
 const TEXT: u32 = 0x404040;
 const WHITE: u32 = 0xffffff;
@@ -43,6 +45,8 @@ const ANVIL_FIELD: (i32, i32, i32, i32) = (62, 24, 103, 12);
 const ANVIL_FIELD_SHEET_V: f32 = 166.0;
 const ANVIL_DISABLED: u32 = 0x707070;
 const ANVIL_NAME_UNITS: usize = 40;
+const BEACON_TEXT: u32 = 0xe0e0e0;
+const TRADE_TOOLTIP: usize = 100;
 const KNOB_U: f32 = 232.0;
 const BOOK_ANCHOR: (f32, f32) = (30.0, 18.0);
 
@@ -85,6 +89,7 @@ pub struct ContainerUi {
     anvil: AnvilField,
     search_view: FieldView,
     tooltip_scroll: TooltipScroll,
+    clicked: bool,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -98,6 +103,8 @@ fn sheet_for(kind: Kind) -> GuiSheet {
         Kind::Anvil => GUI_ANVIL,
         Kind::Enchanting => GUI_ENCHANTING,
         Kind::Brewing => GUI_BREWING,
+        Kind::Merchant => GUI_VILLAGER,
+        Kind::Beacon => GUI_BEACON,
     }
 }
 
@@ -120,6 +127,7 @@ impl ContainerUi {
             anvil: AnvilField::new(),
             search_view: FieldView::default(),
             tooltip_scroll: TooltipScroll::default(),
+            clicked: false,
         }
     }
 
@@ -232,6 +240,9 @@ impl ContainerUi {
                     property,
                     value,
                 } => self.session.server_property(window_id, property, value),
+                WindowUpdate::Trades { window_id, trades } => {
+                    self.session.server_trades(window_id, trades);
+                }
                 WindowUpdate::Confirm { window_id: 0, .. } => {}
                 WindowUpdate::Confirm {
                     window_id,
@@ -390,6 +401,12 @@ impl ContainerUi {
                 enchantment: row as u8,
             })];
         }
+        if pressed
+            && button == 0
+            && let Some(out) = self.press_window_button(inv)
+        {
+            return out;
+        }
         if pressed {
             self.dragging = true;
             let now = self.now_ms();
@@ -397,6 +414,71 @@ impl ContainerUi {
         } else {
             self.dragging = false;
             self.session.mouse_release(inv, x, y, button, self.shift)
+        }
+    }
+
+    pub fn take_clicked(&mut self) -> bool {
+        std::mem::take(&mut self.clicked)
+    }
+
+    fn window_mouse(&self) -> (i32, i32) {
+        let (ox, oy) = self.session.window().origin;
+        (self.mouse.0 - ox, self.mouse.1 - oy)
+    }
+
+    fn beacon_buttons(&self, inv: &Inventory) -> Vec<Button> {
+        let property = |i: usize| self.session.property(i);
+        beacon_ui::buttons(
+            property(beacon_ui::LEVELS),
+            property(beacon_ui::PRIMARY),
+            property(beacon_ui::SECONDARY),
+            self.session.window().stack(inv, 0).is_some(),
+        )
+    }
+
+    fn press_window_button(&mut self, inv: &mut Inventory) -> Option<Vec<ClientPacket>> {
+        if !self.session.is_open() {
+            return None;
+        }
+        let mouse = self.window_mouse();
+        match self.session.window().layout.kind {
+            Kind::Merchant => {
+                let forward = trade_ui::button_at(mouse)?;
+                let Some(index) = self.session.step_trade(inv, forward) else {
+                    return Some(Vec::new());
+                };
+                self.clicked = true;
+                Some(vec![trade_ui::select_packet(index)])
+            }
+            Kind::Beacon => {
+                let button = beacon_ui::hovered(&self.beacon_buttons(inv), mouse)?;
+                if !button.enabled || button.selected {
+                    return Some(Vec::new());
+                }
+                self.clicked = true;
+                let id = self.session.window_id();
+                match button.action {
+                    Action::Primary(effect) => {
+                        self.session
+                            .server_property(id, beacon_ui::PRIMARY as i16, effect);
+                    }
+                    Action::Secondary(effect) => {
+                        self.session
+                            .server_property(id, beacon_ui::SECONDARY as i16, effect);
+                    }
+                    Action::Confirm => {
+                        let packet = beacon_ui::packet(
+                            self.session.property(beacon_ui::PRIMARY),
+                            self.session.property(beacon_ui::SECONDARY),
+                        );
+                        self.session.server_close(inv);
+                        return Some(vec![packet]);
+                    }
+                    Action::Cancel => self.session.server_close(inv),
+                }
+                Some(Vec::new())
+            }
+            _ => None,
         }
     }
 
@@ -583,6 +665,22 @@ impl ContainerUi {
                     ),
                 });
             }
+            Kind::Beacon => {
+                for (key, center) in [
+                    ("tile.beacon.primary", 62.0),
+                    ("tile.beacon.secondary", 169.0),
+                ] {
+                    let label = translate(lang, key);
+                    let x = ox + center - (font.width(&label) / 2.0).floor();
+                    font.draw(ui, x, oy + 10.0, &label, rgb(BEACON_TEXT));
+                }
+            }
+            Kind::Merchant => {
+                let x = ox + (gw / 2.0).floor() - (font.width(&self.title) / 2.0).floor();
+                font.draw_flat(ui, x, oy + 6.0, &self.title, rgb(TEXT));
+                let label = translate(lang, "container.inventory");
+                font.draw_flat(ui, ox + 8.0, oy + gh - 94.0, &label, rgb(TEXT));
+            }
             _ => {
                 font.draw_flat(ui, ox + 8.0, oy + 6.0, &self.title, rgb(TEXT));
                 let label = translate(lang, "container.inventory");
@@ -621,6 +719,45 @@ impl ContainerUi {
             );
             text_field::draw(ui, font, edit, view, rect, color, blink, ANVIL_NAME_UNITS);
         }
+        let window_mouse = self.window_mouse();
+        let mut beacon_hint = None;
+        match window.layout.kind {
+            Kind::Merchant => {
+                trade_ui::draw_buttons(ui, sheet, window, window_mouse);
+                if let Some(trade) = window.merchant.current() {
+                    for ((x, y), stack) in trade_ui::ITEMS.into_iter().zip(trade_ui::shown(trade)) {
+                        if let Some(stack) = stack {
+                            draw_stack(ui, font, icons, ox + x as f32, oy + y as f32, stack);
+                        }
+                    }
+                }
+            }
+            Kind::Beacon => {
+                let buttons = self.beacon_buttons(inv);
+                let hovered = beacon_ui::hovered(&buttons, window_mouse);
+                for button in &buttons {
+                    let icon = button.effect().and_then(|id| {
+                        let icon = effect_icon(u8::try_from(id).ok()?)?;
+                        let column = f32::from(icon % EFFECT_ICON_COLUMNS);
+                        let row = f32::from(icon / EFFECT_ICON_COLUMNS);
+                        Some([
+                            GUI_INVENTORY.x as f32 + EFFECT_ICON_UV.0 + column * EFFECT_ICON_SIZE,
+                            GUI_INVENTORY.y as f32 + EFFECT_ICON_UV.1 + row * EFFECT_ICON_SIZE,
+                            EFFECT_ICON_SIZE,
+                            EFFECT_ICON_SIZE,
+                        ])
+                    });
+                    let hover = hovered == Some(*button);
+                    beacon_ui::draw_button(ui, sheet, button, hover, window.origin, icon);
+                }
+                for (item, x) in beacon_ui::PAYMENTS {
+                    let (x, y) = (ox + x as f32, oy + beacon_ui::PAYMENT_Y as f32);
+                    icons.draw(ui, x, y, &ItemStack::new(item, 1, 0));
+                }
+                beacon_hint = hovered.map(|button| beacon_label(&button, lang));
+            }
+            _ => {}
+        }
         let hover = window.slot_at(self.mouse.0, self.mouse.1);
         for (i, spec) in window.layout.slots.iter().enumerate() {
             let (x, y) = (ox + f32::from(spec.x), oy + f32::from(spec.y));
@@ -647,6 +784,28 @@ impl ContainerUi {
         }
         if let Some(lines) = self.enchant_hint(inv, lang) {
             tooltip::draw_lines(ui, font, &lines, mx, my);
+        }
+        if let Some(trade) = window
+            .merchant
+            .current()
+            .filter(|_| window.layout.kind == Kind::Merchant)
+        {
+            if let Some((i, stack)) = trade_ui::hovered_item(trade, window_mouse) {
+                let target = scroll_target(i + TRADE_TOOLTIP, stack);
+                Self::tooltip(
+                    ui,
+                    font,
+                    lang,
+                    stack,
+                    (mx, my),
+                    (&mut self.tooltip_scroll, target),
+                );
+            } else if let Some(text) = trade_ui::locked_text(trade, window_mouse, lang) {
+                tooltip::draw_lines(ui, font, &[tooltip::Line::plain(text, rgb(WHITE))], mx, my);
+            }
+        }
+        if let Some(text) = beacon_hint {
+            tooltip::draw_lines(ui, font, &[tooltip::Line::plain(text, rgb(WHITE))], mx, my);
         }
         preview
     }
@@ -1020,6 +1179,21 @@ fn scroll_target(slot: usize, stack: &ItemStack) -> u64 {
         | u64::from(stack.item) << 32
         | u64::from(stack.damage as u16) << 16
         | stack.tag_hash & 0xffff
+}
+
+fn beacon_label(button: &Button, lang: &Translations) -> String {
+    match button.action {
+        Action::Confirm => translate(lang, "gui.done"),
+        Action::Cancel => translate(lang, "gui.cancel"),
+        Action::Primary(id) | Action::Secondary(id) => {
+            let name = translate(lang, effect_name_key(id as u8));
+            if button.upgrade {
+                format!("{name} II")
+            } else {
+                name
+            }
+        }
+    }
 }
 
 fn cost_text(lang: &Translations, cost: i32) -> String {

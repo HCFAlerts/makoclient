@@ -31,6 +31,7 @@ use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN, Writes};
+use crate::screen_overlay::{OverlayView, ScreenOverlay};
 use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
@@ -106,6 +107,7 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     water_overlay: WaterOverlay,
+    screen_overlay: ScreenOverlay,
     sky_state: SkyState,
     weather: WeatherView,
     weather_renderer: WeatherRenderer,
@@ -122,6 +124,7 @@ pub struct Renderer {
     view_bob: Bobbing,
     view_roll: f32,
     hand_fov_scale: f32,
+    hand_offset: Mat4,
     panorama: PanoramaRenderer,
     panorama_active: bool,
     panorama_time: f64,
@@ -701,6 +704,7 @@ impl Renderer {
             DEPTH_FORMAT,
         );
         let water_overlay = WaterOverlay::new(&device, config.format, DEPTH_FORMAT);
+        let screen_overlay = ScreenOverlay::new(&device, config.format, DEPTH_FORMAT);
         let cracks = CrackRenderer::new(
             &device,
             &frame_uniforms,
@@ -759,6 +763,7 @@ impl Renderer {
             outline_target: None,
             sky,
             water_overlay,
+            screen_overlay,
             sky_state: SkyState::default(),
             weather: WeatherView::default(),
             weather_renderer,
@@ -775,6 +780,7 @@ impl Renderer {
             view_bob: Bobbing::default(),
             view_roll: 0.0,
             hand_fov_scale: 1.0,
+            hand_offset: Mat4::IDENTITY,
             panorama,
             panorama_active: false,
             panorama_time: 0.0,
@@ -1062,6 +1068,15 @@ impl Renderer {
             .set_texture(&self.device, &self.queue, image)
     }
 
+    pub fn set_screen_overlay_textures(&mut self, fire: &Image, pumpkin: &Image) {
+        self.screen_overlay
+            .set_textures(&self.device, &self.queue, fire, pumpkin);
+    }
+
+    pub fn set_screen_overlay(&mut self, view: OverlayView) {
+        self.screen_overlay.set_view(view);
+    }
+
     pub fn set_water_view(&mut self, view: Option<WaterView>) {
         self.water_overlay.set_view(view);
     }
@@ -1104,6 +1119,10 @@ impl Renderer {
 
     pub fn set_view_bob(&mut self, bobbing: Bobbing) {
         self.view_bob = bobbing;
+    }
+
+    pub fn set_hand_offset(&mut self, offset: Mat4) {
+        self.hand_offset = offset;
     }
 
     pub fn set_hand_fov_scale(&mut self, scale: f32) {
@@ -1435,6 +1454,10 @@ impl Renderer {
         }
         let [lit, gamma, ambient, _] = self.world.light_params();
         self.water_overlay.prepare(&self.queue);
+        self.screen_overlay.prepare(
+            &self.queue,
+            &hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale),
+        );
         self.tiles.prepare(
             &mut self.frame_uniforms,
             &view_proj,
@@ -1551,6 +1574,7 @@ impl Renderer {
             &mut self.frame_arena,
             &(hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale)
                 * view_roll(self.view_roll)
+                * self.hand_offset
                 * hand_bob_correction(self.view_bobbing, self.view_bob)),
             &self.hand_entities,
         );
@@ -1679,6 +1703,7 @@ impl Renderer {
                     self.entity_renderer.draw_hand(&mut pass);
                 }
                 self.water_overlay.draw(&mut pass);
+                self.screen_overlay.draw(&mut pass);
                 timer.mark(&mut pass, Section::Hand);
                 if self.entity_renderer.has_gui() {
                     self.ui_renderer.draw_before_models_in_depth_pass(&mut pass);
@@ -1694,7 +1719,10 @@ impl Renderer {
         if merge_overlay {
             return encoder;
         }
-        if self.entity_renderer.has_hand() || self.water_overlay.is_active() {
+        if self.entity_renderer.has_hand()
+            || self.water_overlay.is_active()
+            || self.screen_overlay.is_active()
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1721,6 +1749,7 @@ impl Renderer {
                 self.entity_renderer.draw_hand(&mut pass);
             }
             self.water_overlay.draw(&mut pass);
+            self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);
         }
         let post = motion.is_some() || self.panorama_active || blur.is_some();

@@ -38,6 +38,8 @@ macro_rules! mob_textures {
 mob_textures! {
     Dragon => "entity/enderdragon/dragon.png", 256, 256;
     Paintings => "painting/paintings_kristoffer_zetterstrand.png", 256, 256;
+    FireLow => "blocks/fire_layer_0.png", 16, 512;
+    FireHigh => "blocks/fire_layer_1.png", 16, 512;
     IronGolem => "entity/iron_golem.png", 128, 128;
     Witch => "entity/witch.png", 64, 128;
     Boat => "entity/boat.png", 64, 32;
@@ -108,7 +110,6 @@ mob_textures! {
     RabbitKiller => "entity/rabbit/caerbannog.png", 64, 32;
     Wither => "entity/wither/wither.png", 64, 32;
     Minecart => "entity/minecart.png", 64, 32;
-    Fire => "blocks/fire_layer_0.png", 16, 16;
     ItemFrameBack => "blocks/itemframe_background.png", 16, 16;
     Planks => "blocks/planks_oak.png", 16, 16;
     HorseMarkWhite => "entity/horse/horse_markings_white.png", 128, 128;
@@ -227,7 +228,33 @@ fn double(image: &Image) -> Image {
     }
 }
 
+fn shrink(image: &Image, factor: u32) -> Image {
+    let (width, height) = (image.width / factor, image.height / factor);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let at = ((y * factor * image.width + x * factor) * 4) as usize;
+            rgba.extend_from_slice(&image.rgba[at..at + 4]);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
 fn crop_frame(image: Image, spec: &MobTextureSpec) -> Option<Image> {
+    let factor = image.width / spec.width;
+    let image = if factor > 1
+        && image.width.is_multiple_of(spec.width)
+        && image.height == spec.height * factor
+        && image.rgba.len() == (image.width * image.height * 4) as usize
+    {
+        shrink(&image, factor)
+    } else {
+        image
+    };
     let image = if image.width * 2 == spec.width
         && image.height * 2 == spec.height
         && image.rgba.len() == (image.width * image.height * 4) as usize

@@ -1,5 +1,6 @@
 struct Sky {
     view_proj: mat4x4<f32>,
+    inverse_view_proj: mat4x4<f32>,
     celestial: mat4x4<f32>,
     sky: vec4<f32>,
     fog: vec4<f32>,
@@ -25,6 +26,7 @@ struct VertexOut {
 };
 
 const SKY_DEPTH: f32 = 0.9999995;
+const PLANE_HEIGHT: f32 = 16.0;
 
 fn behind_everything(clip: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clip.xy, clip.w * SKY_DEPTH, clip.w);
@@ -41,6 +43,21 @@ fn vs_flat(v: VertexIn) -> VertexOut {
 }
 
 @vertex
+fn vs_plane(v: VertexIn) -> VertexOut {
+    var out: VertexOut;
+    out.clip = vec4<f32>(v.pos.xy, SKY_DEPTH, 1.0);
+    out.pos = v.pos;
+    out.uv = v.uv;
+    out.color = v.color;
+    return out;
+}
+
+fn unproject(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
+    let h = sky.inverse_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return h.xyz / h.w;
+}
+
+@vertex
 fn vs_celestial(v: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip = behind_everything(sky.view_proj * (sky.celestial * vec4<f32>(v.pos, 1.0)));
@@ -52,8 +69,14 @@ fn vs_celestial(v: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_plane(v: VertexOut) -> @location(0) vec4<f32> {
-    let base = select(sky.sky.rgb, sky.void_color.rgb, v.color.x > 0.5);
-    let f = clamp(length(v.pos) / sky.params.y, 0.0, 1.0);
+    let origin = unproject(v.pos.xy, 0.0);
+    let dir = unproject(v.pos.xy, 1.0) - origin;
+    let up = dir.y > 0.0;
+    let height = select(-PLANE_HEIGHT, PLANE_HEIGHT, up);
+    let t = select(1.0e9, (height - origin.y) / dir.y, abs(dir.y) > 1.0e-9);
+    let hit = origin + dir * t;
+    let base = select(sky.void_color.rgb, sky.sky.rgb, up);
+    let f = clamp(length(hit) / sky.params.y, 0.0, 1.0);
     return vec4<f32>(mix(base, sky.fog.rgb, f), 1.0);
 }
 

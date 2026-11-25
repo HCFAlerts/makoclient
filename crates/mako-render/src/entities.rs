@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, GUI_GALACTIC, GUI_GLYPH_TOP, GUI_ICONS, HeldModel, Image, MOB_AREA_HEIGHT,
+    GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_WINDOWS_TOP, HeldModel, Image, MOB_AREA_HEIGHT,
     MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
@@ -35,7 +35,7 @@ const MAP_COLUMNS: u32 = SHEET_WIDTH / MAP_PIXELS;
 const MAP_SLOT_ROWS: u32 = MAP_SLOTS as u32 / MAP_COLUMNS;
 const MAP_AREA_HEIGHT: u32 = MAP_SLOT_ROWS * MAP_PIXELS + BORDER_TEXTURE_SIZE;
 const BANNER_BAND_TOP: u32 = GUI_GALACTIC.y;
-const BANNER_BAND_HEIGHT: u32 = GUI_GLYPH_TOP - GUI_GALACTIC.y;
+const BANNER_BAND_HEIGHT: u32 = GUI_WINDOWS_TOP - GUI_GALACTIC.y;
 const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
 pub const MAP_SLOTS: u16 = 216;
@@ -1648,7 +1648,7 @@ impl EntityRenderer {
         let layout = Region::image(width, height);
         if y + height <= GUI_ATLAS_SIZE {
             self.write_region(queue, &image.rgba, (x, GUI_TOP + y), layout);
-        } else if y >= BANNER_BAND_TOP && y + height <= GUI_GLYPH_TOP {
+        } else if y >= BANNER_BAND_TOP && y + height <= GUI_WINDOWS_TOP {
             let top = BANNER_TOP + y - BANNER_BAND_TOP;
             self.write_region(queue, &image.rgba, (x, top), layout);
         }

@@ -92,9 +92,11 @@ import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAttributesS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
 import net.minecraft.network.packet.s2c.play.ExplosionS2CPacket;
@@ -106,6 +108,8 @@ import net.minecraft.network.packet.s2c.play.ScreenHandlerPropertyUpdateS2CPacke
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HeldItemChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
 import net.minecraft.screen.NamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.integrated.IntegratedServer;
@@ -146,6 +150,7 @@ public final class Oracle {
 	private float yaw;
 	private float pitch;
 	private List<Map<String, Object>> packets = new ArrayList<>();
+	private Packet<?> lastSent;
 	private boolean capturing;
 	private final List<Entity> targets = new ArrayList<>();
 	private Entity mounted;
@@ -302,6 +307,9 @@ public final class Oracle {
 					initial.put("effects", effectsState(mc.player));
 					initial.put("attributes", attributesState(mc.player, false));
 					initial.put("abilities", abilitiesState(mc.player));
+					if (scenario.wire) {
+						initial.put("air_speed", Integer.toHexString(Float.floatToRawIntBits(mc.player.flyingSpeed)));
+					}
 					if (scenario.windows()) {
 						initial.put("ui", uiState(mc));
 					}
@@ -382,6 +390,8 @@ public final class Oracle {
 					state.put("effects", effectsState(mc.player));
 					state.put("attributes", attributesState(mc.player, true));
 					state.put("abilities", abilitiesState(mc.player));
+					state.put("air_speed", Integer.toHexString(Float.floatToRawIntBits(mc.player.flyingSpeed)));
+					state.put("keys", scenario.keysAt(tick));
 				}
 				if (scenario.wire && !scenario.windows() && !scenario.usesItems() && !scenario.projectiles) {
 					state.put("received", received);
@@ -858,10 +868,6 @@ public final class Oracle {
 					}
 				});
 			}
-			if (event.serverSprint != null) {
-				boolean sprinting = event.serverSprint;
-				server.submit(() -> serverPlayer(mc).setSprinting(sprinting));
-			}
 			if (event.mount != null) {
 				server.submit(() -> {
 					ServerPlayerEntity player = serverPlayer(mc);
@@ -885,7 +891,109 @@ public final class Oracle {
 				Scenario.Effect effect = event.clientEffect;
 				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
+			if (event.serverRespawn != null) {
+				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+				buf.writeInt(event.serverRespawn);
+				buf.writeByte(1);
+				buf.writeByte(0);
+				buf.writeString("flat");
+				PlayerRespawnS2CPacket packet = new PlayerRespawnS2CPacket();
+				try {
+					packet.read(buf);
+				} catch (IOException e) {
+					throw new IllegalStateException(e);
+				}
+				mc.getNetworkHandler().onPlayerRespawn(packet);
+				yaw = mc.player.yaw;
+				pitch = mc.player.pitch;
+			}
+			if (event.serverFlags != null) {
+				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+				writeVarInt(buf, mc.player.getEntityId());
+				buf.writeByte(0);
+				buf.writeByte(event.serverFlags);
+				buf.writeByte(0x7F);
+				EntityTrackerUpdateS2CPacket packet = new EntityTrackerUpdateS2CPacket();
+				try {
+					packet.read(buf);
+				} catch (IOException e) {
+					throw new IllegalStateException(e);
+				}
+				mc.getNetworkHandler().onEntityTrackerUpdate(packet);
+			}
+			if (event.serverSpeed != null) {
+				Scenario.ServerSpeed spec = event.serverSpeed;
+				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+				writeVarInt(buf, mc.player.getEntityId());
+				buf.writeInt(1);
+				byte[] key = "generic.movementSpeed".getBytes(StandardCharsets.UTF_8);
+				writeVarInt(buf, key.length);
+				buf.writeBytes(key);
+				buf.writeDouble(spec.base);
+				writeVarInt(buf, spec.modifiers.size());
+				for (Scenario.Attribute mod : spec.modifiers) {
+					UUID id = UUID.fromString(mod.uuid);
+					buf.writeLong(id.getMostSignificantBits());
+					buf.writeLong(id.getLeastSignificantBits());
+					buf.writeDouble(mod.amount);
+					buf.writeByte(mod.operation);
+				}
+				EntityAttributesS2CPacket packet = new EntityAttributesS2CPacket();
+				try {
+					packet.read(buf);
+				} catch (IOException e) {
+					throw new IllegalStateException(e);
+				}
+				mc.getNetworkHandler().onEntityAttributes(packet);
+			}
+			if (event.teleport != null) {
+				Scenario.Teleport tp = event.teleport;
+				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+				buf.writeDouble(tp.x);
+				buf.writeDouble(tp.y);
+				buf.writeDouble(tp.z);
+				buf.writeFloat(tp.yaw);
+				buf.writeFloat(tp.pitch);
+				buf.writeByte(tp.flags);
+				PlayerPositionLookS2CPacket packet = new PlayerPositionLookS2CPacket();
+				try {
+					packet.read(buf);
+				} catch (IOException e) {
+					throw new IllegalStateException(e);
+				}
+				mc.getNetworkHandler().onPlayerPositionLook(packet);
+				yaw = mc.player.yaw;
+				pitch = mc.player.pitch;
+				if (tp.syncServer) {
+					double sx = mc.player.x;
+					double sy = mc.player.y;
+					double sz = mc.player.z;
+					float syaw = mc.player.yaw;
+					float spitch = mc.player.pitch;
+					server.submit(() -> {
+						ServerPlayerEntity player = serverPlayer(mc);
+						player.refreshPositionAndAngles(sx, sy, sz, syaw, spitch);
+					});
+				}
+			}
+			if (event.serverTeleport != null) {
+				Scenario.Teleport tp = event.serverTeleport;
+				server.submit(() -> serverPlayer(mc).networkHandler.requestTeleport(
+						tp.x, tp.y, tp.z, tp.yaw, tp.pitch));
+			}
+			if (event.serverSprint != null) {
+				boolean sprinting = event.serverSprint;
+				server.submit(() -> serverPlayer(mc).setSprinting(sprinting));
+			}
 		}
+	}
+
+	private static void writeVarInt(PacketByteBuf buf, int value) {
+		while ((value & ~0x7F) != 0) {
+			buf.writeByte((value & 0x7F) | 0x80);
+			value >>>= 7;
+		}
+		buf.writeByte(value);
 	}
 
 	public void addedHitParticle(Particle particle) {
@@ -1329,6 +1437,17 @@ public final class Oracle {
 		received.add(r);
 	}
 
+	public void afterTeleport() {
+		if (!receiving()) {
+			return;
+		}
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc.player != null) {
+			yaw = mc.player.yaw;
+			pitch = mc.player.pitch;
+		}
+	}
+
 	private List<Map<String, Object>> projectiles(MinecraftClient mc) {
 		List<Map<String, Object>> out = new ArrayList<>();
 		for (int id : spawnedEntities) {
@@ -1541,19 +1660,34 @@ public final class Oracle {
 	}
 
 	public void sentOnConnection(Packet<?> packet) {
-		if (!capturing || !(packet instanceof ConfirmGuiActionC2SPacket)) {
+		if (!capturing) {
 			return;
 		}
-		Map<String, Object> p = new LinkedHashMap<>();
-		p.put("type", "confirm");
-		p.put("wire", packetWire(packet));
-		packets.add(p);
+		if (packet == lastSent) {
+			lastSent = null;
+			return;
+		}
+		if (packet instanceof ConfirmGuiActionC2SPacket) {
+			Map<String, Object> p = new LinkedHashMap<>();
+			p.put("type", "confirm");
+			p.put("wire", packetWire(packet));
+			packets.add(p);
+			return;
+		}
+		if (packet instanceof PlayerMoveC2SPacket) {
+			recordSent(packet);
+		}
 	}
 
 	public void sent(Packet<?> packet) {
 		if (!capturing) {
 			return;
 		}
+		lastSent = packet;
+		recordSent(packet);
+	}
+
+	private void recordSent(Packet<?> packet) {
 		Map<String, Object> p = new LinkedHashMap<>();
 		if (packet instanceof PlayerMoveC2SPacket) {
 			PlayerMoveC2SPacket move = (PlayerMoveC2SPacket) packet;

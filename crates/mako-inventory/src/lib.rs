@@ -8,6 +8,7 @@ pub mod creative;
 mod creative_table;
 mod item_table;
 pub mod items;
+pub mod merchant;
 pub mod progress;
 mod recipe_table;
 mod rules;

@@ -180,6 +180,18 @@ fn radians(angles: [f32; 3]) -> Vec3 {
     Vec3::from(angles) * (PI / 180.0)
 }
 
+const FIRE_WIDTH: f32 = 1.4;
+const FIRE_HALF_WIDTH: f32 = 0.5;
+const FIRE_HEIGHT: f32 = 1.4;
+const FIRE_STEP: f32 = 0.45;
+const FIRE_TAPER: f32 = 0.9;
+const FIRE_NEAR: f32 = 0.3;
+const FIRE_NEAR_STEP: f32 = 0.02;
+const FIRE_DEPTH_STEP: f32 = 0.03;
+const FIRE_FRAMES: u64 = 32;
+const FIRE_CELL: f32 = 16.0;
+const MAX_FIRE_LAYERS: usize = 64;
+
 impl EntityMesh {
     #[allow(clippy::too_many_arguments)]
     fn front_quad(
@@ -867,37 +879,44 @@ impl EntityMesh {
         height: f32,
         right: Vec3,
         toward_camera: Vec3,
-        _age: f32,
+        tick: u64,
     ) {
-        let origin = texture_origin(MobTexture::Fire);
-        let size = width * 1.4;
-        let top = height / size.max(0.01);
-        for layer in 0..2 {
-            let r = if layer == 0 { right } else { -right };
-            let depth = toward_camera * (width * 0.55 + 0.03 * layer as f32);
-            let h = top.max(0.0) * size;
-            let rect = [0.0, 0.0, 16.0, 16.0];
-            let c = base + Vec3::Y * (h / 2.0 - 0.0) + depth;
+        let scale = width * FIRE_WIDTH;
+        if scale <= 0.0 {
+            return;
+        }
+        let toward = Vec3::new(toward_camera.x, 0.0, toward_camera.z).normalize_or_zero();
+        let tall = height / scale;
+        let near = FIRE_NEAR - FIRE_NEAR_STEP * tall.floor();
+        let mut half = FIRE_HALF_WIDTH;
+        let mut layer = 0;
+        while (layer as f32) * FIRE_STEP < tall && layer < MAX_FIRE_LAYERS {
+            let (texture, frame) = if layer % 2 == 0 {
+                (MobTexture::FireLow, (tick + FIRE_FRAMES / 2) % FIRE_FRAMES)
+            } else {
+                (MobTexture::FireHigh, tick % FIRE_FRAMES)
+            };
+            let top = frame as f32 * FIRE_CELL;
+            let (u0, u1) = if (layer / 2) % 2 == 0 {
+                (0.0, FIRE_CELL)
+            } else {
+                (FIRE_CELL, 0.0)
+            };
+            let center = base
+                + Vec3::Y * ((layer as f32 * FIRE_STEP + FIRE_HEIGHT / 2.0) * scale)
+                + toward * ((near - FIRE_DEPTH_STEP * layer as f32) * scale);
             self.front_quad(
-                c,
-                r,
+                center,
+                right,
                 Vec3::Y,
-                (size / 2.0, h / 2.0),
-                origin,
-                rect,
+                (half * scale, FIRE_HEIGHT / 2.0 * scale),
+                texture_origin(texture),
+                [u0, top, u1, top + FIRE_CELL],
                 [1.0; 4],
                 [1.0, 0.0],
             );
-            self.front_quad(
-                c,
-                -r,
-                Vec3::Y,
-                (size / 2.0, h / 2.0),
-                origin,
-                rect,
-                [1.0; 4],
-                [1.0, 0.0],
-            );
+            half *= FIRE_TAPER;
+            layer += 1;
         }
     }
 }
@@ -1262,10 +1281,33 @@ mod tests {
     }
 
     #[test]
-    fn fire_draws_double_sided_quads_around_the_entity() {
-        let mut mesh = EntityMesh::default();
-        mesh.fire(Vec3::ZERO, 0.6, 1.8, Vec3::X, Vec3::Z, 0.0);
-        assert_eq!(mesh.quad_count(), 4);
-        assert!(mesh.positions().all(|p| p.y >= 0.0 && p.y <= 1.9));
+    fn fire_stacks_the_layers_measured_on_the_real_client() {
+        let layers = |width: f32, height: f32| {
+            let mut mesh = EntityMesh::default();
+            mesh.fire(Vec3::ZERO, width, height, Vec3::X, Vec3::Z, 0);
+            let quads: Vec<Vec<Vec3>> = mesh
+                .positions()
+                .collect::<Vec<_>>()
+                .chunks(4)
+                .map(<[Vec3]>::to_vec)
+                .collect();
+            quads
+        };
+        assert_eq!(layers(0.9, 0.9).len(), 2);
+        assert_eq!(layers(0.4, 0.7).len(), 3);
+        let zombie = layers(0.6, 1.8);
+        assert_eq!(zombie.len(), 5);
+        let scale = 0.84f32;
+        for (i, quad) in zombie.iter().enumerate() {
+            let low = quad.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+            let high = quad.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            let wide = quad.iter().map(|p| p.x.abs()).fold(0.0, f32::max);
+            let step = i as f32;
+            assert!((low - 0.45 * step * scale).abs() < 1e-4);
+            assert!((high - low - 1.4 * scale).abs() < 1e-4);
+            assert!((wide - 0.5 * 0.9f32.powi(i as i32) * scale).abs() < 1e-4);
+            assert!((quad[0].z - (0.26 - 0.03 * step) * scale).abs() < 1e-4);
+        }
+        assert!(layers(0.0, 1.0).is_empty());
     }
 }

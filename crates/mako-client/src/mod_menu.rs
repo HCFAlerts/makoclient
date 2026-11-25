@@ -1557,6 +1557,133 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line(p(-0.8, -0.2), p(0.0, -0.8), w * 1.4, color);
             ui.line(p(0.0, -0.8), p(0.8, -0.2), w * 1.4, color);
         }
+        mako_mods::SCOREBOARD => {
+            let (x, y) = p(-0.7, -0.8);
+            ui.stroke(x, y, 1.4 * r, 1.6 * r, color, 0.12 * r, w);
+            ui.line(p(-0.3, -0.46), p(0.3, -0.46), w * 1.3, color);
+            for row in [-0.08, 0.24, 0.54] {
+                ui.line(p(-0.42, row), p(0.14, row), w, color);
+                dot(ui, p(0.4, row), 0.07 * r);
+            }
+        }
+        mako_mods::CHAT => {
+            poly(
+                ui,
+                &[
+                    p(-0.86, -0.66),
+                    p(0.86, -0.66),
+                    p(0.86, 0.4),
+                    p(-0.16, 0.4),
+                    p(-0.5, 0.8),
+                    p(-0.5, 0.4),
+                    p(-0.86, 0.4),
+                ],
+                w,
+                color,
+            );
+            ui.line(p(-0.5, -0.28), p(0.5, -0.28), w, color);
+            ui.line(p(-0.5, 0.04), p(0.2, 0.04), w, color);
+        }
+        mako_mods::TAB_LIST => {
+            for row in [-0.56, 0.0, 0.56] {
+                dot(ui, p(-0.64, row), 0.14 * r);
+                ui.line(p(-0.3, row), p(0.8, row), w * 1.2, color);
+            }
+        }
+        mako_mods::TITLES => {
+            ui.line(p(-0.6, -0.66), p(0.6, -0.66), w * 1.6, color);
+            ui.line(p(0.0, -0.66), p(0.0, 0.34), w * 1.6, color);
+            ui.line(p(-0.5, 0.74), p(0.5, 0.74), w, color);
+        }
+        mako_mods::BOSS_BAR => {
+            let (x, y) = p(-0.9, 0.06);
+            ui.stroke(x, y, 1.8 * r, 0.42 * r, color, 0.1 * r, w);
+            ui.line(p(-0.68, 0.27), p(0.24, 0.27), w * 1.4, color);
+            poly(
+                ui,
+                &[
+                    p(-0.44, -0.22),
+                    p(-0.54, -0.74),
+                    p(-0.18, -0.46),
+                    p(0.0, -0.82),
+                    p(0.18, -0.46),
+                    p(0.54, -0.74),
+                    p(0.44, -0.22),
+                ],
+                w,
+                color,
+            );
+        }
+        mako_mods::SPEEDOMETER => {
+            ring(
+                ui,
+                (cx, cy + 0.2 * r),
+                0.82 * r,
+                w,
+                TAU * 0.46,
+                TAU * 1.04,
+                color,
+            );
+            ui.line((cx, cy + 0.2 * r), p(0.42, -0.3), w * 1.2, color);
+            dot(ui, p(0.0, 0.2), 0.1 * r);
+        }
+        mako_mods::SATURATION => {
+            ring(ui, p(-0.2, -0.2), 0.52 * r, w, 0.0, TAU, color);
+            ui.line(p(0.18, 0.18), p(0.6, 0.6), w * 1.6, color);
+            dot(ui, p(0.72, 0.56), 0.12 * r);
+            dot(ui, p(0.56, 0.72), 0.12 * r);
+        }
+        mako_mods::COMPASS => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            poly(
+                ui,
+                &[p(0.4, -0.4), p(0.12, 0.12), p(-0.4, 0.4), p(-0.12, -0.12)],
+                w,
+                color,
+            );
+            ui.line(p(-0.12, -0.12), p(0.4, -0.4), w, color);
+        }
+        mako_mods::INVENTORY_HUD => {
+            for row in 0..2 {
+                for column in 0..3 {
+                    let (x, y) = p(-0.86 + column as f32 * 0.6, -0.56 + row as f32 * 0.6);
+                    ui.stroke(x, y, 0.5 * r, 0.5 * r, color, 0.08 * r, w);
+                }
+            }
+        }
+        mako_mods::LOW_FIRE => {
+            poly(
+                ui,
+                &[
+                    p(-0.5, 0.8),
+                    p(-0.62, 0.24),
+                    p(-0.3, -0.2),
+                    p(-0.14, 0.12),
+                    p(0.1, -0.7),
+                    p(0.44, -0.06),
+                    p(0.6, 0.34),
+                    p(0.46, 0.8),
+                    p(-0.5, 0.8),
+                ],
+                w,
+                color,
+            );
+        }
+        mako_mods::VIEW_MODEL => {
+            ui.line(p(-0.7, 0.7), p(0.5, -0.5), w * 1.4, color);
+            ui.line(p(-0.56, 0.16), p(-0.16, 0.56), w, color);
+            poly(ui, &[p(0.5, -0.8), p(0.8, -0.8), p(0.8, -0.5)], w, color);
+        }
+        mako_mods::LOW_HEALTH => {
+            ui.line(p(0.0, 0.8), p(-0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.8), p(0.75, -0.05), w, color);
+            ui.line(p(-0.75, -0.05), p(-0.4, -0.6), w, color);
+            ui.line(p(-0.4, -0.6), p(0.0, -0.1), w, color);
+            ui.line(p(0.0, -0.1), p(0.4, -0.6), w, color);
+            ui.line(p(0.4, -0.6), p(0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.08), p(0.0, 0.3), w, color);
+            dot(ui, p(0.0, 0.5), 0.07 * r);
+        }
         mako_mods::CLOCK => {
             ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
             for (x, y) in [(0.0, -0.66), (0.66, 0.0), (0.0, 0.66), (-0.66, 0.0)] {
@@ -1921,7 +2048,7 @@ impl ModMenu {
         let Some(field) = self.nick_edit.take() else {
             return;
         };
-        mods.config.set_nick_text(&field.text);
+        mods.config.set_nick_text(&field.text());
         mods.changed();
     }
 
@@ -5184,7 +5311,7 @@ impl ModMenu {
         let rect = Self::right_control(row, 84.0, 12.0);
         let editing = self.nick_edit.is_some();
         let text = match &self.nick_edit {
-            Some(field) => format!("{}|", field.text),
+            Some(field) => format!("{}|", field.text()),
             None => codes_to_ampersand(mods.config.nick_text()),
         };
         let fill = if editing {
@@ -5665,6 +5792,8 @@ mod tests {
                 block: None,
                 packs: &[],
                 server_pack: None,
+                speed: None,
+                saturation: None,
                 sample: false,
             }
         }
@@ -6395,13 +6524,13 @@ mod tests {
         menu.show(Page::Mod(nick));
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::NickField);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "You");
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text(), "You");
         for _ in 0..3 {
             menu.key(KeyCode::Backspace, None, false, &mut mods);
         }
         menu.key(KeyCode::KeyA, Some("&c"), false, &mut mods);
         menu.key(KeyCode::KeyB, Some("Notch"), false, &mut mods);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "&cNotch");
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text(), "&cNotch");
         menu.key(KeyCode::Enter, None, false, &mut mods);
         assert!(menu.nick_edit.is_none());
         assert_eq!(mods.config.nick_text(), "§cNotch");
@@ -6411,7 +6540,7 @@ mod tests {
             menu.key(KeyCode::Backspace, None, false, &mut mods);
         }
         menu.key(KeyCode::KeyC, Some("0123456789abcdefXYZ"), false, &mut mods);
-        assert_eq!(menu.nick_edit.as_ref().unwrap().text.chars().count(), 16);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text().chars().count(), 16);
         menu.key(KeyCode::Escape, None, false, &mut mods);
         assert_eq!(mods.config.nick_text(), "0123456789abcdef");
         assert_eq!(menu.page, Page::Mod(nick));

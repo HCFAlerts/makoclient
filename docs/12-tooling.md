@@ -88,7 +88,7 @@ Run tests in a cloud session:
 
 The cloud network access must allow:
 
-- crates.io, static.rust-lang.org, github.com, objects.githubusercontent.com, the Ubuntu apt mirrors, nodejs.org.
+- crates.io, index.crates.io, static.crates.io, static.rust-lang.org, sh.rustup.rs, github.com, objects.githubusercontent.com, release-assets.githubusercontent.com, the Ubuntu apt mirrors, nodejs.org.
 - Optional: api.github.com. Without it cargo-binstall cannot find prebuilt binaries and compiles the tools instead.
 - For tests that need Mojang files, PaperMC or Modrinth (oracle, anticheat server): piston-data.mojang.com, piston-meta.mojang.com, resources.download.minecraft.net, api.papermc.io, fill-data.papermc.io, cdn.modrinth.com.
 

@@ -90,10 +90,35 @@ final class Scenario {
 		Integer hitAnimation;
 		@SerializedName("falling_hit")
 		Boolean fallingHit;
-		@SerializedName("server_sprint")
-		Boolean serverSprint;
 		Float damage;
 		Blast explosion;
+		@SerializedName("server_respawn")
+		Integer serverRespawn;
+		@SerializedName("server_flags")
+		Integer serverFlags;
+		@SerializedName("server_speed")
+		ServerSpeed serverSpeed;
+		Teleport teleport;
+		@SerializedName("server_teleport")
+		Teleport serverTeleport;
+		@SerializedName("server_sprint")
+		Boolean serverSprint;
+	}
+
+	static final class ServerSpeed {
+		double base = 0.1;
+		List<Attribute> modifiers = new ArrayList<>();
+	}
+
+	static final class Teleport {
+		double x;
+		double y;
+		double z;
+		float yaw;
+		float pitch;
+		int flags;
+		@SerializedName("sync_server")
+		boolean syncServer = true;
 	}
 
 	static final class Blast {
@@ -313,6 +338,17 @@ final class Scenario {
 		for (Step step : steps) {
 			if (remaining < step.ticks) {
 				return new Input(step, remaining == 0);
+			}
+			remaining -= step.ticks;
+		}
+		throw new IllegalStateException("tick " + tick + " is past the end of " + name);
+	}
+
+	String keysAt(int tick) {
+		int remaining = tick;
+		for (Step step : steps) {
+			if (remaining < step.ticks) {
+				return step.keys;
 			}
 			remaining -= step.ticks;
 		}

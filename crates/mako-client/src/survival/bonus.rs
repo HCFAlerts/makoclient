@@ -1,4 +1,4 @@
-use mako_world::blocks::block_def;
+use mako_physics::has_solid_top;
 use mako_world::{BlockState, ItemStack, SectionPos, World};
 
 use super::rng::Rng;
@@ -9,9 +9,11 @@ const CHEST_NORTH: u8 = 2;
 const TORCH: u16 = 50;
 const TORCH_STANDING: u8 = 5;
 const LEAVES: [u16; 2] = [18, 161];
+const GLASS: u16 = 20;
 const TALL_GRASS: u16 = 31;
 const DEAD_BUSH: u16 = 32;
 const SNOW_LAYER: u16 = 78;
+const STAINED_GLASS: u16 = 95;
 const SEARCH: i32 = 8;
 const ROLLS: usize = 10;
 const SIDES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -56,7 +58,8 @@ fn is_free(block: BlockState) -> bool {
 fn floor(world: &World, x: i32, z: i32) -> Option<i32> {
     let top = (0..256).rev().find(|&y| !is_free(world.block(x, y, z)))?;
     let id = world.block(x, top, z).id();
-    (block_def(id).occludes && !LEAVES.contains(&id) && top < 254).then_some(top)
+    let supports = has_solid_top(world, [x, top, z]) || matches!(id, GLASS | STAINED_GLASS);
+    (supports && !LEAVES.contains(&id) && top < 254).then_some(top)
 }
 
 fn spot(world: &World, spawn: [f64; 3]) -> Option<[i32; 3]> {
@@ -145,6 +148,29 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn glass_holds_the_chest_and_torches() {
+        for glass in [GLASS, STAINED_GLASS] {
+            let mut world = ground(4);
+            for x in -16..32 {
+                for z in -16..32 {
+                    world.set_block(x, 4, z, BlockState::new(glass, 0));
+                }
+            }
+            let mut tiles = LocalTiles::default();
+            let at = place(
+                &mut world,
+                &mut tiles,
+                [0.5, 5.0, 0.5],
+                &mut Rng::new(3),
+                &mut Vec::new(),
+            )
+            .expect("a place for the chest");
+            assert_eq!(world.block(at[0], 5, at[2]).id(), CHEST);
+            assert_eq!(world.block(at[0] + 1, 5, at[2]).id(), TORCH);
+        }
     }
 
     #[test]

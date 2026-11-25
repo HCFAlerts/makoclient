@@ -11,9 +11,10 @@ use mako_physics::{
 };
 use mako_protocol::Packet;
 use mako_protocol::nbt::{Nbt, write_root};
+use mako_protocol::play::Pose;
 use mako_protocol::play::clientbound::{
     AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
-    PlayerAbilities as AbilitiesIn, RemoveEntityEffect,
+    PlayerAbilities as AbilitiesIn, PlayerPositionAndLook as ServerTeleport, RemoveEntityEffect,
 };
 use mako_protocol::play::players::{EntityMetadata, metadata_flags};
 use mako_protocol::play::serverbound::{
@@ -396,10 +397,52 @@ fn apply_wire(
     max_health: &mut Attribute,
     own_id: i32,
     message: &Value,
+    ours: &mut Vec<String>,
 ) -> Result {
     let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
     let mut body = bytes.as_slice();
     match int(&message["id"])? {
+        0x07 => {
+            *player = player.respawned();
+            *max_health = Attribute::max_health();
+            world.effects.clear();
+            world.inventory = mako_world::Inventory::default();
+        }
+        0x08 => {
+            let packet = ServerTeleport::decode_body(&mut body)?;
+            let pose = Pose {
+                x: player.x,
+                y: player.y,
+                z: player.z,
+                yaw: player.yaw,
+                pitch: player.pitch,
+            }
+            .apply(&packet);
+            ours.push(format!(
+                "position_look x={:x} y={:x} z={:x} yaw={:x} pitch={:x} on_ground=false",
+                pose.x.to_bits(),
+                pose.y.to_bits(),
+                pose.z.to_bits(),
+                pose.yaw.to_bits(),
+                pose.pitch.to_bits()
+            ));
+            player.apply_server_position(
+                pose.x,
+                pose.y,
+                pose.z,
+                pose.yaw,
+                pose.pitch,
+                packet.flags,
+            );
+        }
+        0x1c => {
+            let packet = EntityMetadata::decode_body(&mut body)?;
+            if packet.entity_id == own_id
+                && let Ok(Some(flags)) = metadata_flags(&packet.metadata)
+            {
+                player.sprinting = flags & 0x08 != 0;
+            }
+        }
         0x1d => {
             let packet = EntityEffect::decode_body(&mut body)?;
             if packet.entity_id == own_id {
@@ -432,14 +475,6 @@ fn apply_wire(
                 fly_speed: packet.fly_speed,
                 walk_speed: packet.walk_speed,
             };
-        }
-        0x1c => {
-            let packet = EntityMetadata::decode_body(&mut body)?;
-            if packet.entity_id == own_id
-                && let Some(flags) = metadata_flags(&packet.metadata)?
-            {
-                player.apply_server_flags(flags);
-            }
         }
         0x20 => {
             let packet = EntityProperties::decode_body(&mut body)?;
@@ -515,6 +550,16 @@ fn state_mismatches(
         have.sort_unstable();
         if have != want {
             out.push(format!("tick {tick}: effects {have:?}, java {want:?}"));
+        }
+    }
+    if let Some(air) = expected.get("air_speed") {
+        let actual = player.jump_movement_factor();
+        let want = hex32(air)?;
+        if actual.to_bits() != want {
+            out.push(format!(
+                "tick {tick}: air_speed = {actual:?}, java {:?}",
+                f32::from_bits(want)
+            ));
         }
     }
     Ok(out)
@@ -1375,9 +1420,14 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     }
                     attached = true;
                 }
-                Some("wire") => {
-                    apply_wire(&mut world, &mut player, &mut max_health, own_id, message)?
-                }
+                Some("wire") => apply_wire(
+                    &mut world,
+                    &mut player,
+                    &mut max_health,
+                    own_id,
+                    message,
+                    &mut ours,
+                )?,
                 _ => {}
             }
         }
