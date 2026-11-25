@@ -2608,6 +2608,9 @@ impl App {
                     *state == ElementState::Pressed,
                     &self.lang,
                 );
+                if self.containers.take_clicked() {
+                    self.sounds.ui_click();
+                }
                 self.send_window_packets(packets);
                 true
             }

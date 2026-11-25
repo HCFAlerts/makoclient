@@ -135,7 +135,56 @@ impl Window {
         }
     }
 
+    fn merchant_inputs<'a>(&'a self, inv: &'a Inventory) -> [Option<&'a ItemStack>; 2] {
+        [self.stack(inv, 0), self.stack(inv, 1)]
+    }
+
+    pub fn predict_trade(&mut self, inv: &mut Inventory) {
+        if self.layout.kind == Kind::Merchant {
+            let result = self.merchant.result(self.merchant_inputs(inv));
+            self.set_stack(inv, 2, result);
+        }
+    }
+
+    fn pay_trade(&mut self, inv: &mut Inventory) {
+        let mut merchant = std::mem::take(&mut self.merchant);
+        let price = merchant.pay(self.merchant_inputs(inv));
+        self.merchant = merchant;
+        for (index, count) in price.into_iter().flatten().enumerate() {
+            if count > 0 {
+                self.take_from_slot(inv, index, count);
+            }
+        }
+        self.predict_trade(inv);
+    }
+
+    fn merchant_click(
+        &mut self,
+        inv: &mut Inventory,
+        cursor: &mut Option<ItemStack>,
+        slot: i32,
+        button: i32,
+        mode: i32,
+        creative: bool,
+    ) -> Option<ItemStack> {
+        let before = self.merchant_inputs(inv).map(|stack| stack.cloned());
+        let taking = slot == 2 && matches!(mode, 0 | 2 | 4);
+        let held = taking.then(|| self.stack(inv, 2).cloned()).flatten();
+        let result = self.slot_click_inner(inv, cursor, slot, button, mode, creative);
+        if let Some(held) = held
+            && result_taken(Some(&held), self.stack(inv, 2))
+        {
+            self.pay_trade(inv);
+        } else if before != self.merchant_inputs(inv).map(|stack| stack.cloned()) {
+            self.predict_trade(inv);
+        }
+        result
+    }
+
     fn craft_shifted(&mut self, inv: &mut Inventory, index: usize) {
+        if index == 2 && self.layout.kind == Kind::Merchant {
+            self.pay_trade(inv);
+        }
         if index == 0 && self.crafting_columns().is_some() {
             self.consume_craft(inv);
             self.predict_crafting(inv);
@@ -156,6 +205,9 @@ impl Window {
         }
         if self.take_whole.is_some() && self.take_whole == usize::try_from(slot).ok() {
             return self.whole_click(inv, cursor, slot, button, mode, creative);
+        }
+        if self.layout.kind == Kind::Merchant {
+            return self.merchant_click(inv, cursor, slot, button, mode, creative);
         }
         if self.crafting_columns().is_none() {
             return self.slot_click_inner(inv, cursor, slot, button, mode, creative);
@@ -635,6 +687,24 @@ impl Window {
                     (3..39).contains(&index) && self.merge(inv, &mut stack, 0, 2, false)
                 } else {
                     self.merge(inv, &mut stack, 3, 39, false)
+                }
+            }
+            Kind::Merchant => match index {
+                2 => self.merge(inv, &mut stack, 3, 39, true),
+                3..30 => self.merge(inv, &mut stack, 30, 39, false),
+                30..39 => self.merge(inv, &mut stack, 3, 30, false),
+                _ => self.merge(inv, &mut stack, 3, 39, false),
+            },
+            Kind::Beacon => {
+                if index == 0 {
+                    self.merge(inv, &mut stack, 1, 37, true)
+                } else if self.stack(inv, 0).is_none() && self.valid(0, &stack) && stack.count == 1
+                {
+                    self.merge(inv, &mut stack, 0, 1, false)
+                } else if index < 28 {
+                    self.merge(inv, &mut stack, 28, 37, false)
+                } else {
+                    self.merge(inv, &mut stack, 1, 28, false)
                 }
             }
             Kind::Enchanting => self.transfer_enchanting(inv, &mut stack, index),
