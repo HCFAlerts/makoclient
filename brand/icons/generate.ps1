@@ -150,10 +150,30 @@ New-Icon 'low-fire' $lf '      <path d="M4.8 10.8Q2.6 9.8 4.6 6.4Q5.4 8.4 6.8 9.
 $vb = New-Grid
 Add-Rows $vb @{ 0 = @(6); 1 = @(4, 5, 7, 8); 2 = @(3, 5, 7, 9, 10); 3 = @(3, 5, 7, 9, 11); 4 = @(0, 1, 3, 5, 7, 9, 11); 5 = @(0, 2, 3, 11); 6 = @(1, 3, 11); 7 = @(2, 11); 8 = @(3, 10); 9 = @(4, 9); 10 = @(4, 9); 11 = @(4, 9); 12 = @(4, 9) }
 New-Icon 'view-model' $vb '' 1 1.5
-$batch = 'speedometer', 'saturation', 'compass', 'inventory-hud', 'low-fire', 'view-model'
+$lh = New-Grid
+Add-Rows $lh @{ 0 = @(0, 1, 2, 11, 12, 13); 1 = @(0, 13); 2 = @(0, 13); 9 = @(0, 13); 10 = @(0, 13); 11 = @(0, 1, 2, 11, 12, 13) }
+Add-Rows $lh @{ 3 = @(4, 5, 8, 9); 4 = @(3, 4, 5, 6, 7, 10); 5 = @(3, 4, 5, 6, 10); 6 = @(4, 5, 6, 9); 7 = @(5, 6, 8); 8 = @(6, 7) }
+New-Icon 'low-health' $lh '' 1 2
+
+$ck = New-Grid
+Add-Rows $ck @{ 0 = @(1, 2, 11, 12); 1 = @(0, 1, 2, 11, 12, 13); 2 = @(0, 1, 5, 6, 7, 8, 12, 13); 3 = @(3, 4, 9, 10); 4 = @(2, 11); 5 = @(2, 11); 6 = @(2, 11); 7 = @(2, 11); 8 = @(2, 11); 9 = @(2, 11); 10 = @(3, 4, 9, 10); 11 = @(4, 5, 6, 7, 8, 9); 12 = @(3, 10) }
+New-Icon 'clock' $ck '      <path d="M7 7.2L5.1 5.8M7 7.2L9.6 5.4"/><circle cx="7" cy="7.2" r="0.45" fill="#eef4fa"/>' 1 1.5
+
+$sa = New-Grid
+Add-Box $sa 0 0 13 4; Add-Box $sa 0 4 13 8; Add-Box $sa 0 8 13 12
+Add-Rows $sa @{ 2 = @(2, 6, 7, 8, 9, 10, 11); 6 = @(2, 6, 7, 8, 9, 10, 11); 10 = @(2, 6, 7, 8, 9, 10, 11) }
+New-Icon 'server-address' $sa '' 1 1.5
+
+$me = New-Grid
+Add-Box $me 0 0 13 7; Add-Fill $me 2 2 3 4; Add-Fill $me 6 2 7 4; Add-Fill $me 10 2 11 4
+Add-Rows $me @{ 8 = @(1, 3, 5, 8, 10, 12); 9 = @(1, 3, 5, 8, 10, 12) }
+New-Icon 'memory' $me '' 1 3
+
+$batch = 'armor-hud', 'keystrokes', 'cps', 'fps', 'potion-status', 'coordinates', 'toggle-sneak', 'toggle-sprint', 'freelook', 'ping', 'direction', 'custom-crosshair', 'zoom', 'item-counter', 'playtime', 'stopwatch', 'day-counter', 'cooldowns', 'health-indicator', 'combo', 'scoreboard', 'chat', 'tab-list', 'titles', 'boss-bar', 'speedometer', 'saturation', 'compass', 'inventory-hud', 'low-fire', 'view-model', 'low-health', 'clock', 'server-address', 'memory'
 $html = "$s\batch.html"
 $imgs = ($batch | ForEach-Object { $u = ([Uri]"$Root\$_.svg").AbsoluteUri; $q = ([Uri]"$Root\$_-24.png").AbsoluteUri; "<div style='text-align:center;width:130px'><img src='$u' width='110'><div style='display:flex;justify-content:center;align-items:center;gap:14px;height:56px'><img src='$u' width='48'><img src='$q' width='24'></div><div style='color:#7d8796;font:11px sans-serif;margin-top:6px'>$_</div></div>" }) -join ''
-"<!doctype html><html><body style='margin:0;background:#151a22;display:flex;gap:20px;align-items:flex-start;padding:20px'>$imgs</body></html>" | Set-Content $html
+$w = 20 + [Math]::Min($batch.Count, 7) * 150; $h = 20 + [Math]::Ceiling($batch.Count / 7) * 220
+"<!doctype html><html><body style='margin:0;background:#151a22;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start;padding:20px;width:$($w - 40)px'>$imgs</body></html>" | Set-Content $html
 Remove-Item "$s\batch.png" -ErrorAction SilentlyContinue
-Start-Process -FilePath $b -ArgumentList @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--allow-file-access-from-files', "--user-data-dir=$s\edge", '--virtual-time-budget=2000', "--window-size=$(40 + $batch.Count * 150),260", "--screenshot=$s\batch.png", ([Uri]$html).AbsoluteUri) -Wait -WindowStyle Hidden
+Start-Process -FilePath $b -ArgumentList @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--allow-file-access-from-files', "--user-data-dir=$s\edge", '--virtual-time-budget=2000', "--window-size=$w,$h", "--screenshot=$s\batch.png", ([Uri]$html).AbsoluteUri) -Wait -WindowStyle Hidden
 "done"
