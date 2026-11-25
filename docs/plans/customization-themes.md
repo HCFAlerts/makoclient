@@ -1,0 +1,90 @@
+# Customization and the Theme system (plan)
+
+Status: planned on 2026-11-25. Nothing is built yet. Docs only.
+
+## Goal
+
+Mako is the launcher for customization. Players can change almost everything about how Mako looks, in the launcher and in the game. Changes are visual only. Nothing gives a player an advantage over vanilla 1.8.9 (AGENTS.md, hard rule 5).
+
+Players can upload their own images, video, and fonts. Mako never ships Mojang assets (AGENTS.md, hard rule 2).
+
+## One Theme system
+
+A **Theme** is one shareable file or one short code. It sets the look of the launcher and the game in one place. Players do not set each part by hand.
+
+### What a theme customizes
+
+| Area | Items | Phase |
+| --- | --- | --- |
+| Launcher | Accent colors, background (own image, video, animated scene, or spinning panorama), card layout and widgets, font, UI sounds | 1 (accent and image), 2 (layout, font), 3 (video, animated scene, sounds) |
+| In game: menus | Mod menu colors, title screen and panorama | 1 (presets), 2 (full) |
+| In game: HUD | HUD layout and style, crosshair | 2 |
+| In game: other | Chat, tab list | 2 |
+
+Existing pieces to build on:
+
+- In-game themes Mako and Sakura. They pick only the wallpaper today. The menu stays neutral dark glass with one accent (`docs/15-in-game-ui.md`).
+- Accent color (default `#27a9e1`).
+- Wallpaper and panorama code in `crates/mako-mods/src/config.rs`, `wallpaper.rs` and `panorama.rs`.
+- HUD editor and crosshair editor.
+- Named profiles with share codes, planned in `docs/15-in-game-ui.md` under "Profiles".
+
+A theme sits on top of profiles. A profile can carry a theme, so a PvP profile and a Skyblock profile can look different.
+
+## Theme file format (idea)
+
+- Versioned JSON with a `theme_version` number. A client refuses a newer major version and says so, instead of guessing.
+- Sections per area (`launcher`, `menus`, `hud`, `crosshair`, `chat`, `tab`). Missing sections use the Mako defaults.
+- Images, video, fonts, and sounds are stored as files in the bundle, named by their SHA-256 hash. The same file is stored once, and the client checks each hash on load.
+- Hard limits on file size, image size, video length, and count of files. The client checks them before it decodes anything.
+- No scripts. A theme cannot run code.
+
+Sharing forms:
+
+- **File**: a `.makotheme` bundle (JSON plus assets). Holds everything, including video.
+- **Code**: a short text code for small themes with no media. Good for pasting in Discord.
+
+## Never allowed
+
+- **No advantage.** A theme cannot show more than vanilla shows. No see-through walls, no player highlights or outlines, no hitbox or reach changes, no hidden info. Crosshair and HUD options cannot change hit detection.
+- **No Mojang assets in themes.** A theme refers to the player's own install (for example the 1.8.9 panorama from the player's jar, as already done). The repo and theme files never contain Mojang textures, sounds, or models.
+- **No trackers.** Theme pages and any gallery use no third-party trackers (hard rule 7).
+- **No code in themes.** Themes are data only.
+
+## Server control
+
+- Every theme part is turned off by a mod id on `mako:control`, as with other features (see `docs/16-server-mod-control.md`). Servers keep the final say.
+- Servers can force a default look where it matters. The crosshair rules already work this way. Other parts follow the same pattern when needed.
+- Visual rules still follow the fair-play rule. A server can ask for the default look, but a theme never gives a player an advantage the server could not see.
+
+## Sharing
+
+1. **Phase 2:** file export and import, and share codes for small themes. Same flow as Profiles.
+2. **Phase 3:** theme gallery on Peakstone (`docs/14-peakstone.md`). Themes go through review before they are listed. Peakstone's Mako side is a content type. A `mako_theme` type is one option to check when we get there.
+
+## Phases
+
+Phases start after the 1.8.9 closed beta (`docs/09-roadmap.md`, Phase 6).
+
+| Phase | Scope | Done when |
+| --- | --- | --- |
+| 1 | Launcher accent and static background image. In-game theme presets (Mako, Sakura, and a few more) that use existing settings. No new file format. | Players pick a launcher accent and background and a preset in game. Both are saved per player. |
+| 2 | Full theme file (versioned JSON, assets by hash). HUD, crosshair, chat, and tab list parts. Import and export, and share codes. Profiles can carry a theme. | A player exports a theme, and a friend imports it on Windows and Linux with the same look. |
+| 3 | Launcher video backgrounds and animated scenes. Gallery on Peakstone. | Gallery is live. Launcher stays light (see below). |
+
+Phase 3 rule: the launcher must stay light. Video and animated scenes can use a lot of CPU and GPU. We measure idle cost before we ship them, and they have an off switch. The launcher should stay light for players with weak PCs (`docs/wishlist.md`, "Light launcher").
+
+## Open question for the founder
+
+Share format: one file only, or file plus code?
+
+1. **File plus code** (recommended). The code covers small themes for chat. The file covers everything else.
+2. **File only.** Simpler to build. Every share needs a file.
+
+## Related
+
+- [docs/15-in-game-ui.md](../15-in-game-ui.md): menus, themes, profiles
+- [docs/16-server-mod-control.md](../16-server-mod-control.md): server control
+- [docs/14-peakstone.md](../14-peakstone.md): marketplace and gallery
+- [docs/wishlist.md](../wishlist.md): player requests that touch themes
+- [docs/decisions.md](../decisions.md): decisions log
