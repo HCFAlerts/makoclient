@@ -59,7 +59,7 @@ Founder decision 2026-11-18: the beta is a closed beta in early December 2026 wi
 - [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
 - [ ] CI (Windows + Linux), once there is code
 - [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
-- [ ] Website: waitlist (form and `services/waitlist-worker` built; the founder deploys them)
+- [ ] Website: waitlist on Discord (`services/discord-worker` built; the founder creates the Discord application and deploys it)
 - [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
 - [ ] `@makoclient` on TikTok, YouTube and X
 - [ ] Discord server
