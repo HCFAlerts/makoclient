@@ -20,6 +20,7 @@ const AIM_HEIGHT: f64 = 1.3;
 const TRACE_TICKS: u64 = 20;
 const KNOCKBACK_TRACE_TICKS: u32 = 6;
 const DEATH_SCREEN_TICKS: u32 = 20;
+const RELEASED_KEY_TICKS: u32 = 4;
 
 pub struct Config<'a> {
     pub target: Option<&'a Target>,
@@ -320,6 +321,7 @@ pub fn run(config: &Config) -> Result<()> {
     let mut mesh_time = Duration::ZERO;
     let mut knockback_trace = 0u32;
     let mut death_screen: Option<u32> = None;
+    let mut released_keys = 0u32;
     while Instant::now() < deadline {
         if let Some(route) = config.route
             && tick_number >= route.len() + ROUTE_TAIL_TICKS
@@ -334,7 +336,9 @@ pub fn run(config: &Config) -> Result<()> {
             }
             if changes.respawned {
                 sim.respawn(changes.dimension.is_none());
-                death_screen = None;
+                if death_screen.take().is_some() {
+                    released_keys = RELEASED_KEY_TICKS;
+                }
             }
             if trace {
                 log_received(tick_number, &changes);
@@ -398,6 +402,13 @@ pub fn run(config: &Config) -> Result<()> {
                     && let Some(net) = &mut net
                 {
                     net.send_respawn()?;
+                }
+            } else if released_keys > 0 {
+                if let Some(output) = sim.tick(&world, &mako_physics::Input::default()) {
+                    released_keys -= 1;
+                    if let Some(net) = &mut net {
+                        net.send_tick(&output)?;
+                    }
                 }
             } else if let Some(route) = config.route {
                 if let Some(frame) = route.frame(tick_number).filter(|_| sim.ready(&world)) {
