@@ -6110,8 +6110,12 @@ impl App {
         }
     }
 
+    fn shows_own_name_tag(&self) -> bool {
+        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
+    }
+
     fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
-        if !self.game_options.own_name_tag
+        if !self.shows_own_name_tag()
             || self.hud.hidden
             || !self.view_perspective().is_third()
             || self.camera_entity.is_some()
@@ -9754,6 +9758,23 @@ mod tests {
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 66.5, 0.5)), Some(65.0));
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 68.0, 0.5)), None);
         assert_eq!(shadow_ground(&world, Vec3::new(5.5, 65.0, 5.5)), None);
+    }
+
+    #[test]
+    fn the_own_name_tag_follows_the_setting_and_the_cosmetics_control() {
+        let mut app = zoom_app();
+        assert!(app.game_options.own_name_tag);
+        assert!(app.shows_own_name_tag());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["cosmetics"]}"#,
+        );
+        assert!(!app.mods.cosmetics_allowed());
+        assert!(!app.shows_own_name_tag());
+        app.mods.leave_server();
+        assert!(app.shows_own_name_tag());
+        app.game_options.own_name_tag = false;
+        assert!(!app.shows_own_name_tag());
     }
 
     #[test]
