@@ -32,6 +32,7 @@ fn sample() -> ImportReport {
                 y: 0.5,
                 scale: 1.5,
             }),
+            crosshair: None,
             settings: Vec::new(),
         }],
         unmapped: Vec::new(),

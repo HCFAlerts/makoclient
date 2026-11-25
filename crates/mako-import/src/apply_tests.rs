@@ -48,6 +48,7 @@ fn change(id: &'static str, enabled: Option<bool>, placement: Option<Placement>)
         id,
         enabled,
         placement,
+        crosshair: None,
         settings: Vec::new(),
     }
 }
