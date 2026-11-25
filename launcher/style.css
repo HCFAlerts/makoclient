@@ -632,26 +632,12 @@ main {
 .banner::before {
   z-index: -1;
   background:
-    linear-gradient(0deg, rgba(var(--night), 0.7), rgba(var(--night), 0) 42%),
-    linear-gradient(90deg, rgba(var(--night), 0.45), rgba(var(--night), 0) 40%);
+    linear-gradient(0deg, rgba(var(--night), 0.78), rgba(var(--night), 0) 46%),
+    linear-gradient(90deg, rgba(var(--night), 0.45), rgba(var(--night), 0) 40%),
+    linear-gradient(270deg, rgba(var(--night), 0.35), rgba(var(--night), 0) 28%);
 }
 .banner::after {
   border: 1px solid var(--edge);
-}
-.scene-clip {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  overflow: hidden;
-  border-radius: inherit;
-  pointer-events: none;
-}
-.scene {
-  position: absolute;
-  top: 0;
-  left: 0;
-  image-rendering: pixelated;
-  transform-origin: 0 0;
 }
 .hero {
   --play-h: clamp(3.75rem, 7.5vh, 4.75rem);
@@ -714,12 +700,15 @@ main {
   opacity: 0.55;
 }
 .quick-empty {
+  justify-content: space-between;
   color: var(--muted);
   font-size: 0.875rem;
   font-weight: 600;
 }
-.quick-empty:hover {
-  color: var(--text);
+.quick-empty .link svg,
+.server-empty .btn svg {
+  width: 1rem;
+  height: 1rem;
 }
 .server-icon {
   display: grid;
@@ -1421,8 +1410,90 @@ img.client-logo {
 .page-note {
   font-size: 0.875rem;
 }
-.servers-page .btn svg {
+.servers-page #servers-launch svg {
   fill: currentColor;
+}
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+.server-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.server-row,
+.server-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--edge);
+}
+.server-row .quick-server {
+  flex: 1;
+  height: 3.25rem;
+}
+.server-row .server-name {
+  flex: 0 1 auto;
+}
+.server-address {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.server-change {
+  background: none;
+  color: var(--muted);
+}
+.server-change:disabled {
+  opacity: 0.4;
+}
+.server-empty .btn {
+  color: var(--text);
+}
+.server-empty {
+  justify-content: space-between;
+  padding: 1rem 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.server-form {
+  display: grid;
+  gap: 1rem;
+}
+.server-form .dialog-heading {
+  margin-bottom: 0;
+}
+.server-form .dialog-actions {
+  margin-top: 0.75rem;
+}
+.server-field {
+  display: grid;
+  gap: 0.375rem;
+  color: var(--soft);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+#server-error {
+  margin: 0;
+  color: var(--bad);
+}
+.btn.danger {
+  background: rgba(255, 107, 120, 0.16);
+  color: #ffc4ca;
+}
+.btn.danger:hover:not(:disabled) {
+  background: rgba(255, 107, 120, 0.26);
 }
 .mods-howto {
   display: flex;

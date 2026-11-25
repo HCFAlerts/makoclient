@@ -147,10 +147,8 @@
             Not now
           </button>
         </div>
-        <div class="banner" data-art="ocean" data-focus="240,110" data-top="30">
-          <div class="scene-clip" aria-hidden="true">
-            <canvas class="scene" id="scene"></canvas>
-          </div>
+        <div class="banner" id="hero">
+
           <div class="hero">
             <div class="beta-gate" id="beta-gate" hidden>
               <p id="beta-gate-text"></p>
@@ -250,7 +248,7 @@
               <button class="news-card" type="button" data-news="changelog">
                 <span
                   class="news-art"
-                  data-art="breach"
+                  data-art="storm"
                   data-focus="150,48"
                   aria-hidden="true"
                 ></span
@@ -300,39 +298,25 @@
       <section
         id="page-servers"
         class="page servers-page"
-        aria-labelledby="servers-heading"
+        aria-labelledby="servers-page-heading"
         hidden
       >
         <div class="page-strip" data-art="ocean" data-focus="300,150" data-top="40" aria-hidden="true"></div>
         <div class="page-head">
-          <h1 id="servers-heading">Servers</h1>
-          <button class="btn accent" id="servers-launch" type="button">
-            <span data-icon="play"></span>Launch Mako
-          </button>
+          <h1 id="servers-page-heading">Servers</h1>
+          <div class="page-actions">
+            <button class="btn" id="server-add" type="button">
+              <span data-icon="plus"></span>Add server
+            </button>
+            <button class="btn accent" id="servers-launch" type="button">
+              <span data-icon="play"></span>Launch Mako
+            </button>
+          </div>
         </div>
         <p class="page-lede">
-          Servers live in the game. Open Multiplayer on the title screen.
+          Servers you save here also show up in Multiplayer in the game.
         </p>
-        <div class="settings-grid">
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Server browser</span>
-              <small>Multiplayer on the title screen lists the servers you can join</small>
-            </div>
-          </article>
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Direct connect</span>
-              <small>Type an address and join that server at once</small>
-            </div>
-          </article>
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Saved servers</span>
-              <small>Add, edit and remove the servers you play on</small>
-            </div>
-          </article>
-        </div>
+        <ul class="server-list" id="server-list" aria-label="Saved servers"></ul>
       </section>
       <section
         id="page-mods"
@@ -787,6 +771,54 @@
       <div class="dialog-actions consent-actions">
         <button class="btn" id="consent-decline" type="button">No thanks</button>
         <button class="btn accent" id="consent-allow" type="button" autofocus>Allow</button>
+      </div>
+    </dialog>
+    <dialog id="server-dialog" aria-labelledby="server-title">
+      <form class="server-form" id="server-form" method="dialog" novalidate>
+        <div class="dialog-heading">
+          <h2 id="server-title">Add server</h2>
+        </div>
+        <label class="server-field" for="server-name">
+          <span>Name</span>
+          <input
+            id="server-name"
+            maxlength="32"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Minecraft Server"
+            required
+          />
+        </label>
+        <label class="server-field" for="server-address">
+          <span>Address</span>
+          <input
+            id="server-address"
+            maxlength="128"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="mc.example.net"
+            required
+          />
+        </label>
+        <p class="field-help" id="server-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="btn" id="server-cancel" type="button">Cancel</button>
+          <button class="btn accent" id="server-save" type="submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog
+      id="server-remove-dialog"
+      aria-labelledby="server-remove-title"
+      aria-describedby="server-remove-text"
+    >
+      <div class="dialog-heading">
+        <h2 id="server-remove-title">Remove server?</h2>
+      </div>
+      <p class="dialog-description" id="server-remove-text"></p>
+      <div class="dialog-actions">
+        <button class="btn" id="server-remove-cancel" type="button" autofocus>Cancel</button>
+        <button class="btn danger" id="server-remove-confirm" type="button">Remove</button>
       </div>
     </dialog>
     <dialog id="version-dialog" aria-labelledby="version-title">
