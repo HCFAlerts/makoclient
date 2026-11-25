@@ -1,0 +1,11 @@
+# Sprint, stop for one tick on the ground, then start sprint and jump in the same tick.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 10
+10 forward sprint
+1
+1 forward sprint jump
+20 forward sprint
+end

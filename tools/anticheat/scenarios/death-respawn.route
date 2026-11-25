@@ -1,0 +1,13 @@
+# Die, respawn and move again, three times: sprint, jump and strafe right after the respawn.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -90.5 0 0
+20
+repeat 3
+40 forward sprint
+chat /kill Bot
+60
+40 forward sprint jump
+20 forward left
+20 forward sprint
+end

@@ -109,6 +109,7 @@ import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HeldItemChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
 import net.minecraft.screen.NamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.integrated.IntegratedServer;
@@ -889,6 +890,22 @@ public final class Oracle {
 			if (event.clientEffect != null) {
 				Scenario.Effect effect = event.clientEffect;
 				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
+			}
+			if (event.serverRespawn != null) {
+				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+				buf.writeInt(event.serverRespawn);
+				buf.writeByte(1);
+				buf.writeByte(0);
+				buf.writeString("flat");
+				PlayerRespawnS2CPacket packet = new PlayerRespawnS2CPacket();
+				try {
+					packet.read(buf);
+				} catch (IOException e) {
+					throw new IllegalStateException(e);
+				}
+				mc.getNetworkHandler().onPlayerRespawn(packet);
+				yaw = mc.player.yaw;
+				pitch = mc.player.pitch;
 			}
 			if (event.serverFlags != null) {
 				PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());

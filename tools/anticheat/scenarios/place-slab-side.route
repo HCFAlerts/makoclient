@@ -1,0 +1,26 @@
+# Place slabs against the side of a slab, then remove them with the server and place again.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot stone_slab 32
+10
+chat /setblock 210 131 -90 stone_slab 0
+3
+chat /tp Bot 213.5 131 -89.5 90 0
+40
+1 slot=0 pitch=29
+repeat 6
+1 rclick
+5
+chat /setblock 211 131 -90 air
+10
+end
+repeat 4
+1 pitch=29 rclick
+5
+1 pitch=60 rclick
+5
+chat /setblock 211 131 -90 air
+10
+end

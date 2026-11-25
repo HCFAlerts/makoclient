@@ -1,0 +1,17 @@
+# target: attack
+# target2: attack-east
+# Two players hit the Bot from both sides. The Bot stands, then hits back, sprints, strafes and steps back. Resistance keeps it alive.
+chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 6
+20 aim=player lclick=3
+15 forward sprint aim=player lclick=3
+10 left aim=player lclick=3
+5 back aim=player
+end

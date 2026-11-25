@@ -1,0 +1,14 @@
+# target: follow-stairs
+# Fight on the stairs lane: the Bot stands on the plateau, the Target comes up the stairs. Knockback pushes both along the stairs.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 208.5 135 0.5 90 0
+60
+repeat 8
+20 forward sprint aim=player lclick=3
+10 back aim=player lclick=3
+10 jump aim=player lclick=2
+15 forward aim=player lclick=3
+end

@@ -27,6 +27,7 @@ import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlaySoundIdS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerPropertyUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import org.spongepowered.asm.mixin.Mixin;
@@ -158,6 +159,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onPlayerAbilities", at = @At("HEAD"))
 	private void makoOracleAbilities(PlayerAbilitiesS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedWire(0x39, packet);
+	}
+
+	@Inject(method = "onPlayerRespawn", at = @At("HEAD"))
+	private void makoOracleRespawn(PlayerRespawnS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x07, packet);
 	}
 
 	@Inject(method = "onEntityAttributes", at = @At("HEAD"))

@@ -6,7 +6,7 @@ use mako_mods::{
     BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement, SettingValue,
 };
 use mako_render::{Color, Ui, rgb, rgba};
-use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, MAIN_START};
 use mako_world::item_data::max_damage;
 use mako_world::{Inventory, ItemStack};
 
@@ -82,6 +82,8 @@ pub struct HudFrame<'a> {
     pub block: Option<LookedAt<'a>>,
     pub packs: &'a [String],
     pub server_pack: Option<&'a str>,
+    pub speed: Option<(f32, f32)>,
+    pub saturation: Option<f32>,
     pub sample: bool,
 }
 
@@ -253,6 +255,26 @@ impl Painter<'_, '_> {
         if let Some(ui) = self.ui.as_deref_mut() {
             self.items
                 .draw(ui, self.origin.0 + x, self.origin.1 + y, stack);
+        }
+    }
+
+    fn stack(&mut self, x: f32, y: f32, stack: &ItemStack) {
+        self.item(x, y, stack);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            let (x, y) = (self.origin.0 + x, self.origin.1 + y);
+            self.items.draw_overlay(ui, self.font, x, y, stack);
+        }
+    }
+
+    fn faded(&mut self, x: f32, y: f32, text: &str, color: u32, alpha: f32) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            self.font.draw(
+                ui,
+                self.origin.0 + x,
+                self.origin.1 + y,
+                text,
+                rgba(color, alpha),
+            );
         }
     }
 
@@ -712,6 +734,28 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 p.text(w + 3.0, row, facing(frame.yaw), p.ink);
             }
         }
+        mako_mods::SPEEDOMETER => {
+            let (flat, height) = frame.speed.or(frame.sample.then_some((5.6, 0.0)))?;
+            let per_second = if config.flag(id, "vertical") {
+                flat.hypot(height)
+            } else {
+                flat
+            };
+            let (speed, unit) = if config.choice(id, "unit") == 1 {
+                (per_second * 3.6, "km/h")
+            } else {
+                (per_second, "b/s")
+            };
+            let x = p.text(0.0, 0.0, &format!("{speed:.2}"), p.ink);
+            p.text(x + 3.0, 0.0, unit, p.label);
+        }
+        mako_mods::SATURATION => {
+            let saturation = frame.saturation.or(frame.sample.then_some(5.0))?;
+            let x = p.text(0.0, 0.0, "Saturation", p.label);
+            p.text(x + 4.0, 0.0, &format!("{saturation:.1}"), p.ink);
+        }
+        mako_mods::COMPASS => compass(config, frame, p)?,
+        mako_mods::INVENTORY_HUD => inventory_grid(config, frame, p)?,
         mako_mods::KEYSTROKES => keystrokes(config, frame, p),
         mako_mods::ARMOR_STATUS => armor(config, frame, p)?,
         mako_mods::POTION_STATUS => potions(config, frame, p)?,
@@ -739,6 +783,89 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             p.text(0.0, 0.0, "[Sneaking (Toggled)]", p.ink);
         }
         _ => return None,
+    }
+    Some(())
+}
+
+fn compass_marks(yaw: f32, span: f32) -> impl Iterator<Item = (f32, Option<&'static str>, bool)> {
+    const NAMES: [&str; 8] = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"];
+    (0..24).filter_map(move |step| {
+        let angle = step as f32 * 15.0;
+        let away = (angle - yaw + 180.0).rem_euclid(360.0) - 180.0;
+        let name = (step % 3 == 0).then(|| NAMES[step / 3]);
+        (away.abs() <= span / 2.0).then_some((away / span, name, step % 6 == 0))
+    })
+}
+
+fn compass(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
+    let id = mako_mods::COMPASS;
+    if frame.position.is_none() && !frame.sample {
+        return None;
+    }
+    let width = match config.value(id, "width") {
+        Some(SettingValue::Number(width)) => width.clamp(80.0, 240.0),
+        _ => 120.0,
+    };
+    let yaw = frame.yaw.rem_euclid(360.0);
+    let corners = config.flag(id, "corners");
+    let degrees = config.flag(id, "degrees");
+    p.grow(width, if degrees { 25.0 } else { 14.0 });
+    for (offset, name, cardinal) in compass_marks(yaw, width) {
+        let x = (width / 2.0 + offset * width).round();
+        let alpha = (1.0 - (offset.abs() * 2.0).powi(3)).clamp(0.0, 1.0);
+        if alpha < 0.05 {
+            continue;
+        }
+        match name.filter(|_| cardinal || corners) {
+            Some(name) => {
+                let half = (p.font.width(name) / 2.0).floor();
+                let color = if cardinal { p.ink } else { p.label };
+                p.faded(x - half, 3.0, name, color, alpha);
+            }
+            None => p.rect(Rect::new(x, 5.0, 1.0, 4.0), rgba(p.label, 0.7 * alpha), 0.0),
+        }
+    }
+    let middle = (width / 2.0).round();
+    p.rect(Rect::new(middle, 0.0, 1.0, 2.0), rgb(p.ink), 0.0);
+    p.rect(Rect::new(middle, 12.0, 1.0, 2.0), rgb(p.ink), 0.0);
+    if degrees {
+        let mut buffer = itoa::Buffer::new();
+        let text = buffer.format(compass_degrees(yaw));
+        let half = (p.font.width(text) / 2.0).floor();
+        p.text(middle - half, 17.0, text, p.ink);
+    }
+    Some(())
+}
+
+fn inventory_grid(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
+    const STEP: f32 = 18.0;
+    let id = mako_mods::INVENTORY_HUD;
+    let sample = [
+        (2usize, ItemStack::new(373, 1, 8229)),
+        (3, ItemStack::new(373, 1, 8229)),
+        (11, ItemStack::new(322, 8, 0)),
+        (17, ItemStack::new(368, 16, 0)),
+    ];
+    let stack_at = |slot: usize| {
+        if frame.sample {
+            let found = sample.iter().find(|(at, _)| *at == slot);
+            return found.map(|(_, stack)| stack);
+        }
+        frame.inventory.slot(MAIN_START + slot)
+    };
+    if config.flag(id, "hide_empty") && (0..27).all(|slot| stack_at(slot).is_none()) {
+        return None;
+    }
+    let boxes = config.flag(id, "slots");
+    p.grow(9.0 * STEP - 2.0, 3.0 * STEP - 2.0);
+    for slot in 0..27 {
+        let (x, y) = ((slot % 9) as f32 * STEP, (slot / 9) as f32 * STEP);
+        if boxes {
+            p.rect(Rect::new(x, y, 16.0, 16.0), rgba(p.ink, 0.1), 1.0);
+        }
+        if let Some(stack) = stack_at(slot) {
+            p.stack(x, y, stack);
+        }
     }
     Some(())
 }
@@ -1109,6 +1236,8 @@ mod tests {
             block: None,
             packs: &[],
             server_pack: None,
+            speed: None,
+            saturation: None,
             sample,
         }
     }

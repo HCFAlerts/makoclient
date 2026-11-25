@@ -96,10 +96,9 @@ impl Sim {
         self.accumulator = 0.0;
     }
 
-    pub fn respawn(&mut self) {
-        let sensitivity = self.player.sensitivity;
-        self.player = Player::new(0.0, 0.0, 0.0, 0.0, 0.0);
-        self.player.sensitivity = sensitivity;
+    pub fn respawn(&mut self, same_dimension: bool) {
+        self.player = self.player.respawned();
+        self.player.sprinting &= same_dimension;
         self.ride = None;
         self.deactivate();
     }
@@ -314,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn respawn_starts_a_fresh_player_and_keeps_the_settings() {
+    fn respawn_starts_a_fresh_player_and_keeps_the_settings_and_the_sprint_flag() {
         let mut sim = Sim::new();
         sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
         sim.player.sensitivity = 0.9;
@@ -329,14 +328,16 @@ mod tests {
             horse: false,
             boat: false,
         });
-        sim.respawn();
+        sim.respawn(true);
         assert!(!sim.is_active());
         assert!(sim.ride.is_none());
         let p = &sim.player;
         assert_eq!(p.sensitivity, 0.9);
         assert_eq!((p.motion_x, p.fall_distance, p.food_level), (0.0, 0.0, 20));
-        assert!(!p.sprinting);
+        assert!(p.sprinting);
         assert_eq!(p.movement_speed, mako_physics::Attribute::movement_speed());
+        sim.respawn(false);
+        assert!(!sim.player.sprinting);
     }
 
     #[test]

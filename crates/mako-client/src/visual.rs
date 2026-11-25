@@ -1,12 +1,16 @@
+use glam::{Mat4, Vec3};
 use mako_mods::{
     BLOCK_OUTLINE, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM,
-    HitParticles, MENU_BLUR, MOTION_BLUR, MenuBlur, ModConfig, OLD_ANIMATIONS, OldAnimations,
-    PARTICLE_CHANGER, SettingValue,
+    HitParticles, LOW_FIRE, LOW_HEALTH, MENU_BLUR, MOTION_BLUR, MenuBlur, ModConfig,
+    OLD_ANIMATIONS, OldAnimations, PARTICLE_CHANGER, SettingValue, VIEW_MODEL,
 };
 use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
 use mako_render::BlurLook;
 use mako_render::daylight::VANILLA_HURT_FLASH;
 use mako_render::outline::OutlineStyle;
+
+const FIRE_DROP: f32 = 0.4;
+const HAND_PIVOT: Vec3 = Vec3::new(0.56, -0.52, -0.72);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Visual {
@@ -22,6 +26,32 @@ pub struct Visual {
     pub fullbright: f32,
     pub hit_particles: HitParticles,
     pub menu_blur: Option<MenuBlur>,
+    pub fire_drop: f32,
+    pub fire_alpha: f32,
+    pub hand_offset: Mat4,
+    pub low_health: Option<LowHealth>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LowHealth {
+    pub below: f32,
+    pub strength: f32,
+    pub pulse: bool,
+}
+
+impl LowHealth {
+    pub fn amount(&self, health: f32, seconds: f32) -> f32 {
+        if health <= 0.0 || health >= self.below {
+            return 0.0;
+        }
+        let depth = 0.4 + 0.6 * (1.0 - health / self.below);
+        let beat = if self.pulse {
+            0.75 + 0.25 * (seconds * 1.2 * std::f32::consts::TAU).sin()
+        } else {
+            1.0
+        };
+        self.strength * depth * beat
+    }
 }
 
 impl Default for Visual {
@@ -39,6 +69,10 @@ impl Default for Visual {
             fullbright: 0.0,
             hit_particles: HitParticles::default(),
             menu_blur: None,
+            fire_drop: 0.0,
+            fire_alpha: 1.0,
+            hand_offset: Mat4::IDENTITY,
+            low_health: None,
         }
     }
 }
@@ -72,6 +106,23 @@ impl Visual {
         visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
         visual.hit_particles = HitParticles::resolve(config, active(PARTICLE_CHANGER));
         visual.menu_blur = MenuBlur::resolve(config, active(MENU_BLUR));
+        if active(LOW_FIRE) {
+            visual.fire_drop = number(config, LOW_FIRE, "lower", 50.0) / 100.0 * FIRE_DROP;
+            visual.fire_alpha = number(config, LOW_FIRE, "opacity", 100.0) / 100.0;
+        }
+        if active(VIEW_MODEL) {
+            let shift = |key| number(config, VIEW_MODEL, key, 0.0) / 100.0;
+            let size = number(config, VIEW_MODEL, "size", 100.0) / 100.0;
+            visual.hand_offset =
+                Mat4::from_translation(HAND_PIVOT + Vec3::new(shift("x"), shift("y"), shift("z")))
+                    * Mat4::from_scale(Vec3::splat(size))
+                    * Mat4::from_translation(-HAND_PIVOT);
+        }
+        visual.low_health = active(LOW_HEALTH).then(|| LowHealth {
+            below: number(config, LOW_HEALTH, "hearts", 4.0) * 2.0,
+            strength: number(config, LOW_HEALTH, "strength", 70.0) / 100.0,
+            pulse: config.flag(LOW_HEALTH, "pulse"),
+        });
         if active(FULLBRIGHT) {
             visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;
         }

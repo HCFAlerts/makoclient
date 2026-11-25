@@ -1,0 +1,20 @@
+# Sprint-jump from ice onto soul sand and back, then stop and strafe on the border.
+chat /effect Bot clear
+3
+chat /fill 203 130 85 213 130 89 ice
+3
+chat /fill 214 130 85 225 130 89 soul_sand
+3
+chat /tp Bot 204.5 131 87.5 -90 0
+30
+repeat 2
+60 forward sprint jump
+20 sprint
+chat /tp Bot 224.5 131 87.5 90 0
+30
+60 forward sprint jump
+20 sprint
+chat /tp Bot 204.5 131 87.5 -90 0
+30
+end
+40 forward left sprint

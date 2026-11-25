@@ -245,6 +245,7 @@ pub struct Hud {
     pub editing_layout: bool,
     pub hardcore: bool,
     pub border_warning: f32,
+    pub low_health: f32,
     pub local: bool,
     pub account_switch: bool,
     pub stats: Stats,
@@ -324,6 +325,7 @@ impl Hud {
             editing_layout: false,
             hardcore: false,
             border_warning: 0.0,
+            low_health: 0.0,
             local: false,
             account_switch: false,
             stats: Stats::default(),
@@ -677,6 +679,15 @@ impl Hud {
         }
     }
 
+    fn low_health_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.low_health <= 0.0 || self.editing_layout {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.low_health) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
     fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
         widgets::dim(ui);
         let title = self.text("sign.edit", "Edit sign message:");
@@ -728,6 +739,7 @@ impl Hud {
             }
         }
         self.border_vignette(ui, size);
+        self.low_health_vignette(ui, size);
         self.hotbar(ui, size, inventory);
         if let Some(power) = info.horse_jump {
             Self::horse_jump_bar(ui, size, power);
@@ -1376,7 +1388,7 @@ mod tests {
             );
         }
         hud.push_chat(Vec::new(), 0, now);
-        assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
+        assert_eq!(hud.chat.len(), crate::ui_style::VANILLA_CHAT_KEEP);
     }
 
     #[test]

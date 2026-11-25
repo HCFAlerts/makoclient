@@ -24,6 +24,7 @@ use mako_render::crack::Crack;
 use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
+use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
@@ -113,6 +114,7 @@ use crate::teardown;
 use crate::text::{colored_glyphs, span_lines, spans_width};
 use crate::text_field;
 use crate::tile_view::TileView;
+use crate::ui_style::ChatStyle;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
@@ -150,6 +152,8 @@ fn orb_pitch(first: f32, second: f32) -> f32 {
 const EFFECT_WATER_BREATHING: u8 = 13;
 const INVISIBILITY: u8 = 14;
 const OWN_FLAG_INVISIBLE: u8 = 0x20;
+const OWN_FLAG_BURNING: u8 = 0x01;
+const PUMPKIN: u16 = 86;
 const EFFECT_BLINDNESS: u8 = 15;
 const EFFECT_NIGHT_VISION: u8 = 16;
 const ENCHANTMENT_RESPIRATION: i16 = 5;
@@ -278,6 +282,9 @@ pub struct App {
     cinematic_mouse: [f64; 2],
     cinematic_sample_pending: bool,
     free_fly: bool,
+    own_burning: bool,
+    chat_style: ChatStyle,
+    fire_ticks: f64,
     input: Input,
     grabbed: bool,
     clicker: Clicker,
@@ -395,6 +402,7 @@ pub struct App {
     game_options: GameOptions,
     limiter: FrameLimiter,
     logic_limiter: FrameLimiter,
+    skip_logic: bool,
     window_activity: WindowActivity,
     background: bool,
     loose_ahead: f32,
@@ -675,6 +683,7 @@ struct ClientAssets {
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     underwater: Option<Image>,
+    overlays: Option<[Image; 2]>,
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
 }
@@ -712,6 +721,10 @@ impl ClientAssets {
             .underwater_texture()
             .map_err(|e| log::warn!("cannot load the 1.8.9 underwater overlay texture: {e}"))
             .ok();
+        let overlays = jar
+            .screen_overlay_textures()
+            .map_err(|e| log::warn!("cannot load the 1.8.9 screen overlay textures: {e}"))
+            .ok();
         let particles = if checker {
             None
         } else {
@@ -739,6 +752,7 @@ impl ClientAssets {
             weather,
             cloud,
             underwater,
+            overlays,
             particles,
             footprint,
         })
@@ -759,6 +773,9 @@ impl ClientAssets {
             && !renderer.set_water_overlay_texture(underwater)
         {
             log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
+        }
+        if let Some([fire, pumpkin]) = &self.overlays {
+            renderer.set_screen_overlay_textures(fire, pumpkin);
         }
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
@@ -1075,6 +1092,9 @@ impl App {
             cinematic_mouse: [0.0; 2],
             cinematic_sample_pending: false,
             free_fly: false,
+            own_burning: false,
+            chat_style: ChatStyle::default(),
+            fire_ticks: 0.0,
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
@@ -1200,6 +1220,7 @@ impl App {
             game_options,
             limiter: FrameLimiter::default(),
             logic_limiter: FrameLimiter::default(),
+            skip_logic: false,
             window_activity: WindowActivity::default(),
             background: false,
             loose_ahead: 0.0,
@@ -1626,7 +1647,7 @@ impl App {
         let mut hud = Hud::new(self.font.clone());
         hud.items = self.item_icons.clone();
         hud.set_lang(self.lang.clone());
-        hud.set_chat_settings(ChatSettings::from_options(&self.game_options));
+        hud.set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
         hud.local = self.sandbox.is_some();
         hud
     }
@@ -2256,7 +2277,8 @@ impl App {
             self.ambient.clear();
             self.mods.zoom.cancel();
             self.mods.cooldowns.reset();
-            self.sim.respawn();
+            self.sim.respawn(changes.dimension.is_none());
+            self.own_burning = false;
             self.vehicle = None;
             self.camera_entity = None;
             self.sleeping = None;
@@ -2311,6 +2333,7 @@ impl App {
         }
         if let Some(flags) = changes.own_flags {
             self.particles.own_potion.invisible = flags & OWN_FLAG_INVISIBLE != 0;
+            self.own_burning = flags & OWN_FLAG_BURNING != 0;
         }
         if changes.finished_use {
             self.clicker
@@ -2484,7 +2507,7 @@ impl App {
         let spawn = survival.respawn(&mut self.world, bed_surroundings.as_ref());
         let bed_missing = survival.take_bed_missing();
         self.sleeping = None;
-        self.sim.respawn();
+        self.sim.respawn(false);
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.clicker = Clicker::default();
@@ -3417,6 +3440,51 @@ impl App {
         eye_fog_target(self.brightness_at(feet), u32::from(self.view_chunks()))
     }
 
+    fn is_burning(&self) -> bool {
+        match &self.survival {
+            Some(survival) => survival.vitals().is_burning(),
+            None => self.own_burning,
+        }
+    }
+
+    fn hud_speed(&self) -> Option<(f32, f32)> {
+        let player = &self.sim.player;
+        self.sim.is_active().then(|| {
+            let per_second = mako_render::daylight::TICKS_PER_SECOND;
+            let flat = (player.x - player.prev_x).hypot(player.z - player.prev_z) * per_second;
+            let height = (player.y - player.prev_y) * per_second;
+            (flat as f32, height as f32)
+        })
+    }
+
+    fn hud_saturation(&self) -> Option<f32> {
+        self.has_vitals().then_some(self.saturation)
+    }
+
+    fn overlay_view(&mut self, dt: f32) -> OverlayView {
+        self.fire_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
+        if !self.in_game || !self.sim.is_active() {
+            return OverlayView::default();
+        }
+        let first = self.view_perspective() == Perspective::First
+            && self.camera_entity.is_none()
+            && !self.free_fly;
+        let burning = first && self.gamemode != 3 && self.is_burning();
+        let fire = burning.then_some(FireView {
+            frame: self.fire_ticks as u64,
+            drop: self.mods.visual.fire_drop,
+            alpha: FIRE_ALPHA * self.mods.visual.fire_alpha,
+        });
+        let helmet = self
+            .world
+            .inventory
+            .slot(mako_world::inventory::ARMOR_START);
+        OverlayView {
+            fire,
+            pumpkin: first && helmet.is_some_and(|stack| stack.item == PUMPKIN),
+        }
+    }
+
     fn water_view(&self, sky: &SkyState) -> Option<mako_render::water_overlay::WaterView> {
         if !self.in_game
             || sky.medium != Medium::Water
@@ -3597,7 +3665,7 @@ impl App {
         if self.game_options != before {
             self.apply_options();
             self.hud
-                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
             self.send_client_settings();
         }
         if outcome.language {
@@ -4469,6 +4537,7 @@ impl App {
         let view = Viewport::new(width, height, self.gui_scale(width, height));
         self.mod_menu.set_options(&self.game_options);
         let info = self.hud_info();
+        let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
@@ -4506,6 +4575,8 @@ impl App {
             block: None,
             packs: &pack_names,
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
+            speed: hud_speed,
+            saturation: hud_saturation,
             sample: false,
         };
         let outcome = match event {
@@ -4617,7 +4688,7 @@ impl App {
             }
             self.apply_options();
             self.hud
-                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
         }
         if self.mod_menu.take_save() {
             self.save_options();
@@ -5800,6 +5871,7 @@ impl App {
         let t = self.animator.partial();
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let tick = self.fire_ticks as u64;
         for (id, entity) in self.world.entities.iter() {
             if !entity.is_burning() {
                 continue;
@@ -5818,7 +5890,11 @@ impl App {
                 _ => continue,
             };
             let sample = motion.sample(t);
-            mesh.fire(sample.position, width, height, right, -forward, sample.age);
+            mesh.fire(sample.position, width, height, right, -forward, tick);
+        }
+        if self.is_burning() && self.view_perspective().is_third() && self.sim.is_active() {
+            let feet = self.sim.eye_position() - Vec3::Y * self.sim.player.eye_height();
+            mesh.fire(feet, 0.6, 1.8, right, -forward, tick);
         }
     }
 
@@ -6288,6 +6364,20 @@ impl App {
         let walls = border_view::walls(&self.world.border, eye, reach, now, scroll);
         for wall in walls.into_iter().flatten() {
             mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+        }
+    }
+
+    fn low_health(&self, now: Instant) -> f32 {
+        let Some(warning) = self.mods.visual.low_health.filter(|_| self.has_vitals()) else {
+            return 0.0;
+        };
+        let survival = self.gamemode == 0 || self.gamemode == 2;
+        let seconds = now
+            .saturating_duration_since(self.session_started_at)
+            .as_secs_f32();
+        match self.health.filter(|_| survival) {
+            Some(health) => warning.amount(health, seconds),
+            None => 0.0,
         }
     }
 
@@ -6837,6 +6927,17 @@ impl App {
         }
     }
 
+    fn world_paused(&self) -> bool {
+        self.sandbox.is_some()
+            && matches!(
+                self.hud.screen,
+                Screen::Paused
+                    | Screen::Achievements
+                    | Screen::Statistics
+                    | Screen::ConfirmAccountSwitch
+            )
+    }
+
     fn step_logic(&mut self, now: Instant) -> (bool, bool) {
         let elapsed = now.duration_since(self.last_logic).as_secs_f32();
         self.last_logic = now;
@@ -6878,14 +6979,7 @@ impl App {
 
         self.hud.stats.advance(Instant::now());
 
-        let world_paused = self.sandbox.is_some()
-            && matches!(
-                self.hud.screen,
-                Screen::Paused
-                    | Screen::Achievements
-                    | Screen::Statistics
-                    | Screen::ConfirmAccountSwitch
-            );
+        let world_paused = self.world_paused();
         if self.in_game {
             self.poll_practice(world_paused);
             self.sync_far_distance();
@@ -6974,6 +7068,7 @@ impl App {
         };
         let logic_wait = self.logic_limiter.wait_until(now, Some(logic));
         if frame_wait.is_none() {
+            self.skip_logic = logic_wait.is_some();
             event_loop.set_control_flow(ControlFlow::Poll);
             match (DRAW_IN_ABOUT_TO_WAIT, &self.gfx) {
                 (true, _) => self.redraw(event_loop),
@@ -7014,7 +7109,11 @@ impl App {
         self.drive_stats_scene(now);
         let mut t_phase = now;
 
-        let (world_paused, ran_physics) = self.step_logic(now);
+        let (world_paused, ran_physics) = if std::mem::take(&mut self.skip_logic) {
+            (self.world_paused(), false)
+        } else {
+            self.step_logic(now)
+        };
         if !ran_physics && self.in_game && (!self.sim.is_active() || self.free_fly) {
             let speed = if self.input.fast() {
                 FLY_SPEED * FAST_MULTIPLIER
@@ -7051,10 +7150,12 @@ impl App {
         }
         let sky_state = self.sky_state();
         let water_view = self.water_view(&sky_state);
+        let overlay_view = self.overlay_view(dt);
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.advance_block_animations(f64::from(dt));
             gfx.renderer.set_sky_state(sky_state);
             gfx.renderer.set_water_view(water_view);
+            gfx.renderer.set_screen_overlay(overlay_view);
             gfx.renderer.set_torch_flicker(self.torch_flicker.value());
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
             let mut clouds = cloud_settings(&self.game_options);
@@ -7109,6 +7210,13 @@ impl App {
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
         self.hud.border_warning = self.border_warning(now);
+        self.hud.low_health = self.low_health(now);
+        self.hud.server_ui.set_style(self.mods.ui);
+        if self.chat_style != self.mods.ui.chat {
+            self.chat_style = self.mods.ui.chat;
+            self.hud
+                .set_chat_settings(ChatSettings::new(&self.game_options, self.chat_style));
+        }
         let render_camera = self.render_camera(dt);
         #[cfg(feature = "frame-log")]
         let camera_read = Instant::now();
@@ -7208,8 +7316,10 @@ impl App {
         let waypoint_scope = self.waypoint_scope();
         let marker_style = self.marker_style().zip(waypoint_scope.clone());
         let waypoint_view = self.marker_view(&render_camera);
+        let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
+        gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
         gfx.renderer.set_outline_style(self.mods.visual.outline);
         gfx.renderer
             .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
@@ -7297,6 +7407,8 @@ impl App {
             block: self.block_info.view(held_item),
             packs: &pack_names,
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
+            speed: hud_speed,
+            saturation: hud_saturation,
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
@@ -8091,6 +8203,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        self.skip_logic = false;
         if std::mem::take(&mut self.background) {
             self.limiter.reset();
             self.logic_limiter.reset();
@@ -8637,6 +8750,7 @@ mod tests {
         app.enter_world_in(&saves, &folder);
         app.open_screen(Screen::Paused);
         assert_eq!(app.step_logic(Instant::now()), (true, false));
+        assert!(app.world_paused());
 
         app.open_screen(Screen::ConfirmAccountSwitch);
         assert_eq!(app.step_logic(Instant::now()), (true, false));

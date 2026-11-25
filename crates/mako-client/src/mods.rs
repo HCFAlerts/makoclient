@@ -14,6 +14,7 @@ use crate::crosshair::Crosshair;
 use crate::debug_screen;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
+use crate::ui_style::UiStyle;
 use crate::visual::Visual;
 
 const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
@@ -39,6 +40,7 @@ pub struct Mods {
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
     pub visual: Visual,
+    pub ui: UiStyle,
     pub chunk_borders: Option<ChunkBorders>,
     pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
@@ -90,6 +92,7 @@ impl Mods {
             memory: ProcessMemory::default(),
             crosshair: None,
             visual: Visual::default(),
+            ui: UiStyle::default(),
             chunk_borders: None,
             tooltip_scroll: None,
             path,
@@ -178,6 +181,8 @@ impl Mods {
         }
         let visual = Visual::from_config(&self.config, |id| self.active(id));
         self.visual = visual;
+        let ui = UiStyle::from_config(&self.config, |id| self.active(id));
+        self.ui = ui;
         self.chunk_borders = self
             .active(mako_mods::CHUNK_BORDERS)
             .then(|| ChunkBorders::from_config(&self.config));
