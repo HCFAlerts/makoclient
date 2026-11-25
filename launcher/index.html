@@ -147,10 +147,9 @@
             Not now
           </button>
         </div>
-        <div class="banner" data-art="ocean" data-focus="240,110" data-top="30">
-          <div class="scene-clip" aria-hidden="true">
-            <canvas class="scene" id="scene"></canvas>
-          </div>
+        <div class="banner" id="hero">
+          <div class="banner-art" aria-hidden="true"></div>
+
           <div class="hero">
             <div class="beta-gate" id="beta-gate" hidden>
               <p id="beta-gate-text"></p>
@@ -186,9 +185,6 @@
                 <span data-icon="chevron"></span>
               </button>
             </div>
-            <button id="singleplayer" class="hero-pill singleplayer-button" type="button" disabled>
-              <span data-icon="play"></span><span>Singleplayer</span>
-            </button>
           </div>
           <div class="hero-corner start">
             <div class="launch-status files-status" id="files-status" hidden>
@@ -253,7 +249,7 @@
               <button class="news-card" type="button" data-news="changelog">
                 <span
                   class="news-art"
-                  data-art="breach"
+                  data-art="storm"
                   data-focus="150,48"
                   aria-hidden="true"
                 ></span
@@ -303,39 +299,25 @@
       <section
         id="page-servers"
         class="page servers-page"
-        aria-labelledby="servers-heading"
+        aria-labelledby="servers-page-heading"
         hidden
       >
-        <div class="page-strip" data-art="ocean" data-focus="300,150" data-top="40" aria-hidden="true"></div>
+        <div class="page-strip" data-hero="glow" aria-hidden="true"><div class="banner-art"></div></div>
         <div class="page-head">
-          <h1 id="servers-heading">Servers</h1>
-          <button class="btn accent" id="servers-launch" type="button">
-            <span data-icon="play"></span>Launch Mako
-          </button>
+          <h1 id="servers-page-heading">Servers</h1>
+          <div class="page-actions">
+            <button class="btn" id="server-add" type="button">
+              <span data-icon="plus"></span>Add server
+            </button>
+            <button class="btn accent" id="servers-launch" type="button">
+              <span data-icon="play"></span>Launch Mako
+            </button>
+          </div>
         </div>
         <p class="page-lede">
-          Servers live in the game. Open Multiplayer on the title screen.
+          Servers you save here also show up in Multiplayer in the game.
         </p>
-        <div class="settings-grid">
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Server browser</span>
-              <small>Multiplayer on the title screen lists the servers you can join</small>
-            </div>
-          </article>
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Direct connect</span>
-              <small>Type an address and join that server at once</small>
-            </div>
-          </article>
-          <article class="setting-card">
-            <div class="setting-head">
-              <span>Saved servers</span>
-              <small>Add, edit and remove the servers you play on</small>
-            </div>
-          </article>
-        </div>
+        <ul class="server-list" id="server-list" aria-label="Saved servers"></ul>
       </section>
       <section
         id="page-mods"
@@ -343,7 +325,7 @@
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="page-strip" data-art="storm" data-focus="120,80" data-top="40" aria-hidden="true"></div>
+        <div class="page-strip" data-hero="glow" aria-hidden="true"><div class="banner-art"></div></div>
         <div class="page-head">
           <h1 id="mods-heading">Mods</h1>
           <p class="page-note">Peakstone mods are coming soon</p>
@@ -412,7 +394,7 @@
           </label>
           <label class="setting-card" for="auto-update" data-updates hidden>
             <div class="setting-head">
-              <span>Automatic updates</span>
+              <span>Automatic updates<button class="info-tip" type="button" aria-label="More about automatic updates" aria-expanded="false" data-info="Checks for a new launcher and game version in the background. It installs the update when the game is closed. Turn it off to update only when you press Check for updates."><span data-icon="info"></span></button></span>
               <small>Install new versions when the game is closed</small>
             </div>
             <div class="setting-control">
@@ -423,7 +405,7 @@
           </label>
           <fieldset class="setting-card" data-updates hidden>
             <div class="setting-head">
-              <legend>Update channel</legend>
+              <legend>Update channel<button class="info-tip" type="button" aria-label="More about the update channel" aria-expanded="false" data-info="Stable gets releases that are already tested. Experimental gets new features first, but may have more bugs. Switching never installs an older version."><span data-icon="info"></span></button></legend>
               <small>Experimental gets new features first</small>
             </div>
             <div class="radio-row">
@@ -446,7 +428,7 @@
           <h2 class="settings-group" id="video-heading">Video</h2>
           <div class="setting-card quick-setup-card">
             <div class="setting-head">
-              <span>Optimize for your PC</span>
+              <span>Optimize for your PC<button class="info-tip" type="button" aria-label="More about Optimize for your PC" aria-expanded="false" data-info="Runs a short test of each graphics API on this computer. It keeps the fastest one and picks matching settings. You can undo it afterwards."><span data-icon="info"></span></button></span>
               <small id="quick-setup-summary">Find the fastest graphics API and the best settings for this PC. About 30 seconds</small>
             </div>
             <div class="update-check-row">
@@ -470,7 +452,7 @@
           <h2 class="settings-group" id="privacy-heading">Privacy</h2>
           <label class="setting-card" for="crash-reports">
             <div class="setting-head">
-              <span>Send crash reports automatically</span>
+              <span>Send crash reports automatically<button class="info-tip" type="button" aria-label="More about crash reports" aria-expanded="false" data-info="When the game crashes, the error text, game version, system and graphics card are sent to us. Your name, account and IP address are not sent. It is on by default."><span data-icon="info"></span></button></span>
               <small>Helps us fix crashes. No name, account or IP address</small>
             </div>
             <div class="setting-control">
@@ -481,7 +463,7 @@
           </label>
           <label class="setting-card" for="analytics">
             <div class="setting-head">
-              <span>Share usage statistics and benchmark results</span>
+              <span>Share usage statistics and benchmark results<button class="info-tip" type="button" aria-label="More about usage statistics" aria-expanded="false" data-info="Sends game version, system, graphics card, FPS, play time and benchmark results with a random install ID. It never sends your name, account, servers or chat. It stays off until you allow it."><span data-icon="info"></span></button></span>
               <small>Game version, system, FPS, play time and benchmark results. Off until you allow it</small>
             </div>
             <div class="setting-control">
@@ -491,9 +473,14 @@
             </div>
           </label>
           <details class="setting-card data-list" id="data-list">
-            <summary class="setting-head">
-              <span>What we send</span>
-              <small>No ads. We never sell player data. This is the full list</small>
+            <summary class="data-summary">
+              <span class="setting-head">
+                <span>What we send</span>
+                <small>No ads. We never sell player data. This is the full list</small>
+              </span>
+              <span class="expand-hint" aria-hidden="true">
+                <span class="expand-label"></span><span data-icon="chevron"></span>
+              </span>
             </summary>
             <dl>
               <div>
@@ -787,6 +774,54 @@
         <button class="btn accent" id="consent-allow" type="button" autofocus>Allow</button>
       </div>
     </dialog>
+    <dialog id="server-dialog" aria-labelledby="server-title">
+      <form class="server-form" id="server-form" method="dialog" novalidate>
+        <div class="dialog-heading">
+          <h2 id="server-title">Add server</h2>
+        </div>
+        <label class="server-field" for="server-name">
+          <span>Name</span>
+          <input
+            id="server-name"
+            maxlength="32"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Minecraft Server"
+            required
+          />
+        </label>
+        <label class="server-field" for="server-address">
+          <span>Address</span>
+          <input
+            id="server-address"
+            maxlength="128"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="mc.example.net"
+            required
+          />
+        </label>
+        <p class="field-help" id="server-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="btn" id="server-cancel" type="button">Cancel</button>
+          <button class="btn accent" id="server-save" type="submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog
+      id="server-remove-dialog"
+      aria-labelledby="server-remove-title"
+      aria-describedby="server-remove-text"
+    >
+      <div class="dialog-heading">
+        <h2 id="server-remove-title">Remove server?</h2>
+      </div>
+      <p class="dialog-description" id="server-remove-text"></p>
+      <div class="dialog-actions">
+        <button class="btn" id="server-remove-cancel" type="button" autofocus>Cancel</button>
+        <button class="btn danger" id="server-remove-confirm" type="button">Remove</button>
+      </div>
+    </dialog>
     <dialog id="version-dialog" aria-labelledby="version-title">
       <div class="dialog-heading">
         <div class="version-heading">
@@ -828,16 +863,16 @@
         <form class="version-settings" id="version-settings">
           <h3>Game settings</h3>
           <label class="option-row" for="start-server">
-            <span>Start in<small>Where PLAY takes you</small></span>
+            <span>Start in<button class="info-tip" type="button" aria-label="More about Start in" aria-expanded="false" data-info="Choose where the PLAY button takes you: the main menu, or straight into a saved server."><span data-icon="info"></span></button><small>Where PLAY takes you</small></span>
             <select id="start-server"></select>
           </label>
           <label class="option-row" for="version-graphics-api" id="version-graphics-api-row">
-            <span>Graphics API<small>Auto suits most computers</small></span>
+            <span>Graphics API<button class="info-tip" type="button" aria-label="More about the graphics API" aria-expanded="false" data-info="The way the game talks to your graphics card. Automatic tries a safe order. If the game crashes or looks wrong, try another one. The choices depend on your system."><span data-icon="info"></span></button><small>Auto suits most computers</small></span>
             <select id="version-graphics-api"></select>
           </label>
           <label class="option-row" for="keep-open">
             <span
-              >Launcher while playing<small>Comes back when the game closes</small></span
+              >Launcher while playing<button class="info-tip" type="button" aria-label="More about the launcher window" aria-expanded="false" data-info="Hide closes the launcher window while the game runs and brings it back when the game closes. Keep open leaves it on screen."><span data-icon="info"></span></button><small>Comes back when the game closes</small></span
             >
             <select id="keep-open">
               <option value="hide">Hide</option>
@@ -845,7 +880,7 @@
             </select>
           </label>
           <label class="option-row" for="instance-vsync">
-            <span>Vertical sync<small>Match the frame rate to your monitor</small></span>
+            <span>Vertical sync<button class="info-tip" type="button" aria-label="More about vertical sync" aria-expanded="false" data-info="Locks the frame rate to your monitor refresh rate. This stops screen tearing and saves power, but caps your FPS and can add a little input delay. Turn it off for the highest FPS."><span data-icon="info"></span></button><small>Match the frame rate to your monitor</small></span>
             <input type="checkbox" id="instance-vsync" />
           </label>
           <label

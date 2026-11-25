@@ -1,6 +1,8 @@
 import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
-import { startScene } from "./scene.js";
+import { startInfoTips } from "./info-tips.js";
+import { applyHero, DEFAULT_HERO, heroById } from "./heroes.js";
+import { quickServers, serverFormError } from "./servers-ui.js";
 import {
   changedIds,
   importErrorMessage,
@@ -83,7 +85,11 @@ const previewCatalogue = {
 };
 
 decorate();
-startScene(document.getElementById("scene"));
+startInfoTips();
+applyHero(
+  document.getElementById("hero"),
+  heroById(preview ? previewOptions.get("hero") : DEFAULT_HERO),
+);
 
 const ART = {
   ocean: [480, 270],
@@ -123,12 +129,6 @@ function fitArt(element) {
   const artTop = place(box.height, height, fy, top);
   element.style.setProperty("background-size", `${artWidth}px ${artHeight}px`);
   element.style.setProperty("background-position", `${left}px ${artTop}px`);
-  const scene = element.querySelector(":scope > .scene-clip > canvas");
-  if (scene) {
-    scene.style.width = `${artWidth}px`;
-    scene.style.height = `${artHeight}px`;
-    scene.style.transform = `translate(${left}px, ${artTop}px)`;
-  }
 }
 
 const artObserver = new ResizeObserver((entries) => {
@@ -170,6 +170,7 @@ function page(name) {
     else button.removeAttribute("aria-current");
   });
   document.body.dataset.page = name;
+  if (name === "servers" && state) loadServers();
   renderUpdate();
   $("main").scrollTo(0, 0);
 }
@@ -291,7 +292,6 @@ function renderBetaGate() {
   const locked = gate === "locked";
   $("#beta-gate").hidden = !locked;
   $(".launch-split").hidden = locked;
-  $("#singleplayer").hidden = locked;
   $("#servers-launch").hidden = locked;
   $("#beta-gate-text").textContent = account().beta?.offline
     ? "Could not reach the beta server. Check your connection."
@@ -368,7 +368,6 @@ function updateSession() {
   launch.dataset.state = phase;
   $("#launch-label").textContent = label;
   $("#servers-launch").disabled = launch.disabled;
-  $("#singleplayer").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
   renderGameFiles();
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
@@ -376,6 +375,13 @@ function updateSession() {
   $("#game-version").disabled = busy || session.running || filesRunning();
   document.querySelectorAll(".quick-server").forEach((button) => {
     button.disabled = launch.disabled;
+  });
+  const locked = serversLocked();
+  document.querySelectorAll("#server-add, .server-change").forEach((button) => {
+    button.disabled = locked;
+    button.title = locked
+      ? "Close the game to change saved servers"
+      : (button.getAttribute("aria-label") ?? "");
   });
   renderSessionNotice(session);
   maybeShowCrash();
@@ -1140,11 +1146,14 @@ async function launch(command = "launch_client", args = undefined) {
   await run("launch", command, args, () => notice(null));
 }
 
-const previewServers = [
-  { name: "Local test server", address: "127.0.0.1:25570", icon: null },
-  { name: "Practice", address: "practice.example", icon: null },
-  { name: "Bridge duels", address: "duels.example", icon: null },
-];
+let previewServers = previewOptions.has("servers")
+  ? [
+      { name: "Local test server", address: "127.0.0.1:25570", icon: null },
+      { name: "Practice", address: "practice.example", icon: null },
+      { name: "Bridge duels", address: "duels.example", icon: null },
+      { name: "Hypixel", address: "mc.hypixel.net", icon: null },
+    ]
+  : [];
 
 function reachText(reach) {
   if (reach === undefined) return ["checking", "Checking…"];
@@ -1183,28 +1192,193 @@ function serverButton(server) {
   return button;
 }
 
+function serverRow(server) {
+  const row = document.createElement("li");
+  row.className = "server-row";
+  const join = serverButton(server);
+  const address = document.createElement("span");
+  address.className = "server-address";
+  address.textContent = server.address;
+  join.querySelector(".server-name").after(address);
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "icon-button server-change";
+  edit.setAttribute("aria-label", `Edit ${server.name || server.address}`);
+  edit.title = "Edit";
+  edit.innerHTML = '<span data-icon="pencil"></span>';
+  edit.addEventListener("click", () => openServerForm(server));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "icon-button server-change";
+  remove.setAttribute("aria-label", `Remove ${server.name || server.address}`);
+  remove.title = "Remove";
+  remove.innerHTML = '<span data-icon="trash"></span>';
+  remove.addEventListener("click", () => confirmServerRemove(server));
+  row.append(join, edit, remove);
+  return row;
+}
+
+function addServerButton(className) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.innerHTML = '<span data-icon="plus"></span><span>Add server</span>';
+  button.addEventListener("click", () => openServerForm(null));
+  return button;
+}
+
 function renderServers() {
   const box = $("#quick-servers");
   if (savedServers.length === 0) {
-    const empty = document.createElement("button");
-    empty.type = "button";
+    const empty = document.createElement("div");
     empty.className = "quick-empty";
-    empty.textContent = "No saved servers yet";
-    empty.title = "Save servers in the game's Multiplayer screen to join them from here";
-    empty.addEventListener("click", () => page("servers"));
+    const text = document.createElement("span");
+    text.textContent = "No saved servers yet";
+    empty.append(text, addServerButton("link accent"));
     box.replaceChildren(empty);
-  } else box.replaceChildren(...savedServers.map(serverButton));
+  } else box.replaceChildren(...quickServers(savedServers).map(serverButton));
   decorate(box);
   box.hidden = false;
   $("#servers-note").textContent = savedServers.length
     ? `${savedServers.length} saved`
     : "";
+  const list = $("#server-list");
+  if (savedServers.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "server-empty";
+    const text = document.createElement("span");
+    text.textContent = "No saved servers yet";
+    empty.append(text, addServerButton("btn"));
+    list.replaceChildren(empty);
+  } else list.replaceChildren(...savedServers.map(serverRow));
+  decorate(list);
   updateSession();
 }
 
+function serversLocked() {
+  return Boolean(state?.session.running || pending === "launch");
+}
+
+const serverDialog = $("#server-dialog");
+const serverRemoveDialog = $("#server-remove-dialog");
+let editingServer = null;
+let removingServer = null;
+let savingServers = false;
+
+function showServerError(message) {
+  $("#server-error").hidden = !message;
+  $("#server-error").textContent = message ?? "";
+}
+
+function openServerForm(server) {
+  if (serversLocked()) {
+    notify("Close the game first, or change servers in its Multiplayer screen.");
+    return;
+  }
+  editingServer = server;
+  $("#server-title").textContent = server ? "Edit server" : "Add server";
+  $("#server-name").value = server ? server.name : "";
+  $("#server-address").value = server ? server.address : "";
+  showServerError(null);
+  serverDialog.showModal();
+  $("#server-name").focus();
+}
+
+function indexed(servers) {
+  return servers.map((server, index) => ({ ...server, index }));
+}
+
+function previewServerChange(command, { index, current, name, address }) {
+  const list = [...previewServers];
+  if (command !== "add_server" && list[index]?.address !== current)
+    throw new Error("The server list changed. Reload it and try again.");
+  const entry = { name: name?.trim(), address: address?.trim() };
+  if (command === "add_server") list.push({ ...entry, icon: null });
+  else if (command === "edit_server") list[index] = { ...list[index], ...entry };
+  else list.splice(index, 1);
+  previewServers = list;
+  return indexed(list);
+}
+
+async function changeServers(command, args, onError) {
+  if (savingServers) return false;
+  savingServers = true;
+  try {
+    savedServers = preview
+      ? previewServerChange(command, args)
+      : await invoke(command, args);
+    renderServers();
+    pingServers();
+    return true;
+  } catch (error) {
+    onError(errorText(error));
+    return false;
+  } finally {
+    savingServers = false;
+  }
+}
+
+$("#server-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("#server-name").value;
+  const address = $("#server-address").value;
+  const problem = serverFormError(name, address);
+  showServerError(problem);
+  if (problem) return;
+  const saved = editingServer
+    ? await changeServers(
+        "edit_server",
+        {
+          index: editingServer.index,
+          current: editingServer.address,
+          name,
+          address,
+        },
+        showServerError,
+      )
+    : await changeServers("add_server", { name, address }, showServerError);
+  if (saved) {
+    serverDialog.close();
+    notify(editingServer ? "Server saved." : "Server added.");
+  }
+});
+$("#server-cancel").addEventListener("click", () => serverDialog.close());
+$("#server-add").addEventListener("click", () => openServerForm(null));
+
+function confirmServerRemove(server) {
+  if (serversLocked()) {
+    notify("Close the game first, or change servers in its Multiplayer screen.");
+    return;
+  }
+  removingServer = server;
+  $("#server-remove-text").textContent =
+    `${server.name || server.address} (${server.address}) will be removed from your saved servers here and in the game.`;
+  serverRemoveDialog.showModal();
+}
+
+$("#server-remove-cancel").addEventListener("click", () =>
+  serverRemoveDialog.close(),
+);
+$("#server-remove-confirm").addEventListener("click", async () => {
+  if (!removingServer) return;
+  const { index, address } = removingServer;
+  if (
+    await changeServers("remove_server", { index, current: address }, (message) =>
+      notify(message),
+    )
+  ) {
+    serverRemoveDialog.close();
+    notify("Server removed.");
+  }
+});
+
 async function pingServers() {
+  const shown =
+    document.body.dataset.page === "servers"
+      ? savedServers
+      : quickServers(savedServers);
   await Promise.all(
-    savedServers.map(async ({ address }) => {
+    shown.map(async ({ address }) => {
       try {
         serverReach.set(
           address,
@@ -1223,9 +1397,7 @@ async function pingServers() {
 async function loadServers() {
   try {
     savedServers = preview
-      ? previewOptions.has("servers")
-        ? previewServers
-        : []
+      ? indexed(previewServers)
       : await invoke("saved_servers");
   } catch {
     savedServers = [];
@@ -1259,9 +1431,6 @@ $("#files-cancel").addEventListener("click", () => {
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
-$("#singleplayer").addEventListener("click", () =>
-  launch("launch_singleplayer"),
-);
 
 async function openBetaPage(target) {
   if (preview) {
@@ -2528,7 +2697,8 @@ try {
   document.body.dataset.ready = "true";
   loadServers();
   setInterval(() => {
-    if (!document.hidden && document.body.dataset.page === "play") loadServers();
+    if (!document.hidden && ["play", "servers"].includes(document.body.dataset.page))
+      loadServers();
   }, SERVER_POLL);
   setInterval(() => {
     if (!document.hidden) refresh();
