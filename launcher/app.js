@@ -291,7 +291,6 @@ function renderBetaGate() {
   const locked = gate === "locked";
   $("#beta-gate").hidden = !locked;
   $(".launch-split").hidden = locked;
-  $("#singleplayer").hidden = locked;
   $("#servers-launch").hidden = locked;
   $("#beta-gate-text").textContent = account().beta?.offline
     ? "Could not reach the beta server. Check your connection."
@@ -368,7 +367,6 @@ function updateSession() {
   launch.dataset.state = phase;
   $("#launch-label").textContent = label;
   $("#servers-launch").disabled = launch.disabled;
-  $("#singleplayer").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
   renderGameFiles();
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
@@ -1259,9 +1257,6 @@ $("#files-cancel").addEventListener("click", () => {
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
-$("#singleplayer").addEventListener("click", () =>
-  launch("launch_singleplayer"),
-);
 
 async function openBetaPage(target) {
   if (preview) {

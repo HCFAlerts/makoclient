@@ -342,14 +342,6 @@ async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>)
 }
 
 #[tauri::command]
-async fn launch_singleplayer(
-    app: tauri::AppHandle,
-    state: State<'_, Mutex<Launcher>>,
-) -> CommandResult {
-    start_client(app, state, process::Start::Singleplayer).await
-}
-
-#[tauri::command]
 async fn join_server(
     app: tauri::AppHandle,
     state: State<'_, Mutex<Launcher>>,
@@ -939,7 +931,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer, join_server, saved_servers, ping_server, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, ping_server, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

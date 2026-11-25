@@ -72,7 +72,6 @@ pub struct ClientProcess {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     Multiplayer,
-    Singleplayer,
     Join(String),
 }
 
@@ -114,7 +113,6 @@ pub fn arguments(
     }
     match start {
         Start::Multiplayer => {}
-        Start::Singleplayer => args.push("--singleplayer".into()),
         Start::Join(address) => {
             if !crate::servers::valid_address(&address) {
                 anyhow::bail!("That server address is not valid.");
@@ -588,13 +586,6 @@ mod tests {
             expected.push("--checker");
         }
         assert_eq!(arguments(&preferences, None, Start::Multiplayer)?, expected);
-        let mut singleplayer: Vec<String> =
-            expected.iter().map(|item| (*item).to_string()).collect();
-        singleplayer.push("--singleplayer".into());
-        assert_eq!(
-            arguments(&preferences, None, Start::Singleplayer)?,
-            singleplayer
-        );
         let joined: Vec<String> = expected
             .iter()
             .map(|item| (*item).to_string())

@@ -7,7 +7,6 @@ const COMMANDS: &[&str] = &[
     "get_state",
     "save_preferences",
     "launch_client",
-    "launch_singleplayer",
     "join_server",
     "saved_servers",
     "ping_server",
