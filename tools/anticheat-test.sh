@@ -174,8 +174,13 @@ for scenario in "${scenarios[@]}"; do
   rows+=("$scenario|$status|$bot_flags|${bot_checks:--}|$tgt_flags|${tgt_checks:--}|${actions:--}")
   if [[ -n "${MAKO_TICK_TRACE:-}" && "$status" == FLAGGED ]]; then
     echo "== $scenario tick trace"
-    tail -n +"$((marker + 1))" "$log" | grep -a "Grim > $name failed" || true
-    grep -a 'tick trace' "$runs/$scenario.client.log" | sed 's/^.*tick trace/tick trace/' || true
+    tail -n +"$((marker + 1))" "$log" | grep -aE " ($name|$target_name) failed " || true
+    trace_of="s/^\\[[^T]*T([0-9:]+)Z[^]]*\\] tick trace/\\1 tick trace/"
+    grep -a 'tick trace' "$runs/$scenario.client.log" | sed -E "$trace_of" || true
+    if [[ "$tgt_flags" != 0 && -f "$runs/$scenario.target.log" ]]; then
+      echo "== $scenario target tick trace"
+      grep -a 'tick trace' "$runs/$scenario.target.log" | sed -E "$trace_of" || true
+    fi
   fi
 done
 
