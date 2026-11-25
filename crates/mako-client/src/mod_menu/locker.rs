@@ -412,7 +412,13 @@ impl ModMenu {
             };
             cosmetics_icon(ui, middle, (cape_w * 0.26).max(3.0), icon);
         } else {
-            cape_art(ui, art, middle, well.h * 0.68, if open { 1.0 } else { 0.35 });
+            cape_art(
+                ui,
+                art,
+                middle,
+                well.h * 0.68,
+                if open { 1.0 } else { 0.35 },
+            );
         }
 
         let corner = (well.x + well.w - 7.0, well.y + 7.0);
@@ -501,13 +507,12 @@ impl ModMenu {
         );
         let text_w = (row.x - 12.0 - inner.x).max(0.0);
 
-        let mut lines: Vec<(String, f32, Weight, Color)> = Vec::with_capacity(4);
-        lines.push((
+        let mut lines: Vec<(String, f32, Weight, Color)> = vec![(
             fit(ui, choice.label(), 7.2, Weight::SemiBold, text_w),
             7.2,
             Weight::SemiBold,
             rgb(TEXT),
-        ));
+        )];
         let hint = if open {
             choice.hint()
         } else {
