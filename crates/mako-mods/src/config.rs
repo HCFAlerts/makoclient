@@ -666,6 +666,68 @@ mod tests {
     }
 
     #[test]
+    fn old_crosshair_settings_keep_their_meaning_and_new_ones_default() {
+        let json = r#"{"mods":{"custom_crosshair":{"enabled":true,"settings":{"shape":"Gapped cross","size":8,"color":"Yellow","thickness":2,"gap":3,"outline":true}}}}"#;
+        let config = ModConfig::from_json(json).unwrap();
+        let id = CUSTOM_CROSSHAIR;
+        assert_eq!(config.choice(id, "shape"), 1);
+        assert_eq!(config.choice(id, "color"), 4);
+        assert!(config.flag(id, "outline"));
+        assert_eq!(config.value(id, "size"), Some(SettingValue::Number(8.0)));
+        assert_eq!(config.value(id, "gap"), Some(SettingValue::Number(3.0)));
+        assert_eq!(
+            config.value(id, "opacity"),
+            Some(SettingValue::Number(100.0))
+        );
+        assert_eq!(config.value(id, "scale"), Some(SettingValue::Number(1.0)));
+        assert_eq!(config.color(id, "custom_color"), 0xffffffff);
+        assert_eq!(config.color(id, "outline_color"), 0x000000ff);
+        assert_eq!(config.color(id, "highlight_color"), 0xff5555ff);
+        for key in [
+            "dot",
+            "vanilla_blend",
+            "third_person",
+            "hide_in_chat",
+            "hide_spectator",
+            "highlight",
+            "fixed_scale",
+        ] {
+            assert!(!config.flag(id, key), "{key}");
+        }
+    }
+
+    #[test]
+    fn new_crosshair_settings_round_trip_and_clamp() {
+        let id = CUSTOM_CROSSHAIR;
+        let mut config = ModConfig::default();
+        assert!(config.set_value(id, "shape", SettingValue::Choice(9)));
+        assert!(!config.set_value(id, "shape", SettingValue::Choice(10)));
+        assert!(config.set_value(id, "color", SettingValue::Choice(5)));
+        assert!(!config.set_value(id, "color", SettingValue::Choice(6)));
+        assert!(config.set_value(id, "custom_color", SettingValue::Color(0x33669900)));
+        assert_eq!(config.color(id, "custom_color"), 0x336699ff);
+        assert!(config.set_value(id, "opacity", SettingValue::Number(500.0)));
+        assert_eq!(
+            config.value(id, "opacity"),
+            Some(SettingValue::Number(100.0))
+        );
+        assert!(config.set_value(id, "opacity", SettingValue::Number(0.0)));
+        assert_eq!(
+            config.value(id, "opacity"),
+            Some(SettingValue::Number(10.0))
+        );
+        assert!(config.set_value(id, "scale", SettingValue::Number(2.3)));
+        assert_eq!(config.value(id, "scale"), Some(SettingValue::Number(2.25)));
+        assert!(config.set_value(id, "outline_thickness", SettingValue::Number(1.5)));
+        assert!(config.set_value(id, "vanilla_blend", SettingValue::Bool(true)));
+        assert!(config.set_value(id, "highlight", SettingValue::Bool(true)));
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.choice(id, "shape"), 9);
+        assert!(loaded.flag(id, "vanilla_blend"));
+    }
+
+    #[test]
     fn nick_text_takes_ampersand_codes_and_keeps_the_limit() {
         let mut config = ModConfig::default();
         assert_eq!(config.nick_text(), DEFAULT_NICK);

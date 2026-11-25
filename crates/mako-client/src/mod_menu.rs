@@ -558,6 +558,8 @@ enum Hit {
     EditorSnap,
     ClearCrosshair,
     ResetCrosshair,
+    UseCrosshairShape,
+    CrosshairTab(bool),
     NickField,
     Flag(Flag),
     Cycle(Cycle, i8),
@@ -679,6 +681,8 @@ impl Hit {
                 | Self::EditorSnap
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
+                | Self::UseCrosshairShape
+                | Self::CrosshairTab(_)
                 | Self::NickField
                 | Self::Flag(_)
                 | Self::Cycle(..)
@@ -900,6 +904,7 @@ pub struct ModMenu {
     hub_opacity: f32,
     hub_tick: Option<Instant>,
     paint_grid: Option<Rect>,
+    crosshair_editor: bool,
     stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
     editor_screen: (f32, f32),
@@ -1868,6 +1873,7 @@ impl ModMenu {
             hub_opacity: 1.0,
             hub_tick: None,
             paint_grid: None,
+            crosshair_editor: false,
             stroke: None,
             elements: Vec::new(),
             editor_screen: (0.0, 0.0),
@@ -2377,7 +2383,12 @@ impl ModMenu {
         self.hub_opacity
     }
 
+    pub fn set_crosshair_editor(&mut self, editor: bool) {
+        self.crosshair_editor = editor;
+    }
+
     pub fn show(&mut self, page: Page) {
+        self.crosshair_editor = false;
         if !matches!(page, Page::Mod(_)) {
             self.from_editor = false;
         }
@@ -3144,6 +3155,11 @@ impl ModMenu {
                     .set_crosshair_pixels(Some(CrosshairPixels::EMPTY));
                 mods.changed();
             }
+            Hit::UseCrosshairShape => {
+                mods.config.set_crosshair_pixels(None);
+                mods.changed();
+            }
+            Hit::CrosshairTab(editor) => self.crosshair_editor = editor,
             Hit::ResetCrosshair => {
                 mods.config.reset(CUSTOM_CROSSHAIR);
                 mods.config
@@ -5173,8 +5189,30 @@ impl ModMenu {
         }
 
         if info.id == CUSTOM_CROSSHAIR {
-            self.draw_crosshair(ui, Rect::new(body.x, y, body.w, body.y + body.h - y), mods);
-            return None;
+            let editor = self.crosshair_editor;
+            let mut x = body.x;
+            for (hit, label, active) in [
+                (Hit::CrosshairTab(false), "Settings", !editor),
+                (Hit::CrosshairTab(true), "Draw your own", editor),
+            ] {
+                self.button(ui, Rect::new(x, y, 100.0, 18.0), hit, label, active);
+                x += 100.0 + 6.0;
+            }
+            if mods.config.crosshair_pixels().is_some() {
+                let rect = Rect::new(x, y, 120.0, 18.0);
+                self.button(
+                    ui,
+                    rect,
+                    Hit::UseCrosshairShape,
+                    "Use shape settings",
+                    false,
+                );
+            }
+            y += 18.0 + GAP;
+            if editor {
+                self.draw_crosshair(ui, Rect::new(body.x, y, body.w, body.y + body.h - y), mods);
+                return None;
+            }
         }
         let column = (body.w * 0.58).floor();
         let list = Rect::new(body.x, y, column, body.y + body.h - y);
@@ -5247,6 +5285,23 @@ impl ModMenu {
         if info.hud.is_some() {
             let edit = Rect::new(right.x + half + 6.0, buttons_y, half, 18.0);
             self.button(ui, edit, Hit::EditHud, "Edit position", false);
+        }
+        if info.id == CUSTOM_CROSSHAIR {
+            ui.rect(well.x, well.y, well.w, well.h, rgb(0x808080), 7.0);
+            let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
+            Crosshair::from_config(&mods.config)
+                .for_preview()
+                .draw(ui, center, false);
+            let label = rgb(0xe8e8e8);
+            ui.text(
+                well.x + 7.0,
+                well.y + 4.0,
+                "Preview",
+                4.6,
+                Weight::Regular,
+                label,
+            );
+            return None;
         }
         if info.id == mako_mods::ZOOM {
             zoom_controls(ui, well, mods, self.palette);
@@ -5402,7 +5457,7 @@ impl ModMenu {
             self.palette.accent,
             1.0,
         );
-        crate::crosshair::draw_pixels(ui, pixels, (grid.x, grid.y), cell);
+        crate::crosshair::draw_pixels(ui, pixels, (grid.x, grid.y), cell, crosshair.color());
 
         let x = frame.x + frame.w + 12.0;
         let preview = Rect::new(x, frame.y, side, 64.0);
@@ -5411,7 +5466,7 @@ impl ModMenu {
             preview.y,
             preview.w,
             preview.h,
-            self.palette.well,
+            rgb(0x808080),
             8.0,
         );
         ui.stroke(
@@ -5429,7 +5484,7 @@ impl ModMenu {
             "Preview",
             5.0,
             Weight::Regular,
-            self.palette.muted,
+            rgb(0xe8e8e8),
         );
         crosshair.draw(
             ui,
@@ -5437,6 +5492,7 @@ impl ModMenu {
                 preview.x + preview.w / 2.0,
                 preview.y + preview.h / 2.0 + 4.0,
             ),
+            false,
         );
         let mut y = preview.y + preview.h + 10.0;
         for text in ["Left click paints.", "Right click erases."] {
@@ -5939,6 +5995,8 @@ mod tests {
             .unwrap();
         menu.open(Page::Mods);
         menu.show(Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::CrosshairTab(true));
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::ClearCrosshair);
         let grid = menu.paint_grid.unwrap();

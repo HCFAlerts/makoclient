@@ -7464,6 +7464,28 @@ impl App {
         if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
                 self.hud.covered = self.options_menu.is_open() || self.mod_menu.is_open();
+                let spectator = self.gamemode == 3;
+                let targeting = !spectator
+                    && self.mods.crosshair.is_some_and(|c| c.highlights())
+                    && self.physics_active()
+                    && {
+                        let player = &self.sim.player;
+                        let (x, y, z) = player.interpolated_position(self.sim.alpha());
+                        let eye = [x, y + f64::from(player.eye_height()), z];
+                        crosshair_over_entity(
+                            &self.world,
+                            eye,
+                            (player.head_yaw, player.pitch),
+                            self.gamemode == 1,
+                            self.vehicle,
+                            &mut self.outline_boxes,
+                        )
+                    };
+                self.hud.crosshair_context = crate::crosshair::CrosshairContext {
+                    third_person: self.view_perspective() != Perspective::First,
+                    spectator,
+                    targeting,
+                };
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud.tick_alpha = self.sim.alpha() as f32;
                 if !self.hud.hidden
@@ -8465,6 +8487,28 @@ fn block_outline_where(
         Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
         Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
     ))
+}
+
+fn crosshair_over_entity(
+    world: &World,
+    eye: [f64; 3],
+    (yaw, pitch): (f32, f32),
+    creative: bool,
+    vehicle: Option<i32>,
+    scratch: &mut Vec<Aabb>,
+) -> bool {
+    matches!(
+        pick(
+            world,
+            eye,
+            yaw,
+            pitch,
+            creative,
+            attack_targets(&world.entities, vehicle),
+            scratch,
+        ),
+        Pick::Entity { .. }
+    )
 }
 
 fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
