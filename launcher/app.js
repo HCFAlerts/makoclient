@@ -1,5 +1,6 @@
 import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
+import { startInfoTips } from "./info-tips.js";
 import { startScene } from "./scene.js";
 import {
   changedIds,
@@ -83,6 +84,7 @@ const previewCatalogue = {
 };
 
 decorate();
+startInfoTips();
 startScene(document.getElementById("scene"));
 
 const ART = {

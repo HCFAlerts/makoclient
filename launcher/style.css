@@ -1593,8 +1593,95 @@ label.setting-card .state-label {
 .setting-card.about {
   grid-column: 1 / -1;
 }
-.data-list > summary {
+.data-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-radius: 8px;
   cursor: pointer;
+  list-style: none;
+}
+.data-summary::-webkit-details-marker {
+  display: none;
+}
+.data-summary:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 4px;
+}
+.expand-hint {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition: color 0.16s;
+}
+.expand-label::before {
+  content: "Show list";
+}
+.data-list[open] .expand-label::before {
+  content: "Hide";
+}
+.expand-hint svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  transition: transform 0.2s var(--ease);
+}
+.data-list[open] .expand-hint svg {
+  transform: rotate(180deg);
+}
+.data-summary:hover .expand-hint {
+  color: var(--accent-bright);
+}
+.data-list:has(> .data-summary:hover) {
+  background: var(--surface-2);
+}
+.info-tip {
+  display: inline-grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-left: 0.375rem;
+  padding: 0;
+  vertical-align: -0.125rem;
+  background: none;
+  border-radius: 50%;
+  color: var(--muted);
+  cursor: help;
+  transition: color 0.16s;
+}
+.info-tip svg {
+  width: 1rem;
+  height: 1rem;
+}
+.info-tip:hover,
+.info-tip[aria-expanded="true"] {
+  color: var(--accent-bright);
+}
+.info-tip:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.info-tip-bubble {
+  z-index: 40;
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 1.5rem));
+  padding: 0.625rem 0.875rem;
+  background: var(--surface-3);
+  border: 1px solid rgba(238, 244, 250, 0.14);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--soft);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.25rem;
+  pointer-events: none;
+}
+.info-tip-bubble[hidden] {
+  display: none;
 }
 .data-list[open] > summary {
   margin-bottom: 1rem;
