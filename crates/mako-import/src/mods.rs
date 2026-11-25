@@ -235,7 +235,7 @@ fn rgba_of(value: &Value) -> Option<u32> {
         return None;
     }
     let argb = value.get("value")?.as_i64()? as i32 as u32;
-    Some((argb << 8) | (argb >> 24))
+    Some(argb.rotate_left(8))
 }
 
 fn settings_of(mako: &'static str, raw: &RawMod) -> Vec<(&'static str, SettingValue)> {
