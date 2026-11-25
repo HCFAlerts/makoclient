@@ -13,16 +13,19 @@ use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
 use crate::brand;
+use crate::cosmetics::CapeChoice;
 use crate::crosshair::Crosshair;
 use crate::game_options::{GameOptions, Slider};
 use crate::hud_mods::{self, HudFrame};
 use crate::importer::{self, Importer, Status};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
-use crate::mod_preview::{self, HealthPreview};
+use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
 use crate::widgets::{Field, Rect};
+
+mod locker;
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
@@ -90,6 +93,7 @@ pub enum Page {
     Mod(usize),
     HudEditor,
     Store,
+    Locker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +225,7 @@ enum Glyph {
     Shield,
     Gear,
     Import,
+    Locker,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -236,7 +241,6 @@ const FILTERS: [(Filter, &str, Glyph); 6] = [
 enum Section {
     General,
     Performance,
-    Cosmetics,
     Hud,
     Import,
     Chat,
@@ -244,7 +248,7 @@ enum Section {
     Developer,
 }
 
-const SECTIONS: [(Section, &str, &str, Glyph); 8] = [
+const SECTIONS: [(Section, &str, &str, Glyph); 7] = [
     (
         Section::General,
         "General",
@@ -256,12 +260,6 @@ const SECTIONS: [(Section, &str, &str, Glyph); 8] = [
         "Performance",
         "Mako's own speed options",
         Glyph::Gauge,
-    ),
-    (
-        Section::Cosmetics,
-        "Cosmetics",
-        "Capes and skins",
-        Glyph::Heart,
     ),
     (
         Section::Hud,
@@ -493,7 +491,7 @@ fn section_rows(section: Section) -> &'static [Row] {
             Row::Cycle(Cycle::ExactDistance),
             Row::Cycle(Cycle::FarDetail),
         ],
-        Section::Cosmetics | Section::Import => &[],
+        Section::Import => &[],
         Section::Chat => &[
             Row::Cycle(Cycle::ChatVisibility),
             Row::Flag(Flag::ChatColors),
@@ -539,7 +537,13 @@ enum Hit {
     ResetLayout,
     EditorMods,
     Shop,
-    Cosmetics,
+    Locker,
+    TabLocker,
+    LockerStage,
+    LockerTab(usize),
+    LockerGet,
+    Equip,
+    Cape(CapeChoice),
     StoreBuy(usize),
     EditorBlur,
     EditorGuides,
@@ -651,6 +655,10 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::StoreBuy(_)
+                | Self::LockerTab(_)
+                | Self::LockerGet
+                | Self::Equip
+                | Self::Cape(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
                 | Self::Preset(..)
@@ -864,6 +872,12 @@ pub struct ModMenu {
     anim_tick: Option<Instant>,
     drawer: f32,
     tab_anim: f32,
+    locker_anim: f32,
+    locker_yaw: f32,
+    locker_drag: Option<(f32, f32)>,
+    locker_pick: CapeChoice,
+    locker_tab: usize,
+    locker_preview: Option<LockerPreview>,
     drawer_pinned: bool,
     drawer_hover: bool,
     rail: Rect,
@@ -1365,6 +1379,7 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
             .map(|(x, y)| p(x, y));
             poly(ui, &shape, w, color);
         }
+        Glyph::Locker => cosmetics_icon(ui, (cx, cy), r, color),
         Glyph::Import => {
             ui.line(p(0.0, -0.95), p(0.0, 0.35), w, color);
             ui.line(p(-0.45, -0.1), p(0.0, 0.35), w, color);
@@ -1832,6 +1847,12 @@ impl ModMenu {
             anim_tick: None,
             drawer: 0.0,
             tab_anim: 0.0,
+            locker_anim: 0.0,
+            locker_yaw: locker::START_YAW,
+            locker_drag: None,
+            locker_pick: CapeChoice::None,
+            locker_tab: 0,
+            locker_preview: None,
             drawer_pinned: false,
             drawer_hover: false,
             rail: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -1883,6 +1904,10 @@ impl ModMenu {
 
     pub fn take_save(&mut self) -> bool {
         self.slider.is_none() && std::mem::take(&mut self.pending_save)
+    }
+
+    pub fn locker_preview(&self) -> Option<LockerPreview> {
+        self.locker_preview
     }
 
     pub fn take_cursor_request(&mut self, view: Viewport) -> Option<(f32, f32)> {
@@ -2321,18 +2346,24 @@ impl ModMenu {
         } else {
             0.0
         };
+        let locker = if self.page == Page::Locker { 1.0 } else { 0.0 };
         match dt {
             Some(dt) => {
                 self.grid_scroll.step(dt);
                 self.list_scroll.step(dt);
                 self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
                 self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
+                self.locker_anim = approach(self.locker_anim, locker, dt / TAB_SECONDS);
+                if locker > 0.0 && self.locker_drag.is_none() {
+                    self.locker_yaw = (self.locker_yaw + dt * locker::SPIN_DEGREES) % 360.0;
+                }
             }
             None => {
                 self.grid_scroll.finish();
                 self.list_scroll.finish();
                 self.drawer = target;
                 self.tab_anim = tab;
+                self.locker_anim = locker;
             }
         }
     }
@@ -2372,6 +2403,12 @@ impl ModMenu {
         self.page = page;
         self.focus = None;
         self.drag = None;
+        self.locker_drag = None;
+        if page == Page::Locker {
+            self.locker_pick = crate::cosmetics::effective();
+            self.locker_yaw = locker::START_YAW;
+            self.locker_tab = 0;
+        }
         self.hub_opacity = 1.0;
         self.hub_tick = None;
         self.paint_grid = None;
@@ -2420,6 +2457,10 @@ impl ModMenu {
     pub fn cursor(&mut self, x: f32, y: f32, view: Viewport, mods: &mut Mods, frame: &HudFrame) {
         self.cursor = (x, y);
         self.drawer_hover = self.has_sidebar() && self.rail.contains(self.menu_point(view));
+        if let Some((from, yaw)) = self.locker_drag {
+            self.locker_yaw = yaw + (x - from) / view.menu_scale() * locker::DRAG_DEGREES;
+            return;
+        }
         self.paint(view, mods);
         if self.slider.is_some() {
             self.drag_slider(view, mods);
@@ -2735,6 +2776,7 @@ impl ModMenu {
     pub fn release(&mut self, button: MouseButton, mods: &mut Mods) {
         if button == MouseButton::Left {
             self.pressed = None;
+            self.locker_drag = None;
         }
         if self
             .stroke
@@ -2813,6 +2855,7 @@ impl ModMenu {
                 wheel(&mut self.list_scroll);
                 self.picker = None;
             }
+            Page::Locker => wheel(&mut self.list_scroll),
             Page::Store => {}
         }
     }
@@ -2842,7 +2885,7 @@ impl ModMenu {
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
             Page::Store => self.show(Page::HudEditor),
-            Page::Mod(_) | Page::Settings => self.show(Page::Mods),
+            Page::Mod(_) | Page::Settings | Page::Locker => self.show(Page::Mods),
         }
         Outcome::default()
     }
@@ -2993,12 +3036,23 @@ impl ModMenu {
             | Hit::Slider(_) => outcome.click = false,
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Shop => self.show(Page::Store),
-            Hit::Cosmetics => {
-                self.show(Page::Settings);
-                if let Some(n) = SECTIONS.iter().position(|s| s.0 == Section::Cosmetics) {
-                    self.select_section(n);
+            Hit::Locker | Hit::TabLocker => self.show(Page::Locker),
+            Hit::LockerTab(n) => {
+                self.locker_tab = n;
+                self.list_scroll.reset();
+            }
+            Hit::LockerStage => {
+                self.locker_drag = Some((self.cursor.0, self.locker_yaw));
+                outcome.click = false;
+            }
+            Hit::Cape(choice) => self.locker_pick = choice,
+            Hit::Equip => {
+                if crate::cosmetics::unlocked(self.locker_pick) {
+                    crate::cosmetics::set(self.locker_pick);
+                    self.pending_save = true;
                 }
             }
+            Hit::LockerGet => outcome.store = self.locker_pick.store_page(),
             Hit::StoreBuy(i) => {
                 outcome.store = crate::store::ITEMS
                     .get(i)
@@ -3229,6 +3283,7 @@ impl ModMenu {
         mods: &Mods,
         frame: &HudFrame,
     ) -> Option<HealthPreview> {
+        self.locker_preview = None;
         if !self.open {
             return None;
         }
@@ -3265,7 +3320,7 @@ impl ModMenu {
                 self.draw_editor(ui, view, mods, frame);
                 None
             }
-            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store => {
+            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store | Page::Locker => {
                 self.animate();
                 let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
@@ -3363,13 +3418,21 @@ impl ModMenu {
             ) + 16.0;
         }
         let settings = smoothstep(self.tab_anim);
+        let locker = smoothstep(self.locker_anim);
         for (hit, label, glyph, active, open) in [
             (
                 Hit::TabMods,
                 "Mods",
                 Glyph::All,
                 matches!(self.page, Page::Mods | Page::Mod(_)),
-                1.0 - settings,
+                (1.0 - settings - locker).max(0.0),
+            ),
+            (
+                Hit::TabLocker,
+                "Locker",
+                Glyph::Locker,
+                self.page == Page::Locker,
+                locker,
             ),
             (
                 Hit::TabSettings,
@@ -3462,6 +3525,7 @@ impl ModMenu {
             Page::Settings => self.draw_settings(ui, body, mods),
             Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
             Page::Store => self.draw_store(ui, body),
+            Page::Locker => self.draw_locker(ui, body, mods, gui_scale),
             Page::HudEditor => {}
         }
         self.set_clip(ui, None);
@@ -3735,22 +3799,36 @@ impl ModMenu {
         );
 
         let mut y = p.y + HEADER_H + 8.0;
-        let items = if self.page == Page::Settings {
-            SECTIONS.len()
-        } else {
-            FILTERS.len()
+        let items = match self.page {
+            Page::Settings => SECTIONS.len(),
+            Page::Locker => locker::TABS.len(),
+            _ => FILTERS.len(),
         };
         for i in 0..items {
-            let (hit, label, glyph, active, count) = if self.page == Page::Settings {
-                let (_, label, _, glyph) = SECTIONS[i];
-                (Hit::Section(i), label, glyph, self.section == i, None)
-            } else {
-                let (filter, label, glyph) = FILTERS[i];
-                let count = BUILTIN
-                    .iter()
-                    .filter(|info| matches(info, filter, "", mods))
-                    .count();
-                (Hit::Filter(i), label, glyph, self.filter == i, Some(count))
+            let (hit, label, glyph, active, count) = match self.page {
+                Page::Settings => {
+                    let (_, label, _, glyph) = SECTIONS[i];
+                    (Hit::Section(i), label, glyph, self.section == i, None)
+                }
+                Page::Locker => {
+                    let (label, glyph) = locker::TABS[i];
+                    let active = self.locker_tab == i;
+                    (
+                        Hit::LockerTab(i),
+                        label,
+                        glyph,
+                        active,
+                        Some(locker::count(i)),
+                    )
+                }
+                _ => {
+                    let (filter, label, glyph) = FILTERS[i];
+                    let count = BUILTIN
+                        .iter()
+                        .filter(|info| matches(info, filter, "", mods))
+                        .count();
+                    (Hit::Filter(i), label, glyph, self.filter == i, Some(count))
+                }
             };
             let rect = Rect::new(side.x + 5.0, y, side.w - 10.0, SIDE_ROW_H);
             let hovered = self.is_hovered(hit);
@@ -4136,23 +4214,7 @@ impl ModMenu {
                 );
             }
             crate::store::Preview::Cape => {
-                let scale = ui.scale().max(1.0);
-                let unit = (((well.h - 14.0) * scale / crate::store::CAPE_H as f32).floor()
-                    / scale)
-                    .max(1.0 / scale);
-                let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
-                let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
-                let snap = |v: f32| (v * scale).round() / scale;
-                for &(px, py, color) in crate::store::cape_back() {
-                    ui.rect(
-                        snap(left + f32::from(px) * unit),
-                        snap(top + f32::from(py) * unit),
-                        unit,
-                        unit,
-                        rgb(color),
-                        0.0,
-                    );
-                }
+                locker::cape_art(ui, crate::store::cape_back(), center, well.h - 14.0, 1.0);
             }
         }
     }
@@ -4583,9 +4645,6 @@ impl ModMenu {
         if section == Section::Import && !self.themes_only {
             self.draw_import(ui, list);
             return;
-        }
-        if rows.is_empty() {
-            crate::cosmetics::draw(ui, list, &self.palette);
         }
         let width = list.w - 8.0;
         self.set_clip(ui, Some(list));
@@ -5558,7 +5617,7 @@ impl ModMenu {
         let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
         for (hit, x, draw) in [
             (Hit::Shop, main.x - HUB_BUTTON - 5.0, draw_shop),
-            (Hit::Cosmetics, main.x + main.w + 5.0, cosmetics_icon),
+            (Hit::Locker, main.x + main.w + 5.0, cosmetics_icon),
         ] {
             let side = Rect::new(x, row, HUB_BUTTON, HUB_BUTTON);
             let hovered = self.is_hovered(hit);
@@ -5573,8 +5632,8 @@ impl ModMenu {
         }
         let hint = if self.is_hovered(Hit::Shop) {
             "Store"
-        } else if self.is_hovered(Hit::Cosmetics) {
-            "Cosmetics"
+        } else if self.is_hovered(Hit::Locker) {
+            "Locker"
         } else if self.elements.is_empty() {
             EMPTY
         } else {
@@ -6300,7 +6359,7 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         assert_eq!(menu.hub_opacity, HUB_WHILE_DRAGGING);
         assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::EditorMods));
-        for side in [Hit::Shop, Hit::Cosmetics] {
+        for side in [Hit::Shop, Hit::Locker] {
             assert!(menu.hits.iter().any(|&(_, hit)| hit == side));
         }
         menu.release(MouseButton::Left, &mut mods);
@@ -6939,7 +6998,6 @@ mod tests {
         for section in [
             Section::General,
             Section::Performance,
-            Section::Cosmetics,
             Section::Hud,
             Section::Chat,
             Section::Privacy,
@@ -6991,17 +7049,23 @@ mod tests {
                 .unwrap()
         };
         let check_hits = |menu: &ModMenu| {
-            for hit in [Hit::TabMods, Hit::TabSettings] {
+            for hit in [Hit::TabMods, Hit::TabLocker, Hit::TabSettings] {
                 let r = rect(menu, hit);
                 for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
                     assert_eq!(menu.hit_at(point), Some(hit));
                 }
             }
         };
-        let (mods_tab, settings_tab) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+        let (mods_tab, locker_tab, settings_tab) = (
+            rect(&menu, Hit::TabMods),
+            rect(&menu, Hit::TabLocker),
+            rect(&menu, Hit::TabSettings),
+        );
         assert_eq!(settings_tab.w, TAB_H);
+        assert_eq!(locker_tab.w, TAB_H);
         assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
-        assert!((settings_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((locker_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((settings_tab.x - (locker_tab.x + locker_tab.w + 8.0)).abs() < 1.0);
         check_hits(&menu);
 
         click(&mut menu, &mut mods, &fixture, Hit::TabSettings);
@@ -7010,9 +7074,14 @@ mod tests {
         for _ in 0..12 {
             menu.advance(Some(TAB_SECONDS / 10.0));
             draw(&mut menu, &mods, &fixture);
-            let (m, s) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+            let (m, l, s) = (
+                rect(&menu, Hit::TabMods),
+                rect(&menu, Hit::TabLocker),
+                rect(&menu, Hit::TabSettings),
+            );
             assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
-            assert!((s.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((l.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((s.x - (l.x + l.w + 8.0)).abs() < 1.0);
             check_hits(&menu);
             (settings_w, mods_w) = (s.w, m.w);
         }
@@ -7023,6 +7092,67 @@ mod tests {
         assert_eq!(tab_width(10.0, 1.0), TAB_H + 10.0 + TAB_PAD);
         let half = tab_width(10.0, 0.5);
         assert!(half > TAB_H && half < TAB_H + 10.0 + TAB_PAD);
+    }
+
+    #[test]
+    fn the_locker_is_its_own_page_and_not_a_settings_section() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        assert!(SECTIONS.iter().all(|(_, name, ..)| *name != "Cosmetics"));
+        assert!(menu.locker_preview().is_none());
+
+        click(&mut menu, &mut mods, &fixture, Hit::TabLocker);
+        assert_eq!(menu.page, Page::Locker);
+        assert!(menu.locker_preview().is_some());
+        let shown = |menu: &ModMenu, hit: Hit| menu.hits.iter().any(|&(_, h)| h == hit);
+        for hit in [
+            Hit::LockerTab(0),
+            Hit::LockerStage,
+            Hit::Cape(CapeChoice::None),
+            Hit::Cape(CapeChoice::MakoBeta),
+        ] {
+            assert!(shown(&menu, hit), "{hit:?} is not on screen");
+        }
+        assert!(!shown(&menu, Hit::Section(0)));
+
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Cape(CapeChoice::MakoBeta),
+        );
+        assert_eq!(menu.locker_pick, CapeChoice::MakoBeta);
+
+        click(&mut menu, &mut mods, &fixture, Hit::TabMods);
+        assert!(menu.locker_preview().is_none());
+        menu.show(Page::Locker);
+        assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert_eq!(menu.page, Page::Mods);
+    }
+
+    #[test]
+    fn dragging_the_locker_stage_turns_the_player() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Locker);
+        draw(&mut menu, &mods, &fixture);
+        let (x, y) = center_of(&menu, Hit::LockerStage);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        let start = menu.locker_yaw;
+        menu.cursor(x + 40.0, y, VIEW, &mut mods, &frame);
+        assert!(menu.locker_yaw > start);
+        let turned = menu.locker_yaw;
+        menu.advance(Some(1.0));
+        assert_eq!(menu.locker_yaw, turned);
+        menu.release(MouseButton::Left, &mut mods);
+        menu.advance(Some(1.0));
+        assert!(menu.locker_yaw != turned);
     }
 
     fn vertices(menu: &mut ModMenu, mods: &Mods, fixture: &Fixture) -> usize {

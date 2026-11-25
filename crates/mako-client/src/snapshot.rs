@@ -596,6 +596,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" => Some(ModPage::Store),
+        "locker" => Some(ModPage::Locker),
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
             Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
@@ -2991,6 +2992,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
     let mut health_preview = None;
+    let mut locker_preview = None;
     if let Some((mods, menu)) = &mut mod_scene {
         let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
         if menu.is_none() || live {
@@ -3003,6 +3005,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         if let Some(menu) = menu {
             health_preview = menu.draw(ui, view, mods, &frame);
+            locker_preview = menu.locker_preview();
         }
     }
     if scene.name == Some("screenshot-panel") {
@@ -3114,6 +3117,18 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 skin: custom.0,
                 cape: None,
             },
+            textured,
+        );
+    }
+    if let Some(preview) = locker_preview {
+        preview.draw(
+            renderer.gui_entities_mut(),
+            &crate::skins::Look {
+                model: SkinModel::Classic,
+                skin: custom.0,
+                cape: None,
+            },
+            custom.1,
             textured,
         );
     }

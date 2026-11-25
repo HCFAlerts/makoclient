@@ -4598,7 +4598,6 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
-                crate::cosmetics::pointer(x / view.menu_scale(), y / view.menu_scale());
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
                 self.apply_mod_menu_options();
                 return true;
@@ -4607,13 +4606,7 @@ impl App {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => {
-                if *button == MouseButton::Left && crate::cosmetics::click() {
-                    self.save_settings();
-                    return true;
-                }
-                self.mod_menu.press(*button, view, &mut self.mods, &frame)
-            }
+            } => self.mod_menu.press(*button, view, &mut self.mods, &frame),
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button,
@@ -7473,7 +7466,6 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         let health_preview = self.mod_menu.draw(ui, view, &self.mods, &frame);
-        crate::cosmetics::end_frame();
         if let Some(settings) = &self.options.benchmark {
             let gui_scale = scale_for(width, height, self.game_options.gui_scale);
             draw_quick_setup_overlay(ui, &self.font, settings, width as f32 / gui_scale);
@@ -7541,6 +7533,15 @@ impl App {
                 &self.own_skin_look(),
                 self.skins_loaded,
             );
+        } else if let Some(preview) = self.mod_menu.locker_preview() {
+            gui_models.clear();
+            let look = self.own_skin_look();
+            let cape = preview
+                .cape()
+                .texture()
+                .and_then(|(key, png)| self.skins.embedded_cape(key, png))
+                .or(look.cape);
+            preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
         } else {
             self.push_inventory_player(&mut gui_models, preview);
             if let Some((anchor, pose)) = self.containers.book() {
