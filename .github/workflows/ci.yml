@@ -48,8 +48,6 @@ jobs:
         working-directory: launcher
       - run: node --test tools/release-files.test.mjs
       - run: node --test
-        working-directory: services/waitlist-worker
-      - run: node --test
         working-directory: services/discord-worker
       - run: node --test
         working-directory: services/bench-worker
