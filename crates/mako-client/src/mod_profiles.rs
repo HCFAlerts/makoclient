@@ -214,6 +214,7 @@ impl ProfileStore {
         std::fs::rename(temp, path)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.profiles.len()
     }
