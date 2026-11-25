@@ -115,6 +115,13 @@ pub(crate) fn size_of(id: &str) -> (f32, f32) {
     }
 }
 
+fn effective_scale(scale: Option<f32>) -> f32 {
+    scale
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0)
+        .clamp(Placement::MIN_SCALE, Placement::MAX_SCALE)
+}
+
 pub(crate) fn top_left(
     spot: &Spot,
     size: (f32, f32),
@@ -122,7 +129,7 @@ pub(crate) fn top_left(
     scale: Option<f32>,
 ) -> Option<(f32, f32)> {
     let anchor = anchor_of(&spot.anchor)?;
-    let scale = scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+    let scale = effective_scale(scale);
     let width = size.0 * scale;
     let height = size.1 * scale;
     Some((
@@ -137,7 +144,7 @@ pub(crate) fn placement_at(
     screen: Screen,
     scale: Option<f32>,
 ) -> Placement {
-    let scale = scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+    let scale = effective_scale(scale);
     let room_x = (screen.width - size.0 * scale - 2.0 * MARGIN).max(0.0);
     let room_y = (screen.height - size.1 * scale - 2.0 * MARGIN).max(0.0);
     let fraction = |v: f32, room: f32| {
