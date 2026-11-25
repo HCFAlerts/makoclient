@@ -233,13 +233,15 @@ impl ServerUi {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, covered: bool) {
         self.sidebar.draw(ui, font, self.style.board);
         self.boss.draw(ui, font, self.style.boss);
-        if self.style.titles.action_bar {
-            self.action_bar.draw(ui, font);
+        if !covered {
+            if self.style.titles.action_bar {
+                self.action_bar.draw(ui, font);
+            }
+            self.titles.draw(ui, font, self.style.titles);
         }
-        self.titles.draw(ui, font, self.style.titles);
         if self.tab_down {
             self.tab.draw(ui, font, self.style.tab);
         }

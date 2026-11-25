@@ -751,7 +751,7 @@ impl Hud {
             self.debug_screen(ui, size, info);
         }
         self.draw_chat(ui, size, now);
-        self.server_ui.draw(ui, &self.font);
+        self.server_ui.draw(ui, &self.font, self.covered);
         if let Screen::Chat(_) = self.screen {
             self.chat
                 .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
@@ -773,10 +773,10 @@ impl Hud {
                     .draw(ui, &self.font, &self.lang, &self.items, self.cursor)
             }
             Screen::ConfirmLink(url) => self.confirm_link(ui, size, url),
-            Screen::Dead { buttons_at } => {
+            Screen::Dead { buttons_at } if !self.covered => {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
-            Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::ConfirmDeathQuit if !self.covered => self.death_quit(ui, size),
             Screen::ConfirmAccountSwitch => self.confirm_account_switch(ui, size),
             Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
             Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),
