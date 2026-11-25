@@ -1688,6 +1688,8 @@ impl App {
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
+        self.own_burning = false;
+        self.particles.own_potion = Default::default();
         self.vehicle = None;
         self.camera_entity = None;
         self.map_slots.clear();
