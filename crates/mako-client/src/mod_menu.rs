@@ -266,7 +266,7 @@ const SECTIONS: [(Section, &str, &str, Glyph); 8] = [
     (
         Section::Hud,
         "HUD",
-        "The HUD editor and the layout",
+        "Your name tag, the HUD editor and the layout",
         Glyph::Hud,
     ),
     (
@@ -297,12 +297,14 @@ enum Flag {
     ChatLinksPrompt,
     ReducedDebug,
     RecordPackets,
+    OwnNameTag,
 }
 
 impl Flag {
     fn get(self, options: &GameOptions) -> bool {
         match self {
             Self::RecordPackets => options.record_packets,
+            Self::OwnNameTag => options.own_name_tag,
             Self::ChatColors => options.chat_colors,
             Self::ChatLinks => options.chat_links,
             Self::ChatLinksPrompt => options.chat_links_prompt,
@@ -313,6 +315,7 @@ impl Flag {
     fn flip(self, options: &mut GameOptions) {
         let value = match self {
             Self::RecordPackets => &mut options.record_packets,
+            Self::OwnNameTag => &mut options.own_name_tag,
             Self::ChatColors => &mut options.chat_colors,
             Self::ChatLinks => &mut options.chat_links,
             Self::ChatLinksPrompt => &mut options.chat_links_prompt,
@@ -422,6 +425,9 @@ impl Row {
                 Flag::RecordPackets => {
                     "Saves what the server sends to a file, starting now. For bug reports."
                 }
+                Flag::OwnNameTag => {
+                    "Shows your own name tag above your head in third person. Only you see it."
+                }
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => "Draws simple land past the normal render distance.",
@@ -465,6 +471,7 @@ impl Row {
                 Flag::ChatLinksPrompt => ("Ask before links", "Confirm before a link opens"),
                 Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
                 Flag::RecordPackets => ("Record server packets", "Saves what the server sends"),
+                Flag::OwnNameTag => ("Show own nametag", "Your name above you in third person"),
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
@@ -503,7 +510,12 @@ fn section_rows(section: Section) -> &'static [Row] {
             Row::Slider(Slider::ChatHeightFocused),
             Row::Slider(Slider::ChatHeightUnfocused),
         ],
-        Section::Hud => &[Row::Guides, Row::Snap, Row::ResetLayout],
+        Section::Hud => &[
+            Row::Flag(Flag::OwnNameTag),
+            Row::Guides,
+            Row::Snap,
+            Row::ResetLayout,
+        ],
         Section::Privacy => &[
             Row::Flag(Flag::ChatLinks),
             Row::Flag(Flag::ChatLinksPrompt),

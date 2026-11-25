@@ -18,7 +18,7 @@ pub const OTHER_FEATURES: &[ServerFeature] = &[
     ServerFeature {
         id: COSMETICS,
         name: "Mako cosmetics",
-        description: "Shows Mako capes on players and asks the Mako backend which capes the players on the server wear. The player's pick stays saved.",
+        description: "Shows Mako capes on players and the Mako icon on name tags and in the tab list, and asks the Mako backend which players on the server use Mako and which capes they wear. The player's pick stays saved.",
         default_on: true,
     },
 ];

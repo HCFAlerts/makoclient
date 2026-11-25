@@ -6073,18 +6073,19 @@ impl App {
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_decorated(
+            mesh.label_badged(
                 line,
-                right,
-                up,
+                (right, up),
                 spans_width(&self.font, &tag.name),
                 (
                     colored_glyphs(&self.font, &tag.name),
                     span_lines(&self.font, &tag.name),
                 ),
                 sneaking,
+                self.hud.server_ui.has_badge(uuid),
             );
         }
+        self.push_own_name_tag(mesh, (right, up));
         if (self.view_perspective().is_third()
             || self.camera_entity.is_some()
             || self.sleeping.is_some())
@@ -6107,6 +6108,43 @@ impl App {
             }
             mesh.set_lamp([1.0; 3]);
         }
+    }
+
+    fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
+        if !self.game_options.own_name_tag
+            || self.hud.hidden
+            || !self.view_perspective().is_third()
+            || self.camera_entity.is_some()
+            || self.sleeping.is_some()
+            || !self.sim.is_active()
+        {
+            return;
+        }
+        let ui = &self.hud.server_ui;
+        let local = ui.local_name();
+        let Some(info) = self.world.players.iter().find(|info| info.name == local) else {
+            return;
+        };
+        let Some(tag) = ui.tags.get(info.uuid) else {
+            return;
+        };
+        if !name_tag_visible(&self.world.scoreboard, local, local, false) {
+            return;
+        }
+        let player = &self.sim.player;
+        let sneaking = player.sneaking;
+        let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
+        mesh.label_badged(
+            name_tag_anchor(feet, sneaking),
+            axes,
+            spans_width(&self.font, &tag.name),
+            (
+                colored_glyphs(&self.font, &tag.name),
+                span_lines(&self.font, &tag.name),
+            ),
+            sneaking,
+            ui.has_badge(info.uuid),
+        );
     }
 
     fn bed_head(&self, bed: [i32; 3]) -> [f32; 2] {
@@ -7565,6 +7603,16 @@ impl App {
                 .iter()
                 .filter(|_| allowed)
                 .map(|player| player.uuid),
+        );
+        let badge_owner = own_uuid.or_else(|| {
+            let session = self.options.session.as_ref();
+            session.and_then(|s| parse_uuid(&s.uuid))
+        });
+        self.hud.server_ui.set_badges(
+            (self.cosmetics_sync.badge_generation(), allowed, badge_owner),
+            self.cosmetics_sync
+                .mako_players(badge_owner)
+                .filter(|_| allowed),
         );
         self.menu.pump_icons(&gfx.renderer);
         self.mod_menu.pump_icons(&gfx.renderer);

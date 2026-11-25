@@ -336,6 +336,7 @@ pub struct GameOptions {
     pub lang: String,
     pub force_unicode_font: bool,
     pub record_packets: bool,
+    pub own_name_tag: bool,
     pub chat_visibility: ChatVisibility,
     pub chat_colors: bool,
     pub chat_links: bool,
@@ -383,6 +384,7 @@ impl Default for GameOptions {
             lang: "en_US".into(),
             force_unicode_font: false,
             record_packets: false,
+            own_name_tag: true,
             chat_visibility: ChatVisibility::Shown,
             chat_colors: true,
             chat_links: true,
@@ -953,6 +955,11 @@ impl GameOptions {
                     self.record_packets = v;
                 }
             }
+            "makoOwnNameTag" => {
+                if let Some(v) = parse_bool(value) {
+                    self.own_name_tag = v;
+                }
+            }
             "chatVisibility" => {
                 if let Some(v) = value
                     .trim()
@@ -1079,6 +1086,7 @@ impl GameOptions {
         line("lang", self.lang.clone());
         line("forceUnicodeFont", self.force_unicode_font.to_string());
         line("makoRecordPackets", self.record_packets.to_string());
+        line("makoOwnNameTag", self.own_name_tag.to_string());
         line("chatVisibility", (self.chat_visibility as u8).to_string());
         line("chatColors", self.chat_colors.to_string());
         line("chatLinks", self.chat_links.to_string());
@@ -1511,6 +1519,7 @@ mod tests {
             lang: "cs_CZ".into(),
             force_unicode_font: true,
             record_packets: true,
+            own_name_tag: false,
             chat_visibility: ChatVisibility::CommandsOnly,
             chat_colors: false,
             chat_links: false,
@@ -1535,6 +1544,7 @@ mod tests {
         assert!(text.contains("allowBlockAlternatives:false\n"));
         assert!(text.contains("lang:cs_CZ\n"));
         assert!(text.contains("forceUnicodeFont:true\n"));
+        assert!(text.contains("makoOwnNameTag:false\n"));
         assert!(text.contains("makoRecordPackets:true\n"));
         assert!(text.contains("chatVisibility:1\n"));
         assert!(text.contains("chatColors:false\n"));
