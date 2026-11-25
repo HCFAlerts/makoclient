@@ -1,0 +1,14 @@
+# target: follow-pool
+# Fight in the pool: swim toward the Target, hit while swimming and jumping, back off.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 30.5 90 0
+60
+repeat 8
+20 forward sprint aim=player lclick=3
+10 back aim=player lclick=3
+10 jump aim=player lclick=2
+15 forward aim=player lclick=3
+end

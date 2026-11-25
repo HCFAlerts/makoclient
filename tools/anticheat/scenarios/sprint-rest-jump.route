@@ -1,0 +1,10 @@
+# Sprint starts in the same tick as a jump after standing still, no teleport.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 10
+12
+1 forward sprint jump
+25 forward sprint
+end

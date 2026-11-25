@@ -1,0 +1,19 @@
+# target: attack-ladder
+# Climb the ladder while the Target hits from below, hold on it, jump off sideways. Knockback while on a ladder.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 203.5 131 40.5 -90 0
+150
+5 forward
+80 forward
+20
+15 forward jump
+20 sneak
+5 back
+60 left
+repeat 4
+30 forward
+30
+end

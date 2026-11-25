@@ -1,0 +1,21 @@
+# Drink swiftness potions while standing, walking and holding sprint and jump (NoSlow).
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot potion 6 8194
+10
+chat /tp Bot 212.5 131 -90.5 90 0
+40
+1 slot=0
+repeat 2
+1 rclick rhold
+34 rhold
+10
+1 rclick rhold forward
+34 rhold forward
+10
+1 rclick rhold forward sprint
+34 rhold forward sprint
+10 forward sprint
+end

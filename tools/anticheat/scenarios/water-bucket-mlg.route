@@ -1,0 +1,16 @@
+# Water bucket MLG: fall from about 20 blocks looking down, place water just before landing, pick it up again.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot water_bucket 1
+10
+repeat 4
+chat /tp Bot 212.5 151 200.5 90 90
+1 slot=0 pitch=90
+20
+1 rclick
+8
+1 rclick
+30
+end

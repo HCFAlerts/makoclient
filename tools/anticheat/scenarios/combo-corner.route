@@ -1,0 +1,20 @@
+# target: attack-corner
+# Comboed into a corner: stone walls on three sides. The Bot is hit by the Target, holds forward, jumps and hits back.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /fill 188 131 -44 195 133 -44 stone
+3
+chat /fill 188 131 -36 195 133 -36 stone
+3
+chat /fill 188 131 -44 188 133 -36 stone
+3
+chat /tp Bot 190.5 131 -40.5 -90 0
+200
+repeat 6
+30 forward sprint aim=player lclick=3
+8 back aim=player
+12 forward jump aim=player lclick=3
+end
+200 aim=player lclick=3

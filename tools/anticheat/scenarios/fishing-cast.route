@@ -1,0 +1,23 @@
+# Cast a fishing rod and reel it in, standing, walking and sprinting, with different pitches.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot fishing_rod 1
+10
+chat /tp Bot 212.5 131 -90.5 90 0
+40
+repeat 4
+1 slot=0 pitch=-20 rclick
+30
+1 rclick
+10
+1 pitch=10 rclick
+20 forward
+1 rclick
+10 forward sprint
+1 pitch=-45 rclick
+25
+1 rclick
+10
+end
