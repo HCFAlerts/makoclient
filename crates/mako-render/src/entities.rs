@@ -572,12 +572,39 @@ impl EntityMesh {
     pub fn inventory_player_held(
         &mut self,
         player: &PlayerInstance,
-        (x, y): (f32, f32),
+        anchor: (f32, f32),
         (mouse_dx, mouse_dy): (f32, f32),
         scale: f32,
         held: Option<&HeldItem<'_>>,
     ) {
         let look = InventoryLook::new(mouse_dx, mouse_dy);
+        self.posed_player(player, anchor, look, scale, held);
+    }
+
+    pub fn showcase_player(
+        &mut self,
+        player: &PlayerInstance,
+        anchor: (f32, f32),
+        yaw: f32,
+        scale: f32,
+    ) {
+        let look = InventoryLook {
+            body_yaw: yaw,
+            head_yaw: 0.0,
+            head_pitch: 0.0,
+            tilt: 0.0,
+        };
+        self.posed_player(player, anchor, look, scale, None);
+    }
+
+    fn posed_player(
+        &mut self,
+        player: &PlayerInstance,
+        (x, y): (f32, f32),
+        look: InventoryLook,
+        scale: f32,
+        held: Option<&HeldItem<'_>>,
+    ) {
         let gui = inventory_matrix(x, y, scale, look);
         let sneaking = player.pose.sneaking;
         let player = PlayerInstance {

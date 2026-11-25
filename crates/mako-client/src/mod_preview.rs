@@ -2,11 +2,12 @@ use glam::Vec3;
 use mako_mods::{HEALTH_INDICATOR, SettingValue};
 use mako_render::hearts::HeartColor;
 use mako_render::{
-    ARMOUR_SLOTS, Color, EntityMesh, HealthLabel, MobInstance, MobKind, MobLook, PlayerInstance,
-    PlayerPose, Ui, rgb, rgba,
+    ARMOUR_SLOTS, Cape, CapeSwing, Color, EntityMesh, HealthLabel, MobInstance, MobKind, MobLook,
+    PlayerInstance, PlayerPose, Ui, rgb, rgba,
 };
 use mako_world::{Enchantment, ItemStack, SKIN_PARTS_ALL};
 
+use crate::cosmetics::CapeChoice;
 use crate::font::BitmapFont;
 use crate::health_tag;
 use crate::hud_mods::HudFrame;
@@ -28,6 +29,7 @@ const TAG_H: f32 = 10.0;
 const HURT_TILT_DEGREES: f32 = 14.0;
 const DIAMOND_SWORD: u16 = 276;
 const BOW: u16 = 261;
+const PLAYER_UNITS: f32 = 2.0;
 
 pub fn size(id: &str) -> Option<(f32, f32)> {
     Some(match id {
@@ -226,6 +228,58 @@ impl HealthPreview {
                 .draw_gui(mesh, font, at(x, 14.0), self.scale);
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LockerPreview {
+    anchor: (f32, f32),
+    scale: f32,
+    yaw: f32,
+    cape: CapeChoice,
+}
+
+impl LockerPreview {
+    pub fn new(
+        ui: &Ui,
+        (x, y): (f32, f32),
+        height: f32,
+        yaw: f32,
+        cape: CapeChoice,
+        gui_scale: f32,
+    ) -> Self {
+        let factor = ui.scale() / gui_scale;
+        Self {
+            anchor: (x * factor, y * factor),
+            scale: height * factor / PLAYER_UNITS,
+            yaw,
+            cape,
+        }
+    }
+
+    pub fn cape(self) -> CapeChoice {
+        self.cape
+    }
+
+    pub fn draw(self, mesh: &mut EntityMesh, look: &Look, cape: Option<u16>, textured: bool) {
+        let player = PlayerInstance {
+            position: Vec3::ZERO,
+            body_yaw: 0.0,
+            pose: PlayerPose::default(),
+            model: look.model,
+            textured,
+            hurt: false,
+            death: 0.0,
+            skin: look.skin,
+            cape: cape.map(|slot| Cape {
+                slot,
+                swing: CapeSwing::new([0.0; 3], 0.0, 0.0, 0.0, false),
+            }),
+            layers: SKIN_PARTS_ALL,
+            local: true,
+            armour: [None; ARMOUR_SLOTS],
+        };
+        mesh.showcase_player(&player, self.anchor, self.yaw, self.scale);
     }
 }
 
