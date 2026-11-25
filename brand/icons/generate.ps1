@@ -46,14 +46,12 @@ Add-Fill $t 8 8 11 9; Add-Fill $t 9 7 10 10
 New-Icon 'toggle-sneak' $t '      <path d="M4.5 0.5V4.3M3 2.9L4.5 4.4L6 2.9"/>' 1 1
 
 $sp = New-Grid
-Add-Rows $sp @{ 6 = @(2..11); 7 = @(1, 12); 8 = @(0, 13); 9 = @(0, 13); 10 = @(1, 12); 11 = @(2..11) }
-Add-Fill $sp 8 8 11 9; Add-Fill $sp 9 7 10 10
-New-Icon 'toggle-sprint' $sp '      <path d="M2.4 0.5L4.5 2.6L2.4 4.7M5.7 0.5L7.8 2.6L5.7 4.7"/>' 1 1
+Add-Rows $sp @{ 0 = @(9, 10); 1 = @(9, 10); 3 = @(8, 11); 4 = @(6..10); 5 = @(5, 7); 6 = @(7); 7 = @(6); 8 = @(5, 7, 8); 9 = @(4, 9); 10 = @(2, 3, 9); 11 = @(9, 10) }
+New-Icon 'toggle-sprint' $sp '      <path d="M0.4 3.5H3.4M-0.4 5.5H3.2M0.4 7.5H2.8"/>' 1.5 2
 
 $fl = New-Grid
-Add-Rows $fl @{ 4 = @(4..9); 5 = @(2, 3, 10, 11); 6 = @(1, 12); 7 = @(0, 13); 8 = @(0, 13); 9 = @(1, 12); 10 = @(2, 3, 10, 11); 11 = @(4..9) }
-Add-Fill $fl 6 7 7 8
-New-Icon 'freelook' $fl '      <circle cx="7" cy="8" r="2.1"/><path d="M3.2 2.8Q7 -0.6 10.8 2.8M9.2 2.9L10.8 2.8L10.9 1.2"/>' 1 1
+Add-Rows $fl @{ 0 = @(6, 7); 1 = @(6, 7); 3 = @(5..8); 4 = @(4, 6, 7, 9); 5 = @(4, 6, 7, 9); 6 = @(6, 7); 7 = @(5, 8); 8 = @(5, 8); 9 = @(5, 8) }
+New-Icon 'freelook' $fl '      <path d="M0.8 9.6A6.2 2 0 0 0 13.2 9.6A6.2 2 0 0 0 9.8 7.81M4.2 7.81A6.2 2 0 0 0 0.8 9.6M9.2 10.5L10.4 11.3L9.3 12.1"/>' 1 1.5
 
 $pg = New-Grid
 Add-Box $pg 0 9 2 12; Add-Box $pg 4 6 6 12; Add-Box $pg 8 3 10 12; Add-Box $pg 12 0 14 12
@@ -65,15 +63,39 @@ Add-Box $dr 0 4 13 10
 New-Icon 'direction' $dr '      <path d="M7 5.6V9.4M4.6 6.8V9.4M9.4 6.8V9.4M2.3 7.8V9.4M11.7 7.8V9.4"/>' 1 2
 
 $ch = New-Grid
-Add-Rows $ch @{ 0 = @(4..8); 1 = @(2, 3, 9, 10); 2 = @(1, 11); 3 = @(1, 11); 4 = @(0, 12); 5 = @(0, 12); 6 = @(0, 12); 7 = @(0, 12); 8 = @(0, 12); 9 = @(1, 11); 10 = @(1, 11); 11 = @(2, 3, 9, 10); 12 = @(4..8) }
-Add-Fill $ch 6 2 6 4; Add-Fill $ch 6 8 6 10; Add-Fill $ch 2 6 4 6; Add-Fill $ch 8 6 10 6; Add-Cell $ch 6 6
+Add-Fill $ch 6 1 6 4; Add-Fill $ch 6 8 6 11; Add-Fill $ch 1 6 4 6; Add-Fill $ch 8 6 11 6
 New-Icon 'custom-crosshair' $ch '' 1.5 1.5
 
 $zm = New-Grid
 Add-Rows $zm @{ 0 = @(3, 4, 5); 1 = @(1, 2, 6, 7); 2 = @(1, 7); 3 = @(0, 8); 4 = @(0, 8); 5 = @(0, 8); 6 = @(1, 7); 7 = @(1, 2, 6, 7); 8 = @(3, 4, 5, 8); 9 = @(8, 9, 10); 10 = @(9, 10, 11); 11 = @(10, 11, 12); 12 = @(11, 12) }
 New-Icon 'zoom' $zm '      <path d="M3 4.5H6M4.5 3V6"/>' 1.5 1.5
 
-$batch = 'toggle-sprint', 'freelook', 'ping', 'direction', 'custom-crosshair', 'zoom'
+$ic = New-Grid
+Add-Rows $ic @{ 0 = @(6, 7); 1 = @(4, 5, 8, 9); 2 = @(2, 3, 10, 11); 3 = @(0, 1, 12, 13); 4 = @(0, 2, 3, 10, 11, 13); 5 = @(0, 4, 5, 8, 9, 13); 6 = @(0, 6, 7, 13); 7 = @(0, 13); 8 = @(0, 13); 9 = @(0, 1, 12, 13); 10 = @(2, 3, 10, 11); 11 = @(4, 5, 8, 9); 12 = @(6, 7) }
+New-Icon 'item-counter' $ic '      <path d="M7 7.2V11.8"/>' 1 1.5
+
+$pt = New-Grid
+Add-Rows $pt @{ 0 = @(2..11); 1 = @(3, 10); 2 = @(3, 10); 3 = @(4, 9); 4 = @(5, 8); 5 = @(6, 7); 6 = @(6, 7); 7 = @(6, 7); 8 = @(5, 8); 9 = @(4, 9); 10 = @(3, 10); 11 = @(3, 10); 12 = @(2..11) }
+Add-Rows $pt @{ 10 = @(6, 7); 11 = @(4..9) }
+New-Icon 'playtime' $pt '      <path d="M4.6 3.1H9.4M7 8.4V9.6"/>' 1 1.5
+
+$sw = New-Grid
+Add-Box $sw 5 0 8 1; Add-Rows $sw @{ 2 = @(6, 7, 11, 12); 3 = @(5, 6, 7, 8, 11, 12); 4 = @(3, 4, 9, 10); 5 = @(2, 11); 6 = @(2, 11); 7 = @(2, 11); 8 = @(2, 11); 9 = @(2, 11); 10 = @(2, 11); 11 = @(3, 4, 9, 10); 12 = @(5..8) }
+New-Icon 'stopwatch' $sw '      <path d="M7 8L9.1 5.9"/><circle cx="7" cy="8" r="0.45" fill="#eef4fa"/>' 1 1.5
+
+$dc = New-Grid
+Add-Box $dc 1 2 12 12; Add-Fill $dc 4 0 4 3; Add-Fill $dc 9 0 9 3; Add-Rows $dc @{ 5 = @(1..12) }
+New-Icon 'day-counter' $dc '      <circle cx="4" cy="7.9" r="0.45" fill="#eef4fa"/><circle cx="7" cy="7.9" r="0.45" fill="#eef4fa"/><circle cx="10" cy="7.9" r="0.45" fill="#eef4fa"/><circle cx="4" cy="10.4" r="0.45" fill="#eef4fa"/><circle cx="7" cy="10.4" r="0.45" fill="#eef4fa"/><circle cx="10" cy="10.4" r="0.7"/>' 1 1.5
+
+$cd = New-Grid
+Add-Box $cd 1 0 12 11
+New-Icon 'cooldowns' $cd '      <path d="M7 6V2.6A3.4 3.4 0 1 1 3.6 6Z"/>' 1 2
+
+$hi = New-Grid
+Add-Rows $hi @{ 0 = @(3, 4, 9, 10); 1 = @(2, 5, 8, 11); 2 = @(2, 6, 7, 11); 3 = @(3, 10); 4 = @(4, 9); 5 = @(5, 8); 6 = @(6, 7) }
+Add-Box $hi 1 8 12 12; Add-Fill $hi 3 10 8 10
+New-Icon 'health-indicator' $hi '' 1 1.5
+$batch = 'toggle-sneak', 'toggle-sprint', 'freelook', 'custom-crosshair'
 $html = "$s\batch.html"
 $imgs = ($batch | ForEach-Object { $u = ([Uri]"$Root\$_.svg").AbsoluteUri; $q = ([Uri]"$Root\$_-24.png").AbsoluteUri; "<div style='text-align:center;width:130px'><img src='$u' width='110'><div style='display:flex;justify-content:center;align-items:center;gap:14px;height:56px'><img src='$u' width='48'><img src='$q' width='24'></div><div style='color:#7d8796;font:11px sans-serif;margin-top:6px'>$_</div></div>" }) -join ''
 "<!doctype html><html><body style='margin:0;background:#151a22;display:flex;gap:20px;align-items:flex-start;padding:20px'>$imgs</body></html>" | Set-Content $html
