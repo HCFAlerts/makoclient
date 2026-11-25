@@ -1486,6 +1486,7 @@ impl App {
     fn apply_options_to(&self, gfx: &mut Gfx) {
         let options = &self.game_options;
         gfx.renderer.set_vsync(self.options.vsync && options.vsync);
+        gfx.renderer.set_low_latency(options.low_latency);
         gfx.renderer
             .set_render_distance(Some(u32::from(self.view_chunks())));
         gfx.renderer.set_brightness(options.gamma);
@@ -6851,12 +6852,18 @@ impl App {
         }
     }
 
+    fn mark_input_now(&mut self) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.mark_input_now();
+        }
+    }
+
     fn mouse_motion(&mut self, delta: (f64, f64)) {
         if self.camera_entity.is_some() && self.physics_active() {
             return;
         }
         if self.physics_active() {
-            if self.cinematic.buffers_motion() && !self.mods.freelook.is_active() {
+            if !self.mods.freelook.is_active() {
                 self.cinematic_sample_pending = true;
                 self.cinematic_mouse[0] += delta.0;
                 self.cinematic_mouse[1] -= delta.1;
@@ -6864,14 +6871,9 @@ impl App {
             }
             let (dx, dy) = self.game_options.mouse_delta(delta);
             self.sim.player.sensitivity = self.game_options.sensitivity;
-            if !self
-                .mods
+            self.mods
                 .freelook
-                .turn(dx, dy, self.game_options.sensitivity)
-            {
-                self.sim.player.turn(dx, dy);
-                self.sim.sync_angles(&mut self.camera);
-            }
+                .turn(dx, dy, self.game_options.sensitivity);
         } else {
             self.camera.rotate(delta.0 as f32, delta.1 as f32);
         }
@@ -8156,7 +8158,7 @@ impl ApplicationHandler for App {
             && self.grabbed
             && self.in_game
         {
-            self.mark_input(Instant::now());
+            self.mark_input_now();
             self.mouse_motion(delta);
         }
     }
@@ -9018,9 +9020,12 @@ mod tests {
         app.run_physics(0.05).unwrap();
         app.cinematic_frame();
         assert!(!app.cinematic.enabled());
+        let yaw_before_direct = app.sim.player.yaw;
         let mut direct = app.sim.player.clone();
         direct.turn(3.0, -2.0);
         app.mouse_motion((3.0, 2.0));
+        assert_eq!(app.sim.player.yaw, yaw_before_direct);
+        app.cinematic_frame();
         assert_eq!(app.sim.player.yaw, direct.yaw);
         assert_eq!(app.sim.player.pitch, direct.pitch);
     }
@@ -9092,10 +9097,12 @@ mod tests {
         assert!(app.physics_active());
         let yaw = app.sim.player.yaw;
         app.mouse_motion((40.0, 0.0));
+        app.cinematic_frame();
         assert_ne!(app.sim.player.yaw, yaw);
         let turned = app.sim.player.yaw;
         app.camera_entity = Some(7);
         app.mouse_motion((40.0, 0.0));
+        app.cinematic_frame();
         assert_eq!(app.sim.player.yaw, turned);
     }
 
@@ -9335,6 +9342,7 @@ mod tests {
     fn freelook_does_not_change_the_look_sent_to_the_server() {
         let (mut app, key) = hold_freelook_app();
         app.mouse_motion((50.0, 10.0));
+        app.cinematic_frame();
         let sent = sent_look(&mut app);
         assert!(sent.is_some());
         let angles = (app.sim.player.yaw, app.sim.player.pitch);
@@ -9349,6 +9357,7 @@ mod tests {
         assert_eq!(sent_look(&mut app), None);
 
         app.mouse_motion((120.0, -40.0));
+        app.cinematic_frame();
         assert_ne!(sent_look(&mut app), sent);
     }
 
