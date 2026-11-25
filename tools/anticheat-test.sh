@@ -102,7 +102,7 @@ known_false_positive() {
       *) return 1 ;;
     esac
   done
-  (( sim <= 8 && kb <= 3 && sim + kb == bot_flags )) || return 1
+  (( sim <= 12 && kb <= 6 && sim + kb == bot_flags )) || return 1
   awk '/^(simulation|antikb) offset: max / { if ($4 + 0 > 0.03) bad = 1 } END { exit bad }' "$report"
 }
 

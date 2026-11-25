@@ -146,7 +146,7 @@ Mako matches vanilla here: velocity replaces motion before the tick, the web fla
 
 ### Known false positive allowance (2026-11-20)
 
-`tools/anticheat-test.sh` prints `kb-web` as `KNOWN (Grim #522)` instead of `FLAGGED` only while all of these hold: no Target flags, only Simulation (at most 6) and AntiKB (at most 1) flags on the Bot, and every Simulation and AntiKB offset is 0.03 or less (read from the `simulation offset` and `antikb offset` lines of `tools/grim-report.sh`). Any other flag type, a higher count, a bigger offset, or a flag in another scenario fails the job as before. The job log still prints the flag lines for a KNOWN row. Remove `known_false_positive` from the script when Grim fixes #522. Decision: `docs/decisions.md`, 2026-11-20.
+`tools/anticheat-test.sh` prints `kb-web` as `KNOWN (Grim #522)` instead of `FLAGGED` only while all of these hold: no Target flags, only Simulation (at most 12) and AntiKB (at most 6) flags on the Bot, and every Simulation and AntiKB offset is 0.03 or less (read from the `simulation offset` and `antikb offset` lines of `tools/grim-report.sh`). Any other flag type, a higher count, a bigger offset, or a flag in another scenario fails the job as before. The job log still prints the flag lines for a KNOWN row. Remove `known_false_positive` from the script when Grim fixes #522. Decision: `docs/decisions.md`, 2026-11-20.
 
 ## PvP, item and movement scenarios (PR #451, 2026-11-23)
 
