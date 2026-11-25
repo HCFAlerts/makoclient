@@ -5,6 +5,7 @@ use mako_world::inventory::{HOTBAR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::{Inventory, ItemStack};
 
 use crate::items::max_stack;
+use crate::merchant::Trade;
 use crate::window::{Kind, Layout, OUTSIDE, Window};
 
 pub const DOUBLE_CLICK_MS: u64 = 250;
@@ -298,7 +299,28 @@ impl Session {
             {
                 window.predict_crafting(inv);
             }
+            if slot < 2 {
+                window.predict_trade(inv);
+            }
         }
+    }
+
+    pub fn server_trades(&mut self, window_id: i32, trades: Vec<Trade>) {
+        if let Some(window) = self.container.as_mut()
+            && i32::from(window.id) == window_id
+            && window.layout.kind == Kind::Merchant
+        {
+            window.merchant.set_trades(trades);
+        }
+    }
+
+    pub fn step_trade(&mut self, inv: &mut Inventory, forward: bool) -> Option<usize> {
+        let window = self.container.as_mut()?;
+        if !window.merchant.step(forward) {
+            return None;
+        }
+        window.predict_trade(inv);
+        Some(window.merchant.selected())
     }
 
     pub fn server_window_items(
