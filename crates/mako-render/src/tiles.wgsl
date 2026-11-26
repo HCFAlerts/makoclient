@@ -2,6 +2,7 @@ struct Frame {
     view_proj: mat4x4<f32>,
     light: vec4<f32>,
     extra: vec4<f32>,
+    origin: vec4<f32>,
 };
 
 struct Fog {
@@ -72,7 +73,7 @@ fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip = frame.view_proj * vec4<f32>(v.pos, 1.0);
+    out.clip = frame.view_proj * vec4<f32>(v.pos - frame.origin.xyz, 1.0);
     out.uv = v.uv;
     out.color = v.color;
     out.light = v.light;

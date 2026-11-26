@@ -39,7 +39,7 @@ use crate::tiles::TileRenderer;
 use crate::ui::{ICON_SIZE, Ui, UiRenderer};
 use crate::water_overlay::{WaterOverlay, WaterView};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
-use crate::world_renderer::WorldRenderer;
+use crate::world_renderer::{RelativeView, WorldRenderer};
 use mako_sysmem::threads::{self, FrameThread};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1502,8 +1502,16 @@ impl Renderer {
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll) * camera_bob(self.view_bobbing, self.view_bob);
-        let view_proj =
-            camera.view_proj_reaching(aspect, bob, world_far(self.world.render_distance()));
+        let far = world_far(self.world.render_distance());
+        let cull_view_proj = camera.view_proj_reaching(aspect, bob, far);
+        let view_proj = camera.relative_view_proj_reaching(aspect, bob, far);
+        let origin = camera.render_origin();
+        self.frame_uniforms.set_origin(origin.as_vec3());
+        self.world.set_relative_view(Some(RelativeView {
+            view_proj,
+            origin,
+            eye: camera.eye_offset(),
+        }));
         let far_chunks = (self.sky_state.dimension == Dimension::Overworld)
             .then(|| self.lod.active_chunks())
             .flatten();
@@ -1566,7 +1574,7 @@ impl Renderer {
         );
         self.weather_renderer.prepare(
             &view_proj,
-            camera.position,
+            (camera.position, origin.as_vec3()),
             environment.weather,
             sun,
             self.sky_state.dimension == Dimension::Overworld,
@@ -1580,7 +1588,7 @@ impl Renderer {
             );
         }
         self.world
-            .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
+            .prepare(&mut self.frame_uniforms, &cull_view_proj, camera.position);
         let lod_draw = match far_chunks {
             Some(chunks) => {
                 let half_fov = ((camera.fov_y * 0.5).tan() * aspect).atan();
@@ -1594,7 +1602,7 @@ impl Renderer {
                 let reach = chunks as f32 * 16.0 * 1.5;
                 self.lod.prepare(
                     &self.queue,
-                    camera.position,
+                    camera.eye(),
                     &camera.relative_view_proj(bob, lod_projection(camera.fov_y, aspect)),
                     &camera
                         .relative_view_proj(bob, lod_cull_projection(camera.fov_y, aspect, reach)),

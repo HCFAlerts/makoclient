@@ -4,7 +4,7 @@ use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
-use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
@@ -195,7 +195,7 @@ impl BoxRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.binding(Slot::Boxes, 64),
+                    resource: uniforms.binding(Slot::Boxes, VIEW_UNIFORM_SIZE),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -271,10 +271,8 @@ impl BoxRenderer {
         if boxes.is_empty() {
             return;
         }
-        uniforms.set(
-            Slot::Boxes,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
-        );
+        let origin = uniforms.origin();
+        uniforms.set_view(Slot::Boxes, view_proj, origin);
         let vertices = arena.upload(bytemuck::cast_slice(&boxes.vertices));
         let indices = arena.upload(bytemuck::cast_slice(&boxes.indices));
         if vertices.is_some() && indices.is_some() {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{IVec3, Mat4, Vec3};
 use mako_assets::{Animator, BlockAtlas, Image};
 use mako_world::SectionPos;
 use mako_world::blocks::render_tables;
@@ -157,6 +157,15 @@ struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     light: [f32; 4],
     extra: [f32; 4],
+    origin: [i32; 4],
+    eye: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelativeView {
+    pub view_proj: Mat4,
+    pub origin: IVec3,
+    pub eye: Vec3,
 }
 
 #[repr(C)]
@@ -257,9 +266,19 @@ pub struct WorldRenderer {
     view_turns: u64,
     cull: Option<GpuCull>,
     gpu_culling: bool,
+    relative: Option<RelativeView>,
     culling_now: bool,
     translucent: Vec<u32>,
     translucent_at: Vec<u32>,
+}
+
+fn section_origin(pos: SectionPos, tint_base: u32) -> [u32; 4] {
+    [
+        pos.x.wrapping_mul(16) as u32,
+        pos.y.wrapping_mul(16) as u32,
+        pos.z.wrapping_mul(16) as u32,
+        tint_base,
+    ]
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -718,6 +737,7 @@ impl WorldRenderer {
             view_turns: 0,
             cull,
             gpu_culling: std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"),
+            relative: None,
             culling_now: false,
             translucent: Vec::new(),
             translucent_at: Vec::new(),
@@ -855,7 +875,7 @@ impl WorldRenderer {
         self.queue.write_buffer(
             &self.origin_buffer,
             u64::from(slot) * 16,
-            bytemuck::bytes_of(&[min.x, min.y, min.z, f32::from_bits(tint_base)]),
+            bytemuck::bytes_of(&section_origin(pos, tint_base)),
         );
         self.queue.write_buffer(
             &self.palette_buffer,
@@ -896,6 +916,10 @@ impl WorldRenderer {
     pub fn set_fog(&self, fog: &FogUniform) {
         self.queue
             .write_buffer(&self.fog_buffer, 0, bytemuck::bytes_of(fog));
+    }
+
+    pub fn set_relative_view(&mut self, relative: Option<RelativeView>) {
+        self.relative = relative;
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
@@ -1234,8 +1258,13 @@ impl WorldRenderer {
 
     pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
         profiling::scope!("world prepare");
+        let relative = self.relative.unwrap_or(RelativeView {
+            view_proj: *view_proj,
+            origin: IVec3::ZERO,
+            eye,
+        });
         let uniform = FrameUniform {
-            view_proj: view_proj.to_cols_array_2d(),
+            view_proj: relative.view_proj.to_cols_array_2d(),
             light: [
                 self.sun_brightness,
                 self.gamma,
@@ -1243,6 +1272,8 @@ impl WorldRenderer {
                 self.torch_flicker,
             ],
             extra: self.light_extra(),
+            origin: relative.origin.extend(0).to_array(),
+            eye: relative.eye.extend(0.0).to_array(),
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
@@ -1698,6 +1729,22 @@ mod tests {
 
     fn reaches(r: &mut WorldRenderer, from: i32, target: i32) -> bool {
         r.occlusion.flood(eye(from)).unwrap().contains(pos(target))
+    }
+
+    #[test]
+    fn far_section_origins_stay_exact_integers() {
+        let section = SectionPos {
+            x: 433344 / 16,
+            y: 5,
+            z: -433488 / 16,
+        };
+        let origin = section_origin(section, 77);
+        let block = IVec3::new(origin[0] as i32, origin[1] as i32, origin[2] as i32);
+        assert_eq!(block, IVec3::new(433344, 80, -433488));
+        assert_eq!(origin[3], 77);
+        let camera = IVec3::new(433357, 92, -433496);
+        let relative = (block - camera).as_vec3() + Vec3::new(0.0625, 0.5, 15.9375);
+        assert_eq!(relative, Vec3::new(-12.9375, -11.5, 23.9375));
     }
 
     #[test]

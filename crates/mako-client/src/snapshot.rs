@@ -2370,6 +2370,27 @@ fn mako_label_scene(renderer: &mut Renderer, font: &BitmapFont) {
 
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
+const FAR_CHUNKS: (i32, i32) = (27084, 27093);
+const FAR_SPAWN: (f64, f64, f64, f32, f32) = (433357.383, 62.0, 433495.542, 90.0, 20.0);
+
+fn far_world() -> World {
+    let mut near = demo_world();
+    let positions: Vec<mako_world::ColumnPos> = near.columns().map(|(pos, _)| *pos).collect();
+    let mut world = mako_world::World::new();
+    for pos in positions {
+        if let Some(column) = near.take_column(pos) {
+            world.insert_column(
+                mako_world::ColumnPos {
+                    x: pos.x + FAR_CHUNKS.0,
+                    z: pos.z + FAR_CHUNKS.1,
+                },
+                column,
+            );
+        }
+    }
+    world
+}
+
 fn liquid_flow_world() -> World {
     let mut world = models_world();
     let stone = BlockState::new(1, 0);
@@ -2507,6 +2528,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
+        Some("far-coords") => (far_world(), FAR_SPAWN),
         Some("terrain-trees") => trees_world(false),
         Some("terrain-trees-more") => trees_world(true),
         Some(name) if name.starts_with("horizon-") => {
@@ -2638,10 +2660,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         particle_scene(&mut renderer, &atlas, &world, &camera);
     }
     if mob_scene.is_some() {
-        camera.position = Vec3::new(
-            SPAWN.0 as f32,
-            SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
-            SPAWN.2 as f32,
+        camera.set_eye(
+            Vec3::new(
+                SPAWN.0 as f32,
+                SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
+                SPAWN.2 as f32,
+            )
+            .as_dvec3(),
         );
     }
     let sky = sky_scene(scene.name);
@@ -2716,7 +2741,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         horizon_view(&terrain, name).map(|view| (name, view))
     }) {
         renderer.set_render_distance(Some(u32::from(view.exact)));
-        camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
+        camera.set_eye(glam::DVec3::from_array(view.at));
         camera.yaw = view.yaw;
         camera.pitch = view.pitch;
         if let Some(far) = view.far {

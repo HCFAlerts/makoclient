@@ -4447,13 +4447,13 @@ impl App {
             first.pitch = camera_pitch(pitch);
         }
         if let Some((position, yaw, pitch)) = self.spectated_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
         }
         if let Some((position, yaw, pitch)) = self.sleeping_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
