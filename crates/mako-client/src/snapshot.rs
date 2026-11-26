@@ -2251,6 +2251,26 @@ fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
     );
 }
 
+fn mako_label_scene(renderer: &mut Renderer, font: &BitmapFont) {
+    let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
+    let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
+    zombie.body_yaw = 160.0;
+    let mesh = renderer.entities_mut();
+    mesh.mob(&zombie);
+    let spans = crate::chat::legacy("Harbor", mako_render::rgb(0xffffff));
+    mesh.label_badged(
+        position + Vec3::Y * 2.3,
+        (Vec3::NEG_X, Vec3::Y),
+        crate::text::spans_width(font, &spans),
+        (
+            crate::text::colored_glyphs(font, &spans),
+            crate::text::span_lines(font, &spans),
+        ),
+        false,
+        true,
+    );
+}
+
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
 const FAR_CHUNKS: (i32, i32) = (27084, 27093);
@@ -2804,6 +2824,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("health-tag-mob") {
         health_mob_scene(&mut renderer, &font);
     }
+    if scene.name == Some("chat-mako-user") {
+        mako_label_scene(&mut renderer, &font);
+    }
     if let Some(options) = video_scene_options(scene.name) {
         load_cloud_texture(&mut renderer);
         load_shadow_texture(&mut renderer);
@@ -3064,6 +3087,22 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             1.0 + font.width("Harbor found [Harbor Blade]"),
             ui.size().1 - 32.0,
         );
+    }
+    if scene.name == Some("chat-mako-user") {
+        hud.screen = crate::hud::Screen::chat("");
+        let space = font.char_advance(' ');
+        for text in [
+            "<Steve> anyone seen the new client?",
+            "<Harbor> yes, the logo shows next to my name",
+            "[MVP+] Harbor: and in ranked chat lines too",
+            "<Alex> Harbor: nice",
+        ] {
+            let mut pieces =
+                crate::chat::parse_styled(&serde_json::json!({"text": text}).to_string(), &lang);
+            crate::chat_badge::insert(&mut pieces, ["Harbor"].into_iter(), space);
+            hud.push_chat_styled(&pieces, 0, Instant::now());
+        }
+        hud.set_cursor(8.0, ui.size().1 - 44.0);
     }
     if scene.name == Some("sign-editor") {
         let lines = [
