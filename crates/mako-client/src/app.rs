@@ -25,7 +25,6 @@ use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
-use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
     FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
@@ -2985,7 +2984,7 @@ impl App {
                         survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
@@ -3082,7 +3081,7 @@ impl App {
                             );
                         }
                         for [x, y, z] in changed {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     let own = [player.x, player.y, player.z];
@@ -3157,7 +3156,7 @@ impl App {
                                 }
                             }
                             ClickAction::Changed { block: [x, y, z] } => {
-                                sections_affected_by(x, y, z, broken);
+                                world.relight_block(x, y, z, broken);
                             }
                             ClickAction::InteractAt { id, hit } => {
                                 if let Some(net) = net {
@@ -3311,7 +3310,7 @@ impl App {
         }
         self.settle_local_sleep();
         for [x, y, z] in self.sim.cleared.drain(..) {
-            sections_affected_by(x, y, z, &mut self.broken);
+            self.world.relight_block(x, y, z, &mut self.broken);
         }
         if self.survival.is_some() {
             for (id, event) in self.mobs.drain_events() {
