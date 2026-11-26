@@ -7362,6 +7362,7 @@ impl App {
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
+        self.hud.track_held(&self.world.inventory);
         self.hud.border_warning = self.border_warning(now);
         self.hud.low_health = self.low_health(now);
         self.hud.server_ui.set_style(self.mods.ui);
