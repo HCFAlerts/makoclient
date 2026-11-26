@@ -72,6 +72,7 @@ mod mod_menu;
 mod mod_preview;
 mod mod_profiles;
 mod mods;
+mod nametag;
 mod needles;
 mod net;
 mod options;
