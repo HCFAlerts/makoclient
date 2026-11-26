@@ -660,9 +660,6 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 None if frame.sample => sample,
                 None => return None,
             };
-            if spans.is_empty() {
-                return None;
-            }
             let icon = config.flag(id, "icon");
             let x = if icon { 19.0 } else { 0.0 };
             if icon {
@@ -713,9 +710,6 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 None if frame.sample => "example.com:25565",
                 None => return None,
             };
-            if spans.is_empty() {
-                return None;
-            }
             p.text(0.0, 0.0, text, p.ink);
         }
         mako_mods::MEMORY => {
@@ -745,9 +739,6 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 None if frame.sample => (128.0, 64.0, -256.0),
                 None => return None,
             };
-            if spans.is_empty() {
-                return None;
-            }
             let rows = [
                 ("X", format!("{}", x.floor() as i64)),
                 ("Y", format!("{}", y.floor() as i64)),
