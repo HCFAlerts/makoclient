@@ -48,6 +48,7 @@ fn change(id: &'static str, enabled: Option<bool>, placement: Option<Placement>)
         id,
         enabled,
         placement,
+        crosshair: None,
         settings: Vec::new(),
     }
 }
@@ -681,4 +682,25 @@ fn live_import_writes_servers_and_hands_sound_to_the_game() {
     assert_eq!(sound.get("music"), Some(&0.8));
     assert_eq!(sound.get("master"), Some(&0.5));
     let _: SavedFiles = saved;
+}
+
+#[test]
+fn an_imported_crosshair_drawing_is_applied_and_listed_in_the_diff() {
+    let tmp = TempDir::new();
+    let mut pixels = mako_mods::CrosshairPixels::EMPTY;
+    pixels.set(7, 7, true);
+    pixels.set(7, 8, true);
+    let mut crosshair = change(mako_mods::CUSTOM_CROSSHAIR, Some(true), None);
+    crosshair.crosshair = Some(pixels);
+    let plan = preview(&report(&[], vec![crosshair]), &tmp.0, &player()).unwrap();
+    let item = plan.item("mod:custom_crosshair:pixels").unwrap();
+    assert_eq!(item.label, "Custom crosshair: Drawing");
+    assert!(matches!(
+        &item.imported,
+        ItemValue::Text { shown, .. } if shown == "Drawing, 2 pixels"
+    ));
+    apply_at(&plan, &tmp.0, &player(), false, at(0)).unwrap();
+    let config = ModConfig::load(&mods_file(&tmp)).unwrap();
+    assert_eq!(config.crosshair_pixels(), Some(pixels));
+    assert!(config.enabled(mako_mods::CUSTOM_CROSSHAIR));
 }
