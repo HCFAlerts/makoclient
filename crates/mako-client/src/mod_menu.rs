@@ -1850,6 +1850,11 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
                 dot(ui, p(0.5, row + 0.38), 0.07 * r);
             }
         }
+        mako_mods::HITBOX => {
+            let (x, y) = p(-0.42, -0.86);
+            ui.stroke(x, y, 0.84 * r, 1.72 * r, color, 0.08 * r, w);
+            ui.line(p(-0.42, -0.2), p(0.42, -0.2), w, color);
+        }
         mako_mods::MEMORY => {
             let (x, y) = p(-0.6, -0.6);
             ui.stroke(x, y, 1.2 * r, 1.2 * r, color, 0.12 * r, w);

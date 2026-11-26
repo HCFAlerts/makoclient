@@ -1712,6 +1712,37 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::HITBOX,
+        name: "Hitbox",
+        description: "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color(
+                "players",
+                "Players",
+                "Color of player hitboxes.",
+                0xffffffff,
+                false,
+            ),
+            color(
+                "mobs",
+                "Mobs",
+                "Color of mob and animal hitboxes.",
+                0xffffffff,
+                false,
+            ),
+            color(
+                "other",
+                "Other",
+                "Color of dropped items, arrows and other objects.",
+                0xffffffff,
+                false,
+            ),
+        ],
+    },
+    ModInfo {
         id: crate::SCROLL_TOOLTIPS,
         name: "Scrollable tooltips",
         description: "Scroll item tooltips that are taller than the screen with the mouse wheel.",
