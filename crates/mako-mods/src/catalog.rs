@@ -1110,6 +1110,41 @@ pub const BUILTIN: &[ModInfo] = &[
         )],
     },
     ModInfo {
+        id: crate::NAMETAG,
+        name: "Nametag",
+        description: "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle(
+                "show_own",
+                "Show own nametag",
+                "Draws your own name tag above your head in third person. Only you see it.",
+                false,
+            ),
+            toggle(
+                "background",
+                "Background",
+                "Draws the dark box behind the name tag text, like vanilla.",
+                true,
+            ),
+            toggle(
+                "shadow",
+                "Text shadow",
+                "Draws a dark shadow behind the name tag text.",
+                false,
+            ),
+            range(
+                "scale",
+                "Scale",
+                "How big name tags are. 1.0 is the vanilla size.",
+                (0.5, 2.0, 0.1),
+                1.0,
+            ),
+        ],
+    },
+    ModInfo {
         id: crate::GLINT_COLOR,
         name: "Glint color",
         description: "Changes the color and speed of the enchantment glint.",

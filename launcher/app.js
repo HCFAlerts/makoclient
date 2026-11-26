@@ -1638,6 +1638,7 @@ const MODS = [
   ["FOV changer", "Visual", "Stops sprinting and speed effects from changing your field of view."],
   ["Hit colour", "Visual", "Changes the colour and strength of the red flash on hurt entities."],
   ["Nick hider", "Visual", "Replaces your own name with a custom text on your screen. Servers never see it."],
+  ["Nametag", "Visual", "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only."],
   ["Glint color", "Visual", "Changes the color and speed of the enchantment glint."],
   ["Motion blur", "Visual", "Blends each frame of the world with the one before it."],
   ["Particle changer", "Visual", "Shows more or bigger crit and sharpness particles when hits land."],

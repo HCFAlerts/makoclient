@@ -86,6 +86,7 @@ pub const BLOCK_OUTLINE: &str = "block_outline";
 pub const FOV_CHANGER: &str = "fov_changer";
 pub const HIT_COLOUR: &str = "hit_colour";
 pub const NICK_HIDER: &str = "nick_hider";
+pub const NAMETAG: &str = "nametag";
 pub const HEALTH_INDICATOR: &str = "health_indicator";
 pub const COOLDOWNS: &str = "cooldowns";
 pub const GLINT_COLOR: &str = "glint_color";
