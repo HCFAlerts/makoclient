@@ -144,6 +144,18 @@ mod tests {
     }
 
     #[test]
+    fn a_symbol_rank_tag_before_the_own_name_matches() {
+        assert_eq!(
+            run(&["[*] vypnito: a"], &["vypnito"]),
+            Some(vec!["[*] ".into(), "#".into(), "vypnito: a".into()])
+        );
+        assert_eq!(
+            run(&["[", "*", "] vypnito: a"], &["vypnito"]).map(|v| v.len()),
+            Some(4)
+        );
+    }
+
+    #[test]
     fn the_badge_goes_between_pieces_without_splitting() {
         assert_eq!(
             run(&["[VIP] ", "Harbor", ": hi"], &["Harbor"]),
