@@ -83,6 +83,7 @@ mod packs;
 mod particles;
 mod pickup;
 mod plugin_channels;
+mod profile_chip;
 mod projectiles;
 mod safe_mode;
 mod sandbox;

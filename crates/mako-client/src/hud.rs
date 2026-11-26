@@ -17,6 +17,7 @@ use crate::crosshair::{Crosshair, CrosshairContext};
 use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
+use crate::profile_chip::{self, Profile};
 use crate::server_ui::ServerUi;
 use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
@@ -95,14 +96,7 @@ pub enum MenuAction {
     Book(BookAction),
 }
 
-const SWITCH_BUTTON: Button = Button {
-    label: "Switch Account...",
-    action: Some(MenuAction::ConfirmAccountSwitch),
-    x: -100.0,
-    y: 128.0,
-    width: 200.0,
-};
-
+const PROFILE_TOP: f32 = 6.0;
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
 const DEATH_TOP: u32 = 0x60500000;
 const DEATH_BOTTOM: u32 = 0xa0803030;
@@ -249,6 +243,7 @@ pub struct Hud {
     pub low_health: f32,
     pub local: bool,
     pub account_switch: bool,
+    pub profile: Profile,
     pub stats: Stats,
     pub achievements: Map,
     pub server_ui: ServerUi,
@@ -330,6 +325,7 @@ impl Hud {
             low_health: 0.0,
             local: false,
             account_switch: false,
+            profile: Profile::default(),
             stats: Stats::default(),
             achievements: Map::default(),
             server_ui: ServerUi::default(),
@@ -535,6 +531,13 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, action)| action),
+            Screen::Paused
+                if self
+                    .profile_rect(size)
+                    .is_some_and(|rect| rect.contains(self.cursor)) =>
+            {
+                Some(MenuAction::ConfirmAccountSwitch)
+            }
             Screen::Paused => self
                 .pause_buttons()
                 .find(|button| Self::button_rect(size, button).contains(self.cursor))
@@ -577,10 +580,13 @@ impl Hud {
         }
     }
 
+    fn profile_rect(&self, size: (f32, f32)) -> Option<Rect> {
+        (self.account_switch && !self.profile.name.is_empty())
+            .then(|| profile_chip::rect(size.0, PROFILE_TOP, &self.profile.name))
+    }
+
     fn pause_buttons(&self) -> impl Iterator<Item = &'static Button> {
-        BUTTONS
-            .iter()
-            .chain(self.account_switch.then_some(&SWITCH_BUTTON))
+        BUTTONS.iter()
     }
 
     fn account_switch_buttons((w, h): (f32, f32)) -> [(Rect, &'static str, MenuAction); 2] {
@@ -1166,6 +1172,9 @@ impl Hud {
                 self.cursor,
             );
         }
+        if let Some(rect) = self.profile_rect(size) {
+            profile_chip::draw(ui, &self.font, rect, &self.profile, self.cursor);
+        }
     }
 }
 
@@ -1328,9 +1337,10 @@ mod tests {
         let mut hud = hud();
         let size = (427.0, 240.0);
         hud.screen = Screen::Paused;
-        let switch = Hud::button_rect(size, &SWITCH_BUTTON);
-        assert_eq!((switch.x, switch.y, switch.w), (113.0, 188.0, 200.0));
-        hud.set_cursor(switch.x + 1.0, switch.y + 1.0);
+        hud.profile
+            .set("Mako", None, mako_world::SkinModel::Classic);
+        let chip = profile_chip::rect(size.0, PROFILE_TOP, "Mako");
+        hud.set_cursor(chip.x + 1.0, chip.y + 1.0);
         assert_eq!(hud.click(size), None);
         hud.account_switch = true;
         assert_eq!(hud.click(size), Some(MenuAction::ConfirmAccountSwitch));
