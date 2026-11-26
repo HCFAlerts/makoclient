@@ -4616,6 +4616,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: None,
             doll: hud_doll,
             sample: false,
         };
@@ -7515,6 +7516,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: self.hud.server_ui.moved_action_line(),
             doll: hud_doll,
             sample: false,
         };

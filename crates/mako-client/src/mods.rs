@@ -404,6 +404,7 @@ mod tests {
             mako_mods::BLOCK_INFO,
             mako_mods::CHUNK_BORDERS,
             mako_mods::HITBOX,
+            mako_mods::ACTION_BAR,
             mako_mods::SCROLL_TOOLTIPS,
             mako_mods::GLINT_COLOR,
             mako_mods::PARTICLE_CHANGER,
@@ -416,7 +417,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","action_bar","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         assert_eq!(mods.chunk_borders, None);

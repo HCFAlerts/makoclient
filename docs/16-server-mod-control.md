@@ -95,6 +95,7 @@ Sent once, right after the client's `REGISTER`:
 | `tab_list` | Tab list | No. Drawing only: the ping the server already sends as numbers, header, footer, size and background. |
 | `titles` | Titles | No. Drawing only: size, opacity and place of titles, and hiding titles or the action bar. |
 | `boss_bar` | Boss bar | No. Drawing only: size, place and hiding of the boss bar. |
+| `action_bar` | Action bar | No. Drawing only: place, size, shadow and background of the text above the hotbar. The text, its timing and its fade stay vanilla. |
 | `tnt_countdown` | TNT countdown | No. It counts down the vanilla 4-second fuse from when the client saw the lit TNT spawn. |
 | `environment` | Environment | No. It changes only the drawn time of day, weather, fog and clouds. The world time and weather the server sends are kept. |
 | `clock` | Clock | No |

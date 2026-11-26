@@ -60,6 +60,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `tab_list` | Tab list | Changes the player list that the Tab key opens. | Off |
 | `titles` | Titles | Changes the big titles and the text above the hotbar. | Off |
 | `boss_bar` | Boss bar | Changes the boss bar at the top of the screen. | Off |
+| `action_bar` | Action bar | Moves and resizes the text above the hotbar that servers send. Drawing only. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
 | `hitbox` | Hitbox | Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach. | Off |

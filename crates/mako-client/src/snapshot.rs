@@ -2845,6 +2845,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         server_pack: None,
         speed: None,
         saturation: None,
+        action_bar: None,
         doll: false,
         sample: false,
     };

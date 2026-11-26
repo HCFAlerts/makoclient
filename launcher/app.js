@@ -1655,6 +1655,7 @@ const MODS = [
   ["Tab list", "Visual", "Changes the player list that the Tab key opens."],
   ["Titles", "Visual", "Changes the big titles and the text above the hotbar."],
   ["Boss bar", "Visual", "Changes the boss bar at the top of the screen."],
+  ["Action bar", "Visual", "Moves and resizes the text above the hotbar that servers send. Drawing only."],
   ["TNT countdown", "Visual", "Shows the seconds left above lit TNT."],
   ["Chunk borders", "Visual", "Draws lines on the edges of the chunk you stand in, like F3+G."],
   ["Hitbox", "Visual", "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach."],
