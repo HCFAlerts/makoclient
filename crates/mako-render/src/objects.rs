@@ -19,6 +19,7 @@ const HURT_TINT: f32 = 0.3;
 const ITEM_LIFT: f32 = 0.25;
 const FLAT_ITEM_SIZE: f32 = 0.5;
 const BLOCK_ITEM_SIZE: f32 = 0.25;
+const RESTING_LIFT: f32 = 0.02;
 const ORB_SIZE: f32 = 0.3;
 const ORB_LIFT: f32 = 0.1;
 const LEASH_SEGMENTS: usize = 24;
@@ -533,6 +534,59 @@ impl EntityMesh {
         }
     }
 
+    pub fn item_entity_facing(
+        &mut self,
+        base: Vec3,
+        bob: f32,
+        held: &HeldItem<'_>,
+        basis: (Vec3, Vec3, Vec3),
+        lamp: [f32; 3],
+    ) {
+        let center = base + Vec3::Y * (ITEM_LIFT + bob);
+        self.sprite(center, held, FLAT_ITEM_SIZE, basis, lamp);
+    }
+
+    pub fn item_entity_resting(
+        &mut self,
+        base: Vec3,
+        yaw: f32,
+        count: u8,
+        held: &HeldItem<'_>,
+        lamp: [f32; 3],
+    ) {
+        let flat = !held.model.block;
+        let copies = stack_copies(count);
+        let offsets = copy_offsets(copies, flat);
+        if flat {
+            let lowest = offsets
+                .iter()
+                .take(copies)
+                .map(|o| o[2])
+                .fold(0.0_f32, f32::min);
+            let lying = Mat4::from_translation(base + Vec3::Y * (RESTING_LIFT - lowest))
+                * Mat4::from_rotation_y(yaw)
+                * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            for offset in offsets.iter().take(copies) {
+                let m = lying
+                    * Mat4::from_translation(Vec3::from(*offset))
+                    * Mat4::from_scale(Vec3::splat(FLAT_ITEM_SIZE))
+                    * Mat4::from_translation(Vec3::splat(-0.5));
+                self.held_lit(m, held, lamp, 0.0);
+            }
+        } else {
+            let sitting = Mat4::from_translation(base + Vec3::Y * (BLOCK_ITEM_SIZE / 2.0))
+                * Mat4::from_rotation_y(yaw);
+            for offset in offsets.iter().take(copies) {
+                let [x, y, z] = *offset;
+                let m = sitting
+                    * Mat4::from_translation(Vec3::new(x, y.abs(), z))
+                    * Mat4::from_scale(Vec3::splat(BLOCK_ITEM_SIZE))
+                    * Mat4::from_translation(Vec3::splat(-0.5));
+                self.held_lit(m, held, lamp, 0.0);
+            }
+        }
+    }
+
     pub fn ribbon(&mut self, a: Vec3, b: Vec3, half: f32, toward: Vec3, color: [f32; 4]) {
         let side = (b - a).cross(toward).normalize_or_zero() * half;
         let corners = [a - side, a + side, b + side, b - side];
@@ -972,6 +1026,59 @@ mod tests {
         let mut mesh = EntityMesh::default();
         mesh.item_entity(Vec3::ZERO, spin, bob, count, &held, [1.0; 3]);
         mesh
+    }
+
+    fn resting(model: &mako_assets::HeldModel, count: u8) -> EntityMesh {
+        let held = HeldItem {
+            model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.item_entity_resting(Vec3::ZERO, 0.7, count, &held, [1.0; 3]);
+        mesh
+    }
+
+    #[test]
+    fn a_resting_flat_item_lies_on_the_ground() {
+        for count in [1, 64] {
+            let (low, high) = extent(&resting(&unit_model(false), count));
+            assert!(low.y >= 0.0 && low.y < 0.05, "{count}: {low}");
+            assert!(high.y - low.y < 0.2, "{count}: {low} {high}");
+            assert!(high.x - low.x > 0.4, "{count}: {low} {high}");
+        }
+    }
+
+    #[test]
+    fn a_resting_block_sits_on_the_ground() {
+        for count in [1, 64] {
+            let (low, _) = extent(&resting(&unit_model(true), count));
+            assert!(low.y.abs() < 1e-4, "{count}: {low}");
+        }
+    }
+
+    #[test]
+    fn a_facing_item_is_a_half_block_sprite_above_the_ground() {
+        let model = unit_model(false);
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.item_entity_facing(
+            Vec3::ZERO,
+            0.1,
+            &held,
+            (Vec3::X, Vec3::Y, Vec3::Z),
+            [1.0; 3],
+        );
+        let (low, high) = extent(&mesh);
+        assert!((high.x - low.x - 0.5).abs() < 1e-5);
+        assert!((high.y - low.y - 0.5).abs() < 1e-5);
+        assert!(low.y > 0.0);
     }
 
     #[test]

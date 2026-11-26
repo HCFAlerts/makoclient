@@ -1855,6 +1855,16 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.stroke(x, y, 0.84 * r, 1.72 * r, color, 0.08 * r, w);
             ui.line(p(-0.42, -0.2), p(0.42, -0.2), w, color);
         }
+        mako_mods::ITEMS_2D => {
+            let (x, y) = p(-0.62, -0.62);
+            ui.stroke(x, y, 1.24 * r, 1.24 * r, color, 0.12 * r, w);
+            ui.line(p(-0.3, 0.3), p(0.3, -0.3), w, color);
+        }
+        mako_mods::ITEM_PHYSICS => {
+            ui.line(p(-0.86, 0.62), p(0.86, 0.62), w, color);
+            let (x, y) = p(-0.56, 0.2);
+            ui.stroke(x, y, 1.12 * r, 0.3 * r, color, 0.08 * r, w);
+        }
         mako_mods::MEMORY => {
             let (x, y) = p(-0.6, -0.6);
             ui.stroke(x, y, 1.2 * r, 1.2 * r, color, 0.12 * r, w);

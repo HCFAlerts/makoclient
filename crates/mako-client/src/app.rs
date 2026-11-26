@@ -5551,6 +5551,8 @@ impl App {
         let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
+        let item_physics = self.mods.active(mako_mods::ITEM_PHYSICS);
+        let items_2d = self.mods.active(mako_mods::ITEMS_2D);
         let viewer = self.label_viewer(camera);
         let mut tnt_text = String::new();
         for (id, entity) in self.world.entities.iter() {
@@ -5618,10 +5620,17 @@ impl App {
                     OBJECT_ITEM => {
                         let Some(held) = &held else { continue };
                         let hover = mako_physics::hover_start(*id);
-                        let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
                         let bob = mako_physics::item_bob(age, hover);
                         let lamp = lamp_at(pos + Vec3::Y * 0.3);
-                        mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                        if item_physics {
+                            mesh.item_entity_resting(pos, hover, entity.count, held, lamp);
+                        } else if items_2d && !held.model.block {
+                            let basis = (right, up, -forward);
+                            mesh.item_entity_facing(pos, bob, held, basis, lamp);
+                        } else {
+                            let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
+                            mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                        }
                     }
                     OBJECT_FALLING_BLOCK => {
                         let mut worn = Worn::plain((data & 0xfff) as u16);
