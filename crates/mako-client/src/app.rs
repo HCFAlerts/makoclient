@@ -154,6 +154,7 @@ const INVISIBILITY: u8 = 14;
 const OWN_FLAG_INVISIBLE: u8 = 0x20;
 const OWN_FLAG_BURNING: u8 = 0x01;
 const PUMPKIN: u16 = 86;
+const DOLL_TURN: f32 = 30.0;
 const EFFECT_BLINDNESS: u8 = 15;
 const EFFECT_NIGHT_VISION: u8 = 16;
 const ENCHANTMENT_RESPIRATION: i16 = 5;
@@ -586,6 +587,7 @@ pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_cloud_settings(cloud_settings(options));
     renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
     renderer.set_view_bobbing(options.view_bobbing);
+    mako_render::mesh_queue::set_worker_limit(usize::from(options.mesh_threads));
 }
 pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
     let load = || -> Result<_> {
@@ -683,7 +685,7 @@ struct ClientAssets {
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     underwater: Option<Image>,
-    overlays: Option<[Image; 2]>,
+    overlays: [Option<Image>; 2],
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
 }
@@ -721,10 +723,7 @@ impl ClientAssets {
             .underwater_texture()
             .map_err(|e| log::warn!("cannot load the 1.8.9 underwater overlay texture: {e}"))
             .ok();
-        let overlays = jar
-            .screen_overlay_textures()
-            .map_err(|e| log::warn!("cannot load the 1.8.9 screen overlay textures: {e}"))
-            .ok();
+        let overlays = jar.screen_overlay_textures();
         let particles = if checker {
             None
         } else {
@@ -774,9 +773,8 @@ impl ClientAssets {
         {
             log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
         }
-        if let Some([fire, pumpkin]) = &self.overlays {
-            renderer.set_screen_overlay_textures(fire, pumpkin);
-        }
+        let [fire, pumpkin] = &self.overlays;
+        renderer.set_screen_overlay_textures(fire.as_ref(), pumpkin.as_ref());
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
         {
@@ -1688,6 +1686,8 @@ impl App {
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
+        self.own_burning = false;
+        self.particles.own_potion = Default::default();
         self.vehicle = None;
         self.camera_entity = None;
         self.map_slots.clear();
@@ -3443,18 +3443,55 @@ impl App {
 
     fn is_burning(&self) -> bool {
         match &self.survival {
-            Some(survival) => survival.vitals().is_burning(),
+            Some(survival) => survival.is_survival() && survival.vitals().is_burning(),
             None => self.own_burning,
         }
     }
 
     fn hud_speed(&self) -> Option<(f32, f32)> {
         let player = &self.sim.player;
-        self.sim.is_active().then(|| {
+        self.physics_active().then(|| {
             let per_second = mako_render::daylight::TICKS_PER_SECOND;
             let flat = (player.x - player.prev_x).hypot(player.z - player.prev_z) * per_second;
             let height = (player.y - player.prev_y) * per_second;
             (flat as f32, height as f32)
+        })
+    }
+
+    fn hud_doll(&self) -> bool {
+        if !self.mods.active(mako_mods::PAPER_DOLL) || !self.sim.is_active() {
+            return false;
+        }
+        let player = &self.sim.player;
+        self.mods.config.choice(mako_mods::PAPER_DOLL, "show") == 0
+            || player.sprinting
+            || player.sneaking
+            || player.abilities.flying
+            || self.is_burning()
+    }
+
+    fn doll_preview(&self) -> Option<PlayerPreview> {
+        if !self.game_focused() && !matches!(self.hud.screen, Screen::Chat(_)) {
+            return None;
+        }
+        let (_, rect, scale) = self
+            .hud_layout
+            .iter()
+            .find(|(id, ..)| *id == mako_mods::PAPER_DOLL)?;
+        let (x, y) = hud_mods::DOLL_FEET;
+        let left = self.mods.config.choice(mako_mods::PAPER_DOLL, "side") == 1;
+        let pitch = self.sim.player.pitch.clamp(-75.0, 75.0).to_radians();
+        let side = rect.w - hud_mods::DOLL_SIZE.0 * scale;
+        Some(PlayerPreview {
+            anchor: (
+                rect.x + side / 2.0 + x * scale,
+                rect.y + side / 2.0 + y * scale,
+            ),
+            mouse: (
+                if left { DOLL_TURN } else { -DOLL_TURN },
+                -pitch.tan() * 40.0,
+            ),
+            scale: INVENTORY_MODEL_SCALE * scale,
         })
     }
 
@@ -3482,7 +3519,7 @@ impl App {
             .slot(mako_world::inventory::ARMOR_START);
         OverlayView {
             fire,
-            pumpkin: first && helmet.is_some_and(|stack| stack.item == PUMPKIN),
+            pumpkin: first && !self.hud.hidden && helmet.is_some_and(|stack| stack.item == PUMPKIN),
         }
     }
 
@@ -4539,6 +4576,7 @@ impl App {
         self.mod_menu.set_options(&self.game_options);
         let info = self.hud_info();
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
+        let hud_doll = self.hud_doll();
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
@@ -4578,6 +4616,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            doll: hud_doll,
             sample: false,
         };
         let outcome = match event {
@@ -5278,11 +5317,18 @@ impl App {
             mako_particles::death_puff(&mut self.particles.system, [x, y, z], width, height);
         }
     }
+    fn entity_distance_squared(&self) -> Option<f32> {
+        self.game_options
+            .entity_distance_blocks()
+            .map(|blocks| blocks * blocks)
+    }
+
     fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
         }
         let t = self.animator.partial();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let health = (self.mods.active(mako_mods::HEALTH_INDICATOR)
             && self.mods.config.flag(mako_mods::HEALTH_INDICATOR, "mobs"))
@@ -5298,6 +5344,9 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if cap.is_some_and(|cap| sample.position.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && sample.position.distance_squared(camera.position) >= range * range
             {
@@ -5499,6 +5548,7 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
         let viewer = self.label_viewer(camera);
@@ -5531,6 +5581,9 @@ impl App {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            if cap.is_some_and(|cap| pos.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && pos.distance_squared(camera.position) >= range * range
             {
@@ -6510,7 +6563,7 @@ impl App {
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
-                INVENTORY_MODEL_SCALE,
+                preview.scale,
                 held.as_ref(),
             );
         }
@@ -6632,9 +6685,11 @@ impl App {
             }
         }
         if self.hitboxes {
+            let colors = self.mods.hitbox.unwrap_or_default();
             for (_, entity) in self.world.entities.iter() {
                 let (min, max) = debug_screen::hitbox_bounds(entity);
-                boxes.wire(min, max, rgba(0xffffff, 1.0));
+                let color = colors.color(&entity.kind);
+                boxes.wire(min, max, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
             }
         }
     }
@@ -7197,7 +7252,9 @@ impl App {
         let water_view = self.water_view(&sky_state);
         let overlay_view = self.overlay_view(dt);
         if let Some(gfx) = &mut self.gfx {
-            gfx.renderer.advance_block_animations(f64::from(dt));
+            if self.game_options.animated_textures {
+                gfx.renderer.advance_block_animations(f64::from(dt));
+            }
             gfx.renderer.set_sky_state(sky_state);
             gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_screen_overlay(overlay_view);
@@ -7362,6 +7419,7 @@ impl App {
         let marker_style = self.marker_style().zip(waypoint_scope.clone());
         let waypoint_view = self.marker_view(&render_camera);
         let (hud_speed, hud_saturation) = (self.hud_speed(), self.hud_saturation());
+        let hud_doll = self.hud_doll();
         let physics_active = self.physics_active();
         let third_person = self.view_perspective() != Perspective::First;
         let Some(gfx) = &mut self.gfx else { return };
@@ -7421,6 +7479,7 @@ impl App {
         let draw_hud = draw_hud
             && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
             && self.icon_leave.is_none();
+        let doll_shown = draw_hud && hud_doll && !self.hud.hidden;
         let mut preview = None;
         let frame = HudFrame {
             font: &self.font,
@@ -7456,6 +7515,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            doll: hud_doll,
             sample: false,
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
@@ -7619,6 +7679,7 @@ impl App {
                 .or(look.cape);
             preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
         } else {
+            let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));
             self.push_inventory_player(&mut gui_models, preview);
             if let Some((anchor, pose)) = self.containers.book() {
                 gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);

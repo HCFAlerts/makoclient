@@ -532,7 +532,7 @@ fn unmapped_reasons_serialize_for_the_launcher() {
     let mut source = report(&[], Vec::new());
     source.unmapped = vec![
         crate::Unmapped {
-            item: "HITBOX".into(),
+            item: "REACH_DISPLAY".into(),
             reason: crate::Reason::NotAllowed,
         },
         crate::Unmapped {
@@ -545,7 +545,7 @@ fn unmapped_reasons_serialize_for_the_launcher() {
     assert_eq!(
         serde_json::to_value(&plan.unmapped).unwrap(),
         json!([
-            {"item": "HITBOX", "reason": {"kind": "not_allowed"}},
+            {"item": "REACH_DISPLAY", "reason": {"kind": "not_allowed"}},
             {"item": "LIGHTING", "reason": {"kind": "needs_check", "mod": mako_mods::FULLBRIGHT}},
         ])
     );

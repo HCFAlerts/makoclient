@@ -12,6 +12,7 @@ use mako_world::Effects;
 use crate::chunk_borders::ChunkBorders;
 use crate::crosshair::Crosshair;
 use crate::debug_screen;
+use crate::hitbox::HitboxColors;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
 use crate::ui_style::UiStyle;
@@ -42,6 +43,7 @@ pub struct Mods {
     pub visual: Visual,
     pub ui: UiStyle,
     pub chunk_borders: Option<ChunkBorders>,
+    pub hitbox: Option<HitboxColors>,
     pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
 }
@@ -94,6 +96,7 @@ impl Mods {
             visual: Visual::default(),
             ui: UiStyle::default(),
             chunk_borders: None,
+            hitbox: None,
             tooltip_scroll: None,
             path,
         };
@@ -190,6 +193,9 @@ impl Mods {
         self.chunk_borders = self
             .active(mako_mods::CHUNK_BORDERS)
             .then(|| ChunkBorders::from_config(&self.config));
+        self.hitbox = self
+            .active(mako_mods::HITBOX)
+            .then(|| HitboxColors::from_config(&self.config));
         self.tooltip_scroll = self.active(mako_mods::SCROLL_TOOLTIPS).then(|| {
             match self.config.value(mako_mods::SCROLL_TOOLTIPS, "lines") {
                 Some(mako_mods::SettingValue::Number(lines)) if lines.is_finite() => {
@@ -397,6 +403,7 @@ mod tests {
             mako_mods::ENVIRONMENT,
             mako_mods::BLOCK_INFO,
             mako_mods::CHUNK_BORDERS,
+            mako_mods::HITBOX,
             mako_mods::SCROLL_TOOLTIPS,
             mako_mods::GLINT_COLOR,
             mako_mods::PARTICLE_CHANGER,
@@ -409,10 +416,11 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         assert_eq!(mods.chunk_borders, None);
+        assert_eq!(mods.hitbox, None);
         assert_eq!(mods.tooltip_scroll, None);
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));

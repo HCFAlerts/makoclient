@@ -86,6 +86,7 @@ Sent once, right after the client's `REGISTER`:
 | `saturation` | Saturation | No. It shows the saturation value the server sends with the food level. |
 | `compass` | Compass | No. It shows the own heading as a strip. |
 | `inventory_hud` | Inventory HUD | No. It shows the own inventory, which the client already has. |
+| `paper_doll` | Paper doll | No. It draws the own player model on the HUD. |
 | `low_fire` | Low fire | No. Drawing only: the flames on the screen while the own player burns sit lower or are more transparent. |
 | `view_model` | View model | No. Drawing only: moves and resizes the hand and the held item. |
 | `low_health` | Low health warning | No. It tints the screen edges from the own health the server sends. |
@@ -113,6 +114,7 @@ Sent once, right after the client's `REGISTER`:
 | `tnt_countdown` | TNT countdown | No. It counts the vanilla 80-tick fuse down one step per game tick from the moment the primed TNT spawns (1.8.9 sends no fuse value) and draws the seconds above it. |
 | `block_info` | Block info | No. It shows the name (from the loaded language file) of the block the crosshair already targets, the same block vanilla outlines, and the tool the public harvest rules ask for. It never looks through walls and shows no hidden data. |
 | `chunk_borders` | Chunk borders | No. It draws lines on the edges of the chunk you stand in like F3+G, optionally corner lines of nearby chunks. |
+| `hitbox` | Hitbox | No. It only colors the F3+B hitboxes (players, mobs, other). The boxes keep the vanilla size and the color never depends on reach. |
 | `scroll_tooltips` | Scrollable tooltips | No. The mouse wheel moves an item tooltip that is taller than the screen. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, the sword block pose, the bow pose, held items, eating and the red armor flash are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send, and hit timing is unchanged. |
@@ -159,6 +161,7 @@ Registering the incoming channel makes Bukkit list `mako:control` in its `REGIST
 
 - `mako-mods` `features` tests: every registry mod is off by default and a `disable` message turns it off, the `hello` lists every id, this page's id table lists every built-in mod, and [server-control-features.md](server-control-features.md) and `web/server-control.html` match the registry (`MAKO_UPDATE_FEATURE_LIST=1 cargo test -p mako-mods features` refreshes them).
 - `tools/mako-control-plugin` Maven tests (`mvn -f tools/mako-control-plugin/pom.xml test`): rule serialization/validation, `hello` parsing, `config.yml` round-trip, join/channel-register delivery, and `/makocontrol disable|enable|list`.
+- Live run, 2026-11-26: Paper 1.8.8 (build 445, offline mode, `use-native-transport=false` on Java 21) with the example plugin, and a debug `mako-client` from `main` on Xvfb on the runner container. The plugin logged the client's `hello` (57 ids). Rules from `config.yml` (`freelook`, `zoom`) arrived on join, and `/makocontrol disable *`, `enable freelook` and `enable *` each changed the client's rules at once. Allowing a mod that was not disabled changed nothing. After a kick the saved mod choices were untouched.
 - `mako-mods` unit tests: parsing every message type, rejected messages, reason cleaning, rule order, and that nothing is sent before the server speaks.
 - `mako-client` `mods`, `mod_menu`, `net`, and `app` tests: every built-in mod plus `reconnect` and `cosmetics` can be disabled individually or with `*` and restored on disconnect; `ModMenu` keeps locked mods visible with `Locked` and the server's reason; real-TCP 1.8.9 handshake tests verify silent vanilla servers, `REGISTER`/`hello` reply, same-tick `nick_hider` un-masking, same-poll `disable` + `Disconnect`, and rule reset on leave.
 - `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `toggle_sneak_matches_vanilla_held_sneak_key` does the same for the sneak key (23 scenarios); `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera. The toggle replays press on every change of the held key, as the sprint replay does, so they check that the latched input matches the held key; the press-once rule itself is covered by the `mako-mods` and `mako-client` unit tests.

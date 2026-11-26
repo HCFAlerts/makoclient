@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -45,8 +46,22 @@ struct Outcome {
 
 type Mailbox = Arc<Mutex<VecDeque<Outcome>>>;
 
-pub fn mesh_worker_count() -> usize {
+static WORKER_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_worker_limit(limit: usize) {
+    WORKER_LIMIT.store(limit, Ordering::Relaxed);
+}
+
+fn hardware_workers() -> usize {
     mako_sysmem::background::budget().min(MAX_WORKERS)
+}
+
+pub fn mesh_worker_count() -> usize {
+    let hardware = hardware_workers();
+    match WORKER_LIMIT.load(Ordering::Relaxed) {
+        0 => hardware,
+        limit => limit.min(hardware),
+    }
 }
 
 type Rank = Reverse<(bool, u32, i32, i32, i32)>;
@@ -221,7 +236,7 @@ impl MeshQueue {
         if self.jobs.is_some() {
             return;
         }
-        let n = mesh_worker_count();
+        let n = hardware_workers();
         let (job_tx, job_rx) = mpsc::channel();
         let done: Mailbox = Arc::default();
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -478,6 +493,17 @@ mod tests {
         if cores >= 2 {
             assert!(workers < cores);
         }
+    }
+
+    #[test]
+    fn the_worker_limit_caps_the_count_and_zero_means_auto() {
+        let hardware = hardware_workers();
+        set_worker_limit(1);
+        assert_eq!(mesh_worker_count(), 1);
+        set_worker_limit(hardware + 10);
+        assert_eq!(mesh_worker_count(), hardware);
+        set_worker_limit(0);
+        assert_eq!(mesh_worker_count(), hardware);
     }
 
     fn stone_world() -> World {

@@ -22,6 +22,7 @@ const TAB_MAX_ROWS: usize = 20;
 const TAB_MAX_PLAYERS: usize = 80;
 const TAB_COLUMN_GAP: f32 = 5.0;
 const TAB_HEARTS_WIDTH: f32 = 90.0;
+const TAB_FRAME: f32 = 14.0;
 const PING_NUMBER_WIDTH: f32 = 14.0;
 const SPECTATOR_ALPHA: f32 = 144.0 / 255.0;
 const GAMEMODE_SPECTATOR: i32 = 3;
@@ -115,8 +116,11 @@ impl Sidebar {
             return;
         }
         let base = ui.scale();
-        if style.scale != 1.0 {
-            ui.set_scale(base * style.scale);
+        let rows = self.lines.len() as f32 * LINE;
+        let reach = (rows - (rows / 3.0).floor() + LINE + 1.0) * 2.0;
+        let scale = fitted(style.scale, ui.size().1 / reach);
+        if scale != 1.0 {
+            ui.set_scale(base * scale);
         }
         self.draw_at(ui, font, style);
         ui.set_scale(base);
@@ -215,6 +219,14 @@ pub fn ping_icon(ping: i32) -> f32 {
         300..=599 => 2.0,
         600..=999 => 3.0,
         _ => 4.0,
+    }
+}
+
+fn fitted(wanted: f32, room: f32) -> f32 {
+    if wanted <= 1.0 {
+        wanted
+    } else {
+        wanted.min(room).max(1.0)
     }
 }
 
@@ -390,8 +402,16 @@ impl TabList {
 
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: TabStyle) {
         let base = ui.scale();
-        if style.scale != 1.0 {
-            ui.set_scale(base * style.scale);
+        let (w, h) = ui.size();
+        let rows = columns(self.entries.len()).1 + self.header.len() + self.footer.len();
+        let tall = h / (rows as f32 * LINE + TAB_FRAME);
+        let banners = self.header.iter().chain(&self.footer);
+        let widest = banners
+            .map(|line| spans_width(font, line))
+            .fold(1.0, f32::max);
+        let scale = fitted(style.scale, tall.min(w / (widest + 4.0)));
+        if scale != 1.0 {
+            ui.set_scale(base * scale);
         }
         self.draw_at(ui, font, style);
         ui.set_scale(base);
@@ -559,6 +579,15 @@ mod tests {
             display_name: None,
             textures: None,
         }
+    }
+
+    #[test]
+    fn a_bigger_size_never_pushes_the_list_off_the_screen() {
+        assert_eq!(fitted(0.5, 0.1), 0.5);
+        assert_eq!(fitted(1.0, 0.3), 1.0);
+        assert_eq!(fitted(1.5, 1.2), 1.2);
+        assert_eq!(fitted(1.5, 0.7), 1.0);
+        assert_eq!(fitted(1.5, 9.0), 1.5);
     }
 
     #[test]

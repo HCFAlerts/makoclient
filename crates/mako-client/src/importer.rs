@@ -824,7 +824,7 @@ impl Importer {
             }],
             unmapped: vec![
                 Unmapped {
-                    item: "Hitboxes".into(),
+                    item: "Reach display".into(),
                     reason: Reason::NotAllowed,
                 },
                 Unmapped {

@@ -1318,11 +1318,6 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             player.motion_y = f64::from(y) / 8000.0;
             player.motion_z = f64::from(z) / 8000.0;
         }
-        if let Some([x, y, z]) = velocity {
-            player.motion_x = x;
-            player.motion_y = y;
-            player.motion_z = z;
-        }
         if let Some(yaw) = yaw {
             player.yaw = yaw;
         }
@@ -1430,6 +1425,11 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 )?,
                 _ => {}
             }
+        }
+        if let Some([x, y, z]) = velocity {
+            player.motion_x = x;
+            player.motion_y = y;
+            player.motion_z = z;
         }
         if attached {
             return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());

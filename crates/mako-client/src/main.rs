@@ -47,6 +47,7 @@ mod hand_parity;
 mod headless;
 mod heads;
 mod health_tag;
+mod hitbox;
 mod hud;
 mod hud_mods;
 mod image_clipboard;

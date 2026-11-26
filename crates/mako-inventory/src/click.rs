@@ -73,13 +73,23 @@ impl Window {
             && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
+    fn gives_whole_stacks(&self, index: usize) -> bool {
+        self.layout.slots.get(index).map(|s| s.rule) == Some(Rule::Output)
+            && matches!(
+                self.layout.kind,
+                Kind::Player | Kind::Crafting | Kind::Merchant
+            )
+    }
+
     fn take_from_slot(
         &mut self,
         inv: &mut Inventory,
         index: usize,
         count: u8,
     ) -> Option<ItemStack> {
+        let whole = self.gives_whole_stacks(index);
         let stack = self.stack_mut(inv, index)?;
+        let count = if whole { stack.count } else { count };
         let part = split(stack, count);
         let empty = stack.count == 0;
         if empty {
@@ -500,7 +510,8 @@ impl Window {
                 };
                 let full = candidate.count == max_stack(candidate.item);
                 let take = (max - held.count).min(candidate.count);
-                let whole = self.take_whole != Some(i) || take == candidate.count;
+                let whole_only = self.take_whole == Some(i) || self.gives_whole_stacks(i);
+                let whole = !whole_only || take == candidate.count;
                 let eligible = self.can_add(inv, i, &held, true)
                     && self.can_merge_slot(i)
                     && whole
@@ -510,6 +521,9 @@ impl Window {
                 }
                 if let Some(part) = self.take_from_slot(inv, i, take) {
                     held.count += part.count;
+                    if i == 2 && self.layout.kind == Kind::Merchant {
+                        self.pay_trade(inv);
+                    }
                 }
             }
         }
@@ -1096,10 +1110,10 @@ mod tests {
     }
 
     #[test]
-    fn right_click_takes_half_the_result_and_crafts_once() {
+    fn right_click_takes_the_whole_result_and_crafts_once() {
         let (mut window, mut inv, mut cursor) = seeded_table(17, 2);
         click(&mut window, &mut inv, &mut cursor, 0, 1, 0);
-        assert_eq!(cursor, Some(ItemStack::new(5, 2, 0)));
+        assert_eq!(cursor, Some(ItemStack::new(5, 4, 0)));
         assert_eq!(at(&window, &inv, 1), Some(ItemStack::new(17, 1, 0)));
         assert_eq!(at(&window, &inv, 0), Some(ItemStack::new(5, 4, 0)));
     }

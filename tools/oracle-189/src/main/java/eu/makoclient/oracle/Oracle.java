@@ -350,7 +350,7 @@ public final class Oracle {
 					state.put("sounds", sounds);
 					sounds = new ArrayList<>();
 				}
-				if (scenario.fall) {
+				if (scenario.fall || scenario.wire && !velocityUpdates.isEmpty()) {
 					state.put("velocity_updates", velocityUpdates);
 					velocityUpdates = new ArrayList<>();
 				}
@@ -1604,7 +1604,7 @@ public final class Oracle {
 	}
 
 	public void receivedVelocity(EntityVelocityUpdateS2CPacket packet) {
-		if (receiving() && scenario.fall && packet.getId() == MinecraftClient.getInstance().player.getEntityId()) {
+		if (receiving() && (scenario.fall || scenario.wire) && packet.getId() == MinecraftClient.getInstance().player.getEntityId()) {
 			velocityUpdates.add(Arrays.asList(packet.getVelocityX(), packet.getVelocityY(), packet.getVelocityZ()));
 		}
 	}
