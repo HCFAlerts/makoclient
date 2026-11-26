@@ -2771,6 +2771,38 @@ impl ModMenu {
         );
     }
 
+    fn hub_blocks(&self, view: Viewport) -> bool {
+        let menu = view.menu_scale();
+        let size = (view.width as f32 / menu, view.height as f32 / menu);
+        let Some(&(button, _)) = editor_hub_buttons(size)
+            .iter()
+            .find(|(rect, _)| rect.contains(self.menu_point(view)))
+        else {
+            return false;
+        };
+        let point = self.gui_point(view);
+        let Some(&(_, rect, _)) = self
+            .elements
+            .iter()
+            .rev()
+            .find(|(_, r, _)| r.contains(point))
+        else {
+            return true;
+        };
+        let k = view.gui() / menu;
+        let (x0, y0, x1, y1) = (
+            rect.x * k,
+            rect.y * k,
+            (rect.x + rect.w) * k,
+            (rect.y + rect.h) * k,
+        );
+        let inside = x0 >= button.x
+            && y0 >= button.y
+            && x1 <= button.x + button.w
+            && y1 <= button.y + button.h;
+        !inside
+    }
+
     fn element_at(
         &mut self,
         view: Viewport,
@@ -2815,10 +2847,14 @@ impl ModMenu {
             return Outcome::default();
         }
         let hit = self.hit_at(self.menu_point(view));
+        let editor_first = self.page == Page::HudEditor && {
+            self.editor_layout(view, mods, frame);
+            hit.is_none() || !self.hub_blocks(view)
+        };
         if button == MouseButton::Left {
-            self.pressed = hit.filter(|hit| hit.pressable());
+            self.pressed = hit.filter(|hit| hit.pressable() && !editor_first);
         }
-        if self.page == Page::HudEditor && button == MouseButton::Left && hit.is_none() {
+        if editor_first && button == MouseButton::Left {
             self.editor_layout(view, mods, frame);
             if let Some(index) = self
                 .gear_at(self.gui_point(view))
@@ -2865,7 +2901,7 @@ impl ModMenu {
                 ..Outcome::default()
             };
         }
-        if self.page == Page::HudEditor && hit.is_none() {
+        if editor_first {
             let point = self.gui_point(view);
             if button == MouseButton::Left
                 && let Some((id, rect, corner)) = self.handle_at(point)
@@ -3500,10 +3536,7 @@ impl ModMenu {
         let preview = match self.page {
             Page::HudEditor => {
                 self.editor_layout(view, mods, frame);
-                let point = self.menu_point(view);
-                let over_hub = editor_hub_buttons(size)
-                    .iter()
-                    .any(|(rect, _)| rect.contains(point));
+                let over_hub = self.hub_blocks(view);
                 ui.set_scale(view.gui());
                 self.draw_editor(ui, view, mods, frame, over_hub);
                 ui.set_scale(menu);
@@ -7004,6 +7037,45 @@ mod tests {
         click(&mut menu, &mut mods, &fixture, Hit::EditorMods);
         assert_eq!(menu.page, Page::Mods);
         assert_eq!(mods.config.placement(mako_mods::FPS), before);
+    }
+
+    #[test]
+    fn a_widget_inside_a_hub_button_stays_reachable() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let button = menu
+            .hits
+            .iter()
+            .find(|(_, h)| *h == Hit::EditorMods)
+            .map(|(r, _)| *r)
+            .unwrap();
+        let k = VIEW.gui() / VIEW.menu_scale();
+        let middle = (
+            (button.x + button.w / 2.0) / k,
+            (button.y + button.h / 2.0) / k,
+        );
+        let s = VIEW.menu_scale();
+        menu.cursor(
+            (button.x + button.w / 2.0) * s,
+            (button.y + button.h / 2.0) * s,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        assert!(menu.hub_blocks(VIEW), "no widget: the button wins");
+        let small = Rect::new(middle.0 - 1.0, middle.1 - 1.0, 2.0, 2.0);
+        menu.elements = vec![(mako_mods::FPS, small, 1.0)];
+        assert!(!menu.hub_blocks(VIEW), "a widget inside the button wins");
+        let big = Rect::new(middle.0 - 200.0, middle.1 - 50.0, 400.0, 100.0);
+        menu.elements = vec![(mako_mods::FPS, big, 1.0)];
+        assert!(
+            menu.hub_blocks(VIEW),
+            "a widget reaching outside: the button wins"
+        );
     }
 
     #[test]
