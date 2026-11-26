@@ -27,7 +27,7 @@ const fn run(x: u8, y: u8, width: u8, height: u8, color: Color) -> BadgeRun {
 }
 
 pub const BADGE_RUNS: [BadgeRun; 97] = [
-﻿    run(25, 0, 5, 1, LIGHT),
+    run(25, 0, 5, 1, LIGHT),
     run(25, 1, 8, 1, LIGHT),
     run(26, 2, 9, 1, LIGHT),
     run(26, 3, 11, 1, LIGHT),
