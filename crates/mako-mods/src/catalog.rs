@@ -1665,7 +1665,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Moves and resizes the text above the hotbar that servers send. Drawing only.",
         category: Category::Visual,
         new: true,
-        hud: Some((0.5, 0.9)),
+        hud: Some((0.5, 0.88)),
         settings: &[
             toggle(
                 "shadow",
@@ -1764,6 +1764,24 @@ pub const BUILTIN: &[ModInfo] = &[
                 false,
             ),
         ],
+    },
+    ModInfo {
+        id: crate::ITEMS_2D,
+        name: "2D items",
+        description: "Draws dropped items as flat pictures that face you, one per stack. Blocks stay 3D. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
+    },
+    ModInfo {
+        id: crate::ITEM_PHYSICS,
+        name: "Item physics",
+        description: "Dropped items lie flat on the ground instead of floating and spinning. Drawing only: where items are and when you pick them up stays vanilla.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
     },
     ModInfo {
         id: crate::SCROLL_TOOLTIPS,

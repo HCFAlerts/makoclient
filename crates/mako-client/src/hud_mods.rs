@@ -1255,6 +1255,16 @@ pub fn layout(
     }
 }
 
+pub fn draw_one(ui: &mut Ui, id: &str, config: &ModConfig, frame: &HudFrame) {
+    let (Some(size), Some(placement)) = (element_size(id, config, frame), config.placement(id))
+    else {
+        return;
+    };
+    let scale = snapped_scale(placement.scale, ui.scale());
+    let rect = element_rect(Placement { scale, ..placement }, size, ui.size());
+    draw_scaled(ui, id, config, frame, rect, scale);
+}
+
 pub fn draw_all(
     ui: &mut Ui,
     config: &ModConfig,

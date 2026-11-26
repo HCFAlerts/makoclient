@@ -1652,11 +1652,13 @@ fn trees_world(second: bool) -> SceneStart {
     (world, (0.5, 62.0, -10.0, 0.0, 5.0))
 }
 
-const OBJECT_SCENES: [&str; 9] = [
+const OBJECT_SCENES: [&str; 11] = [
     "objects-maps",
     "objects-projectiles",
     "objects-glint",
     "objects-items",
+    "objects-items-2d",
+    "objects-items-physics",
     "objects-hanging",
     "objects-vehicles",
     "objects-stands",
@@ -1840,7 +1842,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
     let mesh = renderer.entities_mut();
     mesh.clear();
     match name {
-        "objects-items" => {
+        "objects-items" | "objects-items-2d" | "objects-items-physics" => {
             let row = |dz: f32| z + 5.0 + dz;
             for (i, (id, count)) in [
                 (276u16, 1u8),
@@ -1855,7 +1857,18 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
             {
                 if let Some(item) = held(id) {
                     let at = Vec3::new(x - 4.0 + i as f32 * 1.6, lift + 1.9, row(0.0));
-                    mesh.item_entity(at, 0.6 + i as f32 * 0.5, 0.1, count, &item, day);
+                    let spin = 0.6 + i as f32 * 0.5;
+                    match name {
+                        "objects-items-2d" if !item.model.block => {
+                            let basis = (right, up, right.cross(up));
+                            mesh.item_entity_facing(at, 0.1, &item, basis, day);
+                        }
+                        "objects-items-physics" => {
+                            let floor = Vec3::new(at.x, lift, at.z);
+                            mesh.item_entity_resting(floor, spin, count, &item, day);
+                        }
+                        _ => mesh.item_entity(at, spin, 0.1, count, &item, day),
+                    }
                 }
             }
             for (i, count) in [1i16, 5, 20, 80, 200, 700, 1500, 3000]
