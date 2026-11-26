@@ -583,15 +583,7 @@ impl Ui {
         width / self.scale
     }
 
-    pub fn text(
-        &mut self,
-        x: f32,
-        y: f32,
-        text: &str,
-        size: f32,
-        weight: Weight,
-        color: Color,
-    ) -> f32 {
+    fn baseline(&self, y: f32, size: f32, weight: Weight) -> f32 {
         let px = self.pixel_size(size);
         let font = match weight {
             Weight::Regular => &self.regular,
@@ -602,7 +594,29 @@ impl Ui {
             .horizontal_line_metrics(f32::from(px))
             .map_or(f32::from(px) * 0.8, |m| m.ascent);
         let line = self.line_height(size) * self.scale;
-        let baseline = (y * self.scale + (line - f32::from(px)) / 2.0 + ascent).round();
+        (y * self.scale + (line - f32::from(px)) / 2.0 + ascent).round()
+    }
+
+    pub fn cap_middle(&mut self, y: f32, size: f32, weight: Weight) -> f32 {
+        let px = self.pixel_size(size);
+        let baseline = self.baseline(y, size, weight);
+        match self.glyph(weight, px, 'H') {
+            Some(cap) => (baseline - cap.ymin - cap.height / 2.0) / self.scale,
+            None => y + self.line_height(size) / 2.0,
+        }
+    }
+
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        weight: Weight,
+        color: Color,
+    ) -> f32 {
+        let px = self.pixel_size(size);
+        let baseline = self.baseline(y, size, weight);
         let mut pen = (x * self.scale).round();
         for ch in text.chars() {
             let Some(glyph) = self.glyph(weight, px, ch) else {

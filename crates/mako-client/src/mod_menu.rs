@@ -4885,7 +4885,7 @@ impl ModMenu {
         );
         let center = (
             column.x + title_w + 4.0 + INFO_R,
-            column.y - 1.0 + ui.line_height(8.4) / 2.0,
+            ui.cap_middle(column.y - 1.0, 8.4, Weight::SemiBold),
         );
         self.info_button(ui, center, Help::Section(index));
         let top = column.y + ui.line_height(8.4) + 8.0;
