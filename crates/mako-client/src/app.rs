@@ -916,6 +916,14 @@ const BLOCK_SOUL_SAND: u16 = 88;
 const TNT_FUSE: f32 = crate::tnt_timer::FUSE_TICKS as f32;
 const META_CART_BLOCK: usize = 20;
 
+const ROD_HAND_HEIGHT: f32 = 1.0;
+const ROD_HAND_REACH: f32 = 0.5;
+
+fn rod_hand(base: Vec3, body_yaw: f32) -> Vec3 {
+    let (sin, cos) = body_yaw.to_radians().sin_cos();
+    base + Vec3::new(-sin, 0.0, cos) * ROD_HAND_REACH
+}
+
 fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
     let damage = entity.meta_float(META_CART_DAMAGE) - partial;
     wobble_degrees(hit, damage, entity.meta_int(META_CART_DIRECTION))
@@ -5842,21 +5850,25 @@ impl App {
     }
 
     fn owner_hand(&self, owner: i32) -> Option<Vec3> {
-        if let Some(entity) = self.world.entities.get(owner) {
-            let (x, y, z) = entity.pos.to_blocks();
-            let (sin, cos) = entity.yaw_degrees().to_radians().sin_cos();
-            return Some(Vec3::new(
-                x as f32 - sin * 0.5,
-                y as f32 + 1.0,
-                z as f32 + cos * 0.5,
+        if self.world.entities.get(owner).is_some() {
+            let sample = self.animator.get(owner)?.sample(self.animator.partial());
+            return Some(rod_hand(
+                sample.position + Vec3::Y * ROD_HAND_HEIGHT,
+                sample.body_yaw,
             ));
         }
         let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
         if own != owner || !self.sim.is_active() {
             return None;
         }
-        let (sin, cos) = self.sim.player.yaw.to_radians().sin_cos();
-        Some(self.sim.eye_position() - Vec3::Y * 0.3 + Vec3::new(-sin, 0.0, cos) * 0.5)
+        let yaw = if self.view_perspective().is_third() {
+            self.self_model
+                .sample()
+                .map_or(self.sim.player.yaw, |sample| sample.body_yaw)
+        } else {
+            self.sim.player.yaw
+        };
+        Some(rod_hand(self.sim.eye_position() - Vec3::Y * 0.3, yaw))
     }
 
     fn leash_anchor(&self, id: i32, partial: f32) -> Option<Vec3> {
@@ -9667,6 +9679,36 @@ mod tests {
             .entities
             .spawn(3, Entity::new(bobber, place(-6.0), 0, 0));
         assert!(built(&mut app) > ahead);
+    }
+
+    #[test]
+    fn rod_hand_sits_half_a_block_in_front_of_the_body() {
+        let base = Vec3::new(1.0, 2.0, 3.0);
+        assert!((rod_hand(base, 0.0) - (base + Vec3::new(0.0, 0.0, 0.5))).length() < 1e-6);
+        assert!((rod_hand(base, 90.0) - (base + Vec3::new(-0.5, 0.0, 0.0))).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_rod_line_starts_at_the_interpolated_body_pose() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        let from = mako_world::FixedPos {
+            x: 32 * 10,
+            y: 32 * 70,
+            z: 32 * 10,
+        };
+        let to = mako_world::FixedPos { x: 32 * 12, ..from };
+        let angler = EntityKind::Player { uuid: 5 };
+        app.world.entities.spawn(5, Entity::new(angler, from, 0, 0));
+        app.animator.track(&app.world.entities);
+        app.world.entities.teleport(5, to, 64, 0, true);
+        app.animator.advance(0.075, &app.world.entities);
+        let sample = app.animator.get(5).unwrap().sample(app.animator.partial());
+        let expected = rod_hand(sample.position + Vec3::Y * ROD_HAND_HEIGHT, sample.body_yaw);
+        let hand = app.owner_hand(5).unwrap();
+        assert!((hand - expected).length() < 1e-6);
+        let raw = app.world.entities.get(5).unwrap().pos.to_blocks();
+        assert!((f64::from(hand.x) - raw.0).abs() > 0.01);
     }
 
     fn waypoint_app(dir: &std::path::Path) -> App {
