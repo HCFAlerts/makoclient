@@ -1393,9 +1393,12 @@ mod tests {
         }
         let sample = frame(&font, &items, &inventory, &lang, true);
         for screen in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
+            config.gui_height = mako_mods::GuiHeight(screen.1);
             let mut rects = Vec::new();
             layout(&config, |_| true, &sample, (screen, 2.0), &mut rects);
             assert_eq!(rects.len(), hud_ids().count());
+            let bar = rects.iter().find(|(id, ..)| *id == mako_mods::ACTION_BAR);
+            assert_eq!(bar.map(|(_, rect, _)| rect.y), Some(screen.1 - 72.0));
             for (i, (a_id, a, _)) in rects.iter().enumerate() {
                 for (b_id, b, _) in &rects[i + 1..] {
                     let apart = a.x + a.w <= b.x

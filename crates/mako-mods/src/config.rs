@@ -115,6 +115,20 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GuiHeight(pub f32);
+
+impl PartialEq for GuiHeight {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+const HUD_MARGIN: f32 = 2.0;
+const TEXT_LINE: f32 = 8.0;
+const FROM_BOTTOM: &[(&str, f32)] = &[(crate::ACTION_BAR, 72.0)];
+const DEFAULT_SCALE: &[(&str, f32)] = &[(crate::INVENTORY_HUD, 0.6)];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModConfig {
     states: Vec<State>,
@@ -125,6 +139,7 @@ pub struct ModConfig {
     pub wallpaper: Wallpaper,
     pub accent: u32,
     pub panel_opacity: f32,
+    pub gui_height: GuiHeight,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +267,7 @@ impl Default for ModConfig {
             wallpaper: Wallpaper::default(),
             accent: DEFAULT_ACCENT,
             panel_opacity: 0.0,
+            gui_height: GuiHeight::default(),
         }
     }
 }
@@ -595,11 +611,26 @@ impl ModConfig {
     pub fn placement(&self, id: &str) -> Option<Placement> {
         let i = Self::index(id)?;
         let (x, y) = BUILTIN[i].hud?;
+        let scale = DEFAULT_SCALE
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or(1.0, |(_, scale)| *scale);
+        let y = self.from_bottom(id).unwrap_or(y);
         Some(
             self.states[i]
                 .placement
-                .unwrap_or(Placement { x, y, scale: 1.0 }),
+                .unwrap_or(Placement { x, y, scale }),
         )
+    }
+
+    fn from_bottom(&self, id: &str) -> Option<f32> {
+        let (_, lift) = FROM_BOTTOM.iter().find(|(known, _)| *known == id)?;
+        let height = self.gui_height.0;
+        if !height.is_finite() || height <= TEXT_LINE + 2.0 * HUD_MARGIN {
+            return None;
+        }
+        let room = height - TEXT_LINE - 2.0 * HUD_MARGIN;
+        Some(((height - lift - HUD_MARGIN) / room).clamp(0.0, 1.0))
     }
 
     pub fn set_placement(&mut self, id: &str, placement: Option<Placement>) {
@@ -818,6 +849,37 @@ mod tests {
         assert_eq!(Wallpaper::from_key("missing"), None);
     }
 
+    #[test]
+    fn the_action_bar_default_sits_72_units_above_the_bottom_at_every_height() {
+        let mut config = ModConfig::default();
+        for height in [240.0_f32, 270.0, 360.0, 540.0] {
+            config.gui_height = GuiHeight(height);
+            let placement = config.placement(crate::ACTION_BAR).unwrap();
+            let room = height - TEXT_LINE - 2.0 * HUD_MARGIN;
+            let top = HUD_MARGIN + placement.y * room;
+            assert!((top - (height - 72.0)).abs() < 1e-3, "{height}: {top}");
+            assert_eq!((placement.x, placement.scale), (0.5, 1.0));
+        }
+        config.gui_height = GuiHeight(0.0);
+        assert_eq!(config.placement(crate::ACTION_BAR).unwrap().y, 0.73);
+        config.set_placement(
+            crate::ACTION_BAR,
+            Some(Placement {
+                x: 0.1,
+                y: 0.2,
+                scale: 1.0,
+            }),
+        );
+        config.gui_height = GuiHeight(360.0);
+        assert_eq!(config.placement(crate::ACTION_BAR).unwrap().y, 0.2);
+    }
+
+    #[test]
+    fn the_inventory_hud_starts_small_and_other_huds_start_at_full_size() {
+        let config = ModConfig::default();
+        assert_eq!(config.placement(crate::INVENTORY_HUD).unwrap().scale, 0.6);
+        assert_eq!(config.placement(crate::FPS).unwrap().scale, 1.0);
+    }
     #[test]
     fn panorama_wallpaper_round_trips_and_old_configs_keep_loading() {
         let config = ModConfig {

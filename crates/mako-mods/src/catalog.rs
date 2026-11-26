@@ -1353,7 +1353,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows the items of your inventory on the screen.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.7, 0.8)),
+        hud: Some((0.54, 0.6)),
         settings: &[
             toggle(
                 "slots",
@@ -1701,7 +1701,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Moves and resizes the text above the hotbar that servers send. Drawing only.",
         category: Category::Visual,
         new: true,
-        hud: Some((0.5, 0.88)),
+        hud: Some((0.5, 0.73)),
         settings: &[
             toggle(
                 "shadow",

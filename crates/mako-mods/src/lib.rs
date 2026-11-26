@@ -30,8 +30,8 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use combo::Combo;
 pub use config::{
-    ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
-    WALLPAPERS, Wallpaper, format_color, parse_color,
+    ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement,
+    SettingValue, WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};

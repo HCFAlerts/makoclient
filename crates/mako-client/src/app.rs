@@ -7513,6 +7513,7 @@ impl App {
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
+        self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
         if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
