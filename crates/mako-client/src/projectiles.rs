@@ -357,7 +357,12 @@ mod tests {
         assert_eq!(kind(OBJECT_BOBBER, 7), Some(OBJECT_BOBBER));
         assert_eq!(kind(OBJECT_POTION, 16_421), Some(OBJECT_POTION));
         assert_eq!(kind(2, 0), None);
-        assert_eq!(kind(63, 0), None);
+        assert_eq!(kind(63, 0), Some(63));
+        assert_eq!(kind(64, 1), Some(64));
+        assert_eq!(kind(66, 1), Some(66));
+        assert_eq!(kind(50, 1), Some(50));
+        assert_eq!(kind(70, 1), Some(70));
+        assert_eq!(kind(71, 0), None);
         let zombie = Entity::new(
             EntityKind::Mob { kind: 54 },
             FixedPos { x: 0, y: 0, z: 0 },
@@ -395,6 +400,23 @@ mod tests {
         );
         projectiles.sync(&entities);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 3.0);
+    }
+
+    #[test]
+    fn fireballs_fly_between_server_updates() {
+        let world = World::default();
+        let mut entities = Entities::default();
+        entities.spawn(1, object(63, 5, [0.5, 80.0, 0.5], [8000, 0, 0]));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        for _ in 0..20 {
+            projectiles.advance(TICK_SECONDS as f32, &world, None, None);
+        }
+        let flown = projectiles.get(1).unwrap().position()[0] - 0.5;
+        assert!(flown > 10.0, "{flown}");
+        entities.move_relative(1, [0, 0, 0], false);
+        projectiles.sync(&entities);
+        assert_eq!(projectiles.get(1).unwrap().position()[0], 0.5);
     }
 
     #[test]
