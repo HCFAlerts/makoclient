@@ -1030,6 +1030,7 @@ mod tests {
             model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let mut mesh = EntityMesh::default();
@@ -1042,6 +1043,7 @@ mod tests {
             model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let mut mesh = EntityMesh::default();
@@ -1088,6 +1090,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let mut mesh = EntityMesh::default();
@@ -1401,6 +1404,7 @@ mod tests {
                 model: &model,
                 enchanted: false,
                 uv_shift: [0.0; 2],
+                skull_skin: None,
                 tints: [[1.0; 4]; 5],
             },
             skull: true,

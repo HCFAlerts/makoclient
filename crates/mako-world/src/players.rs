@@ -3,6 +3,12 @@ use rustc_hash::FxHashMap;
 pub const MAX_LISTED_PLAYERS: usize = 1 << 14;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkullOwner {
+    Name(String),
+    Texture(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileProperty {
     pub name: String,
     pub value: String,

@@ -15,7 +15,7 @@ use crate::daylight::{
     Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
 };
-use crate::entities::{EntityMesh, EntityRenderer};
+use crate::entities::{EntityMesh, EntityRenderer, SKIN_SIZE, SKULL_SKIN_ROWS, skull_gui_origin};
 use crate::first_person::{
     Bobbing, HAND_FOV_DEGREES, camera_bob, hand_bob_correction, hand_projection_fov, view_roll,
 };
@@ -1250,7 +1250,19 @@ impl Renderer {
     }
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
-        self.entity_renderer.set_slot(&self.queue, slot, image)
+        if !self.entity_renderer.set_slot(&self.queue, slot, image) {
+            return false;
+        }
+        if image.height == SKIN_SIZE {
+            let (x, y) = skull_gui_origin(slot);
+            let bytes = (SKIN_SIZE * SKULL_SKIN_ROWS * 4) as usize;
+            self.ui_renderer.write_gui_region(
+                &self.queue,
+                [x, y, SKIN_SIZE, SKULL_SKIN_ROWS],
+                &image.rgba[..bytes],
+            );
+        }
+        true
     }
 
     pub fn set_server_icon(&self, slot: u16, image: &Image) -> bool {

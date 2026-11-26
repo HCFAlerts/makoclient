@@ -41,7 +41,7 @@ pub use skin::{
     player_skin,
 };
 pub use store::AssetStore;
-pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT};
+pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT, SKULL_TEXTURE_AT};
 pub use tiles::{
     BANNER_PATTERNS, SheetRect, TILE_BANNER_SLOTS, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet,
     font_widths, pack_sheet, tile_banner_rect,
@@ -387,7 +387,8 @@ pub const GUI_ATLAS_SIZE: u32 = 1024;
 pub const GUI_WINDOWS_TOP: u32 = 1792;
 pub const GUI_GLYPH_TOP: u32 = GUI_WINDOWS_TOP + 256;
 pub const GUI_GLYPH_ROWS: u32 = 64;
-pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
+pub const GUI_SKULL_TOP: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
+pub const GUI_ATLAS_HEIGHT: u32 = GUI_SKULL_TOP + 256;
 pub const GUI_ICONS_TOP: u32 = 768;
 pub const BANNER_CELL: u32 = 64;
 pub const BANNER_SLOTS: usize = 60;
