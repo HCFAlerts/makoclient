@@ -229,18 +229,18 @@ impl ScreenOverlay {
         &mut self,
         device: &wgpu::Device,
         queue: &GatedQueue,
-        fire: &Image,
-        pumpkin: &Image,
+        fire: Option<&Image>,
+        pumpkin: Option<&Image>,
     ) {
-        self.fire =
-            (valid_image(fire, 1, 1) && fire.height.is_multiple_of(fire.width)).then(|| {
-                (
-                    self.group(device, queue, fire, &self.nearest),
-                    u64::from(fire.height / fire.width),
-                )
-            });
-        self.pumpkin =
-            valid_image(pumpkin, 1, 1).then(|| self.group(device, queue, pumpkin, &self.linear));
+        if let Some(fire) =
+            fire.filter(|fire| valid_image(fire, 1, 1) && fire.height.is_multiple_of(fire.width))
+        {
+            let frames = u64::from(fire.height / fire.width);
+            self.fire = Some((self.group(device, queue, fire, &self.nearest), frames));
+        }
+        if let Some(pumpkin) = pumpkin.filter(|pumpkin| valid_image(pumpkin, 1, 1)) {
+            self.pumpkin = Some(self.group(device, queue, pumpkin, &self.linear));
+        }
     }
 
     pub fn set_view(&mut self, view: OverlayView) {

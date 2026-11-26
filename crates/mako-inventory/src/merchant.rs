@@ -1,6 +1,31 @@
 use mako_world::ItemStack;
 
+use mako_protocol::nbt::{Nbt, read_root};
+
 use crate::items::same_item;
+
+fn tag_of(stack: &ItemStack) -> Option<Nbt> {
+    read_root(&mut stack.raw_tag.as_deref()?).ok().flatten()
+}
+
+fn holds(wanted: &Nbt, given: &Nbt) -> bool {
+    match wanted {
+        Nbt::Compound(fields) => fields
+            .iter()
+            .all(|(key, value)| given.get(key).is_some_and(|there| holds(value, there))),
+        _ => wanted == given,
+    }
+}
+
+fn carries_tag(wanted: &ItemStack, given: &ItemStack) -> bool {
+    if wanted.tag_hash == 0 || wanted.tag_hash == given.tag_hash {
+        return true;
+    }
+    match (tag_of(wanted), tag_of(given)) {
+        (Some(wanted), Some(given)) => holds(&wanted, &given),
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trade {
@@ -19,9 +44,7 @@ impl Trade {
 
     fn accepts(&self, first: &ItemStack, second: Option<&ItemStack>) -> bool {
         let pays = |wanted: &ItemStack, given: &ItemStack| {
-            same_item(wanted, given)
-                && (wanted.tag_hash == 0 || wanted.tag_hash == given.tag_hash)
-                && given.count >= wanted.count
+            same_item(wanted, given) && carries_tag(wanted, given) && given.count >= wanted.count
         };
         pays(&self.first, first)
             && match (&self.second, second) {
@@ -100,19 +123,15 @@ impl Merchant {
             [None, None] => return None,
         };
         let moved = slots[0].is_none();
-        let straight = self.find(first, second);
-        if let Some(index) = straight.filter(|&i| !self.trades[i].is_disabled()) {
+        let open = |index: &usize| !self.trades[*index].is_disabled();
+        if let Some(index) = self.find(first, second).filter(open) {
             return Some(Offer {
                 index,
                 swapped: moved,
             });
         }
-        if straight.is_some() {
-            return None;
-        }
-        let second = second?;
-        let index = self.find(second, Some(first))?;
-        (!self.trades[index].is_disabled()).then_some(Offer {
+        let index = self.find(second?, Some(first)).filter(open)?;
+        Some(Offer {
             index,
             swapped: true,
         })
@@ -436,5 +455,93 @@ mod tests {
         assert_eq!(rows("minecraft:container", 0), Some(0));
         assert_eq!(rows("minecraft:chest", 255), None);
         assert_eq!(rows("EntityHorse", 2), None);
+    }
+
+    fn tagged(count: u8, fields: Vec<(&str, Nbt)>) -> ItemStack {
+        let root = Nbt::Compound(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect(),
+        );
+        let mut raw = Vec::new();
+        mako_protocol::nbt::write_root(&mut raw, Some(&root));
+        let mut stack = stack(EMERALD, count);
+        stack.tag_hash = raw.iter().fold(7, |h: u64, b| {
+            h.wrapping_mul(31).wrapping_add(u64::from(*b))
+        });
+        stack.raw_tag = Some(raw.into());
+        stack
+    }
+
+    fn display(name: &str, lore: Option<&str>) -> (&'static str, Nbt) {
+        let text = |text: &str| Nbt::String(text.to_string());
+        let mut fields = vec![("Name".to_string(), text(name))];
+        if let Some(lore) = lore {
+            fields.push(("Lore".to_string(), Nbt::List(vec![text(lore)])));
+        }
+        ("display", Nbt::Compound(fields))
+    }
+
+    #[test]
+    fn a_payment_may_carry_more_tags_than_the_trade_wants() {
+        let mut wanted = trade((EMERALD, 1), None, (BREAD, 3), 0, 7);
+        wanted.first = tagged(1, vec![display("X", None)]);
+        let accepts = |fields| wanted.accepts(&tagged(9, fields), None);
+        assert!(accepts(vec![display("X", None)]));
+        assert!(accepts(vec![
+            ("RepairCost", Nbt::Int(5)),
+            display("X", None)
+        ]));
+        assert!(accepts(vec![display("X", Some("L"))]));
+        assert!(!accepts(vec![display("Y", None)]));
+        assert!(!accepts(vec![("RepairCost", Nbt::Int(5))]));
+        assert!(!wanted.accepts(&stack(EMERALD, 9), None));
+    }
+
+    #[test]
+    fn an_exhausted_trade_does_not_hide_the_swapped_one() {
+        let mut t = Table::new(vec![
+            trade((EMERALD, 1), Some((BOOK, 1)), (BREAD, 3), 7, 7),
+            trade((BOOK, 1), Some((EMERALD, 1)), (DIAMOND, 2), 0, 7),
+        ]);
+        t.carry(30, 0);
+        t.carry(32, 1);
+        assert_eq!(t.at(2), Some((DIAMOND, 2)));
+    }
+
+    #[test]
+    fn a_right_click_takes_the_whole_result() {
+        let mut t = Table::usual();
+        t.carry(30, 0);
+        t.click(2, 1, 0);
+        assert_eq!((t.held(), t.at(0)), (Some((BREAD, 3)), Some((EMERALD, 59))));
+    }
+
+    #[test]
+    fn a_double_click_collects_and_pays_the_result_twice() {
+        let mut t = Table::new(vec![trade((EMERALD, 1), None, (BREAD, 3), 0, 7)]);
+        t.inv.set_slot(HOTBAR_START + 4, Some(stack(BREAD, 20)));
+        t.inv.set_slot(HOTBAR_START, Some(stack(EMERALD, 9)));
+        t.carry(30, 0);
+        t.click(34, 0, 0);
+        t.click(34, 0, 6);
+        assert_eq!(
+            (t.held(), t.at(0), t.at(2)),
+            (Some((BREAD, 26)), Some((EMERALD, 7)), Some((BREAD, 3)))
+        );
+    }
+
+    #[test]
+    fn a_right_click_takes_the_whole_crafting_result() {
+        let mut window = Window::open(1, Layout::crafting());
+        let mut inv = Inventory::default();
+        inv.set_slot(HOTBAR_START, Some(stack(17, 9)));
+        let mut cursor = None;
+        window.slot_click(&mut inv, &mut cursor, 37, 0, 0, false);
+        window.slot_click(&mut inv, &mut cursor, 1, 0, 0, false);
+        window.slot_click(&mut inv, &mut cursor, 0, 1, 0, false);
+        assert_eq!(cursor.map(|s| (s.item, s.count)), Some((5, 4)));
+        assert_eq!(window.stack(&inv, 1).map(|s| s.count), Some(8));
     }
 }

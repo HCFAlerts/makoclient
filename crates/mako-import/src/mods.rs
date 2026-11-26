@@ -161,12 +161,13 @@ const ROWS: &[Row] = &[
     ),
 ];
 
-const FORBIDDEN_LUNAR: &[&str] = &["REACH_DISPLAY", "HITBOX", "MINIMAP"];
-const FORBIDDEN_FEATHER: &[&str] = &["reachDisplay", "hitbox", "minimap"];
+const FORBIDDEN_LUNAR: &[&str] = &["REACH_DISPLAY", "MINIMAP"];
+const FORBIDDEN_FEATHER: &[&str] = &["reachDisplay", "minimap"];
 
 const CHECK_LUNAR: &[(&str, &str)] = &[
     ("LIGHTING", mako_mods::FULLBRIGHT),
     ("NAMETAG", mako_mods::HEALTH_INDICATOR),
+    ("HITBOX", mako_mods::HITBOX),
 ];
 const CHECK_FEATHER: &[(&str, &str)] = &[
     ("toggleSprint", mako_mods::TOGGLE_SNEAK),
@@ -175,6 +176,7 @@ const CHECK_FEATHER: &[(&str, &str)] = &[
     ("hitindicator", mako_mods::HIT_COLOUR),
     ("damageIndicator", mako_mods::HEALTH_INDICATOR),
     ("brightness", mako_mods::FULLBRIGHT),
+    ("hitbox", mako_mods::HITBOX),
 ];
 
 fn spot_of(raw: &RawMod) -> Option<Spot> {

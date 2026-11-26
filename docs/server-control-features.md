@@ -51,6 +51,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `saturation` | Saturation | Shows the saturation the server sent with your food level. | Off |
 | `compass` | Compass | A compass strip that turns with you. | Off |
 | `inventory_hud` | Inventory HUD | Shows the items of your inventory on the screen. | Off |
+| `paper_doll` | Paper doll | Shows your own player model on the screen. | Off |
 | `low_fire` | Low fire | Lowers the flames on your screen while you burn. | Off |
 | `view_model` | View model | Moves and resizes your hand and the item in it. Drawing only. | Off |
 | `low_health` | Low health warning | Tints the edges of the screen red while your health is low. | Off |
@@ -61,6 +62,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `boss_bar` | Boss bar | Changes the boss bar at the top of the screen. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
+| `hitbox` | Hitbox | Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach. | Off |
 | `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |
 | `environment` | Environment | Sets your own time of day, weather, fog and clouds. Only you see it. | Off |
 | `fullbright` | Fullbright | Lights up dark caves and nights so you can see everything. | Off |

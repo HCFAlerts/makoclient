@@ -195,7 +195,11 @@ fn forbidden_mods_are_never_enabled_and_unknown_ones_are_listed() {
     let ids: Vec<&str> = report.mod_changes.iter().map(|c| c.id).collect();
     assert_eq!(ids, [mako_mods::FPS]);
     assert!(listed(&report, "REACH_DISPLAY", Reason::NotAllowed));
-    assert!(listed(&report, "HITBOX", Reason::NotAllowed));
+    assert!(listed(
+        &report,
+        "HITBOX",
+        Reason::NeedsCheck(mako_mods::HITBOX)
+    ));
     assert!(listed(&report, "MINIMAP", Reason::NotAllowed));
     assert!(listed(&report, "SOME_NEW_MOD", Reason::NoMakoMod));
     assert!(listed(
@@ -347,7 +351,11 @@ fn feather_reads_string_values_from_the_selected_profile() {
     assert!(change(&report, mako_mods::TOGGLE_SPRINT).is_some());
     assert!(change(&report, mako_mods::FREELOOK).is_none());
     assert!(listed(&report, "reachDisplay", Reason::NotAllowed));
-    assert!(listed(&report, "hitbox", Reason::NotAllowed));
+    assert!(listed(
+        &report,
+        "hitbox",
+        Reason::NeedsCheck(mako_mods::HITBOX)
+    ));
     assert!(listed(
         &report,
         "perspective",

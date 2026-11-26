@@ -8,7 +8,7 @@ Founder decision (2026-11-20): import from Lunar, Feather, Dawn and Badlion, not
 - Open only the exact files listed below. Never open account or token files (`accounts.json`, `account.txt`, `accounts.local.json`, `launcher_accounts*.json`, `*credentials*`, `_IAS_ACCOUNTS*`). Use an allowlist of paths, not a folder scan.
 - Nothing leaves the machine. No network.
 - Skip files over 1 MiB. No `unwrap()` on file data. Unknown keys and bad values are skipped, never an error.
-- Imported mods still obey `mako:control`. Mods we do not allow are never turned on (reach display, hitbox changes and similar).
+- Imported mods still obey `mako:control`. Mods we do not allow are never turned on (reach display and similar). Lunar and Feather hitbox mods are listed as "needs a check" and point to Mako's Hitbox mod (colors only).
 - Show a summary before writing. Back up our files first, so Undo is one click.
 
 ## Where each client stores settings
@@ -108,7 +108,7 @@ Lunar and Feather IDs on the left, Mako IDs on the right. "check" means the mean
 | `tnt_countdown` | `TNT_COUNTDOWN` | `tnttimer` |
 | `environment` | `TIME_CHANGER`, `WEATHER_CHANGER` | `timeChanger`, `weatherchanger` |
 
-Never imported: `REACH_DISPLAY` / `reachDisplay`, `HITBOX` / `hitbox`, `MINIMAP` radar parts, and anything a server would call cheating. Everything else is listed in the summary as "no Mako mod yet".
+Never imported: `REACH_DISPLAY` / `reachDisplay`, `MINIMAP` radar parts, and anything a server would call cheating. Everything else is listed in the summary as "no Mako mod yet".
 
 ## HUD positions
 
