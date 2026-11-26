@@ -428,6 +428,59 @@ fn servers_scene(
         icon,
         packs: Default::default(),
     };
+    if name == "servers-long" {
+        let names = [
+            "Wrapped MOTD",
+            "Centered MOTD",
+            "Newer server",
+            "Older server",
+            "Offline",
+            "Waiting",
+        ];
+        menu.servers = names
+            .iter()
+            .map(|n| entry(n, "play.example.net", None))
+            .collect();
+        let long = "\u{a7}6\u{a7}lBoxPvP Network \u{a7}7| \u{a7}f1.20+ \u{a7}c\u{a7}lRANDOM KITS SEASON 6 \u{a7}bplay now for free ranked rewards";
+        let centered = "                \u{a7}aHypixel Network [1.8-26.3]     \u{a7}b SB MAGIC FIND, ACCESSORY BAG REWORK";
+        menu.set_ping(0, scene_ping(long, 202, 600, 19, lang));
+        menu.set_ping(1, scene_ping(centered, 26331, 200000, 119, lang));
+        let mismatch = |version: &str, protocol: i32| {
+            let ping = scene_ping("A Minecraft Server", 0, 20, 31, lang);
+            match ping {
+                crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    favicon,
+                    ..
+                } => crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    version: version.into(),
+                    protocol,
+                    favicon,
+                },
+                other => other,
+            }
+        };
+        menu.set_ping(
+            2,
+            mismatch("Paper 1.21.11", mako_protocol::PROTOCOL_VERSION + 1),
+        );
+        menu.set_ping(3, mismatch("1.7.10", mako_protocol::PROTOCOL_VERSION - 1));
+        menu.set_ping(
+            4,
+            crate::menu::Ping::Failed("could not resolve or connect".into()),
+        );
+        menu.page = crate::menu::Page::Servers { selected: None };
+        let left = size.0 / 2.0 - 152.5;
+        menu.set_cursor(left + 295.0, 32.0 + 36.0 * 2.0 + 4.0);
+        return;
+    }
     let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
     let mut servers = vec![
         entry("Local test server", "127.0.0.1:25570", Some(icon)),
@@ -2295,6 +2348,26 @@ fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
     );
 }
 
+fn mako_label_scene(renderer: &mut Renderer, font: &BitmapFont) {
+    let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
+    let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
+    zombie.body_yaw = 160.0;
+    let mesh = renderer.entities_mut();
+    mesh.mob(&zombie);
+    let spans = crate::chat::legacy("Harbor", mako_render::rgb(0xffffff));
+    mesh.label_badged(
+        position + Vec3::Y * 2.3,
+        (Vec3::NEG_X, Vec3::Y),
+        crate::text::spans_width(font, &spans),
+        (
+            crate::text::colored_glyphs(font, &spans),
+            crate::text::span_lines(font, &spans),
+        ),
+        false,
+        true,
+    );
+}
+
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
 fn liquid_flow_world() -> World {
@@ -2823,6 +2896,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("health-tag-mob") {
         health_mob_scene(&mut renderer, &font);
     }
+    if scene.name == Some("chat-mako-user") {
+        mako_label_scene(&mut renderer, &font);
+    }
     if let Some(options) = video_scene_options(scene.name) {
         load_cloud_texture(&mut renderer);
         load_shadow_texture(&mut renderer);
@@ -2925,6 +3001,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut mod_scene = mods_scene(scene);
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
+    if let Some((mods, _)) = &mut mod_scene {
+        mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
+    }
     let frame = HudFrame {
         font: &font,
         items: &icons,
@@ -2959,6 +3038,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         server_pack: None,
         speed: None,
         saturation: None,
+        action_bar: None,
         doll: false,
         sample: false,
     };
@@ -3084,6 +3164,22 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ui.size().1 - 32.0,
         );
     }
+    if scene.name == Some("chat-mako-user") {
+        hud.screen = crate::hud::Screen::chat("");
+        let space = font.char_advance(' ');
+        for text in [
+            "<Steve> anyone seen the new client?",
+            "<Harbor> yes, the logo shows next to my name",
+            "[MVP+] Harbor: and in ranked chat lines too",
+            "<Alex> Harbor: nice",
+        ] {
+            let mut pieces =
+                crate::chat::parse_styled(&serde_json::json!({"text": text}).to_string(), &lang);
+            crate::chat_badge::insert(&mut pieces, ["Harbor"].into_iter(), space);
+            hud.push_chat_styled(&pieces, 0, Instant::now());
+        }
+        hud.set_cursor(8.0, ui.size().1 - 44.0);
+    }
     if scene.name == Some("sign-editor") {
         let lines = [
             "Mako".to_string(),
@@ -3186,9 +3282,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("title" | "title-sakura" | "title-import" | "title-safe-mode" | "servers"
-        | "servers-drag" | "servers-hover" | "title-panorama" | "servers-panorama"
-        | "worlds" | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
-        | "accounts-adding" | "accounts-code"),
+        | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
+        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
+        | "accounts-remove" | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");

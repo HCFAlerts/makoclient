@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::chat::{self, Span, Translations};
+use crate::chat_view::draw_tooltip;
 use crate::favicon;
 use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
 use crate::profile_chip::{self, Profile};
+use crate::text::{draw_spans, wrap_spans};
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
 use mako_inventory::text_edit::Clipboard;
@@ -39,6 +41,13 @@ const UNKNOWN_SERVER: &str = "assets/minecraft/textures/misc/unknown_server.png"
 const GRAY: u32 = 0xa0a0a0;
 const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
+const DARK_RED: u32 = 0xaa0000;
+const MOTD_Y: f32 = 12.0;
+const MOTD_LINES: usize = 2;
+const COUNT_GAP: f32 = 17.0;
+const PING_ICON_FROM_RIGHT: f32 = 15.0;
+const PING_ICON_W: f32 = 10.0;
+const PING_ICON_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
 const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
 const OFFER_IMPORT_W: f32 = 90.0;
@@ -793,7 +802,7 @@ impl Menu {
             bottom: area.y + area.h,
             slot: ROW_H,
             rows: self.slot_count(),
-            bar_x: area.x + area.w + 4.0,
+            bar_x: area.x + area.w + 1.5,
         }
     }
 
@@ -2018,6 +2027,7 @@ impl Menu {
                     self.draw_saved(ui, font, drag.row, row);
                 }
                 list.draw_front(ui, self.scroll);
+                self.ping_tooltip(ui, font, size);
                 let title = self
                     .lang
                     .get("multiplayer.title")
@@ -2364,7 +2374,6 @@ impl Menu {
     fn draw_ping(&self, ui: &mut Ui, font: &BitmapFont, i: usize, row: Rect) {
         let x = row.x + TEXT_X;
         let y = row.y;
-        let right = row.x + row.w - 4.0;
         match self.pings.get(i).map(|slot| &slot.ping) {
             Some(Ping::Online {
                 motd,
@@ -2375,51 +2384,131 @@ impl Menu {
                 protocol,
                 favicon: _,
             }) => {
-                let mut pen = x;
-                for span in motd {
-                    if pen > right - 10.0 {
-                        break;
-                    }
-                    pen += font.draw(ui, pen, y + 12.0, &span.text, span.color);
-                }
-                let players = format!("{online}/{max}");
-                let width = font.rendered_width(ui, &players);
-                font.draw(ui, right - width - 14.0, y + 1.0, &players, rgb(GRAY));
-                let (bars, color) = match millis {
-                    m if *m < 150 => (5, 0x55ff55),
-                    m if *m < 300 => (4, 0x55ff55),
-                    m if *m < 600 => (3, 0xffff55),
-                    m if *m < 1000 => (2, 0xffaa00),
-                    _ => (1, RED),
-                };
-                for b in 0..5 {
-                    let bh = 2.0 + b as f32 * 1.5;
-                    let col = if b < bars { color } else { 0x404040 };
-                    ui.rect(
-                        right - 10.0 + b as f32 * 2.0,
-                        y + 9.0 - bh,
-                        1.5,
-                        bh,
-                        rgb(col),
-                        0.0,
+                for (number, line) in motd_lines(font, motd, motd_width(row)).iter().enumerate() {
+                    draw_spans(
+                        font,
+                        ui,
+                        (x, y + MOTD_Y + number as f32 * LINE),
+                        line,
+                        1.0,
+                        true,
                     );
                 }
-                if *protocol != mako_protocol::PROTOCOL_VERSION {
-                    font.draw(ui, x, y + 23.0, &format!("Version: {version}"), rgb(RED));
+                let mismatch = *protocol != mako_protocol::PROTOCOL_VERSION;
+                if mismatch {
+                    let width = font.rendered_width(ui, version);
+                    font.draw(
+                        ui,
+                        row.x + row.w - width - COUNT_GAP,
+                        y + 1.0,
+                        version,
+                        rgb(DARK_RED),
+                    );
                 } else {
-                    font.draw(ui, x, y + 23.0, &format!("{millis} ms"), rgb(DARK_GRAY));
+                    let (online, max) = (online.to_string(), max.to_string());
+                    let width = font.rendered_width(ui, &online)
+                        + font.rendered_width(ui, "/")
+                        + font.rendered_width(ui, &max);
+                    let mut pen = row.x + row.w - width - COUNT_GAP;
+                    for (text, color) in [(&online[..], GRAY), ("/", DARK_GRAY), (&max[..], GRAY)] {
+                        pen += font.draw(ui, pen, y + 1.0, text, rgb(color));
+                    }
                 }
+                let (bars, color) = if mismatch {
+                    (0, RED)
+                } else {
+                    match millis {
+                        m if *m < 150 => (5, 0x55ff55),
+                        m if *m < 300 => (4, 0x55ff55),
+                        m if *m < 600 => (3, 0xffff55),
+                        m if *m < 1000 => (2, 0xffaa00),
+                        _ => (1, RED),
+                    }
+                };
+                self.draw_bars(ui, row, bars, color);
             }
             Some(Ping::Failed(reason)) => {
-                font.draw(ui, x, y + 12.0, "Can't connect to server", rgb(RED));
+                font.draw(ui, x, y + MOTD_Y, "Can't connect to server", rgb(DARK_RED));
                 let short: String = reason.chars().take(48).collect();
-                font.draw(ui, x, y + 23.0, &short, rgb(DARK_GRAY));
+                font.draw(ui, x, y + MOTD_Y + LINE, &short, rgb(DARK_GRAY));
+                self.draw_bars(ui, row, 0, RED);
             }
             _ => {
-                font.draw(ui, x, y + 12.0, "Pinging...", rgb(DARK_GRAY));
+                font.draw(ui, x, y + MOTD_Y, "Pinging...", rgb(GRAY));
             }
         }
     }
+
+    fn draw_bars(&self, ui: &mut Ui, row: Rect, lit: usize, color: u32) {
+        let left = row.x + row.w - PING_ICON_FROM_RIGHT;
+        for b in 0..5 {
+            let bh = 2.0 + b as f32 * 1.5;
+            let col = if b < lit { color } else { 0x404040 };
+            ui.rect(
+                left + b as f32 * 2.0,
+                row.y + PING_ICON_H - bh,
+                1.5,
+                bh,
+                rgb(col),
+                0.0,
+            );
+        }
+    }
+
+    fn ping_tooltip(&self, ui: &mut Ui, font: &BitmapFont, size: (f32, f32)) {
+        let area = self.rows_area(size);
+        let list = self.list(size);
+        if !list.holds(self.cursor.1) || self.drag.is_some_and(|d| d.active) {
+            return;
+        }
+        let slot = ((self.cursor.1 - area.y) / ROW_H).floor();
+        if slot < 0.0 || slot as usize >= self.servers.len() {
+            return;
+        }
+        let row = Self::row_rect(area, slot as usize);
+        let icon = Rect::new(
+            row.x + row.w - PING_ICON_FROM_RIGHT,
+            row.y,
+            PING_ICON_W,
+            PING_ICON_H,
+        );
+        if !icon.contains(self.cursor) {
+            return;
+        }
+        let Some(text) = self.pings.get(slot as usize).map(|s| ping_hover(&s.ping)) else {
+            return;
+        };
+        let spans = [Span {
+            text,
+            color: rgb(WHITE),
+            format: Default::default(),
+        }];
+        draw_tooltip(ui, font, &spans, self.cursor);
+    }
+}
+
+fn ping_hover(ping: &Ping) -> String {
+    match ping {
+        Ping::Pending => "Pinging...".into(),
+        Ping::Failed(_) => "No connection".into(),
+        Ping::Online {
+            protocol, millis, ..
+        } => match protocol.cmp(&mako_protocol::PROTOCOL_VERSION) {
+            std::cmp::Ordering::Greater => "Client out of date!".into(),
+            std::cmp::Ordering::Less => "Server out of date!".into(),
+            std::cmp::Ordering::Equal => format!("{millis}ms"),
+        },
+    }
+}
+
+fn motd_width(row: Rect) -> f32 {
+    row.w - TEXT_X - 1.0
+}
+
+fn motd_lines(font: &BitmapFont, motd: &[Span], width: f32) -> Vec<Vec<Span>> {
+    let mut lines = wrap_spans(font, motd, width);
+    lines.truncate(MOTD_LINES);
+    lines
 }
 
 fn arrow(ui: &mut Ui, cx: f32, top: f32, up: bool) {
@@ -3386,6 +3475,78 @@ mod tests {
         m.poll(Instant::now());
         assert!(m.lan.is_none());
         assert!(m.lan_games().is_empty());
+    }
+
+    fn motd_span(text: &str) -> Span {
+        Span {
+            text: text.into(),
+            color: rgb(WHITE),
+            format: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_short_motd_stays_on_one_line() {
+        let font = BitmapFont::from_atlas(&[]);
+        let lines = motd_lines(&font, &[motd_span("Hello there")], 271.0);
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn a_long_motd_wraps_inside_the_entry_and_keeps_two_lines() {
+        let font = BitmapFont::from_atlas(&[]);
+        let text = "word ".repeat(80);
+        let lines = motd_lines(&font, &[motd_span(&text)], 271.0);
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(crate::text::spans_width(&font, line) <= 271.0);
+        }
+    }
+
+    #[test]
+    fn a_motd_line_break_starts_the_second_line_and_a_third_is_cut() {
+        let font = BitmapFont::from_atlas(&[]);
+        let spans = [motd_span("first\nsecond\nthird")];
+        let lines = motd_lines(&font, &spans, 271.0);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, ["first", "second"]);
+    }
+
+    #[test]
+    fn motd_styles_survive_wrapping() {
+        let font = BitmapFont::from_atlas(&[]);
+        let mut green = motd_span(&"green ".repeat(60));
+        green.color = rgb(0x55ff55);
+        let lines = motd_lines(&font, &[motd_span("plain "), green], 271.0);
+        assert_eq!(lines[1][0].color, rgb(0x55ff55));
+    }
+
+    #[test]
+    fn the_motd_width_leaves_room_for_the_icon_inside_the_entry() {
+        let row = Rect::new(0.0, 0.0, LIST_W, ROW_H);
+        assert_eq!(motd_width(row), 266.0);
+    }
+
+    #[test]
+    fn the_ping_icon_tooltip_names_the_out_of_date_side() {
+        let online = |protocol| Ping::Online {
+            motd: Vec::new(),
+            online: 1,
+            max: 2,
+            millis: 23,
+            version: "x".into(),
+            protocol,
+            favicon: None,
+        };
+        let ours = mako_protocol::PROTOCOL_VERSION;
+        assert_eq!(ping_hover(&online(ours + 1)), "Client out of date!");
+        assert_eq!(ping_hover(&online(ours - 1)), "Server out of date!");
+        assert_eq!(ping_hover(&online(ours)), "23ms");
+        assert_eq!(ping_hover(&Ping::Pending), "Pinging...");
+        assert_eq!(ping_hover(&Ping::Failed("x".into())), "No connection");
     }
 
     #[test]
