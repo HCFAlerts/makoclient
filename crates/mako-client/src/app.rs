@@ -28,7 +28,7 @@ use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard,
+    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
     MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
     Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -915,6 +915,14 @@ const BLOCK_TNT: u16 = 46;
 const BLOCK_SOUL_SAND: u16 = 88;
 const TNT_FUSE: f32 = crate::tnt_timer::FUSE_TICKS as f32;
 const META_CART_BLOCK: usize = 20;
+
+const ROD_HAND_HEIGHT: f32 = 1.0;
+const ROD_HAND_REACH: f32 = 0.5;
+
+fn rod_hand(base: Vec3, body_yaw: f32) -> Vec3 {
+    let (sin, cos) = body_yaw.to_radians().sin_cos();
+    base + Vec3::new(-sin, 0.0, cos) * ROD_HAND_REACH
+}
 
 fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
     let damage = entity.meta_float(META_CART_DAMAGE) - partial;
@@ -5843,21 +5851,25 @@ impl App {
     }
 
     fn owner_hand(&self, owner: i32) -> Option<Vec3> {
-        if let Some(entity) = self.world.entities.get(owner) {
-            let (x, y, z) = entity.pos.to_blocks();
-            let (sin, cos) = entity.yaw_degrees().to_radians().sin_cos();
-            return Some(Vec3::new(
-                x as f32 - sin * 0.5,
-                y as f32 + 1.0,
-                z as f32 + cos * 0.5,
+        if self.world.entities.get(owner).is_some() {
+            let sample = self.animator.get(owner)?.sample(self.animator.partial());
+            return Some(rod_hand(
+                sample.position + Vec3::Y * ROD_HAND_HEIGHT,
+                sample.body_yaw,
             ));
         }
         let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
         if own != owner || !self.sim.is_active() {
             return None;
         }
-        let (sin, cos) = self.sim.player.yaw.to_radians().sin_cos();
-        Some(self.sim.eye_position() - Vec3::Y * 0.3 + Vec3::new(-sin, 0.0, cos) * 0.5)
+        let yaw = if self.view_perspective().is_third() {
+            self.self_model
+                .sample()
+                .map_or(self.sim.player.yaw, |sample| sample.body_yaw)
+        } else {
+            self.sim.player.yaw
+        };
+        Some(rod_hand(self.sim.eye_position() - Vec3::Y * 0.3, yaw))
     }
 
     fn leash_anchor(&self, id: i32, partial: f32) -> Option<Vec3> {
@@ -5992,6 +6004,7 @@ impl App {
                 .config
                 .flag(mako_mods::HEALTH_INDICATOR, "players");
         let health_style = health_tag::Style::read(&self.mods.config);
+        let style = self.name_tag_style();
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
@@ -6145,7 +6158,7 @@ impl App {
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_badged(
+            mesh.label_styled(
                 line,
                 (right, up),
                 spans_width(&self.font, &tag.name),
@@ -6153,8 +6166,8 @@ impl App {
                     colored_glyphs(&self.font, &tag.name),
                     span_lines(&self.font, &tag.name),
                 ),
-                sneaking,
-                self.hud.server_ui.has_badge(uuid),
+                (sneaking, self.hud.server_ui.has_badge(uuid)),
+                style,
             );
         }
         self.push_own_name_tag(mesh, (right, up));
@@ -6183,7 +6196,15 @@ impl App {
     }
 
     fn shows_own_name_tag(&self) -> bool {
-        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
+        let wanted = match self.mods.nametag {
+            Some(tag) => tag.show_own,
+            None => self.game_options.own_name_tag,
+        };
+        wanted && self.mods.cosmetics_allowed()
+    }
+
+    fn name_tag_style(&self) -> LabelStyle {
+        self.mods.nametag.map(|tag| tag.style).unwrap_or_default()
     }
 
     fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
@@ -6210,7 +6231,7 @@ impl App {
         let player = &self.sim.player;
         let sneaking = player.sneaking;
         let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
-        mesh.label_badged(
+        mesh.label_styled(
             name_tag_anchor(feet, sneaking),
             axes,
             spans_width(&self.font, &tag.name),
@@ -6218,8 +6239,8 @@ impl App {
                 colored_glyphs(&self.font, &tag.name),
                 span_lines(&self.font, &tag.name),
             ),
-            sneaking,
-            ui.has_badge(info.uuid),
+            (sneaking, ui.has_badge(info.uuid)),
+            self.name_tag_style(),
         );
     }
 
@@ -9678,6 +9699,36 @@ mod tests {
         assert!(built(&mut app) > ahead);
     }
 
+    #[test]
+    fn rod_hand_sits_half_a_block_in_front_of_the_body() {
+        let base = Vec3::new(1.0, 2.0, 3.0);
+        assert!((rod_hand(base, 0.0) - (base + Vec3::new(0.0, 0.0, 0.5))).length() < 1e-6);
+        assert!((rod_hand(base, 90.0) - (base + Vec3::new(-0.5, 0.0, 0.0))).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_rod_line_starts_at_the_interpolated_body_pose() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        let from = mako_world::FixedPos {
+            x: 32 * 10,
+            y: 32 * 70,
+            z: 32 * 10,
+        };
+        let to = mako_world::FixedPos { x: 32 * 12, ..from };
+        let angler = EntityKind::Player { uuid: 5 };
+        app.world.entities.spawn(5, Entity::new(angler, from, 0, 0));
+        app.animator.track(&app.world.entities);
+        app.world.entities.teleport(5, to, 64, 0, true);
+        app.animator.advance(0.075, &app.world.entities);
+        let sample = app.animator.get(5).unwrap().sample(app.animator.partial());
+        let expected = rod_hand(sample.position + Vec3::Y * ROD_HAND_HEIGHT, sample.body_yaw);
+        let hand = app.owner_hand(5).unwrap();
+        assert!((hand - expected).length() < 1e-6);
+        let raw = app.world.entities.get(5).unwrap().pos.to_blocks();
+        assert!((f64::from(hand.x) - raw.0).abs() > 0.01);
+    }
+
     fn waypoint_app(dir: &std::path::Path) -> App {
         let mut app = zoom_app();
         app.mods.toggle(mako_mods::WAYPOINTS);
@@ -9945,6 +9996,29 @@ mod tests {
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 66.5, 0.5)), Some(65.0));
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 68.0, 0.5)), None);
         assert_eq!(shadow_ground(&world, Vec3::new(5.5, 65.0, 5.5)), None);
+    }
+
+    #[test]
+    fn the_nametag_mod_decides_the_own_name_tag_while_it_is_on() {
+        let mut app = zoom_app();
+        assert!(app.shows_own_name_tag());
+        app.mods.toggle(mako_mods::NAMETAG);
+        assert!(!app.shows_own_name_tag());
+        assert!(app.mods.config.set_value(
+            mako_mods::NAMETAG,
+            "show_own",
+            mako_mods::SettingValue::Bool(true),
+        ));
+        app.mods.sync();
+        assert!(app.shows_own_name_tag());
+        app.game_options.own_name_tag = false;
+        assert!(app.shows_own_name_tag());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["nametag"]}"#,
+        );
+        assert!(!app.shows_own_name_tag());
+        assert_eq!(app.name_tag_style(), LabelStyle::default());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::debug_screen;
 use crate::hitbox::HitboxColors;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
+use crate::nametag::Nametag;
 use crate::ui_style::UiStyle;
 use crate::visual::Visual;
 
@@ -45,6 +46,7 @@ pub struct Mods {
     pub ui: UiStyle,
     pub chunk_borders: Option<ChunkBorders>,
     pub hitbox: Option<HitboxColors>,
+    pub nametag: Option<Nametag>,
     pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
 }
@@ -99,6 +101,7 @@ impl Mods {
             ui: UiStyle::default(),
             chunk_borders: None,
             hitbox: None,
+            nametag: None,
             tooltip_scroll: None,
             path,
         };
@@ -212,6 +215,9 @@ impl Mods {
         self.hitbox = self
             .active(mako_mods::HITBOX)
             .then(|| HitboxColors::from_config(&self.config));
+        self.nametag = self
+            .active(mako_mods::NAMETAG)
+            .then(|| Nametag::from_config(&self.config));
         self.tooltip_scroll = self.active(mako_mods::SCROLL_TOOLTIPS).then(|| {
             match self.config.value(mako_mods::SCROLL_TOOLTIPS, "lines") {
                 Some(mako_mods::SettingValue::Number(lines)) if lines.is_finite() => {
@@ -422,6 +428,7 @@ mod tests {
             mako_mods::CHUNK_BORDERS,
             mako_mods::HITBOX,
             mako_mods::ACTION_BAR,
+            mako_mods::NAMETAG,
             mako_mods::ITEMS_2D,
             mako_mods::ITEM_PHYSICS,
             mako_mods::KILL_SOUNDS,
@@ -437,11 +444,12 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","items_2d","item_physics","action_bar","kill_sounds","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","nametag","items_2d","item_physics","action_bar","kill_sounds","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         assert_eq!(mods.chunk_borders, None);
         assert_eq!(mods.hitbox, None);
+        assert_eq!(mods.nametag, None);
         assert_eq!(mods.tooltip_scroll, None);
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));

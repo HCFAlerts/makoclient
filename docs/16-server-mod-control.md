@@ -106,6 +106,7 @@ Sent once, right after the client's `REGISTER`:
 | `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
 | `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
 | `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
+| `nametag` | Nametag | No. It changes only how the client draws name tags: your own tag in third person (a name tag vanilla never shows), the dark box, a text shadow and the size. Name tag text, range and who gets a tag stay vanilla, and nothing is sent. Off by default. |
 | `glint_color` | Glint color | No. It only changes the color and scroll speed of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
 | `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
 | `particle_changer` | Particle changer | No. It draws crit and sharpness particles 1 to 5 times and at another size. "Always show on your hits" draws your own crits once from the local hit, using the same vanilla conditions the client already checks (falling, not on the ground, ladder or water, no blindness, enchanted weapon), and skips the server's echo of that hit. It never shows a crit vanilla would not show. Off by default. |
