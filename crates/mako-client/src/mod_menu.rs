@@ -26,6 +26,7 @@ use crate::smooth_scroll::{SmoothScroll, wheel_lines};
 use crate::widgets::{Field, Rect};
 
 mod locker;
+mod profiles;
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
@@ -660,6 +661,7 @@ enum Hit {
     UseCrosshairShape,
     CrosshairTab(bool),
     NickField,
+    Profile(profiles::ProfileHit),
     Flag(Flag),
     Cycle(Cycle, i8),
     Section(usize),
@@ -1027,6 +1029,7 @@ pub struct ModMenu {
     slider: Option<(SliderTarget, Rect)>,
     capture: Option<(usize, usize, KeyCapture)>,
     nick_edit: Option<Field>,
+    profiles: profiles::Profiles,
     from_editor: bool,
     importer: Option<Importer>,
 }
@@ -2029,6 +2032,7 @@ impl ModMenu {
             slider: None,
             capture: None,
             nick_edit: None,
+            profiles: profiles::Profiles::default(),
             from_editor: false,
             importer: None,
         }
@@ -2563,6 +2567,7 @@ impl ModMenu {
         self.picker = None;
         self.slider = None;
         self.capture = None;
+        self.profiles.reset();
         self.list_scroll.reset();
         self.hits.clear();
         self.hovered = None;
@@ -2578,6 +2583,7 @@ impl ModMenu {
         self.slider = None;
         self.capture = None;
         self.nick_edit = None;
+        self.profiles.reset();
         self.from_editor = false;
         self.center_cursor = false;
         self.hits.clear();
@@ -2914,6 +2920,9 @@ impl ModMenu {
             return Outcome::default();
         }
         self.focus = None;
+        if self.profile_outside(hit) {
+            return Outcome::default();
+        }
         match hit {
             Some(hit) => self.activate(hit, 1, mods),
             None => Outcome::default(),
@@ -3044,6 +3053,9 @@ impl ModMenu {
         shift: bool,
         mods: &mut Mods,
     ) -> Outcome {
+        if self.profile_key(code, text, mods) {
+            return Outcome::default();
+        }
         if let Some(field) = self.nick_edit.as_mut() {
             match (code, text) {
                 (KeyCode::Backspace, _) => {
@@ -3156,7 +3168,11 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if self.page != Page::Mods || self.nick_edit.is_some() || self.capture.is_some() {
+        if self.page != Page::Mods
+            || self.nick_edit.is_some()
+            || self.profiles.editing()
+            || self.capture.is_some()
+        {
             return false;
         }
         if matches!(key, EditKey::Left | EditKey::Right) && !word && !select {
@@ -3253,6 +3269,13 @@ impl ModMenu {
             }
             Hit::KeyChip(i, slot) => {
                 self.capture = Some((i, slot, KeyCapture::default()));
+            }
+            Hit::Profile(action) => {
+                self.profile_action(action, mods);
+                outcome.click = !matches!(
+                    action,
+                    profiles::ProfileHit::Panel | profiles::ProfileHit::Name
+                );
             }
             Hit::NickField => {
                 let text = codes_to_ampersand(mods.config.nick_text());
@@ -3678,7 +3701,10 @@ impl ModMenu {
         );
         let mut preview = None;
         match self.page {
-            Page::Mods => self.draw_mods(ui, body, mods),
+            Page::Mods => {
+                self.draw_mods(ui, body, mods);
+                self.draw_profile_menu(ui, body, mods);
+            }
             Page::Settings => self.draw_settings(ui, body, mods),
             Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
             Page::Store => self.draw_store(ui, body),
@@ -4130,10 +4156,17 @@ impl ModMenu {
     }
 
     fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
-        let search = Rect::new(body.x, body.y, body.w, SEARCH_H);
+        let search = Rect::new(body.x, body.y, body.w - profiles::BAR_W - GAP, SEARCH_H);
         self.set_clip(ui, Some(search));
         self.draw_search(ui, search);
         self.set_clip(ui, None);
+        let chip = Rect::new(
+            body.x + body.w - profiles::BAR_W,
+            body.y,
+            profiles::BAR_W,
+            SEARCH_H,
+        );
+        self.draw_profile_chip(ui, chip, mods);
 
         let top = body.y + SEARCH_H + GAP;
         let grid = Rect::new(body.x, top, body.w - 8.0, body.y + body.h - top);

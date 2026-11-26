@@ -70,6 +70,7 @@ mod menu_theme;
 mod mobs;
 mod mod_menu;
 mod mod_preview;
+mod mod_profiles;
 mod mods;
 mod needles;
 mod net;

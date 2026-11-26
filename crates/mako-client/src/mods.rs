@@ -104,6 +104,10 @@ impl Mods {
         mods
     }
 
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+
     pub fn paused() -> Self {
         Self::new(ModConfig::default(), None)
     }
