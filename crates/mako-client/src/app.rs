@@ -7709,6 +7709,13 @@ impl App {
                 gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
             }
         }
+        if self.hud.account_switch {
+            let look = self.own_skin_look();
+            self.hud
+                .profile
+                .set(&self.player_name, look.skin, look.model);
+            self.menu.set_face(look.skin, look.model);
+        }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
         let skins = &self.skins;

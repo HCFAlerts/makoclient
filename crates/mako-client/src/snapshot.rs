@@ -2678,6 +2678,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("pause") {
         hud.screen = crate::hud::Screen::Paused;
+        hud.account_switch = true;
+        hud.profile
+            .set("Mako_Dev", None, mako_world::SkinModel::Classic);
         if let Some((x, y)) = scene.cursor {
             hud.set_cursor(x, y);
         }
