@@ -53,7 +53,7 @@ const ACCOUNT_ROW_STEP: f32 = BUTTON_H + 4.0;
 const ACCOUNT_FOOTER: f32 = 28.0;
 const ACCOUNT_STATUS_LINES: usize = 3;
 const YELLOW: u32 = 0xffff55;
-const PROFILE_GAP: f32 = 4.0;
+const PROFILE_GAP: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

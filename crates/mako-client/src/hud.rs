@@ -96,7 +96,7 @@ pub enum MenuAction {
     Book(BookAction),
 }
 
-const PROFILE_TOP: f32 = 4.0;
+const PROFILE_TOP: f32 = 6.0;
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
 const DEATH_TOP: u32 = 0x60500000;
 const DEATH_BOTTOM: u32 = 0xa0803030;

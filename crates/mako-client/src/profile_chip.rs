@@ -5,11 +5,12 @@ use crate::font::BitmapFont;
 use crate::heads;
 use crate::widgets::Rect;
 
-pub const HEIGHT: f32 = 20.0;
+pub const HEIGHT: f32 = 24.0;
 const HEAD: f32 = 16.0;
-const MARGIN: f32 = 4.0;
-const GAP: f32 = 5.0;
-const PAD: f32 = 3.0;
+const MARGIN: f32 = 6.0;
+const GAP: f32 = 6.0;
+const PAD_LEFT: f32 = 4.0;
+const PAD_RIGHT: f32 = 10.0;
 const GLYPH_GUESS: f32 = 6.0;
 const NAME: u32 = 0xffffff;
 const NAME_HOVER: u32 = 0xffffa0;
@@ -42,39 +43,37 @@ impl Profile {
 }
 
 pub fn rect(width: f32, y: f32, name: &str) -> Rect {
-    let w = PAD * 2.0 + HEAD + GAP + name.chars().count() as f32 * GLYPH_GUESS;
+    let w = PAD_LEFT + HEAD + GAP + name.chars().count() as f32 * GLYPH_GUESS + PAD_RIGHT;
     Rect::new((width - MARGIN - w).max(0.0), y, w, HEIGHT)
 }
 
 pub fn draw(ui: &mut Ui, font: &BitmapFont, rect: Rect, profile: &Profile, cursor: (f32, f32)) {
-    let hover = rect.contains(cursor);
     let text_w = font.width(&profile.name);
     let right = rect.x + rect.w;
-    let text_x = (right - PAD - text_w).floor();
-    let head_x = text_x - GAP - HEAD;
+    let pill_w = PAD_LEFT + HEAD + GAP + text_w + PAD_RIGHT;
+    let pill_x = right - pill_w;
+    let hover = rect.contains(cursor);
+    let (fill, edge) = if hover {
+        (rgba(0x1c1f26, 0.88), rgba(0xffffff, 0.45))
+    } else {
+        (rgba(0x111317, 0.72), rgba(0xffffff, 0.24))
+    };
+    let radius = HEIGHT / 2.0;
+    ui.rect(pill_x, rect.y, pill_w, HEIGHT, fill, radius);
+    ui.stroke(pill_x, rect.y, pill_w, HEIGHT, edge, radius, 1.0);
     let head_y = rect.y + (HEIGHT - HEAD) / 2.0;
-    ui.rect(
-        head_x - 1.0,
-        head_y - 1.0,
-        HEAD + 2.0,
-        HEAD + 2.0,
-        rgba(0, if hover { 0.85 } else { 0.55 }),
-        0.0,
+    heads::draw_sized(
+        ui,
+        pill_x + PAD_LEFT,
+        head_y,
+        HEAD,
+        profile.model,
+        profile.face,
     );
-    heads::draw_sized(ui, head_x, head_y, HEAD, profile.model, profile.face);
-    let color = if hover { NAME_HOVER } else { NAME };
+    let text_x = (right - PAD_RIGHT - text_w).floor();
     let text_y = rect.y + (HEIGHT - 8.0) / 2.0;
+    let color = if hover { NAME_HOVER } else { NAME };
     font.draw(ui, text_x, text_y, &profile.name, rgb(color));
-    if hover {
-        ui.rect(
-            text_x,
-            text_y + 9.0,
-            text_w,
-            1.0,
-            rgba(NAME_HOVER, 0.9),
-            0.0,
-        );
-    }
 }
 
 #[cfg(test)]
@@ -85,9 +84,9 @@ mod tests {
     fn the_chip_sits_in_the_top_right_corner() {
         let chip = rect(427.0, 4.0, "Mako");
         assert_eq!(chip.y, 4.0);
-        assert_eq!(chip.x + chip.w, 423.0);
-        assert!(chip.contains((chip.x + 1.0, 5.0)));
-        assert!(!chip.contains((chip.x - 1.0, 5.0)));
+        assert_eq!(chip.x + chip.w, 421.0);
+        assert!(chip.contains((chip.x + 1.0, 7.0)));
+        assert!(!chip.contains((chip.x - 1.0, 7.0)));
     }
 
     #[test]
