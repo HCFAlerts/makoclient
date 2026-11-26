@@ -114,6 +114,8 @@ Sent once, right after the client's `REGISTER`:
 | `tnt_countdown` | TNT countdown | No. It counts the vanilla 80-tick fuse down one step per game tick from the moment the primed TNT spawns (1.8.9 sends no fuse value) and draws the seconds above it. |
 | `block_info` | Block info | No. It shows the name (from the loaded language file) of the block the crosshair already targets, the same block vanilla outlines, and the tool the public harvest rules ask for. It never looks through walls and shows no hidden data. |
 | `chunk_borders` | Chunk borders | No. It draws lines on the edges of the chunk you stand in like F3+G, optionally corner lines of nearby chunks. |
+| `items_2d` | 2D items | No. It draws dropped items as flat pictures facing the camera; blocks stay 3D. |
+| `item_physics` | Item physics | No. It draws dropped items lying flat on the ground; positions and pickup stay vanilla. |
 | `hitbox` | Hitbox | No. It only colors the F3+B hitboxes (players, mobs, other). The boxes keep the vanilla size and the color never depends on reach. |
 | `kill_sounds` | Kill sounds | No. It plays a local sound when an entity you attacked in the last 3 seconds dies. It sends no packet and changes no timing. |
 | `scroll_tooltips` | Scrollable tooltips | No. The mouse wheel moves an item tooltip that is taller than the screen. |
