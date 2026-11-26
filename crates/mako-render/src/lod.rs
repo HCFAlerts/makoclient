@@ -767,7 +767,7 @@ impl LodRenderer {
             },
             built_tiles,
             build_time,
-            coverage: self.coverage(&frustum, camera),
+            coverage: self.coverage(&frustum, cam.as_vec3()),
             settled: self.cache.is_complete() && self.anchor.is_some(),
             ..self.stats
         };
