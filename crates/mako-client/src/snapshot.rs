@@ -652,8 +652,16 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "locker" => Some(ModPage::Locker),
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
+            let wanted = name.strip_prefix("mod-")?;
             Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
-                |info| name.strip_prefix("mod-") == Some(info.id),
+                |info| {
+                    info.id.len() == wanted.len()
+                        && info
+                            .id
+                            .bytes()
+                            .zip(wanted.bytes())
+                            .all(|(id, scene)| id == scene || (id == b'_' && scene == b'-'))
+                },
             )?))
         }
     };

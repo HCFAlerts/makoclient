@@ -44,6 +44,10 @@ const TAG_H: f32 = 10.0;
 const HURT_TILT_DEGREES: f32 = 14.0;
 const DIAMOND_SWORD: u16 = 276;
 const BOW: u16 = 261;
+const TNT_BLOCK: u16 = 46;
+const SKULL: u16 = 397;
+const PORKCHOP: u16 = 319;
+const DIAMOND: u16 = 264;
 const PLAYER_UNITS: f32 = 2.0;
 
 pub fn size(id: &str) -> Option<(f32, f32)> {
@@ -116,6 +120,18 @@ impl Painter<'_, '_> {
         self.frame
             .font
             .draw(self.ui, x, self.oy + y, text, rgb(LABEL));
+    }
+
+    fn round(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32) {
+        self.ui.rect(self.ox + x, self.oy + y, w, h, color, radius);
+    }
+
+    fn icon(&mut self, x: f32, y: f32, k: f32, stack: &ItemStack) {
+        let items = self.frame.items;
+        let base = self.ui.scale();
+        self.ui.set_scale(base * k);
+        items.draw(self.ui, (self.ox + x) / k, (self.oy + y) / k, stack);
+        self.ui.set_scale(base);
     }
 
     fn text(&mut self, cx: f32, y: f32, text: &str, color: Color, scale: f32, shadow: bool) {
@@ -452,9 +468,8 @@ fn tnt(p: &mut Painter) {
         let size = side * tnt_swell(ticks);
         let x = cx - size / 2.0;
         let y = 18.0 + side - size;
-        p.block(x, y, size, Some(0xdbdbdb), 0xdb2f1f);
-        p.rect(x, y + size * 0.4, size, size * 0.2, rgb(0xf0f0f0));
-        p.rect(x, y, size, size, rgba(WHITE, tnt_flash(ticks)));
+        p.icon(x, y, size / 16.0, &ItemStack::new(TNT_BLOCK, 1, 0));
+        p.round(x, y, size, size, rgba(WHITE, tnt_flash(ticks) * 0.6), 3.0);
     }
 }
 
@@ -500,17 +515,19 @@ fn chunk_borders(p: &mut Painter, mods: &Mods) {
 
 fn hitbox(p: &mut Painter, mods: &Mods) {
     let id = mako_mods::HITBOX;
-    p.rect(0.0, 0.0, 96.0, 44.0, rgb(SKY));
-    p.rect(0.0, 38.0, 96.0, 6.0, rgb(GRASS));
-    p.figure(20.0, 6.0, SKIN, Some(HAIR), None);
-    p.block(46.0, 24.0, 14.0, None, 0xe8a0a0);
-    p.rect(76.0, 32.0, 6.0, 6.0, rgb(0xd8d8d8));
+    p.round(0.0, 0.0, 96.0, 44.0, rgb(PANEL), 4.0);
     let boxes = [
-        ("players", 15.0, 5.0, 10.0, 34.0),
-        ("mobs", 45.0, 23.0, 16.0, 16.0),
-        ("other", 75.0, 31.0, 8.0, 8.0),
+        ("players", 8.0, 6.0, 24.0, 32.0, SKULL, 3),
+        ("mobs", 36.0, 10.0, 24.0, 24.0, PORKCHOP, 0),
+        ("other", 64.0, 14.0, 24.0, 16.0, DIAMOND, 0),
     ];
-    for (key, x, y, w, h) in boxes {
+    for (key, x, y, w, h, item, damage) in boxes {
+        p.icon(
+            x + (w - 16.0) / 2.0,
+            y + (h - 16.0) / 2.0,
+            1.0,
+            &ItemStack::new(item, 1, damage),
+        );
         let color = packed(mods.config.color(id, key));
         p.ui.stroke(p.ox + x, p.oy + y, w, h, color, 0.0, 1.0);
     }
@@ -577,12 +594,19 @@ fn environment(p: &mut Painter, mods: &Mods) {
     };
     let bx = w / 2.0 - phase.cos() * 46.0;
     let by = 32.0 - phase.sin() * 26.0;
-    p.rect(bx - body / 2.0, by - body / 2.0, body, body, rgb(color));
+    p.round(
+        bx - body,
+        by - body,
+        body * 2.0,
+        body * 2.0,
+        rgb(color),
+        body,
+    );
     if !mods.config.flag(id, "hide_clouds") {
-        let cloud = rgba(WHITE, 0.8);
-        for (x, y, cw) in [(10.0, 6.0, 24.0), (62.0, 10.0, 30.0), (88.0, 4.0, 18.0)] {
-            p.rect(x, y, cw, 5.0, cloud);
-            p.rect(x + 4.0, y - 3.0, cw - 10.0, 3.0, cloud);
+        let cloud = rgba(WHITE, 0.85);
+        for (x, y, cw) in [(10.0, 6.0, 26.0), (62.0, 10.0, 32.0), (88.0, 3.0, 20.0)] {
+            p.round(x, y, cw, 6.0, cloud, 3.0);
+            p.round(x + 5.0, y - 3.0, cw - 12.0, 6.0, cloud, 3.0);
         }
     }
     let fog = match mods.config.choice(id, "fog") {
@@ -640,7 +664,7 @@ fn nametag(p: &mut Painter, mods: &Mods) {
         );
     }
     p.text(cx, y + scale, name, rgb(WHITE), scale, shadow);
-    p.figure(cx, 24.0, SKIN, Some(HAIR), None);
+    p.icon(cx - 16.0, 26.0, 2.0, &ItemStack::new(SKULL, 1, 3));
 }
 
 fn titles(p: &mut Painter, mods: &Mods) {
