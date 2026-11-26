@@ -5,11 +5,13 @@ use crate::font::BitmapFont;
 use crate::heads;
 use crate::widgets::Rect;
 
-pub const HEIGHT: f32 = 24.0;
+pub const HEIGHT: f32 = 28.0;
 const HEAD: f32 = 16.0;
 const MARGIN: f32 = 6.0;
 const GAP: f32 = 6.0;
-const PAD_LEFT: f32 = 4.0;
+const PAD_LEFT: f32 = 6.0;
+const CHEVRON_W: f32 = 7.0;
+const CHEVRON_H: f32 = 3.0;
 const PAD_RIGHT: f32 = 10.0;
 const GLYPH_GUESS: f32 = 6.0;
 const NAME: u32 = 0xffffff;
@@ -43,14 +45,20 @@ impl Profile {
 }
 
 pub fn rect(width: f32, y: f32, name: &str) -> Rect {
-    let w = PAD_LEFT + HEAD + GAP + name.chars().count() as f32 * GLYPH_GUESS + PAD_RIGHT;
+    let w = PAD_LEFT
+        + HEAD
+        + GAP
+        + name.chars().count() as f32 * GLYPH_GUESS
+        + GAP
+        + CHEVRON_W
+        + PAD_RIGHT;
     Rect::new((width - MARGIN - w).max(0.0), y, w, HEIGHT)
 }
 
 pub fn draw(ui: &mut Ui, font: &BitmapFont, rect: Rect, profile: &Profile, cursor: (f32, f32)) {
     let text_w = font.width(&profile.name);
     let right = rect.x + rect.w;
-    let pill_w = PAD_LEFT + HEAD + GAP + text_w + PAD_RIGHT;
+    let pill_w = PAD_LEFT + HEAD + GAP + text_w + GAP + CHEVRON_W + PAD_RIGHT;
     let pill_x = right - pill_w;
     let hover = rect.contains(cursor);
     let (fill, edge) = if hover {
@@ -70,10 +78,22 @@ pub fn draw(ui: &mut Ui, font: &BitmapFont, rect: Rect, profile: &Profile, curso
         profile.model,
         profile.face,
     );
-    let text_x = (right - PAD_RIGHT - text_w).floor();
+    let chevron_x = right - PAD_RIGHT - CHEVRON_W;
+    let text_x = (chevron_x - GAP - text_w).floor();
     let text_y = rect.y + (HEIGHT - 8.0) / 2.0;
     let color = if hover { NAME_HOVER } else { NAME };
     font.draw(ui, text_x, text_y, &profile.name, rgb(color));
+    let dim = rgba(0xffffff, if hover { 0.9 } else { 0.55 });
+    let chevron_y = rect.y + ((HEIGHT - CHEVRON_H) / 2.0).floor() + 1.0;
+    for (dx, dy, w) in [
+        (0.0, 0.0, 2.0),
+        (5.0, 0.0, 2.0),
+        (1.0, 1.0, 2.0),
+        (4.0, 1.0, 2.0),
+        (2.0, 2.0, 3.0),
+    ] {
+        ui.rect(chevron_x + dx, chevron_y + dy, w, 1.0, dim, 0.0);
+    }
 }
 
 #[cfg(test)]
