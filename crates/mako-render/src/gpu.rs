@@ -502,8 +502,8 @@ fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::Pr
         &[wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo]
     } else {
         &[
-            wgpu::PresentMode::Immediate,
             wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Immediate,
             wgpu::PresentMode::Fifo,
         ]
     };
@@ -2265,9 +2265,17 @@ mod tests {
     }
 
     #[test]
-    fn no_vsync_prefers_immediate_then_mailbox_then_fifo() {
+    fn no_vsync_prefers_mailbox_then_immediate_then_fifo() {
         assert_eq!(
             choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], false),
+            Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&[Mailbox, Fifo, Immediate], false),
+            Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&[Immediate, Fifo, FifoRelaxed], false),
             Immediate
         );
         assert_eq!(choose_present_mode(&[Mailbox, Fifo], false), Mailbox);
