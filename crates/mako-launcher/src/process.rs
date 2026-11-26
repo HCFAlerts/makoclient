@@ -494,6 +494,20 @@ mod tests {
                 })
                 .ok_or_else(|| "not listed".to_string())
         }
+
+        fn add_account(&self, _: bool) -> std::result::Result<(), String> {
+            Err("not supported".into())
+        }
+
+        fn add_progress(&self) -> std::result::Result<mako_auth::channel::AddProgress, String> {
+            Err("not supported".into())
+        }
+
+        fn cancel_add(&self) {}
+
+        fn remove_account(&self, _: &str) -> std::result::Result<(), String> {
+            Err("not supported".into())
+        }
     }
 
     #[test]

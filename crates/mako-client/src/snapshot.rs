@@ -448,6 +448,59 @@ fn servers_scene(
         icon,
         packs: Default::default(),
     };
+    if name == "servers-long" {
+        let names = [
+            "Wrapped MOTD",
+            "Centered MOTD",
+            "Newer server",
+            "Older server",
+            "Offline",
+            "Waiting",
+        ];
+        menu.servers = names
+            .iter()
+            .map(|n| entry(n, "play.example.net", None))
+            .collect();
+        let long = "\u{a7}6\u{a7}lBoxPvP Network \u{a7}7| \u{a7}f1.20+ \u{a7}c\u{a7}lRANDOM KITS SEASON 6 \u{a7}bplay now for free ranked rewards";
+        let centered = "                \u{a7}aHypixel Network [1.8-26.3]     \u{a7}b SB MAGIC FIND, ACCESSORY BAG REWORK";
+        menu.set_ping(0, scene_ping(long, 202, 600, 19, lang));
+        menu.set_ping(1, scene_ping(centered, 26331, 200000, 119, lang));
+        let mismatch = |version: &str, protocol: i32| {
+            let ping = scene_ping("A Minecraft Server", 0, 20, 31, lang);
+            match ping {
+                crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    favicon,
+                    ..
+                } => crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    version: version.into(),
+                    protocol,
+                    favicon,
+                },
+                other => other,
+            }
+        };
+        menu.set_ping(
+            2,
+            mismatch("Paper 1.21.11", mako_protocol::PROTOCOL_VERSION + 1),
+        );
+        menu.set_ping(3, mismatch("1.7.10", mako_protocol::PROTOCOL_VERSION - 1));
+        menu.set_ping(
+            4,
+            crate::menu::Ping::Failed("could not resolve or connect".into()),
+        );
+        menu.page = crate::menu::Page::Servers { selected: None };
+        let left = size.0 / 2.0 - 152.5;
+        menu.set_cursor(left + 295.0, 32.0 + 36.0 * 2.0 + 4.0);
+        return;
+    }
     let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
     let mut servers = vec![
         entry("Local test server", "127.0.0.1:25570", Some(icon)),
@@ -473,6 +526,50 @@ fn servers_scene(
             menu.drag_move(size);
         }
         "servers-hover" => menu.set_cursor(left + 18.0, 86.0),
+        _ => {}
+    }
+}
+
+fn accounts_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) {
+    use mako_auth::channel::{AccountInfo, AddProgress};
+    let account = |uuid: &str, name: &str, active| AccountInfo {
+        uuid: uuid.into(),
+        name: name.into(),
+        active,
+    };
+    menu.set_accounts_available(true);
+    menu.open_accounts();
+    menu.show_accounts(vec![
+        account("069a79f444e94726a5befca90e38aaf5", "Mako_Dev", true),
+        account("853c80ef3c3749fdaa49938b674adae6", "jeb_", false),
+        account("61699b2ed3274a019f1e0ea8c3f06bc6", "Dinnerbone", false),
+    ]);
+    match name {
+        "accounts-remove" => {
+            let mut click = |x: f32, y: f32| {
+                menu.set_cursor(x, y);
+                menu.click(size, lang);
+            };
+            click(size.0 / 2.0 + 90.0, 76.0);
+        }
+        "accounts-adding" => {
+            menu.set_cursor(size.0 / 2.0, 130.0);
+            menu.click(size, lang);
+            menu.add_progress(AddProgress::Browser);
+        }
+        "accounts-code" => {
+            menu.set_cursor(size.0 / 2.0, 130.0);
+            menu.click(size, lang);
+            menu.add_progress(AddProgress::Code {
+                user_code: "K7PQ-4MXD".into(),
+                verification_uri: "https://www.microsoft.com/link".into(),
+            });
+        }
         _ => {}
     }
 }
@@ -2372,6 +2469,27 @@ fn mako_label_scene(renderer: &mut Renderer, font: &BitmapFont) {
 
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
+const FAR_CHUNKS: (i32, i32) = (27084, 27093);
+const FAR_SPAWN: (f64, f64, f64, f32, f32) = (433357.383, 62.0, 433495.542, 90.0, 20.0);
+
+fn far_world() -> World {
+    let mut near = demo_world();
+    let positions: Vec<mako_world::ColumnPos> = near.columns().map(|(pos, _)| *pos).collect();
+    let mut world = mako_world::World::new();
+    for pos in positions {
+        if let Some(column) = near.take_column(pos) {
+            world.insert_column(
+                mako_world::ColumnPos {
+                    x: pos.x + FAR_CHUNKS.0,
+                    z: pos.z + FAR_CHUNKS.1,
+                },
+                column,
+            );
+        }
+    }
+    world
+}
+
 fn liquid_flow_world() -> World {
     let mut world = models_world();
     let stone = BlockState::new(1, 0);
@@ -2523,6 +2641,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
+        Some("far-coords") => (far_world(), FAR_SPAWN),
         Some("terrain-trees") => trees_world(false),
         Some("terrain-trees-more") => trees_world(true),
         Some(name) if name.starts_with("horizon-") => {
@@ -2662,10 +2781,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         particle_scene(&mut renderer, &atlas, &world, &camera);
     }
     if mob_scene.is_some() {
-        camera.position = Vec3::new(
-            SPAWN.0 as f32,
-            SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
-            SPAWN.2 as f32,
+        camera.set_eye(
+            Vec3::new(
+                SPAWN.0 as f32,
+                SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
+                SPAWN.2 as f32,
+            )
+            .as_dvec3(),
         );
     }
     let sky = sky_scene(scene.name);
@@ -2740,7 +2862,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         horizon_view(&terrain, name).map(|view| (name, view))
     }) {
         renderer.set_render_distance(Some(u32::from(view.exact)));
-        camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
+        camera.set_eye(glam::DVec3::from_array(view.at));
         camera.yaw = view.yaw;
         camera.pitch = view.pitch;
         if let Some(far) = view.far {
@@ -3029,6 +3151,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut mod_scene = mods_scene(scene);
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
+    if let Some((mods, _)) = &mut mod_scene {
+        mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
+    }
     let frame = HudFrame {
         font: &font,
         items: &icons,
@@ -3063,6 +3188,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         server_pack: None,
         speed: None,
         saturation: None,
+        action_bar: None,
         doll: false,
         sample: false,
     };
@@ -3306,8 +3432,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("title" | "title-sakura" | "title-import" | "title-safe-mode" | "servers"
-        | "servers-drag" | "servers-hover" | "title-panorama" | "servers-panorama"
-        | "worlds" | "worlds-create" | "worlds-delete"),
+        | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
+        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
+        | "accounts-remove" | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -3319,6 +3446,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ));
         }
         title.set_safe_mode_notice(name == "title-safe-mode");
+        if name.starts_with("accounts") {
+            accounts_scene(
+                &mut title,
+                name,
+                (width as f32 / scale, height as f32 / scale),
+                &lang,
+            );
+        }
         if name.starts_with("servers") {
             servers_scene(
                 &mut title,

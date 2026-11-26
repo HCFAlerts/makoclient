@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use mako_auth::channel::AccountInfo;
+use mako_auth::channel::{AccountInfo, AddProgress};
 use mako_auth::{Account, Auth, AuthError, Endpoints, GameSession};
 use serde::Serialize;
 
@@ -24,6 +24,7 @@ const BETA_REQUIRED: &str =
 const BETA_CHECKING: &str = "Checking your beta access. Try again in a moment.";
 const KEYCHAIN_REMOVE: &str = "The saved sign-in could not be removed from the system keychain.";
 const NOT_LISTED: &str = "That account is not in the list.";
+const SIGN_IN_CANCELLED: &str = "Sign-in was cancelled.";
 const BETA_WAIT: Duration = Duration::from_secs(15);
 const SIGN_IN_TO_PLAY: &str =
     "Sign in with a Microsoft account that owns Minecraft: Java Edition to play.";
@@ -743,7 +744,7 @@ impl Accounts {
     }
 }
 
-impl crate::link::Provider for Accounts {
+impl crate::link::Provider for Arc<Accounts> {
     fn accounts(&self) -> Vec<AccountInfo> {
         self.view()
             .accounts
@@ -758,6 +759,36 @@ impl crate::link::Provider for Accounts {
 
     fn session(&self, uuid: &str) -> Result<GameSession, String> {
         self.session_for_game(uuid)
+    }
+
+    fn add_account(&self, code: bool) -> Result<(), String> {
+        self.sign_in(code)
+    }
+
+    fn add_progress(&self) -> Result<AddProgress, String> {
+        match self.view().phase {
+            Phase::Starting => Ok(AddProgress::Starting),
+            Phase::Browser => Ok(AddProgress::Browser),
+            Phase::Waiting {
+                user_code,
+                verification_uri,
+            } => Ok(AddProgress::Code {
+                user_code,
+                verification_uri,
+            }),
+            Phase::Checking => Ok(AddProgress::Checking),
+            Phase::SignedIn { .. } => Ok(AddProgress::Done),
+            Phase::Failed { message } => Err(message),
+            Phase::SignedOut => Err(SIGN_IN_CANCELLED.into()),
+        }
+    }
+
+    fn cancel_add(&self) {
+        self.cancel_sign_in();
+    }
+
+    fn remove_account(&self, uuid: &str) -> Result<(), String> {
+        Accounts::remove_account(self, uuid)
     }
 }
 
@@ -1199,6 +1230,48 @@ mod tests {
     }
 
     #[test]
+    fn the_game_sees_sign_in_progress_of_the_launcher() {
+        use crate::link::Provider;
+        use mako_auth::channel::AddProgress;
+        let mock = mock(true);
+        let accounts = accounts(&mock, &MemoryItems::default(), Some(DEFAULT_CLIENT_ID));
+        let progress = |phase: Phase| {
+            accounts.with(|inner| inner.phase = phase);
+            Provider::add_progress(&accounts)
+        };
+        assert_eq!(
+            progress(Phase::SignedOut),
+            Err(SIGN_IN_CANCELLED.to_string())
+        );
+        assert_eq!(progress(Phase::Starting), Ok(AddProgress::Starting));
+        assert_eq!(progress(Phase::Browser), Ok(AddProgress::Browser));
+        assert_eq!(progress(Phase::Checking), Ok(AddProgress::Checking));
+        assert_eq!(
+            progress(Phase::Waiting {
+                user_code: "AB12".into(),
+                verification_uri: "https://www.microsoft.com/link".into(),
+            }),
+            Ok(AddProgress::Code {
+                user_code: "AB12".into(),
+                verification_uri: "https://www.microsoft.com/link".into(),
+            })
+        );
+        assert_eq!(
+            progress(Phase::SignedIn {
+                name: "Notch".into(),
+                uuid: NOTCH.into(),
+                head: None,
+            }),
+            Ok(AddProgress::Done)
+        );
+        assert_eq!(
+            progress(Phase::Failed {
+                message: "Sign-in failed.".into()
+            }),
+            Err("Sign-in failed.".to_string())
+        );
+    }
+    #[test]
     fn the_game_can_list_accounts_and_get_a_session_for_another_one() {
         use crate::link::Provider;
         let mock = mock(true);
@@ -1222,7 +1295,7 @@ mod tests {
             Some(path.clone()),
             None,
         ));
-        let listed = Provider::accounts(&*accounts);
+        let listed = Provider::accounts(&accounts);
         assert_eq!(
             listed
                 .iter()
@@ -1234,13 +1307,13 @@ mod tests {
             accounts.session_for_game("ffffffffffffffffffffffffffffffff"),
             Err(NOT_LISTED.to_string())
         );
-        let session = Provider::session(&*accounts, NOTCH).unwrap();
+        let session = Provider::session(&accounts, NOTCH).unwrap();
         assert_eq!(
             (session.name.as_str(), session.uuid.as_str()),
             ("Notch", NOTCH)
         );
         assert_eq!(Roster::load(&path).active(), Some(NOTCH));
-        assert!(Provider::accounts(&*accounts)[0].active);
+        assert!(Provider::accounts(&accounts)[0].active);
         assert_eq!(accounts.session_for_game(NOTCH).unwrap().name, "Notch");
         assert!(!format!("{session:?}").contains(session.access_token.expose()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

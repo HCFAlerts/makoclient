@@ -130,6 +130,7 @@ struct FrameUniform {
     light: [f32; 4],
     fog: FogUniform,
     extra: [f32; 4],
+    origin: [f32; 4],
 }
 
 pub struct ParticleRenderer {
@@ -370,6 +371,7 @@ impl ParticleRenderer {
             light,
             fog: *fog,
             extra,
+            origin: uniforms.origin().extend(0.0).to_array(),
         };
         uniforms.set(Slot::Particles, bytemuck::bytes_of(&uniform));
         for (index, layer) in layers.into_iter().enumerate() {

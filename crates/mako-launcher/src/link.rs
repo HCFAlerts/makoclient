@@ -3,7 +3,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use mako_auth::GameSession;
-use mako_auth::channel::{AccountInfo, MAX_LISTED_ACCOUNTS, READY_LINE, Reply, Request};
+use mako_auth::channel::{
+    AccountInfo, AddProgress, MAX_LISTED_ACCOUNTS, READY_LINE, Reply, Request,
+};
 
 const MAX_LINE: u64 = 64 * 1024;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -11,17 +13,43 @@ const READY_TIMEOUT: Duration = Duration::from_secs(2);
 pub trait Provider: Send + Sync {
     fn accounts(&self) -> Vec<AccountInfo>;
     fn session(&self, uuid: &str) -> Result<GameSession, String>;
+    fn add_account(&self, code: bool) -> Result<(), String>;
+    fn add_progress(&self) -> Result<AddProgress, String>;
+    fn cancel_add(&self);
+    fn remove_account(&self, uuid: &str) -> Result<(), String>;
+}
+
+fn listed(provider: &dyn Provider, id: u32) -> Reply {
+    let mut accounts = provider.accounts();
+    accounts.truncate(MAX_LISTED_ACCOUNTS);
+    Reply::Accounts { id, accounts }
+}
+
+fn progress(provider: &dyn Provider, id: u32) -> Reply {
+    match provider.add_progress() {
+        Ok(progress) => Reply::Adding { id, progress },
+        Err(message) => Reply::failed(id, &message),
+    }
 }
 
 pub fn answer(provider: &dyn Provider, request: Request) -> Reply {
     match request {
-        Request::Accounts { id } => {
-            let mut accounts = provider.accounts();
-            accounts.truncate(MAX_LISTED_ACCOUNTS);
-            Reply::Accounts { id, accounts }
-        }
+        Request::Accounts { id } => listed(provider, id),
         Request::Switch { id, uuid } => match provider.session(&uuid) {
             Ok(session) => Reply::Session { id, session },
+            Err(message) => Reply::failed(id, &message),
+        },
+        Request::AddAccount { id, code } => match provider.add_account(code) {
+            Ok(()) => progress(provider, id),
+            Err(message) => Reply::failed(id, &message),
+        },
+        Request::AddStatus { id } => progress(provider, id),
+        Request::CancelAdd { id } => {
+            provider.cancel_add();
+            listed(provider, id)
+        }
+        Request::RemoveAccount { id, uuid } => match provider.remove_account(&uuid) {
+            Ok(()) => listed(provider, id),
             Err(message) => Reply::failed(id, &message),
         },
     }
@@ -109,6 +137,10 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         asked: Mutex<Vec<String>>,
+        added: Mutex<Vec<bool>>,
+        removed: Mutex<Vec<String>>,
+        cancelled: Mutex<u32>,
+        progress: Mutex<Vec<Result<AddProgress, String>>>,
     }
 
     impl Provider for Fake {
@@ -132,6 +164,33 @@ mod tests {
                     uuid: JEB.into(),
                     access_token: Secret::new(TOKEN.into()),
                 })
+            } else {
+                Err("That account is not in the list.".into())
+            }
+        }
+
+        fn add_account(&self, code: bool) -> Result<(), String> {
+            self.added.lock().unwrap().push(code);
+            Ok(())
+        }
+
+        fn add_progress(&self) -> Result<AddProgress, String> {
+            let mut steps = self.progress.lock().unwrap();
+            if steps.len() > 1 {
+                steps.remove(0)
+            } else {
+                steps.first().cloned().unwrap_or(Ok(AddProgress::Starting))
+            }
+        }
+
+        fn cancel_add(&self) {
+            *self.cancelled.lock().unwrap() += 1;
+        }
+
+        fn remove_account(&self, uuid: &str) -> Result<(), String> {
+            if uuid == JEB {
+                self.removed.lock().unwrap().push(uuid.into());
+                Ok(())
             } else {
                 Err("That account is not in the list.".into())
             }
@@ -197,6 +256,55 @@ mod tests {
         assert!(!log.contains(TOKEN));
     }
 
+    #[test]
+    fn adding_and_removing_accounts_go_through_the_provider() {
+        let fake = Fake::default();
+        *fake.progress.lock().unwrap() = vec![
+            Ok(AddProgress::Browser),
+            Ok(AddProgress::Checking),
+            Err("Sign-in was cancelled.".into()),
+        ];
+        let reply = |request| answer(&fake, request);
+        assert_eq!(
+            reply(Request::AddAccount { id: 1, code: true }),
+            Reply::Adding {
+                id: 1,
+                progress: AddProgress::Browser
+            }
+        );
+        assert_eq!(*fake.added.lock().unwrap(), [true]);
+        assert_eq!(
+            reply(Request::AddStatus { id: 2 }),
+            Reply::Adding {
+                id: 2,
+                progress: AddProgress::Checking
+            }
+        );
+        assert_eq!(
+            reply(Request::AddStatus { id: 3 }),
+            Reply::failed(3, "Sign-in was cancelled.")
+        );
+        let Reply::Accounts { id: 4, accounts } = reply(Request::CancelAdd { id: 4 }) else {
+            panic!("expected the account list");
+        };
+        assert_eq!(accounts.len(), MAX_LISTED_ACCOUNTS);
+        assert_eq!(*fake.cancelled.lock().unwrap(), 1);
+        assert!(matches!(
+            reply(Request::RemoveAccount {
+                id: 5,
+                uuid: JEB.into()
+            }),
+            Reply::Accounts { id: 5, .. }
+        ));
+        assert_eq!(*fake.removed.lock().unwrap(), [JEB]);
+        assert_eq!(
+            reply(Request::RemoveAccount {
+                id: 6,
+                uuid: NOTCH.into()
+            }),
+            Reply::failed(6, "That account is not in the list.")
+        );
+    }
     #[test]
     fn a_closed_reply_pipe_keeps_the_log_flowing_without_tokens() {
         struct Closed;

@@ -1,4 +1,6 @@
 use crate::queue_gate::GatedQueue;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
 use std::num::NonZeroU64;
 
 const SLOT_SIZE: usize = 512;
@@ -26,6 +28,25 @@ const SLOTS: usize = 14;
 pub struct FrameUniforms {
     buffer: wgpu::Buffer,
     bytes: Vec<u8>,
+    origin: Vec3,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct ViewUniform {
+    pub view_proj: [[f32; 4]; 4],
+    pub origin: [f32; 4],
+}
+
+pub const VIEW_UNIFORM_SIZE: u64 = std::mem::size_of::<ViewUniform>() as u64;
+
+impl ViewUniform {
+    pub fn new(view_proj: &Mat4, origin: Vec3) -> Self {
+        Self {
+            view_proj: view_proj.to_cols_array_2d(),
+            origin: origin.extend(0.0).to_array(),
+        }
+    }
 }
 
 impl FrameUniforms {
@@ -39,7 +60,23 @@ impl FrameUniforms {
                 mapped_at_creation: false,
             }),
             bytes: vec![0; size],
+            origin: Vec3::ZERO,
         }
+    }
+
+    pub fn set_origin(&mut self, origin: Vec3) {
+        self.origin = origin;
+    }
+
+    pub fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    pub fn set_view(&mut self, slot: Slot, view_proj: &Mat4, origin: Vec3) {
+        self.set(
+            slot,
+            bytemuck::bytes_of(&ViewUniform::new(view_proj, origin)),
+        );
     }
 
     pub fn buffer(&self) -> &wgpu::Buffer {

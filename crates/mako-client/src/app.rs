@@ -2204,6 +2204,33 @@ impl App {
                     self.menu.account_failed(message);
                 }
             }
+            MenuEvent::AddAccount { code } => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.add_account(code),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::CancelAdd => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.cancel_add(),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::RemoveAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.remove(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
             MenuEvent::ImportLater => {
                 self.import_offer_source = None;
                 if let Some(importer) = self.mod_menu.importer_mut() {
@@ -4323,6 +4350,11 @@ impl App {
                 log::warn!("ignored a new session for {} while in game", session.name);
             }
             LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Adding(progress) => {
+                if self.menu.add_progress(progress) {
+                    self.request_accounts();
+                }
+            }
             LinkEvent::Failed(message) => self.menu.account_failed(message),
             LinkEvent::Closed => {
                 self.hud.account_switch = false;
@@ -4417,13 +4449,13 @@ impl App {
             first.pitch = camera_pitch(pitch);
         }
         if let Some((position, yaw, pitch)) = self.spectated_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
         }
         if let Some((position, yaw, pitch)) = self.sleeping_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
@@ -4656,6 +4688,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: None,
             doll: hud_doll,
             sample: false,
         };
@@ -7524,6 +7557,7 @@ impl App {
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
+        self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
         if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
@@ -7579,6 +7613,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: self.hud.server_ui.moved_action_line(),
             doll: hud_doll,
             sample: false,
         };
@@ -7636,6 +7671,13 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden
+                    && self.hud.debug
+                    && !editor
+                    && self.mods.active(mako_mods::ACTION_BAR)
+                {
+                    hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
                 preview = self.containers.draw(
@@ -7755,6 +7797,20 @@ impl App {
                 .profile
                 .set(&self.player_name, look.skin, look.model);
             self.menu.set_face(look.skin, look.model);
+        }
+        let uuids = self.menu.account_uuids();
+        if !uuids.is_empty() {
+            let faces = uuids
+                .iter()
+                .map(|uuid| {
+                    let textures = self.skins.profile_of(uuid);
+                    let look = self
+                        .skins
+                        .look(parse_uuid(uuid).unwrap_or(0), textures.as_ref());
+                    (look.skin, look.model)
+                })
+                .collect();
+            self.menu.set_account_faces(faces);
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
@@ -8401,7 +8457,8 @@ impl ApplicationHandler for App {
             Some(stats) => stats.fps_limit.or(limit),
             None => limit,
         };
-        let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
+        let menu = (!self.in_game || self.mod_menu.is_open()) && self.frame_stats.is_none();
+        let limit = effective_limit(limit, menu, self.window_activity.state().unfocused);
         let now = Instant::now();
         if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
             self.window_activity
