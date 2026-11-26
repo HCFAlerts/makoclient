@@ -8389,7 +8389,8 @@ impl ApplicationHandler for App {
             Some(stats) => stats.fps_limit.or(limit),
             None => limit,
         };
-        let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
+        let menu = (!self.in_game || self.mod_menu.is_open()) && self.frame_stats.is_none();
+        let limit = effective_limit(limit, menu, self.window_activity.state().unfocused);
         let now = Instant::now();
         if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
             self.window_activity
