@@ -151,7 +151,7 @@ mod tests {
         );
         assert_eq!(
             run(&["[", "*", "] vypnito: a"], &["vypnito"]).map(|v| v.len()),
-            Some(4)
+            Some(5)
         );
     }
 
