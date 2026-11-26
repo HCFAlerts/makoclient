@@ -1895,7 +1895,9 @@ fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
             options.get(i).copied().unwrap_or("").to_string()
         }
         (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => {
-            if info.id == mako_mods::ZOOM && def.key == "fov_percent" {
+            if (info.id == mako_mods::ZOOM && def.key == "fov_percent")
+                || (info.id == mako_mods::KILL_SOUNDS && def.key == "volume")
+            {
                 format!("{v:.0}%")
             } else {
                 format!("{v:.1}")
