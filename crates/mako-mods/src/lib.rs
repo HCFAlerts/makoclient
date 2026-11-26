@@ -100,6 +100,7 @@ pub const FLY_BOOST: &str = "fly_boost";
 pub const BLOCK_INFO: &str = "block_info";
 pub const TNT_COUNTDOWN: &str = "tnt_countdown";
 pub const CHUNK_BORDERS: &str = "chunk_borders";
+pub const HITBOX: &str = "hitbox";
 pub const SCROLL_TOOLTIPS: &str = "scroll_tooltips";
 pub const ENVIRONMENT: &str = "environment";
 pub const SPEEDOMETER: &str = "speedometer";

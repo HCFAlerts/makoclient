@@ -105,7 +105,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 
 - **Layout.** Follows the 1.8.9 debug screen: left side with the version line, fps and chunk updates, chunk render counts, entities, particles, chunk cache, position, block, chunk, facing, biome, light and the looked-at block; right side with memory, CPU, display, GPU and the targeted block. Lines are drawn with the vanilla font on translucent grey, and the right side is cut with "..." when it would reach the left column.
 - **Honest sources.** Memory is the process resident size on Linux (Windows shows unknown). CPU and RAM come from `/proc`, or the `PROCESSOR_IDENTIFIER` variable on Windows. GPU name and backend come from wgpu.
-- **Keys.** F3 toggles the screen. F3 held with B toggles hitboxes (white boxes around entities) and with G toggles chunk borders (green boxes around the loaded chunks within 4 chunks; the Chunk borders mod draws a finer F3+G style grid on the current chunk). Both are client-only and change nothing in the game.
+- **Keys.** F3 toggles the screen. F3 held with B toggles hitboxes (white boxes around entities; the Hitbox mod picks other colors for players, mobs and other entities) and with G toggles chunk borders (green boxes around the loaded chunks within 4 chunks; the Chunk borders mod draws a finer F3+G style grid on the current chunk). Both are client-only and change nothing in the game.
 - **Code.** `crates/mako-client/src/debug_screen.rs` (line text, sampling of the world, system readings) and `hud.rs` (drawing). The renderer adds `Boxes::wire` for the outlines.
 
 ## 1.8.9 mod additions (2026-11-13)

@@ -1657,6 +1657,7 @@ const MODS = [
   ["Boss bar", "Visual", "Changes the boss bar at the top of the screen."],
   ["TNT countdown", "Visual", "Shows the seconds left above lit TNT."],
   ["Chunk borders", "Visual", "Draws lines on the edges of the chunk you stand in, like F3+G."],
+  ["Hitbox", "Visual", "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach."],
   ["Scrollable tooltips", "Visual", "Scroll item tooltips that are taller than the screen with the mouse wheel."],
   ["Environment", "Visual", "Sets your own time of day, weather, fog and clouds. Only you see it."],
   ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],

@@ -6685,9 +6685,11 @@ impl App {
             }
         }
         if self.hitboxes {
+            let colors = self.mods.hitbox.unwrap_or_default();
             for (_, entity) in self.world.entities.iter() {
                 let (min, max) = debug_screen::hitbox_bounds(entity);
-                boxes.wire(min, max, rgba(0xffffff, 1.0));
+                let color = colors.color(&entity.kind);
+                boxes.wire(min, max, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
             }
         }
     }
