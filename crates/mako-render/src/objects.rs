@@ -574,8 +574,17 @@ impl EntityMesh {
                 self.held_lit(m, held, lamp, 0.0);
             }
         } else {
-            let sitting = Mat4::from_translation(base + Vec3::Y * (BLOCK_ITEM_SIZE / 2.0))
-                * Mat4::from_rotation_y(yaw);
+            let bottom = held
+                .model
+                .quads
+                .iter()
+                .flat_map(|quad| quad.corners)
+                .map(|corner| corner[1])
+                .fold(f32::INFINITY, f32::min);
+            let bottom = if bottom.is_finite() { bottom } else { 0.0 };
+            let lift = (0.5 - bottom) * BLOCK_ITEM_SIZE;
+            let sitting =
+                Mat4::from_translation(base + Vec3::Y * lift) * Mat4::from_rotation_y(yaw);
             for offset in offsets.iter().take(copies) {
                 let [x, y, z] = *offset;
                 let m = sitting
@@ -1055,6 +1064,20 @@ mod tests {
         for count in [1, 64] {
             let (low, _) = extent(&resting(&unit_model(true), count));
             assert!(low.y.abs() < 1e-4, "{count}: {low}");
+        }
+    }
+
+    #[test]
+    fn a_resting_block_model_lands_on_its_lowest_point() {
+        for shift in [0.5, -0.875] {
+            let mut model = unit_model(true);
+            for quad in &mut model.quads {
+                for corner in &mut quad.corners {
+                    corner[1] += shift;
+                }
+            }
+            let (low, _) = extent(&resting(&model, 1));
+            assert!(low.y.abs() < 1e-4, "{shift}: {low}");
         }
     }
 

@@ -38,9 +38,9 @@ use mako_world::entities::META_ALWAYS_NAME;
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SECTIONS_PER_COLUMN,
-    SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium,
+    OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate,
+    SECTIONS_PER_COLUMN, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -912,6 +912,7 @@ const OBJECT_MINECART: u8 = 10;
 const OBJECT_TNT: u8 = 50;
 const OBJECT_FALLING_BLOCK: u8 = 70;
 const BLOCK_TNT: u16 = 46;
+const BLOCK_SOUL_SAND: u16 = 88;
 const TNT_FUSE: f32 = crate::tnt_timer::FUSE_TICKS as f32;
 const META_CART_BLOCK: usize = 20;
 
@@ -5623,7 +5624,8 @@ impl App {
                         let bob = mako_physics::item_bob(age, hover);
                         let lamp = lamp_at(pos + Vec3::Y * 0.3);
                         if item_physics {
-                            mesh.item_entity_resting(pos, hover, entity.count, held, lamp);
+                            let floor = resting_floor(pos, |x, y, z| self.world.block(x, y, z));
+                            mesh.item_entity_resting(floor, hover, entity.count, held, lamp);
                         } else if items_2d && !held.model.block {
                             let basis = (right, up, -forward);
                             mesh.item_entity_facing(pos, bob, held, basis, lamp);
@@ -8757,12 +8759,41 @@ fn object_label_height(entity: &Entity) -> Option<f32> {
     }
 }
 
+fn resting_floor(pos: Vec3, block: impl Fn(i32, i32, i32) -> BlockState) -> Vec3 {
+    let (x, y, z) = (
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
+    if block(x, y, z).id() == BLOCK_SOUL_SAND {
+        Vec3::new(pos.x, (y + 1) as f32, pos.z)
+    } else {
+        pos
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn resting_items_sit_on_the_visible_top_of_soul_sand() {
+        let soul_sand = |_: i32, y: i32, _: i32| {
+            if y == 4 {
+                BlockState::new(BLOCK_SOUL_SAND, 0)
+            } else {
+                BlockState::AIR
+            }
+        };
+        let on_soul_sand = resting_floor(Vec3::new(0.5, 4.875, 0.5), soul_sand);
+        assert_eq!(on_soul_sand, Vec3::new(0.5, 5.0, 0.5));
+        let stone = |_: i32, _: i32, _: i32| BlockState::new(1, 0);
+        let on_stone = resting_floor(Vec3::new(0.5, 5.0, 0.5), stone);
+        assert_eq!(on_stone, Vec3::new(0.5, 5.0, 0.5));
+    }
 
     fn lobby_entity(kind: EntityKind, metadata: &[u8]) -> (Entities, Entity) {
         let mut entities = Entities::default();
