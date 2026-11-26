@@ -28,7 +28,7 @@ use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard,
+    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
     MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
     Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -655,7 +655,13 @@ fn set_footprint(renderer: &mut Renderer, footprint: Option<&Image>) {
 }
 
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
-    let load = || -> Result<_> { Ok(gui_assets(&mut version(Vec::new())?)?) };
+    let load = || -> Result<_> {
+        let mut jar = version(Vec::new())?;
+        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let skins = jar.default_skins()?;
+        heads::paste(&mut gui, &skins.0, &skins.1);
+        Ok((gui, icons))
+    };
     match load() {
         Ok(loaded) => Some(loaded),
         Err(error) => {
@@ -6014,6 +6020,7 @@ impl App {
                 .config
                 .flag(mako_mods::HEALTH_INDICATOR, "players");
         let health_style = health_tag::Style::read(&self.mods.config);
+        let style = self.name_tag_style();
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
@@ -6167,7 +6174,7 @@ impl App {
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_badged(
+            mesh.label_styled(
                 line,
                 (right, up),
                 spans_width(&self.font, &tag.name),
@@ -6175,8 +6182,8 @@ impl App {
                     colored_glyphs(&self.font, &tag.name),
                     span_lines(&self.font, &tag.name),
                 ),
-                sneaking,
-                self.hud.server_ui.has_badge(uuid),
+                (sneaking, self.hud.server_ui.has_badge(uuid)),
+                style,
             );
         }
         self.push_own_name_tag(mesh, (right, up));
@@ -6205,7 +6212,15 @@ impl App {
     }
 
     fn shows_own_name_tag(&self) -> bool {
-        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
+        let wanted = match self.mods.nametag {
+            Some(tag) => tag.show_own,
+            None => self.game_options.own_name_tag,
+        };
+        wanted && self.mods.cosmetics_allowed()
+    }
+
+    fn name_tag_style(&self) -> LabelStyle {
+        self.mods.nametag.map(|tag| tag.style).unwrap_or_default()
     }
 
     fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
@@ -6232,7 +6247,7 @@ impl App {
         let player = &self.sim.player;
         let sneaking = player.sneaking;
         let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
-        mesh.label_badged(
+        mesh.label_styled(
             name_tag_anchor(feet, sneaking),
             axes,
             spans_width(&self.font, &tag.name),
@@ -6240,8 +6255,8 @@ impl App {
                 colored_glyphs(&self.font, &tag.name),
                 span_lines(&self.font, &tag.name),
             ),
-            sneaking,
-            ui.has_badge(info.uuid),
+            (sneaking, ui.has_badge(info.uuid)),
+            self.name_tag_style(),
         );
     }
 
@@ -7731,6 +7746,13 @@ impl App {
             if let Some((anchor, pose)) = self.containers.book() {
                 gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
             }
+        }
+        if self.hud.account_switch {
+            let look = self.own_skin_look();
+            self.hud
+                .profile
+                .set(&self.player_name, look.skin, look.model);
+            self.menu.set_face(look.skin, look.model);
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
@@ -9989,6 +10011,29 @@ mod tests {
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 66.5, 0.5)), Some(65.0));
         assert_eq!(shadow_ground(&world, Vec3::new(0.5, 68.0, 0.5)), None);
         assert_eq!(shadow_ground(&world, Vec3::new(5.5, 65.0, 5.5)), None);
+    }
+
+    #[test]
+    fn the_nametag_mod_decides_the_own_name_tag_while_it_is_on() {
+        let mut app = zoom_app();
+        assert!(app.shows_own_name_tag());
+        app.mods.toggle(mako_mods::NAMETAG);
+        assert!(!app.shows_own_name_tag());
+        assert!(app.mods.config.set_value(
+            mako_mods::NAMETAG,
+            "show_own",
+            mako_mods::SettingValue::Bool(true),
+        ));
+        app.mods.sync();
+        assert!(app.shows_own_name_tag());
+        app.game_options.own_name_tag = false;
+        assert!(app.shows_own_name_tag());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["nametag"]}"#,
+        );
+        assert!(!app.shows_own_name_tag());
+        assert_eq!(app.name_tag_style(), LabelStyle::default());
     }
 
     #[test]

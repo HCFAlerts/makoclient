@@ -109,6 +109,9 @@ pub const NAME_TAG_SCALE: f32 = 1.6 / 60.0;
 const SNEAK_LABEL_SHIFT: f32 = 9.375;
 const LABEL_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.25];
 const LABEL_FAINT_ALPHA: f32 = 32.0 / 255.0;
+const LABEL_SHADOW_FACTOR: f32 = 0.25;
+const LABEL_BASELINE: f32 = 8.0;
+const LABEL_SCALE_RANGE: (f32, f32) = (0.5, 2.0);
 const HURT_TINT: f32 = 0.3;
 const PLAIN_COLOR: Color = [0.03, 0.45, 1.0, 1.0];
 
@@ -957,24 +960,49 @@ impl EntityMesh {
     pub fn label_badged(
         &mut self,
         anchor: Vec3,
-        (right, up): (Vec3, Vec3),
+        axes: (Vec3, Vec3),
         width: f32,
-        (glyphs, lines): (
+        content: (
             impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
             impl Iterator<Item = LabelLine> + Clone,
         ),
         sneaking: bool,
         badge: bool,
     ) {
-        let s = NAME_TAG_SCALE;
+        self.label_styled(
+            anchor,
+            axes,
+            width,
+            content,
+            (sneaking, badge),
+            LabelStyle::default(),
+        );
+    }
+
+    pub fn label_styled(
+        &mut self,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        width: f32,
+        (glyphs, lines): (
+            impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
+            impl Iterator<Item = LabelLine> + Clone,
+        ),
+        (sneaking, badge): (bool, bool),
+        style: LabelStyle,
+    ) {
+        let scale = style.scale();
+        let s = NAME_TAG_SCALE * scale;
         let anchor = if sneaking {
-            anchor - up * (SNEAK_LABEL_SHIFT * s)
+            anchor - up * (SNEAK_LABEL_SHIFT * NAME_TAG_SCALE)
         } else {
             anchor
         };
+        let anchor = anchor + up * (LABEL_BASELINE * NAME_TAG_SCALE * (scale - 1.0));
         let at = |x: f32, y: f32| anchor + right * (x * s) - up * (y * s);
         let rect =
             |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        let below = |x0: f32, y0: f32, x1: f32, y1: f32| rect(x0, y0 + 1.0, x1, y1 + 1.0);
         let badge_width = if badge { BADGE_ADVANCE } else { 0.0 };
         let half = ((width + badge_width) / 2.0).trunc();
         let background = if sneaking {
@@ -982,27 +1010,54 @@ impl EntityMesh {
         } else {
             Layer::SeeThrough
         };
-        self.quad(
-            background,
-            rect(-half - 1.0, -1.0, half + 1.0, 8.0),
-            [[0.0; 2]; 4],
-            LABEL_BACKGROUND,
-            [0.0, 0.0],
-        );
+        if style.background {
+            self.quad(
+                background,
+                rect(-half - 1.0, -1.0, half + 1.0, 8.0),
+                [[0.0; 2]; 4],
+                LABEL_BACKGROUND,
+                [0.0, 0.0],
+            );
+        }
         let faint = if sneaking {
             Layer::Label
         } else {
             Layer::SeeThrough
         };
         let left = -half + badge_width;
+        let shadowed = glyphs.clone().map(|(code, x, [r, g, b, a], italic)| {
+            (
+                code,
+                x,
+                [
+                    r * LABEL_SHADOW_FACTOR,
+                    g * LABEL_SHADOW_FACTOR,
+                    b * LABEL_SHADOW_FACTOR,
+                    a,
+                ],
+                italic,
+            )
+        });
         if badge {
             self.badge(faint, &rect, -half, LABEL_FAINT_ALPHA);
+        }
+        if style.shadow {
+            self.text(
+                faint,
+                &below,
+                left + 1.0,
+                shadowed.clone(),
+                LABEL_FAINT_ALPHA,
+            );
         }
         self.text(faint, &rect, left, glyphs.clone(), LABEL_FAINT_ALPHA);
         self.lines(faint, &rect, left, lines.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
             if badge {
                 self.badge(Layer::Label, &rect, -half, 1.0);
+            }
+            if style.shadow {
+                self.text(Layer::Label, &below, left + 1.0, shadowed, 1.0);
             }
             self.text(Layer::Label, &rect, left, glyphs, 1.0);
             self.lines(Layer::Label, &rect, left, lines, 1.0);
@@ -1206,6 +1261,33 @@ impl EntityMesh {
 pub enum HealthLabel<G> {
     Hearts(HeartBar),
     Text { width: f32, glyphs: G },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelStyle {
+    pub background: bool,
+    pub shadow: bool,
+    pub scale: f32,
+}
+
+impl Default for LabelStyle {
+    fn default() -> Self {
+        Self {
+            background: true,
+            shadow: false,
+            scale: 1.0,
+        }
+    }
+}
+
+impl LabelStyle {
+    fn scale(&self) -> f32 {
+        if self.scale.is_finite() {
+            self.scale.clamp(LABEL_SCALE_RANGE.0, LABEL_SCALE_RANGE.1)
+        } else {
+            1.0
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2705,6 +2787,120 @@ mod tests {
         let text = mesh.batches[Layer::Label as usize].vertices[0];
         assert_eq!(text.color, [1.0, 1.0, 1.0, LABEL_FAINT_ALPHA]);
         assert!((text.pos[1] + SNEAK_LABEL_SHIFT * s).abs() < 1e-6);
+    }
+
+    fn styled(style: LabelStyle) -> EntityMesh {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0, 1.0, 1.0, 1.0], false)];
+        mesh.label_styled(
+            Vec3::ZERO,
+            (Vec3::X, Vec3::Y),
+            8.0,
+            (glyphs.into_iter(), std::iter::empty()),
+            (false, false),
+            style,
+        );
+        mesh
+    }
+
+    #[test]
+    fn the_default_label_style_is_vanilla() {
+        let plain = styled(LabelStyle::default());
+        let mut vanilla = EntityMesh::default();
+        vanilla.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            8.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        for layer in 0..LAYERS {
+            assert_eq!(
+                plain.batches[layer].vertices.len(),
+                vanilla.batches[layer].vertices.len()
+            );
+            for (a, b) in plain.batches[layer]
+                .vertices
+                .iter()
+                .zip(&vanilla.batches[layer].vertices)
+            {
+                assert_eq!(a.pos, b.pos);
+                assert_eq!(a.color, b.color);
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_without_background_draws_only_text() {
+        let mesh = styled(LabelStyle {
+            background: false,
+            ..LabelStyle::default()
+        });
+        assert_eq!(mesh.batches[Layer::SeeThrough as usize].indices.len(), 6);
+        assert_eq!(mesh.batches[Layer::Label as usize].indices.len(), 6);
+    }
+
+    #[test]
+    fn a_label_shadow_is_a_dark_copy_one_unit_down_and_right() {
+        let mesh = styled(LabelStyle {
+            shadow: true,
+            ..LabelStyle::default()
+        });
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(solid.len(), 8);
+        assert_eq!(solid[0].color, [0.25, 0.25, 0.25, 1.0]);
+        assert_eq!(solid[4].color, [1.0, 1.0, 1.0, 1.0]);
+        let s = NAME_TAG_SCALE;
+        assert!((solid[0].pos[0] - solid[4].pos[0] - s).abs() < 1e-6);
+        assert!((solid[4].pos[1] - solid[0].pos[1] - s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scaled_label_keeps_its_bottom_edge() {
+        let bottom = |scale: f32| {
+            let mesh = styled(LabelStyle {
+                scale,
+                ..LabelStyle::default()
+            });
+            let background = &mesh.batches[Layer::SeeThrough as usize].vertices[0..4];
+            (
+                background[2].pos[1],
+                background[2].pos[0] - background[0].pos[0],
+            )
+        };
+        let (base, base_width) = bottom(1.0);
+        for scale in [0.5, 1.5, 2.0] {
+            let (low, width) = bottom(scale);
+            assert!((low - base).abs() < 1e-6, "{scale}");
+            assert!((width - base_width * scale).abs() < 1e-5, "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_label_scale_is_limited_and_ignores_nan() {
+        let wide = styled(LabelStyle {
+            scale: 100.0,
+            ..LabelStyle::default()
+        });
+        let capped = styled(LabelStyle {
+            scale: LABEL_SCALE_RANGE.1,
+            ..LabelStyle::default()
+        });
+        let nan = styled(LabelStyle {
+            scale: f32::NAN,
+            ..LabelStyle::default()
+        });
+        let plain = styled(LabelStyle::default());
+        let layer = Layer::SeeThrough as usize;
+        assert_eq!(
+            wide.batches[layer].vertices[0].pos,
+            capped.batches[layer].vertices[0].pos
+        );
+        assert_eq!(
+            nan.batches[layer].vertices[0].pos,
+            plain.batches[layer].vertices[0].pos
+        );
     }
 
     #[test]

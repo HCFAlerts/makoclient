@@ -10,8 +10,8 @@ use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, FrameContent,
-    HandArm, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook, PlayerInstance,
-    PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
+    HandArm, LabelStyle, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
+    PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
 };
 
 use crate::app::{
@@ -2176,6 +2176,57 @@ fn mobs_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str) {
     }
 }
 
+fn nametag_scene(renderer: &mut Renderer, font: &BitmapFont) {
+    let styles = [
+        (2.0, "Vanilla", LabelStyle::default()),
+        (
+            0.7,
+            "Mod 1.5",
+            LabelStyle {
+                background: false,
+                shadow: true,
+                scale: 1.5,
+            },
+        ),
+        (
+            -0.7,
+            "Shadow",
+            LabelStyle {
+                shadow: true,
+                ..LabelStyle::default()
+            },
+        ),
+        (
+            -2.0,
+            "Small",
+            LabelStyle {
+                scale: 0.6,
+                ..LabelStyle::default()
+            },
+        ),
+    ];
+    let mesh = renderer.entities_mut();
+    for (dx, name, style) in styles {
+        let spans = [crate::chat::Span {
+            text: name.to_string(),
+            color: [1.0; 4],
+            format: crate::font::Format::default(),
+        }];
+        let feet = Vec3::new(SPAWN.0 as f32 + dx, SPAWN.1 as f32, SPAWN.2 as f32 + 4.0);
+        mesh.label_styled(
+            mako_render::name_tag_anchor(feet, false),
+            (Vec3::NEG_X, Vec3::Y),
+            crate::text::spans_width(font, &spans),
+            (
+                crate::text::colored_glyphs(font, &spans),
+                crate::text::span_lines(font, &spans),
+            ),
+            (false, false),
+            style,
+        );
+    }
+}
+
 fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
     let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
     let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
@@ -2698,6 +2749,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("pause") {
         hud.screen = crate::hud::Screen::Paused;
+        hud.account_switch = true;
+        hud.profile
+            .set("Mako_Dev", None, mako_world::SkinModel::Classic);
         if let Some((x, y)) = scene.cursor {
             hud.set_cursor(x, y);
         }
@@ -2765,9 +2819,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if matches!(
         scene.name,
-        Some("players" | "players-slim" | "players-sleeping")
+        Some("players" | "players-slim" | "players-sleeping" | "nametag-mod")
     ) {
         push_players(&mut renderer, scene, textured)?;
+    }
+    if scene.name == Some("nametag-mod") {
+        nametag_scene(&mut renderer, &font);
     }
     if scene.name == Some("world-border") {
         let mut border = mako_world::Border::default();
