@@ -197,6 +197,7 @@ pub const STYLE_KEYS: &[&str] = &[
 ];
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle", "Snap"];
+pub const KILL_SOUND_NAMES: &[&str] = &["Experience orb", "Level up", "Pling", "Anvil"];
 pub const COUNTER_ITEMS: &[&str] = &[
     "Arrows",
     "Golden apples",
@@ -1759,6 +1760,35 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[],
+    },
+    ModInfo {
+        id: crate::KILL_SOUNDS,
+        name: "Kill sounds",
+        description: "Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            choice(
+                "sound",
+                "Sound",
+                "Which sound plays when you get a kill.",
+                KILL_SOUND_NAMES,
+            ),
+            range(
+                "volume",
+                "Volume",
+                "How loud the kill sound is.",
+                (10.0, 100.0, 5.0),
+                80.0,
+            ),
+            toggle(
+                "players_only",
+                "Players only",
+                "Plays the sound only for players. Turn it off to hear it for mobs and animals too.",
+                true,
+            ),
+        ],
     },
     ModInfo {
         id: crate::SCROLL_TOOLTIPS,

@@ -1660,6 +1660,7 @@ const MODS = [
   ["Hitbox", "Visual", "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach."],
   ["2D items", "Visual", "Draws dropped items as flat pictures that face you, one per stack. Blocks stay 3D. Drawing only."],
   ["Item physics", "Visual", "Dropped items lie flat on the ground instead of floating and spinning. Drawing only: where items are and when you pick them up stays vanilla."],
+  ["Kill sounds", "Visual", "Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it."],
   ["Scrollable tooltips", "Visual", "Scroll item tooltips that are taller than the screen with the mouse wheel."],
   ["Environment", "Visual", "Sets your own time of day, weather, fog and clouds. Only you see it."],
   ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],

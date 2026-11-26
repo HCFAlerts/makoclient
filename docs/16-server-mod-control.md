@@ -117,6 +117,7 @@ Sent once, right after the client's `REGISTER`:
 | `items_2d` | 2D items | No. It draws dropped items as flat pictures facing the camera; blocks stay 3D. |
 | `item_physics` | Item physics | No. It draws dropped items lying flat on the ground; positions and pickup stay vanilla. |
 | `hitbox` | Hitbox | No. It only colors the F3+B hitboxes (players, mobs, other). The boxes keep the vanilla size and the color never depends on reach. |
+| `kill_sounds` | Kill sounds | No. It plays a local sound when an entity you attacked in the last 3 seconds dies. It sends no packet and changes no timing. |
 | `scroll_tooltips` | Scrollable tooltips | No. The mouse wheel moves an item tooltip that is taller than the screen. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
 | `old_animations` | 1.7 animations | No. It changes how the hand, the sword block pose, the bow pose, held items, eating and the red armor flash are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send, and hit timing is unchanged. |
