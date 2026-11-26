@@ -366,7 +366,7 @@ impl PerformancePreset {
                 render_distance: 6,
                 far_distance: 0,
                 far_detail: FarDetail::Low,
-                max_fps: 60,
+                max_fps: UNLIMITED_FPS,
                 fancy_graphics: false,
                 smooth_lighting: SmoothLighting::Off,
                 clouds: Clouds::Off,
@@ -2081,7 +2081,8 @@ mod performance_tests {
         assert_eq!(options.render_distance, 6);
         assert_eq!(options.far_distance, 0);
         assert_eq!(options.far_detail, FarDetail::Low);
-        assert_eq!(options.max_fps, 60);
+        assert_eq!(options.max_fps, UNLIMITED_FPS);
+        assert_eq!(options.fps_limit(), None);
         assert!(!options.fancy_graphics);
         assert_eq!(options.smooth_lighting, SmoothLighting::Off);
         assert_eq!(options.clouds, Clouds::Off);
