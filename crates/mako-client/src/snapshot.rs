@@ -694,6 +694,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         if let Some(section) = name.strip_prefix("settings-") {
             menu.show_section(section);
         }
+        if name == "settings-search" {
+            menu.set_settings_query("shadow");
+        }
         if name.starts_with("import") {
             menu.show_section("Import");
             menu.set_importer(crate::importer::Importer::scene(name));
