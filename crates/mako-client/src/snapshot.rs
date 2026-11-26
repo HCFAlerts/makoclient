@@ -3005,6 +3005,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             Some("themes-title" | "title-panorama" | "servers-panorama")
         )
     {
+        if scene.name == Some("hud-item-name") {
+            hud.set_lang(lang.clone());
+            hud.track_held(&inventory);
+        }
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
