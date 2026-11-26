@@ -460,7 +460,7 @@ async fn start_client(
             (start, _) => start,
         };
         let args = process::arguments(&launcher.preferences, session.as_ref(), start)?;
-        let provider: Arc<dyn link::Provider> = launcher.accounts.clone();
+        let provider: Arc<dyn link::Provider> = Arc::new(launcher.accounts.clone());
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,

@@ -510,6 +510,50 @@ fn servers_scene(
     }
 }
 
+fn accounts_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) {
+    use mako_auth::channel::{AccountInfo, AddProgress};
+    let account = |uuid: &str, name: &str, active| AccountInfo {
+        uuid: uuid.into(),
+        name: name.into(),
+        active,
+    };
+    menu.set_accounts_available(true);
+    menu.open_accounts();
+    menu.show_accounts(vec![
+        account("069a79f444e94726a5befca90e38aaf5", "Mako_Dev", true),
+        account("853c80ef3c3749fdaa49938b674adae6", "jeb_", false),
+        account("61699b2ed3274a019f1e0ea8c3f06bc6", "Dinnerbone", false),
+    ]);
+    match name {
+        "accounts-remove" => {
+            let mut click = |x: f32, y: f32| {
+                menu.set_cursor(x, y);
+                menu.click(size, lang);
+            };
+            click(size.0 / 2.0 + 90.0, 76.0);
+        }
+        "accounts-adding" => {
+            menu.set_cursor(size.0 / 2.0, 130.0);
+            menu.click(size, lang);
+            menu.add_progress(AddProgress::Browser);
+        }
+        "accounts-code" => {
+            menu.set_cursor(size.0 / 2.0, 130.0);
+            menu.click(size, lang);
+            menu.add_progress(AddProgress::Code {
+                user_code: "K7PQ-4MXD".into(),
+                verification_uri: "https://www.microsoft.com/link".into(),
+            });
+        }
+        _ => {}
+    }
+}
+
 fn worlds_scene(
     menu: &mut crate::menu::Menu,
     name: &str,
@@ -3239,7 +3283,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(
         name @ ("title" | "title-sakura" | "title-import" | "title-safe-mode" | "servers"
         | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
-        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete"),
+        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
+        | "accounts-remove" | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -3251,6 +3296,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ));
         }
         title.set_safe_mode_notice(name == "title-safe-mode");
+        if name.starts_with("accounts") {
+            accounts_scene(
+                &mut title,
+                name,
+                (width as f32 / scale, height as f32 / scale),
+                &lang,
+            );
+        }
         if name.starts_with("servers") {
             servers_scene(
                 &mut title,
