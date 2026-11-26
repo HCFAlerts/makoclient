@@ -166,6 +166,12 @@ impl TitleState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActionLine<'a> {
+    pub spans: &'a [Span],
+    pub alpha: f32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionBar {
     text: Vec<Span>,
@@ -186,6 +192,17 @@ impl ActionBar {
         if self.timer > 0.0 {
             self.timer -= dt * TICKS_PER_SECOND;
         }
+    }
+
+    pub fn line(&self) -> Option<ActionLine<'_>> {
+        if self.timer <= 0.0 {
+            return None;
+        }
+        let alpha = action_bar_alpha(self.timer);
+        (alpha > MIN_VISIBLE_ALPHA).then_some(ActionLine {
+            spans: &self.text,
+            alpha: alpha as f32 / 255.0,
+        })
     }
 
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
@@ -338,5 +355,20 @@ mod tests {
         assert!(bar.is_showing());
         bar.advance(0.2);
         assert!(!bar.is_showing());
+    }
+
+    #[test]
+    fn action_line_follows_the_vanilla_fade() {
+        let mut bar = ActionBar::default();
+        assert_eq!(bar.line(), None);
+        bar.set("{\"text\":\"+5\"}", &lang());
+        let line = bar.line().unwrap();
+        assert_eq!(line.alpha, 1.0);
+        assert_eq!(chat::plain(line.spans), "+5");
+        bar.advance(2.9);
+        let fading = bar.line().unwrap();
+        assert!(fading.alpha > 0.0 && fading.alpha < 1.0);
+        bar.advance(0.1);
+        assert_eq!(bar.line(), None);
     }
 }

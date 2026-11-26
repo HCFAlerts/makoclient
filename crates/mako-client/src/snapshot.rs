@@ -2957,6 +2957,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut mod_scene = mods_scene(scene);
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
+    if let Some((mods, _)) = &mut mod_scene {
+        mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
+    }
     let frame = HudFrame {
         font: &font,
         items: &icons,
@@ -2991,6 +2994,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         server_pack: None,
         speed: None,
         saturation: None,
+        action_bar: None,
         doll: false,
         sample: false,
     };

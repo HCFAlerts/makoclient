@@ -6182,6 +6182,7 @@ mod tests {
                 server_pack: None,
                 speed: None,
                 saturation: None,
+                action_bar: None,
                 doll: false,
                 sample: false,
             }

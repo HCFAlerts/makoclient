@@ -4654,6 +4654,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: None,
             doll: hud_doll,
             sample: false,
         };
@@ -7522,6 +7523,7 @@ impl App {
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
+        self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
         if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
@@ -7577,6 +7579,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: self.hud.server_ui.moved_action_line(),
             doll: hud_doll,
             sample: false,
         };
@@ -7634,6 +7637,13 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden
+                    && self.hud.debug
+                    && !editor
+                    && self.mods.active(mako_mods::ACTION_BAR)
+                {
+                    hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
                 preview = self.containers.draw(
