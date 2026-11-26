@@ -60,7 +60,7 @@ pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, Weathe
 pub use entities::{
     Armour, Cape, EntityMesh, FrameContent, HandArm, HeadItem, HealthLabel, HeldItem,
     LEATHER_DEFAULT, LabelLine, LabelStyle, MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon,
-    PlayerInstance, SKIN_SLOTS,
+    PlayerInstance, SKIN_SLOTS, skull_gui_uv_shift,
 };
 pub use frustum::Frustum;
 pub use gpu::{

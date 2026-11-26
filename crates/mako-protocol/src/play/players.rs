@@ -19,6 +19,22 @@ pub const MAX_PROFILE_PROPERTIES: usize = 64;
 pub const MAX_PLAYER_NAME_CHARS: usize = 16;
 pub const MAX_METADATA: usize = 1 << 20;
 pub const TEXTURES_PROPERTY: &str = "textures";
+const TEXTURE_HOSTS: [&str; 2] = [
+    "http://textures.minecraft.net/texture/",
+    "https://textures.minecraft.net/texture/",
+];
+
+pub fn valid_player_name(name: &str) -> bool {
+    (1..=MAX_PLAYER_NAME_CHARS).contains(&name.len())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+pub fn texture_hash(url: &str) -> Option<&str> {
+    let hash = TEXTURE_HOSTS
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))?;
+    ((1..=128).contains(&hash.len()) && hash.bytes().all(|c| c.is_ascii_hexdigit())).then_some(hash)
+}
 
 const ACTION_ADD: i32 = 0;
 const ACTION_GAMEMODE: i32 = 1;

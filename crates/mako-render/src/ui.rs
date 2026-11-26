@@ -1071,16 +1071,20 @@ impl UiRenderer {
         y: u32,
         image: &mako_assets::Image,
     ) -> bool {
-        let mako_assets::Image {
-            width,
-            height,
-            rgba,
-        } = image;
-        if *width == 0
-            || *height == 0
-            || *width > GUI_WIDTH.saturating_sub(x)
-            || *height > GUI_HEIGHT.saturating_sub(y)
-            || rgba.len() != (*width * *height * 4) as usize
+        self.write_gui_region(queue, [x, y, image.width, image.height], &image.rgba)
+    }
+
+    pub(crate) fn write_gui_region(
+        &self,
+        queue: &GatedQueue,
+        [x, y, width, height]: [u32; 4],
+        rgba: &[u8],
+    ) -> bool {
+        if width == 0
+            || height == 0
+            || width > GUI_WIDTH.saturating_sub(x)
+            || height > GUI_HEIGHT.saturating_sub(y)
+            || rgba.len() != (width * height * 4) as usize
         {
             return false;
         }
@@ -1091,12 +1095,12 @@ impl UiRenderer {
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(*width * 4),
-                rows_per_image: Some(*height),
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: *width,
-                height: *height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );

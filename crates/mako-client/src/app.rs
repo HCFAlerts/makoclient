@@ -27,7 +27,7 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
+    FrameContent, Frustum, HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
     MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
     Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -342,7 +342,7 @@ pub struct App {
     map_slots: MapSlots,
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
-    skins: Skins,
+    skins: Arc<Skins>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -766,6 +766,7 @@ impl ClientAssets {
     fn apply(
         self,
         renderer: &mut Renderer,
+        skin_cache: Arc<Skins>,
     ) -> (BitmapFont, Arc<ItemIcons>, Arc<Translations>, bool) {
         renderer.set_gui_atlas(&self.gui);
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
@@ -796,7 +797,7 @@ impl ClientAssets {
         set_footprint(renderer, self.footprint.as_ref());
         (
             BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
-            Arc::new(self.icons),
+            Arc::new(self.icons.with_skins(skin_cache)),
             Arc::new(self.lang),
             skins,
         )
@@ -1168,7 +1169,7 @@ impl App {
             map_slots: MapSlots::default(),
             needles: Needles::default(),
             spawn_point: None,
-            skins: Skins::new(cache_dir()),
+            skins: Arc::new(Skins::new(cache_dir())),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -1422,7 +1423,7 @@ impl App {
                     renderer.set_gui_atlas(&gui);
                     self.font = BitmapFont::from_atlas(&gui)
                         .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
-                    self.item_icons = Arc::new(icons);
+                    self.item_icons = Arc::new(icons.with_skins(self.skins.clone()));
                     self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
                 }
@@ -1462,7 +1463,8 @@ impl App {
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
-        (self.font, self.item_icons, self.lang, self.skins_loaded) = assets.apply(renderer);
+        (self.font, self.item_icons, self.lang, self.skins_loaded) =
+            assets.apply(renderer, self.skins.clone());
         self.particles.set_items(self.item_icons.clone());
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
@@ -5424,8 +5426,8 @@ impl App {
             if !entity.is_invisible() {
                 mesh.mob(&instance);
             }
-            if let Some(worn) = entity.equipment[SLOT_HELD]
-                && let Some(held) = self.item_icons.held(&worn)
+            if let Some(worn) = entity.equipment[SLOT_HELD].as_ref()
+                && let Some(held) = self.item_icons.held(worn)
             {
                 mesh.mob_held(&instance, &held);
             }
@@ -5643,7 +5645,9 @@ impl App {
                 continue;
             }
             let lamp_at = |at: Vec3| lighting.at(&self.world, at);
-            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = entity.equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -5796,6 +5800,7 @@ impl App {
                                     icons: &map.icons,
                                 });
                         let framed_map = entity.equipment[SLOT_HELD]
+                            .as_ref()
                             .is_some_and(|worn| worn.item == ITEM_FILLED_MAP);
                         let content = if framed_map {
                             FrameContent::Map(card.as_ref())
@@ -5818,7 +5823,7 @@ impl App {
                             armour: gear::armour_from(&entity.equipment),
                             hurt,
                         };
-                        let crown = self.head_item(&entity.equipment);
+                        let crown = gear::head_item(&self.item_icons, &entity.equipment);
                         mesh.armor_stand(
                             &stand,
                             held.as_ref(),
@@ -5939,7 +5944,7 @@ impl App {
             &self.world,
             camera.position.to_array(),
             self.mobs_loaded,
-            |url| skins.texture(Kind::Skin, url),
+            |owner| skins.skull(owner),
             |at| lighting.at(&self.world, at),
         );
     }
@@ -6077,14 +6082,14 @@ impl App {
                             sneaking,
                         ),
                     });
-                let held_item = entity.equipment[SLOT_HELD];
+                let held_item = entity.equipment[SLOT_HELD].as_ref();
                 let held = held_item.and_then(|worn| match self.use_draw.get(id) {
                     Some(&drawn) if worn.item == ITEM_BOW => {
-                        self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                        self.item_icons.held_named(hand::bow_model(drawn), worn)
                     }
-                    _ => self.item_icons.held(&worn),
+                    _ => self.item_icons.held(worn),
                 });
-                let crown = self.head_item(&entity.equipment);
+                let crown = gear::head_item(&self.item_icons, &entity.equipment);
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
@@ -6099,7 +6104,7 @@ impl App {
                         age: sample.age,
                         swing: sample.swing,
                         sneaking,
-                        arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
+                        arm: gear::arm_pose(held_item, entity.is_using_item()),
                     },
                     model: look.model,
                     textured: self.skins_loaded,
@@ -6193,10 +6198,12 @@ impl App {
             && let Some(sample) = self.self_model.sample()
         {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
-            let crown = self.head_item(&equipment);
+            let crown = gear::head_item(&self.item_icons, &equipment);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -6375,15 +6382,6 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
-    fn head_item(&self, equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<HeadItem<'_>> {
-        let (worn, skull) = gear::head_item(equipment)?;
-        let held = self
-            .item_icons
-            .held(&worn)
-            .filter(|held| held.model.block)?;
-        Some(HeadItem { held, skull })
-    }
-
     fn own_instance(
         &self,
         sample: &Sample,
@@ -6460,7 +6458,7 @@ impl App {
         );
         let light = pose.light(self.sim.player.yaw);
         let invisible = self.particles.own_potion.invisible;
-        let Some(worn) = self.hand.shown().copied() else {
+        let Some(worn) = self.hand.shown() else {
             if !invisible {
                 let look = self.own_look();
                 mesh.hand_arm(
@@ -6493,9 +6491,9 @@ impl App {
         }
         let held = match pose.using {
             HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
-                self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                self.item_icons.held_named(hand::bow_model(drawn), worn)
             }
-            _ => self.item_icons.held(&worn),
+            _ => self.item_icons.held(worn),
         };
         if let Some(held) = held {
             let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
@@ -6553,7 +6551,7 @@ impl App {
                 let EntityKind::Object { kind, .. } = entity.kind else {
                     return None;
                 };
-                let worn = entity.equipment[SLOT_HELD]?;
+                let worn = entity.equipment[SLOT_HELD].as_ref()?;
                 if kind != OBJECT_ITEM_FRAME || worn.item != ITEM_FILLED_MAP {
                     return None;
                 }
@@ -6619,13 +6617,17 @@ impl App {
         }
         if let Some(sample) = self.self_model.sample_at(1.0) {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
-            mesh.inventory_player_held(
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
+            let crown = gear::head_item(&self.item_icons, &equipment);
+            mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
                 preview.scale,
                 held.as_ref(),
+                crown.as_ref(),
             );
         }
     }
@@ -8864,7 +8866,7 @@ mod tests {
         for (index, value) in mako_protocol::play::players::metadata_entries(metadata).unwrap() {
             entities.apply_meta(1, index, value);
         }
-        let entity = *entities.get(1).unwrap();
+        let entity = entities.get(1).unwrap().clone();
         (entities, entity)
     }
 
@@ -10099,7 +10101,7 @@ mod tests {
             worn: Worn::plain(ITEM_FILLED_MAP),
         };
         for _ in 0..6 {
-            app.hand.tick(Some(map));
+            app.hand.tick(Some(map.clone()));
         }
         let mut visible_map = EntityMesh::default();
         app.self_model.update(0.0, &app.sim.player);

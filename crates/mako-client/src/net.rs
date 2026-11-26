@@ -615,11 +615,13 @@ impl NetSession {
                     let flight = match entity.kind {
                         EntityKind::XpOrb { count } => Some(Pickup::Orb { at, value: count }),
                         EntityKind::Object { .. } => {
-                            entity.equipment[SLOT_HELD].map(|worn| Pickup::Item {
-                                at,
-                                worn,
-                                count: entity.count,
-                            })
+                            entity.equipment[SLOT_HELD]
+                                .clone()
+                                .map(|worn| Pickup::Item {
+                                    at,
+                                    worn,
+                                    count: entity.count,
+                                })
                         }
                         _ => None,
                     };

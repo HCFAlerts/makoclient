@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_WINDOWS_TOP, HeldModel, Image, MOB_AREA_HEIGHT,
-    MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
+    GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_SKULL_TOP, GUI_WINDOWS_TOP, HeldModel, Image,
+    MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, SKULL_TEXTURE_AT, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -52,6 +52,7 @@ pub const BORDER_TEXTURE_SIZE: u32 = 256;
 const MAP_BACKGROUND_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE, MAP_ART_TOP);
 const MAP_ICONS_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE + MAP_PIXELS, MAP_ART_TOP);
 pub const SKIN_SIZE: u32 = 64;
+pub(crate) const SKULL_SKIN_ROWS: u32 = 16;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
 const FONT_ORIGIN: (u32, u32) = (128, 0);
@@ -87,7 +88,29 @@ pub fn slot_origin(slot: u16) -> (u32, u32) {
     }
 }
 
+pub(crate) fn skull_gui_origin(slot: u16) -> (u32, u32) {
+    const COLUMNS: u32 = GUI_ATLAS_SIZE / SKIN_SIZE;
+    const {
+        assert!(
+            (SKIN_SLOTS as u32).div_ceil(COLUMNS) * SKULL_SKIN_ROWS
+                <= GUI_ATLAS_HEIGHT - GUI_SKULL_TOP
+        )
+    };
+    (
+        u32::from(slot) % COLUMNS * SKIN_SIZE,
+        GUI_SKULL_TOP + u32::from(slot) / COLUMNS * SKULL_SKIN_ROWS,
+    )
+}
+
 pub const LAYER_JACKET: u8 = 0x02;
+pub fn skull_gui_uv_shift(slot: u16) -> [f32; 2] {
+    let (x, y) = skull_gui_origin(slot);
+    [
+        x as f32 - SKULL_TEXTURE_AT.0 as f32,
+        y as f32 - SKULL_TEXTURE_AT.1 as f32,
+    ]
+}
+
 pub const LAYER_LEFT_SLEEVE: u8 = 0x04;
 pub const LAYER_RIGHT_SLEEVE: u8 = 0x08;
 pub const LAYER_LEFT_PANTS: u8 = 0x10;
@@ -203,6 +226,7 @@ pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
     pub enchanted: bool,
     pub uv_shift: [f32; 2],
+    pub skull_skin: Option<u16>,
     pub tints: [Color; 5],
 }
 
@@ -569,19 +593,20 @@ impl EntityMesh {
         mouse: (f32, f32),
         scale: f32,
     ) {
-        self.inventory_player_held(player, anchor, mouse, scale, None);
+        self.inventory_player_items(player, anchor, mouse, scale, None, None);
     }
 
-    pub fn inventory_player_held(
+    pub fn inventory_player_items(
         &mut self,
         player: &PlayerInstance,
         anchor: (f32, f32),
         (mouse_dx, mouse_dy): (f32, f32),
         scale: f32,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let look = InventoryLook::new(mouse_dx, mouse_dy);
-        self.posed_player(player, anchor, look, scale, held);
+        self.posed_player(player, anchor, look, scale, held, crown);
     }
 
     pub fn showcase_player(
@@ -597,7 +622,7 @@ impl EntityMesh {
             head_pitch: 0.0,
             tilt: 0.0,
         };
-        self.posed_player(player, anchor, look, scale, None);
+        self.posed_player(player, anchor, look, scale, None, None);
     }
 
     fn posed_player(
@@ -607,6 +632,7 @@ impl EntityMesh {
         look: InventoryLook,
         scale: f32,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let gui = inventory_matrix(x, y, scale, look);
         let sneaking = player.pose.sneaking;
@@ -622,7 +648,7 @@ impl EntityMesh {
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
         let lamp = std::mem::replace(&mut self.lamp, [1.0; 3]);
-        self.model(&player, root, cape_root, inventory_light(), held, None);
+        self.model(&player, root, cape_root, inventory_light(), held, crown);
         self.lamp = lamp;
     }
 
@@ -785,6 +811,8 @@ impl EntityMesh {
     }
 
     fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, normals: Mat3, hurt: f32) {
+        let skin = held.skull_skin.map(slot_origin);
+        let [du, dv] = held.uv_shift;
         for q in &held.model.quads {
             let shade = entity_shade(normals * Vec3::from(q.normal));
             let tint = if q.tint == TINT_NONE {
@@ -800,8 +828,14 @@ impl EntityMesh {
                 tint[3],
             ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
-            let [du, dv] = held.uv_shift;
-            let uv = q.uv.map(|[u, v]| held_uv(u + du, v + dv));
+            let uv = q.uv.map(|[u, v]| match skin {
+                Some(origin) => sheet_uv(
+                    origin,
+                    u - SKULL_TEXTURE_AT.0 as f32,
+                    v - SKULL_TEXTURE_AT.1 as f32,
+                ),
+                None => held_uv(u + du, v + dv),
+            });
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
             if held.enchanted {
                 self.glint_quad(corners, q.corners.map(Vec3::from), uv);
@@ -2176,6 +2210,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0, 0.0, 0.0, 1.0]; 5],
         };
         let mut plain = EntityMesh::default();
@@ -2206,6 +2241,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let draw = |old: bool| {
@@ -2232,6 +2268,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let centre = |p: &PlayerInstance| {
@@ -2388,6 +2425,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let mut lit = EntityMesh::default();
@@ -2415,6 +2453,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let instance = PlayerInstance {

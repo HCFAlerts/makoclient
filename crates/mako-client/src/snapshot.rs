@@ -39,12 +39,15 @@ use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::particles::{ParticleEvent, Particles};
 use crate::sim::Sim;
+use crate::skins::Skins;
 use crate::survival::{Mode as SurvivalMode, Rng, Survival};
 use crate::weather::{FANCY_RADIUS, collect_columns};
 use mako_world::{
     BlockState, Column, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Entity, EntityKind, FixedPos,
-    Inventory, ItemStack, Medium, SKIN_PARTS_ALL, SLOT_HELD, SkinModel, World, Worn,
+    Inventory, ItemStack, Medium, SKIN_PARTS_ALL, SLOT_HELD, SLOT_HELMET, SkinModel, SkullOwner,
+    World, Worn,
     inventory::HOTBAR_START,
+    item_data::{ITEM_SKULL, PLAYER_SKULL},
 };
 
 pub struct Scene<'a> {
@@ -126,6 +129,18 @@ type GlintRow = (u16, i16, &'static [(i16, i16)]);
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
     let mut ui = ContainerUi::new();
     let mut player = kit();
+    if matches!(
+        scene.name,
+        Some("player-head-skins" | "inventory-head-skins")
+    ) {
+        player[5] = Some(head_sample(1));
+        player[9] = Some(head_sample(0));
+        player[10] = Some(head_sample(1));
+        player[11] = stack(ITEM_SKULL, 1, i16::from(PLAYER_SKULL), &[]);
+        player[36] = Some(head_sample(0));
+        player[37] = Some(head_sample(1));
+        player[38] = player[11].clone();
+    }
     if scene.name == Some("tile-items") {
         for (slot, (item, damage)) in [
             (54, 0),
@@ -194,7 +209,12 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             });
         }
         Some(
-            "inventory" | "inventory-effects" | "tile-items" | "item-glint" | "item-glint-green",
+            "inventory"
+            | "inventory-effects"
+            | "tile-items"
+            | "item-glint"
+            | "item-glint-green"
+            | "inventory-head-skins",
         ) => {
             ui.open_inventory(inv);
         }
@@ -782,7 +802,6 @@ fn tile_blocks(world: &mut World) {
                 kind: 4,
                 rotation: ((x - 3) * 5 + 6) as u8,
                 owner: None,
-                texture: None,
             },
         );
     }
@@ -851,6 +870,83 @@ fn tile_blocks(world: &mut World) {
         world.tiles.tick();
     }
     world.compute_light();
+}
+
+const HEAD_SAMPLE_URLS: [&str; 2] = [
+    "https://textures.minecraft.net/texture/a553",
+    "https://textures.minecraft.net/texture/b553",
+];
+
+fn head_sample(index: usize) -> ItemStack {
+    let mut stack = ItemStack::new(ITEM_SKULL, 1, i16::from(PLAYER_SKULL));
+    stack.skull_owner = Some(Arc::new(SkullOwner::Texture(
+        HEAD_SAMPLE_URLS[index].into(),
+    )));
+    stack
+}
+
+fn head_sample_skin(index: usize) -> mako_assets::Image {
+    let (base, shade, trim) = [
+        (
+            [20, 190, 170, 255],
+            [12, 100, 124, 255],
+            [241, 107, 118, 255],
+        ),
+        ([242, 177, 50, 255], [172, 87, 24, 255], [65, 73, 174, 255]),
+    ][index];
+    let mut rgba = vec![0; 64 * 64 * 4];
+    for y in 0..16 {
+        for x in 0..64 {
+            let pixel = match (x, y) {
+                (0..32, _) if (x + y) % 5 == 0 => shade,
+                (9..=10 | 13..=14, 11..=12) => [11, 19, 34, 255],
+                (10..=13, 14) => shade,
+                (0..32, _) => base,
+                (32..64, 0..9) => trim,
+                _ => continue,
+            };
+            let offset = (y * 64 + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&pixel);
+        }
+    }
+    mako_assets::Image {
+        width: 64,
+        height: 64,
+        rgba,
+    }
+}
+
+fn head_scene_blocks(world: &mut World) {
+    for (index, x) in [3, 4].into_iter().enumerate() {
+        world.set_block(x, 61, 5, BlockState::new(43, 0));
+        world.set_block(x, 62, 5, BlockState::new(144, 1));
+        world.tiles.set_data(
+            [x, 62, 5],
+            mako_world::TileData::Skull {
+                kind: PLAYER_SKULL,
+                rotation: 8,
+                owner: head_sample(index).skull_owner.as_deref().cloned(),
+            },
+        );
+    }
+}
+
+fn head_scene_entities(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
+    let mesh = renderer.entities_mut();
+    let mut equipment = [const { None }; EQUIPMENT_SLOTS];
+    equipment[SLOT_HELMET] = Some(Worn::from_stack(&head_sample(1)));
+    let crown = gear::head_item(icons, &equipment);
+    let player = snapshot_player(
+        Vec3::new(5.6, 61.0, 5.2),
+        165.0,
+        SkinModel::Classic,
+        (None, None),
+        textured,
+    );
+    mesh.player_dressed(&player, None, crown.as_ref());
+    if let Some(item) = icons.held(&Worn::from_stack(&head_sample(0))) {
+        mesh.item_entity(Vec3::new(3.6, 61.2, 4.1), 2.8, 0.05, 1, &item, [1.0; 3]);
+    }
 }
 
 fn interaction_world() -> Result<World> {
@@ -1145,11 +1241,12 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
             damage: 4,
             ..Worn::plain(397)
         }),
+        "player-head-skins" => Some(Worn::from_stack(&head_sample(0))),
         "hand-banner" => Some(Worn {
             damage: 1,
             ..Worn::plain(425)
         }),
-        "hand-banner-pattern" => Some(banner_showcase()[0]),
+        "hand-banner-pattern" => banner_showcase().into_iter().next(),
         _ => None,
     };
     let Some(worn) = worn else {
@@ -1285,7 +1382,7 @@ fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
     let mesh = renderer.entities_mut();
     mesh.clear();
     for fighter in fighters {
-        let mut equipment = [None; EQUIPMENT_SLOTS];
+        let mut equipment = [const { None }; EQUIPMENT_SLOTS];
         equipment[SLOT_HELD] = fighter.held;
         if let Some((material, dye)) = fighter.armour {
             let first = 298 + u16::from(material) * 4;
@@ -1302,9 +1399,11 @@ fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
             (None, None),
             textured,
         );
-        player.pose.arm = gear::arm_pose(fighter.held.as_ref(), fighter.using);
+        player.pose.arm = gear::arm_pose(equipment[SLOT_HELD].as_ref(), fighter.using);
         player.armour = gear::armour_from(&equipment);
-        let held = fighter.held.and_then(|worn| icons.held(&worn));
+        let held = equipment[SLOT_HELD]
+            .as_ref()
+            .and_then(|worn| icons.held(worn));
         mesh.player_held(&player, held.as_ref());
     }
 }
@@ -2075,8 +2174,8 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
             sword.enchanted = true;
             let mut apple = Worn::plain(322);
             apple.enchanted = true;
-            for (i, worn) in [sword, apple].into_iter().enumerate() {
-                if let Some(item) = icons.held(&worn) {
+            for (i, worn) in [&sword, &apple].into_iter().enumerate() {
+                if let Some(item) = icons.held(worn) {
                     let at = Vec3::new(x - 4.0 + i as f32 * 1.4, lift + 1.2, z + 5.0);
                     mesh.item_entity(at, 0.6 + i as f32, 0.1, 1, &item, day);
                 }
@@ -2388,12 +2487,26 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
     let mut font = BitmapFont::from_atlas(&[]);
     let mut hud = Hud::new(font.clone());
+    let head_scene = matches!(
+        scene.name,
+        Some("player-head-skins" | "inventory-head-skins")
+    );
+    let skins = Arc::new(Skins::default());
     if let Some((gui, icons)) = load_gui_atlas() {
         renderer.set_gui_atlas(&gui);
         font = BitmapFont::from_atlas(&gui)
             .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
         hud = Hud::new(font.clone());
-        hud.items = Arc::new(icons);
+        hud.items = Arc::new(icons.with_skins(skins.clone()));
+    }
+    if head_scene {
+        for (index, url) in HEAD_SAMPLE_URLS.into_iter().enumerate() {
+            anyhow::ensure!(
+                skins.seed_skin(url, head_sample_skin(index)),
+                "invalid sample skin"
+            );
+        }
+        skins.pump(&renderer);
     }
     let lit_scene = matches!(
         scene.name,
@@ -2450,9 +2563,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(biome) = biome_scene(scene.name) {
         set_biome(&mut world, biome);
     }
-    let tiles_scene = matches!(scene.name, Some("tiles" | "tiles-spawner"));
+    let tiles_scene = matches!(
+        scene.name,
+        Some("tiles" | "tiles-spawner" | "player-head-skins")
+    );
     if tiles_scene {
         tile_blocks(&mut world);
+        if head_scene {
+            head_scene_blocks(&mut world);
+        }
     }
     if breaking {
         crack_blocks(&mut world);
@@ -2472,6 +2591,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut sim = Sim::new();
     if scene.name == Some("tiles-spawner") {
         spawn = (14.5, 61.0, 1.5, 0.0, 14.0);
+    } else if scene.name == Some("player-head-skins") {
+        spawn = (4.5, 61.0, 2.1, 0.0, 9.0);
     } else if tiles_scene {
         spawn = (4.5, 61.0, 1.5, 0.0, 10.0);
     }
@@ -2861,6 +2982,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         | "hand-equip"
         | "hand-chest"
         | "hand-skull"
+        | "player-head-skins"
         | "hand-banner"
         | "hand-banner-pattern"
         | "hand-night"
@@ -2896,9 +3018,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &world,
             reader,
             textured,
-            |_| None,
+            |owner| skins.skull(owner),
             |_| [1.0; 3],
         );
+        if head_scene {
+            head_scene_entities(&mut renderer, &icons, textured);
+        }
     }
     let custom = load_custom(&renderer, scene)?;
     let mut mod_scene = mods_scene(scene);
@@ -3264,13 +3389,17 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         };
         own.local = true;
         own.armour = gear::armour_from(&equipment);
-        let held = equipment[SLOT_HELD].and_then(|worn| icons.held(&worn));
-        renderer.gui_entities_mut().inventory_player_held(
+        let held = equipment[SLOT_HELD]
+            .as_ref()
+            .and_then(|worn| icons.held(worn));
+        let crown = gear::head_item(&icons, &equipment);
+        renderer.gui_entities_mut().inventory_player_items(
             &own,
             preview.anchor,
             preview.mouse,
             preview.scale,
             held.as_ref(),
+            crown.as_ref(),
         );
     }
     if let Some((mods, Some(menu))) = &mod_scene {

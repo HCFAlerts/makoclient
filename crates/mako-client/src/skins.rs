@@ -1,14 +1,14 @@
-use std::cell::RefCell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MAX_TEXTURE_BYTES, player_cape, player_skin};
 use mako_auth::{Auth, Endpoints, texture_hash};
 use mako_protocol::play::players::parse_textures;
 use mako_render::{Renderer, SKIN_SLOTS};
-use mako_world::{SkinModel, SkinTextures};
+use mako_world::{SkinModel, SkinTextures, SkullOwner};
 use rustc_hash::FxHashMap;
 
 use crate::heads;
@@ -16,6 +16,10 @@ use crate::heads;
 const WORKERS: usize = 3;
 const MAX_KNOWN: usize = 4096;
 const UPLOADS_PER_FRAME: usize = 8;
+const MAX_SKULL_NAMES: usize = 1024;
+const SKULL_LOOKUP_INTERVAL: Duration = Duration::from_secs(1);
+const SKULL_PROFILE_TTL: Duration = Duration::from_secs(1800);
+const MISSING_SKULL_PROFILE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -77,6 +81,95 @@ impl States {
     }
 }
 
+#[derive(Debug)]
+struct CachedSkullProfile {
+    url: Option<Arc<str>>,
+    until: Instant,
+}
+
+#[derive(Debug, Default)]
+struct SkullProfiles {
+    cached: FxHashMap<String, CachedSkullProfile>,
+    pending: Option<(String, Receiver<Option<Arc<str>>>)>,
+    next_lookup: Option<Instant>,
+}
+
+impl SkullProfiles {
+    fn url(
+        &mut self,
+        name: &str,
+        now: Instant,
+        fetch: impl FnOnce(&str) -> Option<Receiver<Option<Arc<str>>>>,
+    ) -> Option<Arc<str>> {
+        self.receive(now);
+        if let Some(profile) = self.cached.get(name).filter(|profile| now < profile.until) {
+            return profile.url.clone();
+        }
+        if self.pending.is_none() && self.next_lookup.is_none_or(|next| now >= next) {
+            self.next_lookup = Some(now + SKULL_LOOKUP_INTERVAL);
+            self.pending = fetch(name).map(|result| (name.to_owned(), result));
+        }
+        None
+    }
+
+    fn receive(&mut self, now: Instant) {
+        let Some((_, result)) = &self.pending else {
+            return;
+        };
+        let url = match result.try_recv() {
+            Ok(url) => url,
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => return,
+        };
+        let Some((name, _)) = self.pending.take() else {
+            return;
+        };
+        let ttl = if url.is_some() {
+            SKULL_PROFILE_TTL
+        } else {
+            MISSING_SKULL_PROFILE_TTL
+        };
+        if self.cached.len() >= MAX_SKULL_NAMES {
+            self.cached.retain(|_, profile| profile.until > now);
+            if self.cached.len() >= MAX_SKULL_NAMES
+                && let Some(oldest) = self
+                    .cached
+                    .iter()
+                    .min_by_key(|(_, profile)| profile.until)
+                    .map(|(name, _)| name.clone())
+            {
+                self.cached.remove(&oldest);
+            }
+        }
+        self.cached.insert(
+            name,
+            CachedSkullProfile {
+                url,
+                until: now + ttl,
+            },
+        );
+    }
+}
+
+fn fetch_skull_profile(name: &str) -> Option<Receiver<Option<Arc<str>>>> {
+    let name = name.to_owned();
+    let (sender, receiver) = channel();
+    std::thread::Builder::new()
+        .name("mako-skull-profile".into())
+        .spawn(move || {
+            let url = Auth::new(Endpoints::default())
+                .and_then(|auth| auth.named_profile_textures(&name))
+                .ok()
+                .flatten()
+                .and_then(|value| mako_protocol::skull::skin_url(&value))
+                .map(Arc::from);
+            let _ = sender.send(url);
+        })
+        .ok()?;
+    Some(receiver)
+}
+
+#[derive(Debug)]
 struct Inner {
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
@@ -88,11 +181,19 @@ struct Inner {
     profile: Option<Receiver<Option<SkinTextures>>>,
     own: Option<SkinTextures>,
     profile_requested: bool,
+    skull_profiles: SkullProfiles,
 }
 
+#[derive(Debug)]
 pub struct Skins {
     cache: Option<PathBuf>,
-    inner: RefCell<Inner>,
+    inner: Mutex<Inner>,
+}
+
+impl Default for Skins {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 pub fn cache_dir() -> Option<PathBuf> {
@@ -207,7 +308,7 @@ impl Skins {
         let (done_sender, done) = channel();
         Self {
             cache,
-            inner: RefCell::new(Inner {
+            inner: Mutex::new(Inner {
                 jobs: None,
                 done,
                 done_sender,
@@ -218,13 +319,14 @@ impl Skins {
                 profile: None,
                 own: None,
                 profile_requested: false,
+                skull_profiles: SkullProfiles::default(),
             }),
         }
     }
 
     pub fn texture(&self, kind: Kind, url: &str) -> Option<u16> {
         let hash = texture_hash(url)?;
-        let inner = &mut *self.inner.borrow_mut();
+        let inner = &mut *self.inner.lock().ok()?;
         let frame = inner.frame;
         match inner.states.get(kind, hash) {
             Some(State::Ready(slot)) => {
@@ -238,6 +340,9 @@ impl Skins {
             None => {
                 if inner.states.len() >= MAX_KNOWN {
                     inner.states.forget_unused();
+                    if inner.states.len() >= MAX_KNOWN {
+                        return None;
+                    }
                 }
                 if inner.jobs.is_none() {
                     inner.jobs = spawn_workers(self.cache.clone(), &inner.done_sender);
@@ -255,8 +360,22 @@ impl Skins {
         }
     }
 
+    pub fn skull(&self, owner: &SkullOwner) -> Option<u16> {
+        match owner {
+            SkullOwner::Texture(url) => self.texture(Kind::Skin, url),
+            SkullOwner::Name(name) => {
+                let url = self.inner.lock().ok()?.skull_profiles.url(
+                    name,
+                    Instant::now(),
+                    fetch_skull_profile,
+                )?;
+                self.texture(Kind::Skin, &url)
+            }
+        }
+    }
+
     pub fn embedded_cape(&self, name: &'static str, png: &[u8]) -> Option<u16> {
-        let inner = &mut *self.inner.borrow_mut();
+        let inner = &mut *self.inner.lock().ok()?;
         let frame = inner.frame;
         match inner.states.get(Kind::Cape, name) {
             Some(State::Ready(slot)) => {
@@ -299,7 +418,7 @@ impl Skins {
     }
 
     pub fn own_profile(&self, session_uuid: &str) -> Option<SkinTextures> {
-        let inner = &mut *self.inner.borrow_mut();
+        let inner = &mut *self.inner.lock().ok()?;
         if let Some(receiver) = &inner.profile {
             match receiver.try_recv() {
                 Ok(textures) => {
@@ -333,7 +452,9 @@ impl Skins {
     }
 
     pub fn pump(&self, renderer: &Renderer) {
-        let inner = &mut *self.inner.borrow_mut();
+        let Ok(ref mut inner) = self.inner.lock() else {
+            return;
+        };
         inner.frame += 1;
         while let Ok(Done { key, image }) = inner.done.try_recv() {
             match image {
@@ -379,6 +500,16 @@ impl Skins {
                 inner.states.insert(key, State::Missing);
             }
         }
+    }
+
+    pub(crate) fn seed_skin(&self, url: &str, image: Image) -> bool {
+        let (Some(hash), Ok(mut inner)) = (texture_hash(url), self.inner.lock()) else {
+            return false;
+        };
+        let key = (Kind::Skin, hash.to_owned());
+        inner.decoded.push(key.clone());
+        inner.states.insert(key, State::Decoded(image));
+        true
     }
 }
 
@@ -430,7 +561,7 @@ mod tests {
         );
         let foreign = textures(Some("https://evil.example/x.png"), SkinModel::Classic, None);
         assert_eq!(skins.look(slim_uuid, Some(&foreign)).model, SkinModel::Slim);
-        assert_eq!(skins.inner.borrow().states.len(), 0);
+        assert_eq!(skins.inner.lock().unwrap().states.len(), 0);
     }
 
     #[test]
@@ -438,7 +569,12 @@ mod tests {
         let skins = Skins::new(None);
         let url = "http://textures.minecraft.net/texture/abc1";
         let key = (Kind::Skin, "abc1".to_string());
-        skins.inner.borrow_mut().states.insert(key, State::Ready(7));
+        skins
+            .inner
+            .lock()
+            .unwrap()
+            .states
+            .insert(key, State::Ready(7));
         let slim = textures(Some(url), SkinModel::Slim, None);
         let look = skins.look(0, Some(&slim));
         assert_eq!(look.skin, Some(7));
@@ -446,9 +582,49 @@ mod tests {
     }
 
     #[test]
+    fn skull_name_lookups_stop_while_pending_and_cache_hits_and_misses() {
+        let mut profiles = SkullProfiles::default();
+        let now = Instant::now();
+        let (alice_tx, alice_rx) = channel();
+        assert!(profiles.url("alice", now, |_| Some(alice_rx)).is_none());
+        let unexpected = |_: &str| panic!("profile cache requested another lookup");
+        assert!(
+            profiles
+                .url("bob", now + SKULL_LOOKUP_INTERVAL, unexpected)
+                .is_none()
+        );
+
+        let url: Arc<str> = "https://textures.minecraft.net/texture/abc1".into();
+        alice_tx.send(Some(url.clone())).unwrap();
+        assert_eq!(profiles.url("alice", now, unexpected), Some(url));
+        assert!(profiles.url("bob", now, unexpected).is_none());
+
+        let later = now + SKULL_LOOKUP_INTERVAL;
+        let (bob_tx, bob_rx) = channel();
+        assert!(profiles.url("bob", later, |_| Some(bob_rx)).is_none());
+        bob_tx.send(None).unwrap();
+        assert!(profiles.url("bob", later, unexpected).is_none());
+        assert!(
+            profiles
+                .url("bob", later + SKULL_LOOKUP_INTERVAL, unexpected)
+                .is_none()
+        );
+        let (_, retry) = channel();
+        assert!(
+            profiles
+                .url("bob", later + MISSING_SKULL_PROFILE_TTL, |_| Some(retry))
+                .is_none()
+        );
+        assert_eq!(
+            profiles.pending.as_ref().map(|(name, _)| name.as_str()),
+            Some("bob")
+        );
+    }
+
+    #[test]
     fn the_least_recently_used_slot_is_reused_when_full() {
         let skins = Skins::new(None);
-        let mut inner = skins.inner.borrow_mut();
+        let mut inner = skins.inner.lock().unwrap();
         inner.frame = 10;
         for (i, slot) in inner.slots.iter_mut().enumerate() {
             *slot = Some(((Kind::Skin, format!("{i:x}")), 9));
