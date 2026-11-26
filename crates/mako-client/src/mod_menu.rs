@@ -4452,25 +4452,28 @@ impl ModMenu {
 
         let pad = 7.0;
         let name_size = 6.6;
+        let name_h = ui.line_height(name_size);
+        let row_y = card.y + card.h - pad - GEAR_BUTTON;
+        let name_y = row_y - 4.0 - name_h;
         let name = fit(
             ui,
             info.name,
             name_size,
             Weight::SemiBold,
-            card.w - 2.0 * pad - GEAR_BUTTON - 2.0,
+            card.w - 2.0 * pad,
         );
         let name_color = if enabled { rgb(TEXT) } else { rgba(TEXT, 0.82) };
-        ui.text(
-            card.x + pad + 1.0,
-            card.y + pad + 1.0,
+        centered_text(
+            ui,
+            Rect::new(card.x + pad, name_y, card.w - 2.0 * pad, name_h),
             &name,
             name_size,
             Weight::SemiBold,
             name_color,
         );
 
-        let row_y = card.y + card.h - pad - GEAR_BUTTON;
-        let top = card.y + pad + ui.line_height(name_size);
+        let top = card.y + pad;
+        let bottom = name_y - 2.0;
         let icon_color = if enabled {
             rgb(TEXT)
         } else {
@@ -4479,8 +4482,8 @@ impl ModMenu {
         mod_icon(
             ui,
             info.id,
-            (card.x + card.w / 2.0, (top + row_y) / 2.0),
-            ((row_y - top) * 0.3).clamp(5.0, 14.0),
+            (card.x + card.w / 2.0, (top + bottom) / 2.0),
+            ((bottom - top) * 0.3).clamp(5.0, 14.0),
             icon_color,
         );
 
