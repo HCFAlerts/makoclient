@@ -592,6 +592,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "hud-editor"
         | "hud-editor-empty"
         | "hud-editor-resize"
+        | "hud-editor-server"
+        | "hud-editor-server-moved"
         | "inventory-hud-editor"
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
@@ -630,6 +632,14 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             matches!(
                 info.id,
                 mako_mods::KEYSTROKES | mako_mods::FPS | mako_mods::COORDINATES
+            )
+        } else if matches!(name, "hud-editor-server" | "hud-editor-server-moved") {
+            matches!(
+                info.id,
+                mako_mods::BOSS_BAR
+                    | mako_mods::SCOREBOARD
+                    | mako_mods::COMPASS
+                    | mako_mods::PLAYTIME
             )
         } else {
             info.hud.is_some()
@@ -673,6 +683,14 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
                 scale: 3.0,
             }),
         );
+    }
+    if name == "hud-editor-server-moved" {
+        for (id, x, y, scale) in [
+            (mako_mods::BOSS_BAR, 0.1, 0.50, 0.75),
+            (mako_mods::SCOREBOARD, 0.85, 0.25, 1.25),
+        ] {
+            config.set_placement(id, Some(mako_mods::Placement { x, y, scale }));
+        }
     }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();
@@ -2909,6 +2927,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         items: &icons,
         inventory: &inventory,
         lang: &lang,
+        server_ui: None,
         fps: 240,
         ping: Some(42),
         item_count: mod_scene
@@ -3107,7 +3126,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
-        hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
+        hud.draw(ui, &info, &inventory, Instant::now(), crosshair, None);
     }
     let mut health_preview = None;
     let mut locker_preview = None;

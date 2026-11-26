@@ -766,6 +766,7 @@ impl Hud {
         inventory: &Inventory,
         now: Instant,
         crosshair: Option<Crosshair>,
+        server_layout: Option<(&mako_mods::ModConfig, bool)>,
     ) {
         let size = ui.size();
         if self.hidden && self.screen == Screen::Playing {
@@ -804,7 +805,8 @@ impl Hud {
             self.debug_screen(ui, size, info);
         }
         self.draw_chat(ui, size, now);
-        self.server_ui.draw(ui, &self.font, self.covered);
+        self.server_ui
+            .draw(ui, &self.font, self.covered, server_layout);
         if let Screen::Chat(_) = self.screen {
             self.chat
                 .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
@@ -1519,7 +1521,7 @@ mod tests {
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));
-                hud.draw(&mut ui, &info, &inventory, now, None);
+                hud.draw(&mut ui, &info, &inventory, now, None, None);
             }
         }
     }

@@ -439,7 +439,7 @@ impl ModConfig {
                     })
                     .and_then(CrosshairPixels::from_rows);
             }
-            if info.hud.is_some()
+            if info.movable_hud()
                 && let Some(hud) = entry.get("hud").and_then(Value::as_object)
                 && let (Some(x), Some(y)) = (number(hud, "x"), number(hud, "y"))
             {
@@ -594,20 +594,22 @@ impl ModConfig {
 
     pub fn placement(&self, id: &str) -> Option<Placement> {
         let i = Self::index(id)?;
-        let (x, y) = BUILTIN[i].hud?;
-        Some(
-            self.states[i]
-                .placement
-                .unwrap_or(Placement { x, y, scale: 1.0 }),
-        )
+        self.states[i].placement.or_else(|| {
+            let (x, y) = BUILTIN[i].hud?;
+            Some(Placement { x, y, scale: 1.0 })
+        })
     }
 
     pub fn set_placement(&mut self, id: &str, placement: Option<Placement>) {
         if let Some(i) = Self::index(id)
-            && BUILTIN[i].hud.is_some()
+            && BUILTIN[i].movable_hud()
         {
             self.states[i].placement = placement.map(Placement::clamped);
         }
+    }
+
+    pub fn saved_placement(&self, id: &str) -> Option<Placement> {
+        self.states[Self::index(id)?].placement
     }
 
     pub fn reset(&mut self, id: &str) {
@@ -648,6 +650,22 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_hud_mods_save_editor_placements() {
+        let mut config = ModConfig::default();
+        let placed = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.25,
+        };
+        for id in [crate::BOSS_BAR, crate::SCOREBOARD] {
+            assert!(!config.enabled(id));
+            config.set_placement(id, Some(placed));
+            assert_eq!(config.placement(id), Some(placed));
+        }
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+    }
 
     #[test]
     fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {

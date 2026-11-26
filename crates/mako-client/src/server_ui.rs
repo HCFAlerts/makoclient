@@ -128,7 +128,7 @@ pub struct ServerUi {
     pub action_bar: ActionBar,
     pub boss: BossBar,
     pub tags: NameTags,
-    sidebar: Sidebar,
+    pub sidebar: Sidebar,
     tab: TabList,
     tab_down: bool,
     header: Vec<Span>,
@@ -248,9 +248,26 @@ impl ServerUi {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, covered: bool) {
-        self.sidebar.draw(ui, font, self.style.board);
-        self.boss.draw(ui, font, self.style.boss);
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        covered: bool,
+        layout: Option<(&mako_mods::ModConfig, bool)>,
+    ) {
+        let in_editor = layout.is_some_and(|(_, editing)| editing);
+        if !self.style.board_editable || !in_editor {
+            let placement = layout
+                .filter(|_| self.style.board_editable)
+                .and_then(|(config, _)| config.saved_placement(mako_mods::SCOREBOARD));
+            self.sidebar.draw(ui, font, self.style.board, placement);
+        }
+        if !self.style.boss_editable || !in_editor {
+            let placement = layout
+                .filter(|_| self.style.boss_editable)
+                .and_then(|(config, _)| config.saved_placement(mako_mods::BOSS_BAR));
+            self.boss.draw(ui, font, self.style.boss, placement);
+        }
         if !covered {
             if self.style.titles.action_bar {
                 self.action_bar.draw(ui, font);
@@ -404,7 +421,7 @@ mod tests {
         ui.sync(&world, &font, &lang, 0.016, 427.0, |_| true);
         let mut canvas = Ui::new();
         canvas.begin(854, 480, 2.0);
-        ui.draw(&mut canvas, &font, false);
+        ui.draw(&mut canvas, &font, false, None);
         assert_eq!(ui.local_name(), "Me");
         ui.set_local_name("You");
         assert_eq!(ui.local_name(), "You");

@@ -2194,7 +2194,7 @@ impl ModMenu {
         let Some(drag) = self.drag.take() else {
             return false;
         };
-        if mods.config.placement(drag.id) != drag.before {
+        if mods.config.saved_placement(drag.id) != drag.before {
             self.remember(drag.id, drag.before);
         }
         true
@@ -2207,7 +2207,7 @@ impl ModMenu {
         let Some(&(_, rect, scale)) = self.elements.iter().find(|(e, ..)| *e == id) else {
             return false;
         };
-        let before = mods.config.placement(id);
+        let before = mods.config.saved_placement(id);
         let screen = self.editor_screen;
         let placement = Placement {
             scale: before.map_or(scale, |p| p.scale),
@@ -2883,7 +2883,7 @@ impl ModMenu {
                         unit: (rect.w / scale, rect.h / scale),
                     },
                     guides: (None, None),
-                    before: mods.config.placement(id),
+                    before: mods.config.saved_placement(id),
                 });
                 return Outcome::default();
             }
@@ -2898,13 +2898,13 @@ impl ModMenu {
                             grab: (point.0 - rect.x, point.1 - rect.y),
                         },
                         guides: (None, None),
-                        before: mods.config.placement(id),
+                        before: mods.config.saved_placement(id),
                     });
                 }
                 MouseButton::Right => {
-                    let before = mods.config.placement(id);
+                    let before = mods.config.saved_placement(id);
                     mods.config.set_placement(id, None);
-                    if mods.config.placement(id) != before {
+                    if before.is_some() {
                         self.remember(id, before);
                     }
                     mods.save();
@@ -2994,7 +2994,7 @@ impl ModMenu {
                     return;
                 }
                 self.wheel_rest -= notches;
-                let Some((id, _, scale)) = self.element_at(view, mods, frame) else {
+                let Some((id, rect, scale)) = self.element_at(view, mods, frame) else {
                     return;
                 };
                 let step = if fast { 0.10 } else { 0.01 };
@@ -3004,19 +3004,21 @@ impl ModMenu {
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
-                if let Some(placement) = mods.config.placement(id) {
-                    if self.wheeled != Some(id) {
-                        self.remember(id, Some(placement));
-                        self.wheeled = Some(id);
-                    }
-                    mods.config.set_placement(
-                        id,
-                        Some(Placement {
-                            scale: next,
-                            ..placement
-                        }),
-                    );
+                let before = mods.config.saved_placement(id);
+                if self.wheeled != Some(id) {
+                    self.remember(id, before);
+                    self.wheeled = Some(id);
                 }
+                let placement = before.unwrap_or_else(|| {
+                    hud_mods::placement_at((rect.x, rect.y), rect, self.editor_screen, scale)
+                });
+                mods.config.set_placement(
+                    id,
+                    Some(Placement {
+                        scale: next,
+                        ..placement
+                    }),
+                );
                 mods.save();
             }
             Page::Mod(_) | Page::Settings => {
@@ -3758,13 +3760,13 @@ impl ModMenu {
             Help::Mod(i) => {
                 let info = &BUILTIN[i];
                 let text = mods.reason(info.id).unwrap_or(info.description);
-                let preview = info.hud.is_some().then_some(info.id);
+                let preview = info.movable_hud().then_some(info.id);
                 (info.name, text, preview)
             }
             Help::Setting(i, slot) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
-                let looks = info.hud.is_some() && !matches!(def.kind, SettingKind::Key { .. });
+                let looks = info.movable_hud() && !matches!(def.kind, SettingKind::Key { .. });
                 (def.label, def.help, looks.then_some(info.id))
             }
             Help::Row(row) => (row.text().0, row.help(), None),
@@ -5542,13 +5544,13 @@ impl ModMenu {
         );
         let buttons_y = well.y + well.h + 6.0;
         let half = ((right.w - 6.0) / 2.0).floor();
-        let reset = if info.hud.is_some() {
+        let reset = if info.movable_hud() {
             Rect::new(right.x, buttons_y, half, 18.0)
         } else {
             Rect::new(right.x, buttons_y, right.w, 18.0)
         };
         self.button(ui, reset, Hit::ResetMod(index), "Reset", false);
-        if info.hud.is_some() {
+        if info.movable_hud() {
             let edit = Rect::new(right.x + half + 6.0, buttons_y, half, 18.0);
             self.button(ui, edit, Hit::EditHud, "Edit position", false);
         }
@@ -6105,6 +6107,7 @@ mod tests {
                 items: &self.items,
                 inventory: &self.inventory,
                 lang: &self.lang,
+                server_ui: None,
                 fps: 120,
                 ping: None,
                 item_count: None,
