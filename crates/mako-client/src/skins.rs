@@ -88,7 +88,15 @@ struct Inner {
     profile: Option<Receiver<Option<SkinTextures>>>,
     own: Option<SkinTextures>,
     profile_requested: bool,
+    others: FxHashMap<String, Other>,
 }
+
+enum Other {
+    Loading(Receiver<Option<SkinTextures>>),
+    Done(Option<SkinTextures>),
+}
+
+const MAX_OTHERS: usize = 16;
 
 pub struct Skins {
     cache: Option<PathBuf>,
@@ -218,6 +226,7 @@ impl Skins {
                 profile: None,
                 own: None,
                 profile_requested: false,
+                others: FxHashMap::default(),
             }),
         }
     }
@@ -330,6 +339,49 @@ impl Skins {
             }
         }
         inner.own.clone()
+    }
+
+    pub fn profile_of(&self, uuid: &str) -> Option<SkinTextures> {
+        let inner = &mut *self.inner.borrow_mut();
+        if let Some(Other::Loading(receiver)) = inner.others.get(uuid) {
+            match receiver.try_recv() {
+                Ok(textures) => {
+                    inner.others.insert(uuid.to_string(), Other::Done(textures));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    inner.others.insert(uuid.to_string(), Other::Done(None));
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        match inner.others.get(uuid) {
+            Some(Other::Done(textures)) => return textures.clone(),
+            Some(Other::Loading(_)) => return None,
+            None => {}
+        }
+        if inner.others.len() >= MAX_OTHERS || crate::net::parse_uuid(uuid).is_none() {
+            return None;
+        }
+        let (sender, receiver) = channel();
+        let wanted = uuid.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("mako-profile-other".into())
+            .spawn(move || {
+                let textures = Auth::new(Endpoints::default())
+                    .and_then(|auth| auth.profile_textures(&wanted))
+                    .map_err(|error| log::debug!("cannot read a listed profile: {error}"))
+                    .ok()
+                    .flatten()
+                    .and_then(|value| parse_textures(&value));
+                let _ = sender.send(textures);
+            });
+        let state = if spawned.is_ok() {
+            Other::Loading(receiver)
+        } else {
+            Other::Done(None)
+        };
+        inner.others.insert(uuid.to_string(), state);
+        None
     }
 
     pub fn pump(&self, renderer: &Renderer) {

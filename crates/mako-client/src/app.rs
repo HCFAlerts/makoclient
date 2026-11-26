@@ -2202,6 +2202,33 @@ impl App {
                     self.menu.account_failed(message);
                 }
             }
+            MenuEvent::AddAccount { code } => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.add_account(code),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::CancelAdd => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.cancel_add(),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::RemoveAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.remove(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
             MenuEvent::ImportLater => {
                 self.import_offer_source = None;
                 if let Some(importer) = self.mod_menu.importer_mut() {
@@ -4311,6 +4338,11 @@ impl App {
                 log::warn!("ignored a new session for {} while in game", session.name);
             }
             LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Adding(progress) => {
+                if self.menu.add_progress(progress) {
+                    self.request_accounts();
+                }
+            }
             LinkEvent::Failed(message) => self.menu.account_failed(message),
             LinkEvent::Closed => {
                 self.hud.account_switch = false;
@@ -7743,6 +7775,20 @@ impl App {
                 .profile
                 .set(&self.player_name, look.skin, look.model);
             self.menu.set_face(look.skin, look.model);
+        }
+        let uuids = self.menu.account_uuids();
+        if !uuids.is_empty() {
+            let faces = uuids
+                .iter()
+                .map(|uuid| {
+                    let textures = self.skins.profile_of(uuid);
+                    let look = self
+                        .skins
+                        .look(parse_uuid(uuid).unwrap_or(0), textures.as_ref());
+                    (look.skin, look.model)
+                })
+                .collect();
+            self.menu.set_account_faces(faces);
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
