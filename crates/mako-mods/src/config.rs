@@ -615,7 +615,7 @@ impl ModConfig {
             .iter()
             .find(|(known, _)| *known == id)
             .map_or(1.0, |(_, scale)| *scale);
-        let y = self.from_bottom(id).unwrap_or(y);
+        let y = self.bottom_anchor(id).unwrap_or(y);
         Some(
             self.states[i]
                 .placement
@@ -623,7 +623,7 @@ impl ModConfig {
         )
     }
 
-    fn from_bottom(&self, id: &str) -> Option<f32> {
+    fn bottom_anchor(&self, id: &str) -> Option<f32> {
         let (_, lift) = FROM_BOTTOM.iter().find(|(known, _)| *known == id)?;
         let height = self.gui_height.0;
         if !height.is_finite() || height <= TEXT_LINE + 2.0 * HUD_MARGIN {
