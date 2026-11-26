@@ -59,6 +59,7 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
+use crate::chat_badge;
 use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
@@ -2429,6 +2430,16 @@ impl App {
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
             self.hud.server_ui.mask_chat(&mut pieces);
+            if *position != 2 {
+                let ui = &self.hud.server_ui;
+                let names = self
+                    .world
+                    .players
+                    .iter()
+                    .filter(|info| ui.has_badge(info.uuid))
+                    .map(|info| info.name.as_str());
+                chat_badge::insert(&mut pieces, names, self.font.char_advance(' '));
+            }
             self.hud.push_chat_styled(&pieces, *position, now);
         }
         if let Some(matches) = changes.tab_complete {
