@@ -428,6 +428,59 @@ fn servers_scene(
         icon,
         packs: Default::default(),
     };
+    if name == "servers-long" {
+        let names = [
+            "Wrapped MOTD",
+            "Centered MOTD",
+            "Newer server",
+            "Older server",
+            "Offline",
+            "Waiting",
+        ];
+        menu.servers = names
+            .iter()
+            .map(|n| entry(n, "play.example.net", None))
+            .collect();
+        let long = "\u{a7}6\u{a7}lBoxPvP Network \u{a7}7| \u{a7}f1.20+ \u{a7}c\u{a7}lRANDOM KITS SEASON 6 \u{a7}bplay now for free ranked rewards";
+        let centered = "                \u{a7}aHypixel Network [1.8-26.3]     \u{a7}b SB MAGIC FIND, ACCESSORY BAG REWORK";
+        menu.set_ping(0, scene_ping(long, 202, 600, 19, lang));
+        menu.set_ping(1, scene_ping(centered, 26331, 200000, 119, lang));
+        let mismatch = |version: &str, protocol: i32| {
+            let ping = scene_ping("A Minecraft Server", 0, 20, 31, lang);
+            match ping {
+                crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    favicon,
+                    ..
+                } => crate::menu::Ping::Online {
+                    motd,
+                    online,
+                    max,
+                    millis,
+                    version: version.into(),
+                    protocol,
+                    favicon,
+                },
+                other => other,
+            }
+        };
+        menu.set_ping(
+            2,
+            mismatch("Paper 1.21.11", mako_protocol::PROTOCOL_VERSION + 1),
+        );
+        menu.set_ping(3, mismatch("1.7.10", mako_protocol::PROTOCOL_VERSION - 1));
+        menu.set_ping(
+            4,
+            crate::menu::Ping::Failed("could not resolve or connect".into()),
+        );
+        menu.page = crate::menu::Page::Servers { selected: None };
+        let left = size.0 / 2.0 - 152.5;
+        menu.set_cursor(left + 295.0, 32.0 + 36.0 * 2.0 + 4.0);
+        return;
+    }
     let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
     let mut servers = vec![
         entry("Local test server", "127.0.0.1:25570", Some(icon)),
@@ -3142,8 +3195,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("title" | "title-sakura" | "title-import" | "title-safe-mode" | "servers"
-        | "servers-drag" | "servers-hover" | "title-panorama" | "servers-panorama"
-        | "worlds" | "worlds-create" | "worlds-delete"),
+        | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
+        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
