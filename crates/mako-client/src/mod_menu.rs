@@ -1529,7 +1529,49 @@ fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
     }
 }
 
+pub(crate) const PIXEL_ICONS: [(&str, &[u8]); 5] = [
+    (
+        mako_mods::ITEMS_2D,
+        include_bytes!("../../../brand/icons/items-2d-16.png"),
+    ),
+    (
+        mako_mods::ITEM_PHYSICS,
+        include_bytes!("../../../brand/icons/item-physics-16.png"),
+    ),
+    (
+        mako_mods::KILL_SOUNDS,
+        include_bytes!("../../../brand/icons/kill-sounds-16.png"),
+    ),
+    (
+        mako_mods::NAMETAG,
+        include_bytes!("../../../brand/icons/nametag-16.png"),
+    ),
+    (
+        "action_bar",
+        include_bytes!("../../../brand/icons/action-bar-16.png"),
+    ),
+];
+
 fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
+    if let Some((slot, (_, png))) = PIXEL_ICONS
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _))| *key == id)
+    {
+        let edge = mako_assets::GLYPH_CELL;
+        // Unicode glyphs start their font IDs at one in the high 32 bits.
+        if let Some([u, v]) = ui.glyph_cell(slot as u64, || {
+            let image = mako_assets::decode_png(png).ok()?;
+            if (image.width, image.height) != (edge, edge) {
+                return None;
+            }
+            image.rgba.try_into().ok()
+        }) {
+            let edge = edge as f32;
+            ui.sprite(cx - r, cy - r, r * 2.0, r * 2.0, [u, v, edge, edge], color);
+            return;
+        }
+    }
     let w = (r * 0.14).max(0.9);
     let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
     let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
@@ -1857,16 +1899,6 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             let (x, y) = p(-0.42, -0.86);
             ui.stroke(x, y, 0.84 * r, 1.72 * r, color, 0.08 * r, w);
             ui.line(p(-0.42, -0.2), p(0.42, -0.2), w, color);
-        }
-        mako_mods::ITEMS_2D => {
-            let (x, y) = p(-0.62, -0.62);
-            ui.stroke(x, y, 1.24 * r, 1.24 * r, color, 0.12 * r, w);
-            ui.line(p(-0.3, 0.3), p(0.3, -0.3), w, color);
-        }
-        mako_mods::ITEM_PHYSICS => {
-            ui.line(p(-0.86, 0.62), p(0.86, 0.62), w, color);
-            let (x, y) = p(-0.56, 0.2);
-            ui.stroke(x, y, 1.12 * r, 0.3 * r, color, 0.08 * r, w);
         }
         mako_mods::MEMORY => {
             let (x, y) = p(-0.6, -0.6);
@@ -6081,6 +6113,22 @@ mod tests {
     use crate::items::ItemIcons;
     use mako_mods::ModConfig;
     use mako_world::Inventory;
+
+    #[test]
+    fn november_mod_icons_draw_as_sprites() {
+        let mut ui = Ui::new();
+        for id in [
+            mako_mods::ITEMS_2D,
+            mako_mods::ITEM_PHYSICS,
+            mako_mods::KILL_SOUNDS,
+            mako_mods::NAMETAG,
+            "action_bar",
+        ] {
+            ui.begin(320, 180, 1.0);
+            mod_icon(&mut ui, id, (16.0, 16.0), 8.0, rgb(TEXT));
+            assert_eq!(ui.vertex_count(), 4, "{id}");
+        }
+    }
 
     struct Fixture {
         font: BitmapFont,
