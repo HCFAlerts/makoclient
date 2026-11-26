@@ -3,7 +3,7 @@ use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
-use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE, slot_binding};
 use crate::queue_gate::GatedQueue;
 
 pub const SHADOW_RADIUS: f32 = 0.5;
@@ -263,11 +263,7 @@ impl ShadowRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: slot_binding(
-                        &self.uniform,
-                        Slot::Shadows,
-                        std::mem::size_of::<[[f32; 4]; 4]>() as u64,
-                    ),
+                    resource: slot_binding(&self.uniform, Slot::Shadows, VIEW_UNIFORM_SIZE),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -303,10 +299,8 @@ impl ShadowRenderer {
         if self.vertices.is_some() {
             self.vertex_count = self.scratch.len() as u32;
         }
-        uniforms.set(
-            Slot::Shadows,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
-        );
+        let origin = uniforms.origin();
+        uniforms.set_view(Slot::Shadows, view_proj, origin);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {

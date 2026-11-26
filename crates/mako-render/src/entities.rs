@@ -12,7 +12,7 @@ use crate::badge::{BADGE_ADVANCE, BADGE_RUNS};
 use crate::daylight::FogUniform;
 use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
-use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
 use crate::hearts::{self, HeartBar};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CapeSwing, INVENTORY_DEPTH,
@@ -1330,7 +1330,7 @@ impl Stream {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.binding(slot, 64),
+                    resource: uniforms.binding(slot, VIEW_UNIFORM_SIZE),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -1364,7 +1364,7 @@ impl Stream {
         &mut self,
         uniforms: &mut FrameUniforms,
         arena: &mut FrameArena,
-        view_proj: &Mat4,
+        (view_proj, origin): (&Mat4, Vec3),
         mesh: &EntityMesh,
     ) {
         self.ranges = [Range::default(); LAYERS];
@@ -1373,7 +1373,7 @@ impl Stream {
         if mesh.is_empty() {
             return;
         }
-        uniforms.set(self.slot, bytemuck::cast_slice(&view_proj.to_cols_array()));
+        uniforms.set_view(self.slot, view_proj, origin);
         let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
         let index_count: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
         let vertices = arena.reserve((vertex_count * VERTEX_SIZE) as u64);
@@ -1889,7 +1889,9 @@ impl EntityRenderer {
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.world.prepare(uniforms, arena, view_proj, mesh);
+        let origin = uniforms.origin();
+        self.world
+            .prepare(uniforms, arena, (view_proj, origin), mesh);
     }
 
     pub fn prepare_gui(
@@ -1899,7 +1901,8 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.gui.prepare(uniforms, arena, projection, mesh);
+        self.gui
+            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
     }
 
     pub fn prepare_hand(
@@ -1909,7 +1912,8 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.hand.prepare(uniforms, arena, projection, mesh);
+        self.hand
+            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
     }
 
     pub fn has_hand(&self) -> bool {

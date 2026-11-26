@@ -164,10 +164,11 @@ impl OutlineRenderer {
             return;
         };
         let grow = Vec3::splat(OUTLINE_GROW);
+        let origin = uniforms.origin();
         let uniform = OutlineUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            min: (min - grow).extend(0.0).to_array(),
-            max: (max + grow).extend(0.0).to_array(),
+            min: (min - origin - grow).extend(0.0).to_array(),
+            max: (max - origin + grow).extend(0.0).to_array(),
             viewport: [
                 viewport.0.max(1) as f32,
                 viewport.1.max(1) as f32,

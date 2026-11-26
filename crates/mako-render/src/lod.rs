@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
@@ -696,7 +696,7 @@ impl LodRenderer {
     pub fn prepare(
         &mut self,
         queue: &GatedQueue,
-        camera: Vec3,
+        cam: DVec3,
         view_proj: &Mat4,
         cull: &Mat4,
         light: [f32; 4],
@@ -706,7 +706,6 @@ impl LodRenderer {
             return;
         };
         let frustum = Frustum::from_view_proj(cull);
-        let cam = camera.as_dvec3();
         let mut triangles = 0u64;
         for (key, tile) in self.cache.drawn() {
             if tile.quad_count == 0 {
@@ -716,8 +715,12 @@ impl LodRenderer {
             let rel_x = (f64::from(ox) - cam.x) as f32;
             let rel_z = (f64::from(oz) - cam.z) as f32;
             let size = key.size() as f32;
-            let min = Vec3::new(rel_x, tile.min_y - camera.y, rel_z);
-            let max = Vec3::new(rel_x + size, tile.max_y - camera.y, rel_z + size);
+            let min = Vec3::new(rel_x, (f64::from(tile.min_y) - cam.y) as f32, rel_z);
+            let max = Vec3::new(
+                rel_x + size,
+                (f64::from(tile.max_y) - cam.y) as f32,
+                rel_z + size,
+            );
             if !frustum.intersects_aabb(min, max) {
                 continue;
             }
@@ -729,12 +732,17 @@ impl LodRenderer {
             });
             triangles += u64::from(tile.quad_count) * 2;
         }
-        let (block_x, block_z) = (camera.x.floor(), camera.z.floor());
+        let (block_x, block_z) = (cam.x.floor(), cam.z.floor());
         let uniform = LodUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light,
             camera_block: [block_x as i32, 0, block_z as i32, 0],
-            camera_frac: [camera.x - block_x, camera.y, camera.z - block_z, 0.0],
+            camera_frac: [
+                (cam.x - block_x) as f32,
+                cam.y as f32,
+                (cam.z - block_z) as f32,
+                0.0,
+            ],
         };
         queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         if let Some(indirect) = &gpu.indirect
@@ -933,7 +941,7 @@ mod tests {
         let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::new(0.0, -0.2, -1.0), Vec3::Y);
         lod.prepare(
             queue,
-            camera,
+            camera.as_dvec3(),
             &(lod_projection(fov, aspect) * view),
             &(lod_cull_projection(fov, aspect, reach) * view),
             [1.0, 0.0, 0.0, 0.0],

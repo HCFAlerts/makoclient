@@ -216,8 +216,13 @@ impl Sim {
         Vec3::new(x as f32, y as f32 + self.player.eye_height(), z as f32)
     }
 
+    pub fn precise_eye(&self) -> glam::DVec3 {
+        let (x, y, z) = self.player.interpolated_position(self.alpha());
+        glam::DVec3::new(x, y + f64::from(self.player.eye_height()), z)
+    }
+
     pub fn sync_camera(&self, camera: &mut Camera) {
-        camera.position = self.eye_position();
+        camera.set_eye(self.precise_eye());
         self.sync_angles(camera);
     }
 
