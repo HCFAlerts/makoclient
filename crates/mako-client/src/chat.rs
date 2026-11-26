@@ -139,6 +139,7 @@ pub enum Click {
 pub enum Hover {
     Text(Vec<Span>),
     Item(ItemStack),
+    Badge,
 }
 
 #[derive(Debug, Clone, PartialEq)]

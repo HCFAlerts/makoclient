@@ -15,6 +15,7 @@ mod boss;
 mod bot;
 mod brand;
 mod chat;
+mod chat_badge;
 mod chat_history;
 mod chat_item;
 mod chat_view;

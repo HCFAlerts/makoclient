@@ -1075,7 +1075,12 @@ impl EntityMesh {
             let [r, g, b, a] = run.color;
             self.quad(
                 layer,
-                rect(left + run.x, run.y, left + run.x + run.width, run.y + 1.0),
+                rect(
+                    left + run.x,
+                    run.y,
+                    left + run.x + run.width,
+                    run.y + run.height,
+                ),
                 [[0.0; 2]; 4],
                 [r, g, b, a * alpha],
                 [0.0, 0.0],
