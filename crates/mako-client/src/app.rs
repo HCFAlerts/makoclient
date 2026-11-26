@@ -654,7 +654,13 @@ fn set_footprint(renderer: &mut Renderer, footprint: Option<&Image>) {
 }
 
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
-    let load = || -> Result<_> { Ok(gui_assets(&mut version(Vec::new())?)?) };
+    let load = || -> Result<_> {
+        let mut jar = version(Vec::new())?;
+        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let skins = jar.default_skins()?;
+        heads::paste(&mut gui, &skins.0, &skins.1);
+        Ok((gui, icons))
+    };
     match load() {
         Ok(loaded) => Some(loaded),
         Err(error) => {
