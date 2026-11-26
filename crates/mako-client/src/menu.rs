@@ -9,6 +9,7 @@ use mako_assets::{Image, MinecraftDir};
 use mako_auth::channel::AccountInfo;
 use mako_integrated_server::Saves;
 use mako_render::{Renderer, Ui, rgb};
+use mako_world::SkinModel;
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
@@ -18,6 +19,7 @@ use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
+use crate::profile_chip::{self, Profile};
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
 use mako_inventory::text_edit::Clipboard;
@@ -51,6 +53,7 @@ const ACCOUNT_ROW_STEP: f32 = BUTTON_H + 4.0;
 const ACCOUNT_FOOTER: f32 = 28.0;
 const ACCOUNT_STATUS_LINES: usize = 3;
 const YELLOW: u32 = 0xffff55;
+const PROFILE_GAP: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -245,6 +248,7 @@ pub struct Menu {
     sender: Sender<(u64, u64, Ping)>,
     path: Option<PathBuf>,
     username: String,
+    profile: Profile,
     cursor: (f32, f32),
     last_click: Option<(usize, Instant)>,
     direct_address: String,
@@ -429,6 +433,7 @@ impl Menu {
             sender,
             path,
             username: username.to_string(),
+            profile: Profile::default(),
             cursor: (-1.0, -1.0),
             last_click: None,
             direct_address: String::new(),
@@ -873,14 +878,7 @@ impl Menu {
             }
             Page::Title => {
                 let options_offset = 84.0;
-                let account_offset = options_offset + BUTTON_H + 4.0;
-                let account_y = (h - ACCOUNT_FOOTER).max(account_offset);
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
-                let top = if self.accounts_available {
-                    top.min(account_y - account_offset)
-                } else {
-                    top
-                };
                 let mut items = vec![
                     item(
                         cx - 100.0,
@@ -926,7 +924,7 @@ impl Menu {
                 ));
                 if self.accounts_available {
                     items.push(Item {
-                        rect: Rect::new(4.0, account_y, (w - 8.0).clamp(0.0, 150.0), BUTTON_H),
+                        rect: profile_chip::rect(w, self.profile_top(), &self.username),
                         label: Cow::Owned(format!("Account: {}", self.username)),
                         enabled: true,
                         id: Action::Accounts,
@@ -1204,6 +1202,18 @@ impl Menu {
 
     pub fn set_username(&mut self, name: &str) {
         self.username = name.to_string();
+    }
+
+    pub fn set_face(&mut self, face: Option<u16>, model: SkinModel) {
+        self.profile.set(&self.username, face, model);
+    }
+
+    fn profile_top(&self) -> f32 {
+        if self.import_offer.is_some() {
+            OFFER_BANNER_H + PROFILE_GAP
+        } else {
+            PROFILE_GAP
+        }
     }
 
     pub fn open_accounts(&mut self) {
@@ -1935,7 +1945,9 @@ impl Menu {
             }
         }
         for item in self.items(size) {
-            if title {
+            if title && item.id == Action::Accounts {
+                profile_chip::draw(ui, font, item.rect, &self.profile, self.cursor);
+            } else if title {
                 let hover = item.rect.contains(self.cursor);
                 widgets::title_button(
                     ui,

@@ -56,8 +56,12 @@ fn queued_frames(low_latency: bool) -> u32 {
     }
 }
 
-fn frame_latency(low_latency: bool) -> u32 {
-    if low_latency {
+fn frame_latency(present_mode: wgpu::PresentMode, low_latency: bool) -> u32 {
+    let vsynced = matches!(
+        present_mode,
+        wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+    );
+    if low_latency && vsynced {
         LOW_LATENCY_FRAME_LATENCY
     } else {
         FRAME_LATENCY
@@ -502,8 +506,8 @@ fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::Pr
         &[wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo]
     } else {
         &[
-            wgpu::PresentMode::Immediate,
             wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Immediate,
             wgpu::PresentMode::Fifo,
         ]
     };
@@ -876,6 +880,8 @@ impl Renderer {
         self.vsync = vsync;
         self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
         log::info!("present mode {:?}", self.config.present_mode);
+        self.config.desired_maximum_frame_latency =
+            frame_latency(self.config.present_mode, self.low_latency);
         self.pacing = create_pacing(
             &self.device,
             &self.config,
@@ -897,7 +903,8 @@ impl Renderer {
         }
         self.low_latency = low_latency;
         self.latency.store(low_latency, Ordering::Relaxed);
-        self.config.desired_maximum_frame_latency = frame_latency(low_latency);
+        self.config.desired_maximum_frame_latency =
+            frame_latency(self.config.present_mode, low_latency);
         if let Some(pacing) = &mut self.pacing {
             pacing.in_flight = InFlight::new(frames_in_flight(low_latency));
         }
@@ -2265,13 +2272,32 @@ mod tests {
     }
 
     #[test]
-    fn no_vsync_prefers_immediate_then_mailbox_then_fifo() {
+    fn no_vsync_prefers_mailbox_then_immediate_then_fifo() {
         assert_eq!(
             choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], false),
+            Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&[Mailbox, Fifo, Immediate], false),
+            Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&[Immediate, Fifo, FifoRelaxed], false),
             Immediate
         );
         assert_eq!(choose_present_mode(&[Mailbox, Fifo], false), Mailbox);
         assert_eq!(choose_present_mode(&[Fifo], false), Fifo);
+    }
+
+    #[test]
+    fn low_latency_shortens_the_swapchain_only_with_vsync() {
+        assert_eq!(frame_latency(Fifo, true), LOW_LATENCY_FRAME_LATENCY);
+        assert_eq!(frame_latency(FifoRelaxed, true), LOW_LATENCY_FRAME_LATENCY);
+        assert_eq!(frame_latency(Mailbox, true), FRAME_LATENCY);
+        assert_eq!(frame_latency(Immediate, true), FRAME_LATENCY);
+        for mode in [Fifo, FifoRelaxed, Mailbox, Immediate] {
+            assert_eq!(frame_latency(mode, false), FRAME_LATENCY);
+        }
     }
 
     #[test]

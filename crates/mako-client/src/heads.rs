@@ -70,6 +70,10 @@ pub fn paste(gui: &mut [u8], steve: &Image, alex: &Image) -> bool {
 }
 
 pub fn draw(ui: &mut Ui, x: f32, y: f32, model: SkinModel, slot: Option<u16>) {
+    draw_sized(ui, x, y, HEAD_SIZE as f32, model, slot);
+}
+
+pub fn draw_sized(ui: &mut Ui, x: f32, y: f32, size: f32, model: SkinModel, slot: Option<u16>) {
     let (u, v) = slot
         .and_then(slot_origin)
         .unwrap_or(cell_origin(match model {
@@ -79,8 +83,8 @@ pub fn draw(ui: &mut Ui, x: f32, y: f32, model: SkinModel, slot: Option<u16>) {
     ui.sprite(
         x,
         y,
-        HEAD_SIZE as f32,
-        HEAD_SIZE as f32,
+        size,
+        size,
         [u as f32, v as f32, HEAD_SIZE as f32, HEAD_SIZE as f32],
         rgb(0xffffff),
     );
