@@ -144,6 +144,10 @@ impl Sounds {
         self.audio.stop_all_records();
     }
 
+    pub fn local(&self, name: &str, volume: f32) {
+        self.audio.play(name, None, volume, 1.0);
+    }
+
     pub fn ui_click(&self) {
         self.audio
             .play("gui.button.press", None, UI_CLICK_VOLUME, 1.0);
