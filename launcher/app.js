@@ -1658,6 +1658,7 @@ const MODS = [
   ["TNT countdown", "Visual", "Shows the seconds left above lit TNT."],
   ["Chunk borders", "Visual", "Draws lines on the edges of the chunk you stand in, like F3+G."],
   ["Hitbox", "Visual", "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach."],
+  ["Kill sounds", "Visual", "Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it."],
   ["Scrollable tooltips", "Visual", "Scroll item tooltips that are taller than the screen with the mouse wheel."],
   ["Environment", "Visual", "Sets your own time of day, weather, fog and clouds. Only you see it."],
   ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],

@@ -63,6 +63,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
 | `hitbox` | Hitbox | Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach. | Off |
+| `kill_sounds` | Kill sounds | Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it. | Off |
 | `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |
 | `environment` | Environment | Sets your own time of day, weather, fog and clouds. Only you see it. | Off |
 | `fullbright` | Fullbright | Lights up dark caves and nights so you can see everything. | Off |

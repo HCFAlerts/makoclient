@@ -2263,6 +2263,17 @@ impl App {
                 }
                 self.mods.combo.hurt(id, own, now);
             }
+            if event == EntityEvent::Death && own != Some(id) {
+                let players_only = self
+                    .mods
+                    .config
+                    .flag(mako_mods::KILL_SOUNDS, "players_only");
+                if self.mods.kills.died(id, players_only, now)
+                    && let Some((sound, volume)) = self.mods.kill_sound()
+                {
+                    self.sounds.local(sound, volume);
+                }
+            }
         }
         if let Some(dimension) = changes.dimension
             && let Some(gfx) = self.gfx.as_mut()
@@ -2834,6 +2845,7 @@ impl App {
         let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
         let combo = &mut self.mods.combo;
+        let kills = &mut self.mods.kills;
         let cooldowns = &mut self.mods.cooldowns;
         let particles = &mut self.particles;
         let visual = self.mods.visual;
@@ -3098,6 +3110,7 @@ impl App {
                                 if other {
                                     combo.attack(id, Instant::now());
                                 }
+                                kills.attack(id, other, Instant::now());
                                 particles.attack(world, player, id);
                                 if local
                                     && !other

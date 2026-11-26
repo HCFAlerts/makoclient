@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, ServerPolicy,
-    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
+    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, KillTracker, ModConfig,
+    ServerPolicy, SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -36,6 +36,7 @@ pub struct Mods {
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub combo: Combo,
+    pub kills: KillTracker,
     pub stopwatch: Stopwatch,
     pub cooldowns: Cooldowns,
     pub memory: ProcessMemory,
@@ -89,6 +90,7 @@ impl Mods {
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             combo: Combo::default(),
+            kills: KillTracker::default(),
             stopwatch: Stopwatch::default(),
             cooldowns: Cooldowns::default(),
             memory: ProcessMemory::default(),
@@ -126,6 +128,20 @@ impl Mods {
 
     pub fn active(&self, id: &str) -> bool {
         self.config.enabled(id) && self.policy.allows(id)
+    }
+
+    pub fn kill_sound(&self) -> Option<(&'static str, f32)> {
+        if !self.active(mako_mods::KILL_SOUNDS) {
+            return None;
+        }
+        let volume = match self.config.value(mako_mods::KILL_SOUNDS, "volume") {
+            Some(mako_mods::SettingValue::Number(v)) if v.is_finite() => {
+                (v / 100.0).clamp(0.0, 1.0)
+            }
+            _ => 0.8,
+        };
+        let sound = self.config.choice(mako_mods::KILL_SOUNDS, "sound");
+        Some((mako_mods::kill_sound_event(sound), volume))
     }
 
     pub fn fly_boost(&self) -> f32 {
@@ -211,6 +227,7 @@ impl Mods {
         self.left_clicks.clear();
         self.right_clicks.clear();
         self.combo.reset();
+        self.kills.reset();
         self.cooldowns.reset();
         self.freelook.end();
         self.sneak.release();
@@ -404,6 +421,7 @@ mod tests {
             mako_mods::BLOCK_INFO,
             mako_mods::CHUNK_BORDERS,
             mako_mods::HITBOX,
+            mako_mods::KILL_SOUNDS,
             mako_mods::SCROLL_TOOLTIPS,
             mako_mods::GLINT_COLOR,
             mako_mods::PARTICLE_CHANGER,
@@ -416,7 +434,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","kill_sounds","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         assert_eq!(mods.chunk_borders, None);
