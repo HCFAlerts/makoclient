@@ -3892,7 +3892,7 @@ impl App {
         } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
             let hash = request.hash;
             let (sender, receiver) = channel();
-            let cache = cache_dir().map(|path| path.with_file_name("server-resource-packs"));
+            let cache = cache_dir().map(|dir| packs::cache_folder(&dir));
             let cancelled = Arc::new(AtomicBool::new(false));
             let (worker_hash, worker_cancelled) = (hash.clone(), cancelled.clone());
             match std::thread::Builder::new()
