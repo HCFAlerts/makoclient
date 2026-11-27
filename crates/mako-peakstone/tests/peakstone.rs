@@ -446,3 +446,18 @@ fn a_mod_must_ship_mod_wasm_as_its_entry() {
         PackageError::Missing("mod.wasm".to_owned())
     );
 }
+
+#[test]
+fn builtin_ids_have_a_valid_catalog_form() {
+    use mako_peakstone::catalog::{catalog_id, valid_id};
+    assert_eq!(catalog_id("toggle_sprint"), "toggle-sprint");
+    assert_eq!(catalog_id("keystrokes"), "keystrokes");
+    for id in [
+        "toggle_sprint",
+        "armor_status",
+        "combo_counter",
+        "nick_hider",
+    ] {
+        assert!(valid_id(&catalog_id(id)), "{id}");
+    }
+}
