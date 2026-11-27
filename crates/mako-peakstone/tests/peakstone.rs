@@ -49,9 +49,19 @@ fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn manifest(id: &str, version: &str, permissions: &[&str]) -> Vec<u8> {
+    manifest_with(id, version, &["1.8.9"], permissions, "mod.wasm")
+}
+
+fn manifest_with(
+    id: &str,
+    version: &str,
+    games: &[&str],
+    permissions: &[&str],
+    entry: &str,
+) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "id": id, "name": "Keystrokes", "version": version, "content_type": "mako_mod", "mako_api": 1,
-        "game_versions": ["1.8.9"], "entry": "mod.wasm", "permissions": permissions,
+        "game_versions": games, "entry": entry, "permissions": permissions,
         "author": "Mako", "license": "Proprietary"
     }))
     .unwrap()
@@ -70,9 +80,13 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn entry(bytes: &[u8], signature: String) -> (Project, Version) {
+    entry_with(bytes, signature, "1.0.0", &["1.8.9"])
+}
+
+fn entry_with(bytes: &[u8], signature: String, v: &str, games: &[&str]) -> (Project, Version) {
     let version = Version {
-        version: "1.0.0".to_owned(),
-        game_versions: vec!["1.8.9".to_owned()],
+        version: v.to_owned(),
+        game_versions: games.iter().map(|g| (*g).to_owned()).collect(),
         mako_api: 1,
         content_type: "mako_mod".to_owned(),
         file: Some(FileRef {
@@ -346,4 +360,89 @@ fn install_links() {
     ] {
         assert_eq!(parse_install_link(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_malformed_version_drops_only_itself() {
+    let file = serde_json::json!({"url": "https://peakstone.app/f.mpk", "sha256": "a".repeat(64), "size": 10});
+    let v = |version: &str, api: serde_json::Value| serde_json::json!({"version": version, "game_versions": ["1.8.9"], "mako_api": api, "content_type": "mako_mod", "file": file, "signature": "s", "key_id": "ps1"});
+    let body = snapshot_json(
+        "c_000001",
+        serde_json::json!([
+            {"id": "fps", "content_type": "mako_mod", "name": "FPS", "versions": [v("1.0.0", serde_json::json!(1))]},
+            {"id": "keystrokes", "content_type": "mako_mod", "name": "Keystrokes", "versions": [v("1.0.0", serde_json::json!("1")), v("1.1.0", serde_json::json!(1))]},
+            {"id": "broken", "content_type": "mako_mod", "name": 5},
+            "not an object",
+        ]),
+    );
+    let s = Snapshot::parse(&body).unwrap();
+    let ids: Vec<&str> = s.projects.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["fps", "keystrokes"]);
+    let kept: Vec<&str> = s
+        .project("keystrokes")
+        .unwrap()
+        .versions
+        .iter()
+        .map(|v| v.version.as_str())
+        .collect();
+    assert_eq!(kept, ["1.1.0"]);
+}
+
+#[test]
+fn a_game_line_package_installs_for_its_concrete_versions() {
+    let s = Signer::new();
+    let bytes = package(&manifest_with(
+        "keystrokes",
+        "1.0.0",
+        &["26.x"],
+        &["hud", "input"],
+        "mod.wasm",
+    ));
+    let (project, version) = entry_with(&bytes, s.sign(&bytes), "1.0.0", &["26.x"]);
+    let ok = verify_package(bytes, &project, &version, &[s.key("ps1")]).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    assert!(install(root.path(), "26.1", &ok).is_ok());
+    assert!(install(root.path(), "27.1", &ok).is_err());
+    assert!(install(root.path(), "26.x", &ok).is_err());
+}
+
+#[test]
+fn versions_that_differ_only_in_case_never_overwrite_each_other() {
+    let s = Signer::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut results = Vec::new();
+    for v in ["1.0.0-rc1", "1.0.0-RC1"] {
+        let bytes = package(&manifest("keystrokes", v, &["hud", "input"]));
+        let (project, version) = entry_with(&bytes, s.sign(&bytes), v, &["1.8.9"]);
+        let ok = verify_package(bytes, &project, &version, &[s.key("ps1")]).unwrap();
+        results.push(install(root.path(), "1.8.9", &ok).map_err(|e| e.kind()));
+    }
+    assert!(results[0].is_ok());
+    assert_eq!(results[1], Err(std::io::ErrorKind::AlreadyExists));
+}
+
+#[test]
+fn a_mod_must_ship_mod_wasm_as_its_entry() {
+    let s = Signer::new();
+    let m = manifest_with(
+        "keystrokes",
+        "1.0.0",
+        &["1.8.9"],
+        &["hud", "input"],
+        "icon.png",
+    );
+    let bytes = zip_of(&[("manifest.json", &m), ("icon.png", b"png")]);
+    let (project, version) = entry(&bytes, s.sign(&bytes));
+    assert!(matches!(
+        verify_package(bytes, &project, &version, &[s.key("ps1")]).unwrap_err(),
+        PackageError::Manifest(_)
+    ));
+
+    let m = manifest("keystrokes", "1.0.0", &["hud", "input"]);
+    let bytes = zip_of(&[("manifest.json", &m), ("icon.png", b"png")]);
+    let (project, version) = entry(&bytes, s.sign(&bytes));
+    assert_eq!(
+        verify_package(bytes, &project, &version, &[s.key("ps1")]).unwrap_err(),
+        PackageError::Missing("mod.wasm".to_owned())
+    );
 }

@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::catalog::{valid_game_version, valid_id, valid_version};
+use crate::catalog::{supports_game, valid_game_version, valid_id, valid_version};
 use crate::package::Verified;
 
 fn invalid(msg: &str) -> io::Error {
@@ -38,13 +38,44 @@ pub fn package_path(
         .join(format!("{version}.mpk")))
 }
 
-/// Stores a verified package for one game version it supports.
+/// Another stored version whose file name differs from `name` only in case. On Windows and macOS file systems the two
+/// would be the same file.
+fn case_clash(dir: &Path, name: &str) -> io::Result<bool> {
+    let entries = match fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let other = entry?.file_name().to_string_lossy().into_owned();
+        if other != name && other.eq_ignore_ascii_case(name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Stores a verified package for a concrete game version it supports (`26.1` is covered by `26.x`).
 pub fn install(root: &Path, game_version: &str, package: &Verified) -> io::Result<PathBuf> {
     let m = &package.manifest;
-    if !m.game_versions.iter().any(|g| g == game_version) {
+    if game_version.ends_with(".x") {
+        return Err(invalid(
+            "install for a concrete game version, not a whole line",
+        ));
+    }
+    if !supports_game(&m.game_versions, game_version) {
         return Err(invalid("the package does not support this game version"));
     }
     let path = package_path(root, game_version, &m.id, &m.version)?;
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(invalid("no package folder"));
+    };
+    if case_clash(dir, &name.to_string_lossy())? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a version that differs only in case is already installed",
+        ));
+    }
     write_atomic(&path, package.bytes())?;
     Ok(path)
 }

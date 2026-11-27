@@ -152,28 +152,69 @@ fn usable_version(v: &Version, built_in: bool) -> bool {
     }
 }
 
+/// Does a version that lists `supported` run on the concrete game version `game`? Exact match, or a line entry
+/// (`26.x`) covering every `26.*`.
+pub fn supports_game(supported: &[String], game: &str) -> bool {
+    let line = game.split('.').next().unwrap_or(game);
+    supported
+        .iter()
+        .any(|g| g == game || g.strip_suffix(".x") == Some(line))
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    schema: u32,
+    generated: String,
+    cursor: String,
+    #[serde(default)]
+    projects: Vec<serde_json::Value>,
+}
+
+/// One project, decoded on its own; each version is decoded on its own too, so a malformed version drops only itself.
+fn decode_project(mut value: serde_json::Value) -> Option<Project> {
+    let versions = match value.as_object_mut()?.remove("versions") {
+        Some(serde_json::Value::Array(v)) => v,
+        _ => Vec::new(),
+    };
+    let mut project: Project = serde_json::from_value(value).ok()?;
+    if !valid_id(&project.id) {
+        return None;
+    }
+    project.versions = versions
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Version>(v).ok())
+        .filter(|v| usable_version(v, project.built_in))
+        .collect();
+    Some(project)
+}
+
 impl Snapshot {
-    /// Parses a snapshot. Projects and versions that break the contract are dropped, so one bad entry never hides the
-    /// rest of the catalog; unknown fields are ignored.
+    /// Parses a snapshot. Projects and versions that are malformed or break the contract are dropped one by one, so
+    /// one bad entry never hides the rest of the catalog; unknown fields are ignored.
     pub fn parse(body: &[u8]) -> Result<Snapshot, CatalogError> {
         if body.len() > MAX_SNAPSHOT_BYTES {
             return Err(CatalogError::TooLarge);
         }
-        let mut snapshot: Snapshot = serde_json::from_slice(body)?;
-        if snapshot.schema != SCHEMA {
-            return Err(CatalogError::Schema(snapshot.schema));
+        let envelope: Envelope = serde_json::from_slice(body)?;
+        if envelope.schema != SCHEMA {
+            return Err(CatalogError::Schema(envelope.schema));
         }
-        if parse_cursor(&snapshot.cursor).is_none() {
-            return Err(CatalogError::Cursor(snapshot.cursor));
-        }
-        snapshot.projects.retain(|p| valid_id(&p.id));
-        for p in &mut snapshot.projects {
-            let built_in = p.built_in;
-            p.versions.retain(|v| usable_version(v, built_in));
+        if parse_cursor(&envelope.cursor).is_none() {
+            return Err(CatalogError::Cursor(envelope.cursor));
         }
         let mut seen = std::collections::HashSet::new();
-        snapshot.projects.retain(|p| seen.insert(p.id.clone()));
-        Ok(snapshot)
+        let projects = envelope
+            .projects
+            .into_iter()
+            .filter_map(decode_project)
+            .filter(|p| seen.insert(p.id.clone()))
+            .collect();
+        Ok(Snapshot {
+            schema: envelope.schema,
+            generated: envelope.generated,
+            cursor: envelope.cursor,
+            projects,
+        })
     }
 
     pub fn cursor_seq(&self) -> u64 {

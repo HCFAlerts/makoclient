@@ -12,6 +12,8 @@ use crate::catalog::{MAKO_API, PERMISSIONS, Project, Version};
 pub const MAX_UNPACKED_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 1000;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+/// The module of a `mako_mod` (contract v1, "Package").
+pub const MOD_ENTRY: &str = "mod.wasm";
 
 /// A Peakstone signing key: `id` is the catalog's `key_id`, `public_key` the minisign public key in base64 (`RW...`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,8 +147,13 @@ fn read_manifest(bytes: &[u8], content_type: &str) -> Result<Manifest, PackageEr
             .entry
             .clone()
             .ok_or_else(|| PackageError::Manifest("a mako_mod needs `entry`".to_owned()))?;
-        if !names.contains(&entry) {
-            return Err(PackageError::Missing(entry));
+        if entry != MOD_ENTRY {
+            return Err(PackageError::Manifest(format!(
+                "`entry` must be {MOD_ENTRY}"
+            )));
+        }
+        if !names.contains(MOD_ENTRY) {
+            return Err(PackageError::Missing(MOD_ENTRY.to_owned()));
         }
     }
     Ok(manifest)
