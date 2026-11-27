@@ -197,6 +197,7 @@ pub const STYLE_KEYS: &[&str] = &[
 ];
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle", "Snap"];
+pub const KILL_SOUND_NAMES: &[&str] = &["Experience orb", "Level up", "Pling", "Anvil"];
 pub const COUNTER_ITEMS: &[&str] = &[
     "Arrows",
     "Golden apples",
@@ -1110,6 +1111,41 @@ pub const BUILTIN: &[ModInfo] = &[
         )],
     },
     ModInfo {
+        id: crate::NAMETAG,
+        name: "Nametag",
+        description: "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle(
+                "show_own",
+                "Show own nametag",
+                "Draws your own name tag above your head in third person. Only you see it.",
+                false,
+            ),
+            toggle(
+                "background",
+                "Background",
+                "Draws the dark box behind the name tag text, like vanilla.",
+                true,
+            ),
+            toggle(
+                "shadow",
+                "Text shadow",
+                "Draws a dark shadow behind the name tag text.",
+                false,
+            ),
+            range(
+                "scale",
+                "Scale",
+                "How big name tags are. 1.0 is the vanilla size.",
+                (0.5, 2.0, 0.1),
+                1.0,
+            ),
+        ],
+    },
+    ModInfo {
         id: crate::GLINT_COLOR,
         name: "Glint color",
         description: "Changes the color and speed of the enchantment glint.",
@@ -1317,7 +1353,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows the items of your inventory on the screen.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.7, 0.8)),
+        hud: Some((0.54, 0.6)),
         settings: &[
             toggle(
                 "slots",
@@ -1660,6 +1696,29 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::ACTION_BAR,
+        name: "Action bar",
+        description: "Moves and resizes the text above the hotbar that servers send. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: Some((0.5, 0.73)),
+        settings: &[
+            toggle(
+                "shadow",
+                "Text shadow",
+                "Draws a shadow behind the text. Vanilla has none.",
+                false,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
         id: crate::TNT_COUNTDOWN,
         name: "TNT countdown",
         description: "Shows the seconds left above lit TNT.",
@@ -1708,6 +1767,84 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Color of the corner lines of nearby chunks.",
                 0xff5555ff,
                 false,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::HITBOX,
+        name: "Hitbox",
+        description: "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color(
+                "players",
+                "Players",
+                "Color of player hitboxes.",
+                0xffffffff,
+                false,
+            ),
+            color(
+                "mobs",
+                "Mobs",
+                "Color of mob and animal hitboxes.",
+                0xffffffff,
+                false,
+            ),
+            color(
+                "other",
+                "Other",
+                "Color of dropped items, arrows and other objects.",
+                0xffffffff,
+                false,
+            ),
+        ],
+    },
+    ModInfo {
+        id: crate::ITEMS_2D,
+        name: "2D items",
+        description: "Draws dropped items as flat pictures that face you, one per stack. Blocks stay 3D. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
+    },
+    ModInfo {
+        id: crate::ITEM_PHYSICS,
+        name: "Item physics",
+        description: "Dropped items lie flat on the ground instead of floating and spinning. Drawing only: where items are and when you pick them up stays vanilla.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[],
+    },
+    ModInfo {
+        id: crate::KILL_SOUNDS,
+        name: "Kill sounds",
+        description: "Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            choice(
+                "sound",
+                "Sound",
+                "Which sound plays when you get a kill.",
+                KILL_SOUND_NAMES,
+            ),
+            range(
+                "volume",
+                "Volume",
+                "How loud the kill sound is.",
+                (10.0, 100.0, 5.0),
+                80.0,
+            ),
+            toggle(
+                "players_only",
+                "Players only",
+                "Plays the sound only for players. Turn it off to hear it for mobs and animals too.",
+                true,
             ),
         ],
     },

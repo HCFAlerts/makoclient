@@ -25,10 +25,9 @@ use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
-use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard,
+    FrameContent, Frustum, HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
     MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
     Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -38,9 +37,9 @@ use mako_world::entities::META_ALWAYS_NAME;
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SECTIONS_PER_COLUMN,
-    SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium,
+    OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate,
+    SECTIONS_PER_COLUMN, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -59,6 +58,7 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
+use crate::chat_badge;
 use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
@@ -342,7 +342,7 @@ pub struct App {
     map_slots: MapSlots,
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
-    skins: Skins,
+    skins: Arc<Skins>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -587,6 +587,7 @@ pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_cloud_settings(cloud_settings(options));
     renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
     renderer.set_view_bobbing(options.view_bobbing);
+    mako_render::mesh_queue::set_worker_limit(usize::from(options.mesh_threads));
 }
 pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
     let load = || -> Result<_> {
@@ -653,7 +654,13 @@ fn set_footprint(renderer: &mut Renderer, footprint: Option<&Image>) {
 }
 
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
-    let load = || -> Result<_> { Ok(gui_assets(&mut version(Vec::new())?)?) };
+    let load = || -> Result<_> {
+        let mut jar = version(Vec::new())?;
+        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let skins = jar.default_skins()?;
+        heads::paste(&mut gui, &skins.0, &skins.1);
+        Ok((gui, icons))
+    };
     match load() {
         Ok(loaded) => Some(loaded),
         Err(error) => {
@@ -759,6 +766,7 @@ impl ClientAssets {
     fn apply(
         self,
         renderer: &mut Renderer,
+        skin_cache: Arc<Skins>,
     ) -> (BitmapFont, Arc<ItemIcons>, Arc<Translations>, bool) {
         renderer.set_gui_atlas(&self.gui);
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
@@ -789,7 +797,7 @@ impl ClientAssets {
         set_footprint(renderer, self.footprint.as_ref());
         (
             BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
-            Arc::new(self.icons),
+            Arc::new(self.icons.with_skins(skin_cache)),
             Arc::new(self.lang),
             skins,
         )
@@ -911,8 +919,17 @@ const OBJECT_MINECART: u8 = 10;
 const OBJECT_TNT: u8 = 50;
 const OBJECT_FALLING_BLOCK: u8 = 70;
 const BLOCK_TNT: u16 = 46;
+const BLOCK_SOUL_SAND: u16 = 88;
 const TNT_FUSE: f32 = crate::tnt_timer::FUSE_TICKS as f32;
 const META_CART_BLOCK: usize = 20;
+
+const ROD_HAND_HEIGHT: f32 = 1.0;
+const ROD_HAND_REACH: f32 = 0.5;
+
+fn rod_hand(base: Vec3, body_yaw: f32) -> Vec3 {
+    let (sin, cos) = body_yaw.to_radians().sin_cos();
+    base + Vec3::new(-sin, 0.0, cos) * ROD_HAND_REACH
+}
 
 fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
     let damage = entity.meta_float(META_CART_DAMAGE) - partial;
@@ -1152,7 +1169,7 @@ impl App {
             map_slots: MapSlots::default(),
             needles: Needles::default(),
             spawn_point: None,
-            skins: Skins::new(cache_dir()),
+            skins: Arc::new(Skins::new(cache_dir())),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -1406,7 +1423,7 @@ impl App {
                     renderer.set_gui_atlas(&gui);
                     self.font = BitmapFont::from_atlas(&gui)
                         .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
-                    self.item_icons = Arc::new(icons);
+                    self.item_icons = Arc::new(icons.with_skins(self.skins.clone()));
                     self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
                 }
@@ -1446,7 +1463,8 @@ impl App {
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
-        (self.font, self.item_icons, self.lang, self.skins_loaded) = assets.apply(renderer);
+        (self.font, self.item_icons, self.lang, self.skins_loaded) =
+            assets.apply(renderer, self.skins.clone());
         self.particles.set_items(self.item_icons.clone());
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
@@ -2186,6 +2204,33 @@ impl App {
                     self.menu.account_failed(message);
                 }
             }
+            MenuEvent::AddAccount { code } => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.add_account(code),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::CancelAdd => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.cancel_add(),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::RemoveAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.remove(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
             MenuEvent::ImportLater => {
                 self.import_offer_source = None;
                 if let Some(importer) = self.mod_menu.importer_mut() {
@@ -2261,6 +2306,17 @@ impl App {
                     self.view_hurt.hurt();
                 }
                 self.mods.combo.hurt(id, own, now);
+            }
+            if event == EntityEvent::Death && own != Some(id) {
+                let players_only = self
+                    .mods
+                    .config
+                    .flag(mako_mods::KILL_SOUNDS, "players_only");
+                if self.mods.kills.died(id, players_only, now)
+                    && let Some((sound, volume)) = self.mods.kill_sound()
+                {
+                    self.sounds.local(sound, volume);
+                }
             }
         }
         if let Some(dimension) = changes.dimension
@@ -2416,6 +2472,16 @@ impl App {
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
             self.hud.server_ui.mask_chat(&mut pieces);
+            if *position != 2 {
+                let ui = &self.hud.server_ui;
+                let names = self
+                    .world
+                    .players
+                    .iter()
+                    .filter(|info| ui.has_badge(info.uuid))
+                    .map(|info| info.name.as_str());
+                chat_badge::insert(&mut pieces, names, self.font.char_advance(' '));
+            }
             self.hud.push_chat_styled(&pieces, *position, now);
         }
         if let Some(matches) = changes.tab_complete {
@@ -2833,6 +2899,7 @@ impl App {
         let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
         let combo = &mut self.mods.combo;
+        let kills = &mut self.mods.kills;
         let cooldowns = &mut self.mods.cooldowns;
         let particles = &mut self.particles;
         let visual = self.mods.visual;
@@ -2957,7 +3024,7 @@ impl App {
                         survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
@@ -3054,7 +3121,7 @@ impl App {
                             );
                         }
                         for [x, y, z] in changed {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     let own = [player.x, player.y, player.z];
@@ -3097,6 +3164,7 @@ impl App {
                                 if other {
                                     combo.attack(id, Instant::now());
                                 }
+                                kills.attack(id, other, Instant::now());
                                 particles.attack(world, player, id);
                                 if local
                                     && !other
@@ -3128,7 +3196,7 @@ impl App {
                                 }
                             }
                             ClickAction::Changed { block: [x, y, z] } => {
-                                sections_affected_by(x, y, z, broken);
+                                world.relight_block(x, y, z, broken);
                             }
                             ClickAction::InteractAt { id, hit } => {
                                 if let Some(net) = net {
@@ -3282,7 +3350,7 @@ impl App {
         }
         self.settle_local_sleep();
         for [x, y, z] in self.sim.cleared.drain(..) {
-            sections_affected_by(x, y, z, &mut self.broken);
+            self.world.relight_block(x, y, z, &mut self.broken);
         }
         if self.survival.is_some() {
             for (id, event) in self.mobs.drain_events() {
@@ -3824,7 +3892,7 @@ impl App {
         } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
             let hash = request.hash;
             let (sender, receiver) = channel();
-            let cache = cache_dir().map(|path| path.with_file_name("server-resource-packs"));
+            let cache = cache_dir().map(|dir| packs::cache_folder(&dir));
             let cancelled = Arc::new(AtomicBool::new(false));
             let (worker_hash, worker_cancelled) = (hash.clone(), cancelled.clone());
             match std::thread::Builder::new()
@@ -4282,6 +4350,11 @@ impl App {
                 log::warn!("ignored a new session for {} while in game", session.name);
             }
             LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Adding(progress) => {
+                if self.menu.add_progress(progress) {
+                    self.request_accounts();
+                }
+            }
             LinkEvent::Failed(message) => self.menu.account_failed(message),
             LinkEvent::Closed => {
                 self.hud.account_switch = false;
@@ -4376,13 +4449,13 @@ impl App {
             first.pitch = camera_pitch(pitch);
         }
         if let Some((position, yaw, pitch)) = self.spectated_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
         }
         if let Some((position, yaw, pitch)) = self.sleeping_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
@@ -4615,6 +4688,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: None,
             doll: hud_doll,
             sample: false,
         };
@@ -5319,11 +5393,18 @@ impl App {
             mako_particles::death_puff(&mut self.particles.system, [x, y, z], width, height);
         }
     }
+    fn entity_distance_squared(&self) -> Option<f32> {
+        self.game_options
+            .entity_distance_blocks()
+            .map(|blocks| blocks * blocks)
+    }
+
     fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
         }
         let t = self.animator.partial();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let health = (self.mods.active(mako_mods::HEALTH_INDICATOR)
             && self.mods.config.flag(mako_mods::HEALTH_INDICATOR, "mobs"))
@@ -5339,6 +5420,9 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if cap.is_some_and(|cap| sample.position.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && sample.position.distance_squared(camera.position) >= range * range
             {
@@ -5378,8 +5462,8 @@ impl App {
             if !entity.is_invisible() {
                 mesh.mob(&instance);
             }
-            if let Some(worn) = entity.equipment[SLOT_HELD]
-                && let Some(held) = self.item_icons.held(&worn)
+            if let Some(worn) = entity.equipment[SLOT_HELD].as_ref()
+                && let Some(held) = self.item_icons.held(worn)
             {
                 mesh.mob_held(&instance, &held);
             }
@@ -5540,8 +5624,11 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let cap = self.entity_distance_squared();
         let frustum = self.view_frustum(camera);
         let tnt_countdown = self.mods.active(mako_mods::TNT_COUNTDOWN) && !self.hud.hidden;
+        let item_physics = self.mods.active(mako_mods::ITEM_PHYSICS);
+        let items_2d = self.mods.active(mako_mods::ITEMS_2D);
         let viewer = self.label_viewer(camera);
         let mut tnt_text = String::new();
         for (id, entity) in self.world.entities.iter() {
@@ -5572,6 +5659,9 @@ impl App {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            if cap.is_some_and(|cap| pos.distance_squared(camera.position) >= cap) {
+                continue;
+            }
             if let Some(range) = entity.render_range()
                 && pos.distance_squared(camera.position) >= range * range
             {
@@ -5591,7 +5681,9 @@ impl App {
                 continue;
             }
             let lamp_at = |at: Vec3| lighting.at(&self.world, at);
-            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = entity.equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -5606,10 +5698,18 @@ impl App {
                     OBJECT_ITEM => {
                         let Some(held) = &held else { continue };
                         let hover = mako_physics::hover_start(*id);
-                        let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
                         let bob = mako_physics::item_bob(age, hover);
                         let lamp = lamp_at(pos + Vec3::Y * 0.3);
-                        mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                        if item_physics {
+                            let floor = resting_floor(pos, |x, y, z| self.world.block(x, y, z));
+                            mesh.item_entity_resting(floor, hover, entity.count, held, lamp);
+                        } else if items_2d && !held.model.block {
+                            let basis = (right, up, -forward);
+                            mesh.item_entity_facing(pos, bob, held, basis, lamp);
+                        } else {
+                            let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
+                            mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                        }
                     }
                     OBJECT_FALLING_BLOCK => {
                         let mut worn = Worn::plain((data & 0xfff) as u16);
@@ -5736,6 +5836,7 @@ impl App {
                                     icons: &map.icons,
                                 });
                         let framed_map = entity.equipment[SLOT_HELD]
+                            .as_ref()
                             .is_some_and(|worn| worn.item == ITEM_FILLED_MAP);
                         let content = if framed_map {
                             FrameContent::Map(card.as_ref())
@@ -5758,7 +5859,7 @@ impl App {
                             armour: gear::armour_from(&entity.equipment),
                             hurt,
                         };
-                        let crown = self.head_item(&entity.equipment);
+                        let crown = gear::head_item(&self.item_icons, &entity.equipment);
                         mesh.armor_stand(
                             &stand,
                             held.as_ref(),
@@ -5806,21 +5907,25 @@ impl App {
     }
 
     fn owner_hand(&self, owner: i32) -> Option<Vec3> {
-        if let Some(entity) = self.world.entities.get(owner) {
-            let (x, y, z) = entity.pos.to_blocks();
-            let (sin, cos) = entity.yaw_degrees().to_radians().sin_cos();
-            return Some(Vec3::new(
-                x as f32 - sin * 0.5,
-                y as f32 + 1.0,
-                z as f32 + cos * 0.5,
+        if self.world.entities.get(owner).is_some() {
+            let sample = self.animator.get(owner)?.sample(self.animator.partial());
+            return Some(rod_hand(
+                sample.position + Vec3::Y * ROD_HAND_HEIGHT,
+                sample.body_yaw,
             ));
         }
         let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
         if own != owner || !self.sim.is_active() {
             return None;
         }
-        let (sin, cos) = self.sim.player.yaw.to_radians().sin_cos();
-        Some(self.sim.eye_position() - Vec3::Y * 0.3 + Vec3::new(-sin, 0.0, cos) * 0.5)
+        let yaw = if self.view_perspective().is_third() {
+            self.self_model
+                .sample()
+                .map_or(self.sim.player.yaw, |sample| sample.body_yaw)
+        } else {
+            self.sim.player.yaw
+        };
+        Some(rod_hand(self.sim.eye_position() - Vec3::Y * 0.3, yaw))
     }
 
     fn leash_anchor(&self, id: i32, partial: f32) -> Option<Vec3> {
@@ -5875,7 +5980,7 @@ impl App {
             &self.world,
             camera.position.to_array(),
             self.mobs_loaded,
-            |url| skins.texture(Kind::Skin, url),
+            |owner| skins.skull(owner),
             |at| lighting.at(&self.world, at),
         );
     }
@@ -5955,6 +6060,7 @@ impl App {
                 .config
                 .flag(mako_mods::HEALTH_INDICATOR, "players");
         let health_style = health_tag::Style::read(&self.mods.config);
+        let style = self.name_tag_style();
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
@@ -6012,14 +6118,14 @@ impl App {
                             sneaking,
                         ),
                     });
-                let held_item = entity.equipment[SLOT_HELD];
+                let held_item = entity.equipment[SLOT_HELD].as_ref();
                 let held = held_item.and_then(|worn| match self.use_draw.get(id) {
                     Some(&drawn) if worn.item == ITEM_BOW => {
-                        self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                        self.item_icons.held_named(hand::bow_model(drawn), worn)
                     }
-                    _ => self.item_icons.held(&worn),
+                    _ => self.item_icons.held(worn),
                 });
-                let crown = self.head_item(&entity.equipment);
+                let crown = gear::head_item(&self.item_icons, &entity.equipment);
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
@@ -6034,7 +6140,7 @@ impl App {
                         age: sample.age,
                         swing: sample.swing,
                         sneaking,
-                        arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
+                        arm: gear::arm_pose(held_item, entity.is_using_item()),
                     },
                     model: look.model,
                     textured: self.skins_loaded,
@@ -6108,7 +6214,7 @@ impl App {
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_badged(
+            mesh.label_styled(
                 line,
                 (right, up),
                 spans_width(&self.font, &tag.name),
@@ -6116,8 +6222,8 @@ impl App {
                     colored_glyphs(&self.font, &tag.name),
                     span_lines(&self.font, &tag.name),
                 ),
-                sneaking,
-                self.hud.server_ui.has_badge(uuid),
+                (sneaking, self.hud.server_ui.has_badge(uuid)),
+                style,
             );
         }
         self.push_own_name_tag(mesh, (right, up));
@@ -6128,10 +6234,12 @@ impl App {
             && let Some(sample) = self.self_model.sample()
         {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
-            let crown = self.head_item(&equipment);
+            let crown = gear::head_item(&self.item_icons, &equipment);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -6146,7 +6254,15 @@ impl App {
     }
 
     fn shows_own_name_tag(&self) -> bool {
-        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
+        let wanted = match self.mods.nametag {
+            Some(tag) => tag.show_own,
+            None => self.game_options.own_name_tag,
+        };
+        wanted && self.mods.cosmetics_allowed()
+    }
+
+    fn name_tag_style(&self) -> LabelStyle {
+        self.mods.nametag.map(|tag| tag.style).unwrap_or_default()
     }
 
     fn push_own_name_tag(&self, mesh: &mut EntityMesh, axes: (Vec3, Vec3)) {
@@ -6173,7 +6289,7 @@ impl App {
         let player = &self.sim.player;
         let sneaking = player.sneaking;
         let feet = self.sim.eye_position() - Vec3::Y * player.eye_height();
-        mesh.label_badged(
+        mesh.label_styled(
             name_tag_anchor(feet, sneaking),
             axes,
             spans_width(&self.font, &tag.name),
@@ -6181,8 +6297,8 @@ impl App {
                 colored_glyphs(&self.font, &tag.name),
                 span_lines(&self.font, &tag.name),
             ),
-            sneaking,
-            ui.has_badge(info.uuid),
+            (sneaking, ui.has_badge(info.uuid)),
+            self.name_tag_style(),
         );
     }
 
@@ -6302,15 +6418,6 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
-    fn head_item(&self, equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<HeadItem<'_>> {
-        let (worn, skull) = gear::head_item(equipment)?;
-        let held = self
-            .item_icons
-            .held(&worn)
-            .filter(|held| held.model.block)?;
-        Some(HeadItem { held, skull })
-    }
-
     fn own_instance(
         &self,
         sample: &Sample,
@@ -6387,7 +6494,7 @@ impl App {
         );
         let light = pose.light(self.sim.player.yaw);
         let invisible = self.particles.own_potion.invisible;
-        let Some(worn) = self.hand.shown().copied() else {
+        let Some(worn) = self.hand.shown() else {
             if !invisible {
                 let look = self.own_look();
                 mesh.hand_arm(
@@ -6420,9 +6527,9 @@ impl App {
         }
         let held = match pose.using {
             HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
-                self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                self.item_icons.held_named(hand::bow_model(drawn), worn)
             }
-            _ => self.item_icons.held(&worn),
+            _ => self.item_icons.held(worn),
         };
         if let Some(held) = held {
             let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
@@ -6480,7 +6587,7 @@ impl App {
                 let EntityKind::Object { kind, .. } = entity.kind else {
                     return None;
                 };
-                let worn = entity.equipment[SLOT_HELD]?;
+                let worn = entity.equipment[SLOT_HELD].as_ref()?;
                 if kind != OBJECT_ITEM_FRAME || worn.item != ITEM_FILLED_MAP {
                     return None;
                 }
@@ -6546,13 +6653,17 @@ impl App {
         }
         if let Some(sample) = self.self_model.sample_at(1.0) {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
-            mesh.inventory_player_held(
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
+            let crown = gear::head_item(&self.item_icons, &equipment);
+            mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
                 preview.scale,
                 held.as_ref(),
+                crown.as_ref(),
             );
         }
     }
@@ -6673,9 +6784,11 @@ impl App {
             }
         }
         if self.hitboxes {
+            let colors = self.mods.hitbox.unwrap_or_default();
             for (_, entity) in self.world.entities.iter() {
                 let (min, max) = debug_screen::hitbox_bounds(entity);
-                boxes.wire(min, max, rgba(0xffffff, 1.0));
+                let color = colors.color(&entity.kind);
+                boxes.wire(min, max, rgba(color >> 8, (color & 0xff) as f32 / 255.0));
             }
         }
     }
@@ -7238,7 +7351,9 @@ impl App {
         let water_view = self.water_view(&sky_state);
         let overlay_view = self.overlay_view(dt);
         if let Some(gfx) = &mut self.gfx {
-            gfx.renderer.advance_block_animations(f64::from(dt));
+            if self.game_options.animated_textures {
+                gfx.renderer.advance_block_animations(f64::from(dt));
+            }
             gfx.renderer.set_sky_state(sky_state);
             gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_screen_overlay(overlay_view);
@@ -7295,6 +7410,7 @@ impl App {
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
+        self.hud.track_held(&self.world.inventory);
         self.hud.border_warning = self.border_warning(now);
         self.hud.low_health = self.low_health(now);
         self.hud.server_ui.set_style(self.mods.ui);
@@ -7444,6 +7560,7 @@ impl App {
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
+        self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
         if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
@@ -7499,6 +7616,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: self.hud.server_ui.moved_action_line(),
             doll: hud_doll,
             sample: false,
         };
@@ -7556,6 +7674,13 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden
+                    && self.hud.debug
+                    && !editor
+                    && self.mods.active(mako_mods::ACTION_BAR)
+                {
+                    hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
                 preview = self.containers.draw(
@@ -7668,6 +7793,27 @@ impl App {
             if let Some((anchor, pose)) = self.containers.book() {
                 gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
             }
+        }
+        if self.hud.account_switch {
+            let look = self.own_skin_look();
+            self.hud
+                .profile
+                .set(&self.player_name, look.skin, look.model);
+            self.menu.set_face(look.skin, look.model);
+        }
+        let uuids = self.menu.account_uuids();
+        if !uuids.is_empty() {
+            let faces = uuids
+                .iter()
+                .map(|uuid| {
+                    let textures = self.skins.profile_of(uuid);
+                    let look = self
+                        .skins
+                        .look(parse_uuid(uuid).unwrap_or(0), textures.as_ref());
+                    (look.skin, look.model)
+                })
+                .collect();
+            self.menu.set_account_faces(faces);
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
@@ -8314,7 +8460,8 @@ impl ApplicationHandler for App {
             Some(stats) => stats.fps_limit.or(limit),
             None => limit,
         };
-        let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
+        let menu = (!self.in_game || self.mod_menu.is_open()) && self.frame_stats.is_none();
+        let limit = effective_limit(limit, menu, self.window_activity.state().unfocused);
         let now = Instant::now();
         if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
             self.window_activity
@@ -8732,12 +8879,41 @@ fn object_label_height(entity: &Entity) -> Option<f32> {
     }
 }
 
+fn resting_floor(pos: Vec3, block: impl Fn(i32, i32, i32) -> BlockState) -> Vec3 {
+    let (x, y, z) = (
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
+    if block(x, y, z).id() == BLOCK_SOUL_SAND {
+        Vec3::new(pos.x, (y + 1) as f32, pos.z)
+    } else {
+        pos
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn resting_items_sit_on_the_visible_top_of_soul_sand() {
+        let soul_sand = |_: i32, y: i32, _: i32| {
+            if y == 4 {
+                BlockState::new(BLOCK_SOUL_SAND, 0)
+            } else {
+                BlockState::AIR
+            }
+        };
+        let on_soul_sand = resting_floor(Vec3::new(0.5, 4.875, 0.5), soul_sand);
+        assert_eq!(on_soul_sand, Vec3::new(0.5, 5.0, 0.5));
+        let stone = |_: i32, _: i32, _: i32| BlockState::new(1, 0);
+        let on_stone = resting_floor(Vec3::new(0.5, 5.0, 0.5), stone);
+        assert_eq!(on_stone, Vec3::new(0.5, 5.0, 0.5));
+    }
 
     fn lobby_entity(kind: EntityKind, metadata: &[u8]) -> (Entities, Entity) {
         let mut entities = Entities::default();
@@ -8750,7 +8926,7 @@ mod tests {
         for (index, value) in mako_protocol::play::players::metadata_entries(metadata).unwrap() {
             entities.apply_meta(1, index, value);
         }
-        let entity = *entities.get(1).unwrap();
+        let entity = entities.get(1).unwrap().clone();
         (entities, entity)
     }
 
@@ -9600,6 +9776,36 @@ mod tests {
         assert!(built(&mut app) > ahead);
     }
 
+    #[test]
+    fn rod_hand_sits_half_a_block_in_front_of_the_body() {
+        let base = Vec3::new(1.0, 2.0, 3.0);
+        assert!((rod_hand(base, 0.0) - (base + Vec3::new(0.0, 0.0, 0.5))).length() < 1e-6);
+        assert!((rod_hand(base, 90.0) - (base + Vec3::new(-0.5, 0.0, 0.0))).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_rod_line_starts_at_the_interpolated_body_pose() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        let from = mako_world::FixedPos {
+            x: 32 * 10,
+            y: 32 * 70,
+            z: 32 * 10,
+        };
+        let to = mako_world::FixedPos { x: 32 * 12, ..from };
+        let angler = EntityKind::Player { uuid: 5 };
+        app.world.entities.spawn(5, Entity::new(angler, from, 0, 0));
+        app.animator.track(&app.world.entities);
+        app.world.entities.teleport(5, to, 64, 0, true);
+        app.animator.advance(0.075, &app.world.entities);
+        let sample = app.animator.get(5).unwrap().sample(app.animator.partial());
+        let expected = rod_hand(sample.position + Vec3::Y * ROD_HAND_HEIGHT, sample.body_yaw);
+        let hand = app.owner_hand(5).unwrap();
+        assert!((hand - expected).length() < 1e-6);
+        let raw = app.world.entities.get(5).unwrap().pos.to_blocks();
+        assert!((f64::from(hand.x) - raw.0).abs() > 0.01);
+    }
+
     fn waypoint_app(dir: &std::path::Path) -> App {
         let mut app = zoom_app();
         app.mods.toggle(mako_mods::WAYPOINTS);
@@ -9870,6 +10076,29 @@ mod tests {
     }
 
     #[test]
+    fn the_nametag_mod_decides_the_own_name_tag_while_it_is_on() {
+        let mut app = zoom_app();
+        assert!(app.shows_own_name_tag());
+        app.mods.toggle(mako_mods::NAMETAG);
+        assert!(!app.shows_own_name_tag());
+        assert!(app.mods.config.set_value(
+            mako_mods::NAMETAG,
+            "show_own",
+            mako_mods::SettingValue::Bool(true),
+        ));
+        app.mods.sync();
+        assert!(app.shows_own_name_tag());
+        app.game_options.own_name_tag = false;
+        assert!(app.shows_own_name_tag());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["nametag"]}"#,
+        );
+        assert!(!app.shows_own_name_tag());
+        assert_eq!(app.name_tag_style(), LabelStyle::default());
+    }
+
+    #[test]
     fn the_own_name_tag_follows_the_setting_and_the_cosmetics_control() {
         let mut app = zoom_app();
         assert!(app.game_options.own_name_tag);
@@ -9932,7 +10161,7 @@ mod tests {
             worn: Worn::plain(ITEM_FILLED_MAP),
         };
         for _ in 0..6 {
-            app.hand.tick(Some(map));
+            app.hand.tick(Some(map.clone()));
         }
         let mut visible_map = EntityMesh::default();
         app.self_model.update(0.0, &app.sim.player);

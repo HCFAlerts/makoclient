@@ -92,12 +92,11 @@ impl CosmeticsSync {
     }
 
     pub fn mako_players(&self, own_uuid: Option<u128>) -> impl Iterator<Item = u128> + '_ {
-        let own = own_uuid.filter(|_| self.owned.is_some());
         self.known
             .iter()
             .filter(|(_, entry)| entry.mako)
             .map(|(&uuid, _)| uuid)
-            .chain(own)
+            .chain(own_uuid)
     }
 
     pub fn start(endpoints: Endpoints, session: Option<GameSession>) -> Self {
@@ -615,12 +614,13 @@ mod tests {
     }
 
     #[test]
-    fn every_answered_player_is_a_mako_player_and_the_own_one_after_sign_in() {
+    fn every_answered_player_and_the_own_one_is_a_mako_player() {
         let (mut sync, _inbox, outbox) = sync();
         sync.owned = None;
         let now = Instant::now();
         let start = sync.badge_generation();
-        assert_eq!(sync.mako_players(Some(7)).count(), 0);
+        assert_eq!(sync.mako_players(Some(7)).collect::<Vec<_>>(), [7]);
+        assert_eq!(sync.mako_players(None).count(), 0);
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1, 2, 3],

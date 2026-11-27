@@ -62,8 +62,8 @@ fn lunar_imports_the_active_profile_only() {
     let fps = change(&report, mako_mods::FPS).unwrap();
     assert_eq!(fps.enabled, Some(true));
     let placement = fps.placement.unwrap();
-    assert!(near(placement.x, 70.0 / 480.0));
-    assert!(near(placement.y, 46.0 / 270.0));
+    assert!(near(placement.x, (70.0 - 2.0) / 422.0));
+    assert!(near(placement.y, (46.0 - 2.0) / 252.0));
     assert_eq!(placement.scale, 1.0);
 }
 
@@ -101,8 +101,8 @@ fn both_anchor_spellings_give_the_same_placement() {
     let report = run(&tmp, Client::Lunar);
     let place = |id| change(&report, id).unwrap().placement.unwrap();
     for id in [mako_mods::CPS, mako_mods::PING] {
-        assert!(near(place(id).x, 470.0 / 480.0), "{id}");
-        assert!(near(place(id).y, 20.0 / 270.0), "{id}");
+        assert!(near(place(id).x, (416.0 - 2.0) / 422.0), "{id}");
+        assert!(near(place(id).y, (20.0 - 2.0) / 252.0), "{id}");
     }
     for id in [mako_mods::ARMOR_STATUS, mako_mods::COORDINATES] {
         assert!(near(place(id).x, 0.5), "{id}");
@@ -145,7 +145,7 @@ fn positions_outside_the_screen_are_clamped() {
 }
 
 #[test]
-fn toggle_sneak_feeds_both_toggle_mods_but_places_only_the_sprint_one() {
+fn toggle_sneak_feeds_both_toggle_mods_and_stacks_the_sneak_line_under_the_sprint_line() {
     let tmp = TempDir::new();
     lunar_fixture(
         &tmp,
@@ -157,9 +157,11 @@ fn toggle_sneak_feeds_both_toggle_mods_but_places_only_the_sprint_one() {
     let sprint = change(&report, mako_mods::TOGGLE_SPRINT).unwrap();
     let sneak = change(&report, mako_mods::TOGGLE_SNEAK).unwrap();
     assert_eq!(sprint.enabled, Some(true));
-    assert!(sprint.placement.is_some());
     assert_eq!(sneak.enabled, Some(true));
-    assert!(sneak.placement.is_none());
+    let (sprint, sneak) = (sprint.placement.unwrap(), sneak.placement.unwrap());
+    assert!(near(sprint.x, 0.0) && near(sprint.y, 0.0));
+    assert!(near(sneak.x, 0.0));
+    assert!(near(sneak.y, (1.0 + 14.0 - 2.0) / 252.0));
     assert_eq!(
         change(&report, mako_mods::GLINT_COLOR).unwrap().enabled,
         Some(true)
@@ -193,7 +195,11 @@ fn forbidden_mods_are_never_enabled_and_unknown_ones_are_listed() {
     let ids: Vec<&str> = report.mod_changes.iter().map(|c| c.id).collect();
     assert_eq!(ids, [mako_mods::FPS]);
     assert!(listed(&report, "REACH_DISPLAY", Reason::NotAllowed));
-    assert!(listed(&report, "HITBOX", Reason::NotAllowed));
+    assert!(listed(
+        &report,
+        "HITBOX",
+        Reason::NeedsCheck(mako_mods::HITBOX)
+    ));
     assert!(listed(&report, "MINIMAP", Reason::NotAllowed));
     assert!(listed(&report, "SOME_NEW_MOD", Reason::NoMakoMod));
     assert!(listed(
@@ -334,8 +340,8 @@ fn feather_reads_string_values_from_the_selected_profile() {
     let fps = change(&report, mako_mods::FPS).unwrap();
     assert_eq!(fps.enabled, Some(true));
     let placement = fps.placement.unwrap();
-    assert!(near(placement.x, 470.0 / 480.0));
-    assert!(near(placement.y, 4.0 / 270.0));
+    assert!(near(placement.x, (389.0 - 2.0) / 395.0));
+    assert!(near(placement.y, (4.0 - 2.0) / 245.0));
     assert_eq!(placement.scale, 1.5);
     assert_eq!(
         change(&report, mako_mods::KEYSTROKES).unwrap().enabled,
@@ -345,7 +351,11 @@ fn feather_reads_string_values_from_the_selected_profile() {
     assert!(change(&report, mako_mods::TOGGLE_SPRINT).is_some());
     assert!(change(&report, mako_mods::FREELOOK).is_none());
     assert!(listed(&report, "reachDisplay", Reason::NotAllowed));
-    assert!(listed(&report, "hitbox", Reason::NotAllowed));
+    assert!(listed(
+        &report,
+        "hitbox",
+        Reason::NeedsCheck(mako_mods::HITBOX)
+    ));
     assert!(listed(
         &report,
         "perspective",
@@ -1003,5 +1013,275 @@ fn badlion_gui_scale_above_the_vanilla_steps_is_clamped() {
     assert_eq!(
         report.option_lines,
         ["guiScale:3", "renderDistance:48", "forceUnicodeFont:true"]
+    );
+}
+
+fn place_of(report: &ImportReport, id: &str) -> mako_mods::Placement {
+    change(report, id).unwrap().placement.unwrap()
+}
+
+fn setting_of(report: &ImportReport, id: &str, key: &str) -> Option<SettingValue> {
+    change(report, id)?
+        .settings
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map(|(_, value)| *value)
+}
+
+#[test]
+fn lunar_hud_positions_follow_the_gui_scale_of_the_game_options() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"FPS":{"enabled":true,"x":-10.0,"y":10.0,"position":"topRight"}}"#,
+    );
+    tmp.write(".lunarclient/profiles/1.8/options.txt", "guiScale:2\n");
+    let report = run(&tmp, Client::Lunar);
+    let p = place_of(&report, mako_mods::FPS);
+    assert!(near(p.x, (960.0 - 10.0 - 54.0 - 2.0) / 902.0));
+    assert!(near(p.y, (10.0 - 2.0) / 522.0));
+
+    tmp.write(".lunarclient/profiles/1.8/options.txt", "guiScale:9\n");
+    let report = run(&tmp, Client::Lunar);
+    let p = place_of(&report, mako_mods::FPS);
+    assert!(near(p.x, (640.0 - 10.0 - 54.0 - 2.0) / 582.0));
+}
+
+#[test]
+fn lunar_child_elements_carry_the_position_of_ping_and_toggle_sneak() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"PING":{"enabled":true,"PING_HUD":{"x":70.0,"y":86.0,"position":"topLeft"}},
+            "TOGGLE_SNEAK":{"enabled":true,
+              "TOGGLE_SNEAK_HUD_CHILD":{"x":-28.0,"y":15.0,"position":"topRight"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let ping = place_of(&report, mako_mods::PING);
+    assert!(near(ping.x, (70.0 - 2.0) / 422.0));
+    assert!(near(ping.y, (86.0 - 2.0) / 252.0));
+    let sprint = place_of(&report, mako_mods::TOGGLE_SPRINT);
+    assert!(near(sprint.x, (480.0 - 28.0 - 54.0 - 2.0) / 422.0));
+    assert!(near(sprint.y, (15.0 - 2.0) / 252.0));
+    let sneak = place_of(&report, mako_mods::TOGGLE_SNEAK);
+    assert!(near(sneak.x, sprint.x));
+    assert!(near(sneak.y, (15.0 + 14.0 - 2.0) / 252.0));
+}
+
+#[test]
+fn a_bottom_anchored_toggle_sneak_stacks_upward() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"TOGGLE_SNEAK":{"enabled":true,"TOGGLE_SNEAK_HUD_CHILD":{
+              "options":{"iconMode":true},"x":-130.5,"y":-4.0,"position":"bottomCenterLeft"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let sprint = place_of(&report, mako_mods::TOGGLE_SPRINT);
+    assert!(near(sprint.x, (240.0 - 130.5 - 54.0 - 2.0) / 422.0));
+    assert!(near(sprint.y, (270.0 - 4.0 - 14.0 - 2.0) / 252.0));
+    let sneak = place_of(&report, mako_mods::TOGGLE_SNEAK);
+    assert!(near(sneak.y, (270.0 - 4.0 - 14.0 - 14.0 - 2.0) / 252.0));
+}
+
+#[test]
+fn a_mod_with_its_own_position_ignores_the_child_position() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"PING":{"enabled":true,"x":100.0,"y":50.0,"position":"topLeft",
+              "PING_HUD":{"x":70.0,"y":86.0,"position":"topLeft"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let p = place_of(&report, mako_mods::PING);
+    assert!(near(p.x, (100.0 - 2.0) / 422.0));
+    assert!(near(p.y, (50.0 - 2.0) / 252.0));
+}
+
+#[test]
+fn lunar_armor_rows_place_the_block_from_the_row_on_the_anchored_edge() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"ARMORSTATUS":{"enabled":true,
+              "ARMORSTATUS_HELMET_CHILD":{"y":-60.0,"position":"bottomRight"},
+              "ARMORSTATUS_BOOTS_CHILD":{"y":-15.0,"position":"bottomRight"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let p = place_of(&report, mako_mods::ARMOR_STATUS);
+    assert!(near(p.x, 1.0));
+    assert!(near(p.y, (270.0 - 15.0 - 90.0 - 2.0) / 176.0));
+
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"ARMORSTATUS":{"enabled":true,
+              "ARMORSTATUS_HELMET_CHILD":{"x":5.0,"y":20.0,"position":"topLeft"},
+              "ARMORSTATUS_BOOTS_CHILD":{"x":5.0,"y":65.0,"position":"topLeft"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let p = place_of(&report, mako_mods::ARMOR_STATUS);
+    assert!(near(p.x, (5.0 - 2.0) / 430.0));
+    assert!(near(p.y, (20.0 - 2.0) / 176.0));
+}
+
+#[test]
+fn a_child_without_a_position_gives_no_placement() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"ARMORSTATUS":{"enabled":true,
+              "ARMORSTATUS_HELD_ITEM_CHILD":{"options":{"durabilityPosition":"left"}}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert!(
+        change(&report, mako_mods::ARMOR_STATUS)
+            .unwrap()
+            .placement
+            .is_none()
+    );
+}
+
+#[test]
+fn a_child_scale_wins_over_the_parent_scale() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"PING":{"enabled":true,"options":{"scale":2.0},
+              "PING_HUD":{"x":1.0,"y":1.0,"position":"topLeft","options":{"scale":"1.5"}}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(place_of(&report, mako_mods::PING).scale, 1.5);
+}
+
+#[test]
+fn a_custom_lunar_crosshair_is_decoded_into_the_pixel_grid() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"CROSSHAIR":{"enabled":true,
+            "CROSSHAIR_NORMAL":{"options":{"crosshairMode":"crosshairModeCustom"},
+                                "customCrosshair":"LCCH-5-hHxCAA=="},
+            "CROSSHAIR_ENEMY":{"options":{"crosshairMode":"crosshairModeCustom"},
+                               "customCrosshair":"LCCH-1-AQ=="}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    let crosshair = change(&report, mako_mods::CUSTOM_CROSSHAIR).unwrap();
+    assert_eq!(crosshair.enabled, Some(true));
+    let pixels = crosshair.crosshair.unwrap();
+    let lit: Vec<(usize, usize)> = (0..mako_mods::CROSSHAIR_GRID)
+        .flat_map(|y| (0..mako_mods::CROSSHAIR_GRID).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixels.is_set(x, y))
+        .collect();
+    assert_eq!(
+        lit,
+        [
+            (7, 5),
+            (7, 6),
+            (5, 7),
+            (6, 7),
+            (7, 7),
+            (8, 7),
+            (9, 7),
+            (7, 8),
+            (7, 9)
+        ]
+    );
+}
+
+#[test]
+fn a_preset_lunar_crosshair_or_a_broken_code_gives_no_drawing() {
+    for normal in [
+        r#"{"options":{"crosshairMode":"crosshairModeDefault"},"customCrosshair":"LCCH-5-hHxCAA=="}"#,
+        r#"{"customCrosshair":"LCCH-5-hHxCAA=="}"#,
+        r#"{"options":{"crosshairMode":"crosshairModeCustom"},"customCrosshair":"LCCH-5-!!"}"#,
+        r#"{"options":{"crosshairMode":"crosshairModeCustom"},"customCrosshair":"LCCH-1-AA=="}"#,
+    ] {
+        let tmp = TempDir::new();
+        lunar_fixture(
+            &tmp,
+            &format!(r#"{{"CROSSHAIR":{{"enabled":true,"CROSSHAIR_NORMAL":{normal}}}}}"#),
+        );
+        let report = run(&tmp, Client::Lunar);
+        let crosshair = change(&report, mako_mods::CUSTOM_CROSSHAIR).unwrap();
+        assert_eq!(crosshair.crosshair, None, "{normal}");
+    }
+}
+
+#[test]
+fn lunar_hud_style_options_become_mako_settings() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"FPS":{"enabled":true,"options":{"background":false,
+              "backgroundColor":{"value":1543767044,"chroma":false}}},
+            "CPS":{"enabled":true,"options":{"rightClick":false,
+              "backgroundColor":{"value":1543767044,"chroma":true}}},
+            "PING":{"enabled":true,"PING_HUD":{"options":{"background":false}}},
+            "COORDINATES":{"enabled":true,"options":{"showDirection":"false"}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        setting_of(&report, mako_mods::FPS, "background"),
+        Some(SettingValue::Bool(false))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::FPS, "background_color"),
+        Some(SettingValue::Color(0x0404_045c))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::CPS, "right"),
+        Some(SettingValue::Bool(false))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::CPS, "background_color"),
+        None
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::PING, "background"),
+        Some(SettingValue::Bool(false))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::COORDINATES, "facing"),
+        Some(SettingValue::Bool(false))
+    );
+}
+
+#[test]
+fn lunar_time_changer_and_block_outline_options_become_mako_settings() {
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"TIME_CHANGER":{"enabled":true,"options":{"timeChangerTime":"-6000"}},
+            "BLOCK_OUTLINE":{"enabled":true,"options":{"blockOutlineWidth":"3.0",
+              "blockOutlineColor":{"value":-16733526}}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        setting_of(&report, mako_mods::ENVIRONMENT, "time"),
+        Some(SettingValue::Choice(5))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::ENVIRONMENT, "custom_time"),
+        Some(SettingValue::Number(18_000.0))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::BLOCK_OUTLINE, "thickness"),
+        Some(SettingValue::Number(3.0))
+    );
+    assert_eq!(
+        setting_of(&report, mako_mods::BLOCK_OUTLINE, "color"),
+        Some(SettingValue::Color(0x00aa_aaff))
+    );
+
+    let tmp = TempDir::new();
+    lunar_fixture(
+        &tmp,
+        r#"{"TIME_CHANGER":{"enabled":false,"options":{"timeChangerTime":11565}}}"#,
+    );
+    let report = run(&tmp, Client::Lunar);
+    assert_eq!(
+        setting_of(&report, mako_mods::ENVIRONMENT, "custom_time"),
+        None
     );
 }

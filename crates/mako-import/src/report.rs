@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mako_mods::{Placement, SettingValue};
+use mako_mods::{CrosshairPixels, Placement, SettingValue};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +72,7 @@ pub struct ModChange {
     pub id: &'static str,
     pub enabled: Option<bool>,
     pub placement: Option<Placement>,
+    pub crosshair: Option<CrosshairPixels>,
     pub settings: Vec<(&'static str, SettingValue)>,
 }
 
@@ -172,6 +173,7 @@ pub(crate) fn change_for<'a>(
                 id,
                 enabled: None,
                 placement: None,
+                crosshair: None,
                 settings: Vec::new(),
             });
             changes.len() - 1

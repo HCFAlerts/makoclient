@@ -583,15 +583,7 @@ impl Ui {
         width / self.scale
     }
 
-    pub fn text(
-        &mut self,
-        x: f32,
-        y: f32,
-        text: &str,
-        size: f32,
-        weight: Weight,
-        color: Color,
-    ) -> f32 {
+    fn baseline(&self, y: f32, size: f32, weight: Weight) -> f32 {
         let px = self.pixel_size(size);
         let font = match weight {
             Weight::Regular => &self.regular,
@@ -602,7 +594,29 @@ impl Ui {
             .horizontal_line_metrics(f32::from(px))
             .map_or(f32::from(px) * 0.8, |m| m.ascent);
         let line = self.line_height(size) * self.scale;
-        let baseline = (y * self.scale + (line - f32::from(px)) / 2.0 + ascent).round();
+        (y * self.scale + (line - f32::from(px)) / 2.0 + ascent).round()
+    }
+
+    pub fn cap_middle(&mut self, y: f32, size: f32, weight: Weight) -> f32 {
+        let px = self.pixel_size(size);
+        let baseline = self.baseline(y, size, weight);
+        match self.glyph(weight, px, 'H') {
+            Some(cap) => (baseline - cap.ymin - cap.height / 2.0) / self.scale,
+            None => y + self.line_height(size) / 2.0,
+        }
+    }
+
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        weight: Weight,
+        color: Color,
+    ) -> f32 {
+        let px = self.pixel_size(size);
+        let baseline = self.baseline(y, size, weight);
         let mut pen = (x * self.scale).round();
         for ch in text.chars() {
             let Some(glyph) = self.glyph(weight, px, ch) else {
@@ -1071,16 +1085,20 @@ impl UiRenderer {
         y: u32,
         image: &mako_assets::Image,
     ) -> bool {
-        let mako_assets::Image {
-            width,
-            height,
-            rgba,
-        } = image;
-        if *width == 0
-            || *height == 0
-            || *width > GUI_WIDTH.saturating_sub(x)
-            || *height > GUI_HEIGHT.saturating_sub(y)
-            || rgba.len() != (*width * *height * 4) as usize
+        self.write_gui_region(queue, [x, y, image.width, image.height], &image.rgba)
+    }
+
+    pub(crate) fn write_gui_region(
+        &self,
+        queue: &GatedQueue,
+        [x, y, width, height]: [u32; 4],
+        rgba: &[u8],
+    ) -> bool {
+        if width == 0
+            || height == 0
+            || width > GUI_WIDTH.saturating_sub(x)
+            || height > GUI_HEIGHT.saturating_sub(y)
+            || rgba.len() != (width * height * 4) as usize
         {
             return false;
         }
@@ -1091,12 +1109,12 @@ impl UiRenderer {
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(*width * 4),
-                rows_per_image: Some(*height),
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: *width,
-                height: *height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );

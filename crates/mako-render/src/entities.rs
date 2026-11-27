@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_WINDOWS_TOP, HeldModel, Image, MOB_AREA_HEIGHT,
-    MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
+    GUI_FONT, GUI_GALACTIC, GUI_ICONS, GUI_SKULL_TOP, GUI_WINDOWS_TOP, HeldModel, Image,
+    MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, SKULL_TEXTURE_AT, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -12,7 +12,7 @@ use crate::badge::{BADGE_ADVANCE, BADGE_RUNS};
 use crate::daylight::FogUniform;
 use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
-use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
 use crate::hearts::{self, HeartBar};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CapeSwing, INVENTORY_DEPTH,
@@ -52,6 +52,7 @@ pub const BORDER_TEXTURE_SIZE: u32 = 256;
 const MAP_BACKGROUND_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE, MAP_ART_TOP);
 const MAP_ICONS_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE + MAP_PIXELS, MAP_ART_TOP);
 pub const SKIN_SIZE: u32 = 64;
+pub(crate) const SKULL_SKIN_ROWS: u32 = 16;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
 const FONT_ORIGIN: (u32, u32) = (128, 0);
@@ -87,7 +88,29 @@ pub fn slot_origin(slot: u16) -> (u32, u32) {
     }
 }
 
+pub(crate) fn skull_gui_origin(slot: u16) -> (u32, u32) {
+    const COLUMNS: u32 = GUI_ATLAS_SIZE / SKIN_SIZE;
+    const {
+        assert!(
+            (SKIN_SLOTS as u32).div_ceil(COLUMNS) * SKULL_SKIN_ROWS
+                <= GUI_ATLAS_HEIGHT - GUI_SKULL_TOP
+        )
+    };
+    (
+        u32::from(slot) % COLUMNS * SKIN_SIZE,
+        GUI_SKULL_TOP + u32::from(slot) / COLUMNS * SKULL_SKIN_ROWS,
+    )
+}
+
 pub const LAYER_JACKET: u8 = 0x02;
+pub fn skull_gui_uv_shift(slot: u16) -> [f32; 2] {
+    let (x, y) = skull_gui_origin(slot);
+    [
+        x as f32 - SKULL_TEXTURE_AT.0 as f32,
+        y as f32 - SKULL_TEXTURE_AT.1 as f32,
+    ]
+}
+
 pub const LAYER_LEFT_SLEEVE: u8 = 0x04;
 pub const LAYER_RIGHT_SLEEVE: u8 = 0x08;
 pub const LAYER_LEFT_PANTS: u8 = 0x10;
@@ -109,6 +132,9 @@ pub const NAME_TAG_SCALE: f32 = 1.6 / 60.0;
 const SNEAK_LABEL_SHIFT: f32 = 9.375;
 const LABEL_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.25];
 const LABEL_FAINT_ALPHA: f32 = 32.0 / 255.0;
+const LABEL_SHADOW_FACTOR: f32 = 0.25;
+const LABEL_BASELINE: f32 = 8.0;
+const LABEL_SCALE_RANGE: (f32, f32) = (0.5, 2.0);
 const HURT_TINT: f32 = 0.3;
 const PLAIN_COLOR: Color = [0.03, 0.45, 1.0, 1.0];
 
@@ -200,6 +226,7 @@ pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
     pub enchanted: bool,
     pub uv_shift: [f32; 2],
+    pub skull_skin: Option<u16>,
     pub tints: [Color; 5],
 }
 
@@ -566,19 +593,20 @@ impl EntityMesh {
         mouse: (f32, f32),
         scale: f32,
     ) {
-        self.inventory_player_held(player, anchor, mouse, scale, None);
+        self.inventory_player_items(player, anchor, mouse, scale, None, None);
     }
 
-    pub fn inventory_player_held(
+    pub fn inventory_player_items(
         &mut self,
         player: &PlayerInstance,
         anchor: (f32, f32),
         (mouse_dx, mouse_dy): (f32, f32),
         scale: f32,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let look = InventoryLook::new(mouse_dx, mouse_dy);
-        self.posed_player(player, anchor, look, scale, held);
+        self.posed_player(player, anchor, look, scale, held, crown);
     }
 
     pub fn showcase_player(
@@ -594,7 +622,7 @@ impl EntityMesh {
             head_pitch: 0.0,
             tilt: 0.0,
         };
-        self.posed_player(player, anchor, look, scale, None);
+        self.posed_player(player, anchor, look, scale, None, None);
     }
 
     fn posed_player(
@@ -604,6 +632,7 @@ impl EntityMesh {
         look: InventoryLook,
         scale: f32,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let gui = inventory_matrix(x, y, scale, look);
         let sneaking = player.pose.sneaking;
@@ -619,7 +648,7 @@ impl EntityMesh {
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
         let lamp = std::mem::replace(&mut self.lamp, [1.0; 3]);
-        self.model(&player, root, cape_root, inventory_light(), held, None);
+        self.model(&player, root, cape_root, inventory_light(), held, crown);
         self.lamp = lamp;
     }
 
@@ -782,6 +811,8 @@ impl EntityMesh {
     }
 
     fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, normals: Mat3, hurt: f32) {
+        let skin = held.skull_skin.map(slot_origin);
+        let [du, dv] = held.uv_shift;
         for q in &held.model.quads {
             let shade = entity_shade(normals * Vec3::from(q.normal));
             let tint = if q.tint == TINT_NONE {
@@ -797,8 +828,14 @@ impl EntityMesh {
                 tint[3],
             ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
-            let [du, dv] = held.uv_shift;
-            let uv = q.uv.map(|[u, v]| held_uv(u + du, v + dv));
+            let uv = q.uv.map(|[u, v]| match skin {
+                Some(origin) => sheet_uv(
+                    origin,
+                    u - SKULL_TEXTURE_AT.0 as f32,
+                    v - SKULL_TEXTURE_AT.1 as f32,
+                ),
+                None => held_uv(u + du, v + dv),
+            });
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
             if held.enchanted {
                 self.glint_quad(corners, q.corners.map(Vec3::from), uv);
@@ -957,24 +994,49 @@ impl EntityMesh {
     pub fn label_badged(
         &mut self,
         anchor: Vec3,
-        (right, up): (Vec3, Vec3),
+        axes: (Vec3, Vec3),
         width: f32,
-        (glyphs, lines): (
+        content: (
             impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
             impl Iterator<Item = LabelLine> + Clone,
         ),
         sneaking: bool,
         badge: bool,
     ) {
-        let s = NAME_TAG_SCALE;
+        self.label_styled(
+            anchor,
+            axes,
+            width,
+            content,
+            (sneaking, badge),
+            LabelStyle::default(),
+        );
+    }
+
+    pub fn label_styled(
+        &mut self,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        width: f32,
+        (glyphs, lines): (
+            impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
+            impl Iterator<Item = LabelLine> + Clone,
+        ),
+        (sneaking, badge): (bool, bool),
+        style: LabelStyle,
+    ) {
+        let scale = style.scale();
+        let s = NAME_TAG_SCALE * scale;
         let anchor = if sneaking {
-            anchor - up * (SNEAK_LABEL_SHIFT * s)
+            anchor - up * (SNEAK_LABEL_SHIFT * NAME_TAG_SCALE)
         } else {
             anchor
         };
+        let anchor = anchor + up * (LABEL_BASELINE * NAME_TAG_SCALE * (scale - 1.0));
         let at = |x: f32, y: f32| anchor + right * (x * s) - up * (y * s);
         let rect =
             |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        let below = |x0: f32, y0: f32, x1: f32, y1: f32| rect(x0, y0 + 1.0, x1, y1 + 1.0);
         let badge_width = if badge { BADGE_ADVANCE } else { 0.0 };
         let half = ((width + badge_width) / 2.0).trunc();
         let background = if sneaking {
@@ -982,27 +1044,54 @@ impl EntityMesh {
         } else {
             Layer::SeeThrough
         };
-        self.quad(
-            background,
-            rect(-half - 1.0, -1.0, half + 1.0, 8.0),
-            [[0.0; 2]; 4],
-            LABEL_BACKGROUND,
-            [0.0, 0.0],
-        );
+        if style.background {
+            self.quad(
+                background,
+                rect(-half - 1.0, -1.0, half + 1.0, 8.0),
+                [[0.0; 2]; 4],
+                LABEL_BACKGROUND,
+                [0.0, 0.0],
+            );
+        }
         let faint = if sneaking {
             Layer::Label
         } else {
             Layer::SeeThrough
         };
         let left = -half + badge_width;
+        let shadowed = glyphs.clone().map(|(code, x, [r, g, b, a], italic)| {
+            (
+                code,
+                x,
+                [
+                    r * LABEL_SHADOW_FACTOR,
+                    g * LABEL_SHADOW_FACTOR,
+                    b * LABEL_SHADOW_FACTOR,
+                    a,
+                ],
+                italic,
+            )
+        });
         if badge {
             self.badge(faint, &rect, -half, LABEL_FAINT_ALPHA);
+        }
+        if style.shadow {
+            self.text(
+                faint,
+                &below,
+                left + 1.0,
+                shadowed.clone(),
+                LABEL_FAINT_ALPHA,
+            );
         }
         self.text(faint, &rect, left, glyphs.clone(), LABEL_FAINT_ALPHA);
         self.lines(faint, &rect, left, lines.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
             if badge {
                 self.badge(Layer::Label, &rect, -half, 1.0);
+            }
+            if style.shadow {
+                self.text(Layer::Label, &below, left + 1.0, shadowed, 1.0);
             }
             self.text(Layer::Label, &rect, left, glyphs, 1.0);
             self.lines(Layer::Label, &rect, left, lines, 1.0);
@@ -1020,7 +1109,12 @@ impl EntityMesh {
             let [r, g, b, a] = run.color;
             self.quad(
                 layer,
-                rect(left + run.x, run.y, left + run.x + run.width, run.y + 1.0),
+                rect(
+                    left + run.x,
+                    run.y,
+                    left + run.x + run.width,
+                    run.y + run.height,
+                ),
                 [[0.0; 2]; 4],
                 [r, g, b, a * alpha],
                 [0.0, 0.0],
@@ -1204,6 +1298,33 @@ pub enum HealthLabel<G> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelStyle {
+    pub background: bool,
+    pub shadow: bool,
+    pub scale: f32,
+}
+
+impl Default for LabelStyle {
+    fn default() -> Self {
+        Self {
+            background: true,
+            shadow: false,
+            scale: 1.0,
+        }
+    }
+}
+
+impl LabelStyle {
+    fn scale(&self) -> f32 {
+        if self.scale.is_finite() {
+            self.scale.clamp(LABEL_SCALE_RANGE.0, LABEL_SCALE_RANGE.1)
+        } else {
+            1.0
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LabelLine {
     pub from: f32,
     pub to: f32,
@@ -1248,7 +1369,7 @@ impl Stream {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.binding(slot, 64),
+                    resource: uniforms.binding(slot, VIEW_UNIFORM_SIZE),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -1282,7 +1403,7 @@ impl Stream {
         &mut self,
         uniforms: &mut FrameUniforms,
         arena: &mut FrameArena,
-        view_proj: &Mat4,
+        (view_proj, origin): (&Mat4, Vec3),
         mesh: &EntityMesh,
     ) {
         self.ranges = [Range::default(); LAYERS];
@@ -1291,7 +1412,7 @@ impl Stream {
         if mesh.is_empty() {
             return;
         }
-        uniforms.set(self.slot, bytemuck::cast_slice(&view_proj.to_cols_array()));
+        uniforms.set_view(self.slot, view_proj, origin);
         let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
         let index_count: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
         let vertices = arena.reserve((vertex_count * VERTEX_SIZE) as u64);
@@ -1807,7 +1928,9 @@ impl EntityRenderer {
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.world.prepare(uniforms, arena, view_proj, mesh);
+        let origin = uniforms.origin();
+        self.world
+            .prepare(uniforms, arena, (view_proj, origin), mesh);
     }
 
     pub fn prepare_gui(
@@ -1817,7 +1940,8 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.gui.prepare(uniforms, arena, projection, mesh);
+        self.gui
+            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
     }
 
     pub fn prepare_hand(
@@ -1827,7 +1951,8 @@ impl EntityRenderer {
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.hand.prepare(uniforms, arena, projection, mesh);
+        self.hand
+            .prepare(uniforms, arena, (projection, Vec3::ZERO), mesh);
     }
 
     pub fn has_hand(&self) -> bool {
@@ -2089,6 +2214,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0, 0.0, 0.0, 1.0]; 5],
         };
         let mut plain = EntityMesh::default();
@@ -2119,6 +2245,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let draw = |old: bool| {
@@ -2145,6 +2272,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let centre = |p: &PlayerInstance| {
@@ -2301,6 +2429,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let mut lit = EntityMesh::default();
@@ -2328,6 +2457,7 @@ mod tests {
             model: &model,
             enchanted: false,
             uv_shift: [0.0; 2],
+            skull_skin: None,
             tints: [[1.0; 4]; 5],
         };
         let instance = PlayerInstance {
@@ -2700,6 +2830,120 @@ mod tests {
         let text = mesh.batches[Layer::Label as usize].vertices[0];
         assert_eq!(text.color, [1.0, 1.0, 1.0, LABEL_FAINT_ALPHA]);
         assert!((text.pos[1] + SNEAK_LABEL_SHIFT * s).abs() < 1e-6);
+    }
+
+    fn styled(style: LabelStyle) -> EntityMesh {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0, 1.0, 1.0, 1.0], false)];
+        mesh.label_styled(
+            Vec3::ZERO,
+            (Vec3::X, Vec3::Y),
+            8.0,
+            (glyphs.into_iter(), std::iter::empty()),
+            (false, false),
+            style,
+        );
+        mesh
+    }
+
+    #[test]
+    fn the_default_label_style_is_vanilla() {
+        let plain = styled(LabelStyle::default());
+        let mut vanilla = EntityMesh::default();
+        vanilla.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            8.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        for layer in 0..LAYERS {
+            assert_eq!(
+                plain.batches[layer].vertices.len(),
+                vanilla.batches[layer].vertices.len()
+            );
+            for (a, b) in plain.batches[layer]
+                .vertices
+                .iter()
+                .zip(&vanilla.batches[layer].vertices)
+            {
+                assert_eq!(a.pos, b.pos);
+                assert_eq!(a.color, b.color);
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_without_background_draws_only_text() {
+        let mesh = styled(LabelStyle {
+            background: false,
+            ..LabelStyle::default()
+        });
+        assert_eq!(mesh.batches[Layer::SeeThrough as usize].indices.len(), 6);
+        assert_eq!(mesh.batches[Layer::Label as usize].indices.len(), 6);
+    }
+
+    #[test]
+    fn a_label_shadow_is_a_dark_copy_one_unit_down_and_right() {
+        let mesh = styled(LabelStyle {
+            shadow: true,
+            ..LabelStyle::default()
+        });
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(solid.len(), 8);
+        assert_eq!(solid[0].color, [0.25, 0.25, 0.25, 1.0]);
+        assert_eq!(solid[4].color, [1.0, 1.0, 1.0, 1.0]);
+        let s = NAME_TAG_SCALE;
+        assert!((solid[0].pos[0] - solid[4].pos[0] - s).abs() < 1e-6);
+        assert!((solid[4].pos[1] - solid[0].pos[1] - s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scaled_label_keeps_its_bottom_edge() {
+        let bottom = |scale: f32| {
+            let mesh = styled(LabelStyle {
+                scale,
+                ..LabelStyle::default()
+            });
+            let background = &mesh.batches[Layer::SeeThrough as usize].vertices[0..4];
+            (
+                background[2].pos[1],
+                background[2].pos[0] - background[0].pos[0],
+            )
+        };
+        let (base, base_width) = bottom(1.0);
+        for scale in [0.5, 1.5, 2.0] {
+            let (low, width) = bottom(scale);
+            assert!((low - base).abs() < 1e-6, "{scale}");
+            assert!((width - base_width * scale).abs() < 1e-5, "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_label_scale_is_limited_and_ignores_nan() {
+        let wide = styled(LabelStyle {
+            scale: 100.0,
+            ..LabelStyle::default()
+        });
+        let capped = styled(LabelStyle {
+            scale: LABEL_SCALE_RANGE.1,
+            ..LabelStyle::default()
+        });
+        let nan = styled(LabelStyle {
+            scale: f32::NAN,
+            ..LabelStyle::default()
+        });
+        let plain = styled(LabelStyle::default());
+        let layer = Layer::SeeThrough as usize;
+        assert_eq!(
+            wide.batches[layer].vertices[0].pos,
+            capped.batches[layer].vertices[0].pos
+        );
+        assert_eq!(
+            nan.batches[layer].vertices[0].pos,
+            plain.batches[layer].vertices[0].pos
+        );
     }
 
     #[test]

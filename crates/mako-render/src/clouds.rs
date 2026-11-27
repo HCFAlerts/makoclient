@@ -420,7 +420,8 @@ impl CloudRenderer {
         );
         self.cull = settings.fancy && !eye_inside_cloud(mask, key.center, -origin, true);
         let uniform = CloudUniform {
-            view_proj: (*view_proj * Mat4::from_translation(eye)).to_cols_array_2d(),
+            view_proj: (*view_proj * Mat4::from_translation(eye - uniforms.origin()))
+                .to_cols_array_2d(),
             color: [color[0], color[1], color[2], ALPHA],
             fog: [env.fog[0], env.fog[1], env.fog[2], env.far],
             offset: [origin.x, origin.y, origin.z, env.far * env.fog_start],

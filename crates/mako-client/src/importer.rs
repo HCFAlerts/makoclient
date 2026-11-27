@@ -803,6 +803,7 @@ impl Importer {
                         y: 0.1,
                         scale: 1.0,
                     }),
+                    crosshair: None,
                     settings: Vec::new(),
                 },
                 ModChange {
@@ -813,6 +814,7 @@ impl Importer {
                         y: 0.24,
                         scale: 1.25,
                     }),
+                    crosshair: None,
                     settings: Vec::new(),
                 },
             ],
@@ -824,7 +826,7 @@ impl Importer {
             }],
             unmapped: vec![
                 Unmapped {
-                    item: "Hitboxes".into(),
+                    item: "Reach display".into(),
                     reason: Reason::NotAllowed,
                 },
                 Unmapped {
@@ -947,6 +949,7 @@ mod tests {
                     y: 0.5,
                     scale: 1.0,
                 }),
+                crosshair: None,
                 settings: Vec::new(),
             }],
             unmapped: Vec::new(),

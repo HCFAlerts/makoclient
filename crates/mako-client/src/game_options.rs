@@ -305,6 +305,88 @@ impl SkinPart {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerformancePreset {
+    MaxFps,
+    Balanced,
+    Quality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Profile {
+    render_distance: u8,
+    far_distance: u16,
+    far_detail: FarDetail,
+    max_fps: u32,
+    inactivity_fps: InactivityFps,
+    fancy_graphics: bool,
+    smooth_lighting: SmoothLighting,
+    clouds: Clouds,
+    particles: Particles,
+    mipmap_levels: u8,
+    entity_shadows: bool,
+    animated_textures: bool,
+    entity_distance: u8,
+    mesh_threads: u8,
+}
+
+const BALANCED: Profile = Profile {
+    render_distance: 12,
+    far_distance: 0,
+    far_detail: FarDetail::High,
+    max_fps: 120,
+    inactivity_fps: InactivityFps::Unfocused,
+    fancy_graphics: true,
+    smooth_lighting: SmoothLighting::Maximum,
+    clouds: Clouds::Fancy,
+    particles: Particles::All,
+    mipmap_levels: 4,
+    entity_shadows: true,
+    animated_textures: true,
+    entity_distance: 0,
+    mesh_threads: 0,
+};
+
+impl PerformancePreset {
+    pub const ALL: [Self; 3] = [Self::MaxFps, Self::Balanced, Self::Quality];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MaxFps => "Max FPS",
+            Self::Balanced => "Balanced",
+            Self::Quality => "Quality",
+        }
+    }
+
+    fn profile(self) -> Profile {
+        let balanced = BALANCED;
+        match self {
+            Self::Balanced => balanced,
+            Self::MaxFps => Profile {
+                render_distance: 6,
+                far_distance: 0,
+                far_detail: FarDetail::Low,
+                max_fps: UNLIMITED_FPS,
+                fancy_graphics: false,
+                smooth_lighting: SmoothLighting::Off,
+                clouds: Clouds::Off,
+                particles: Particles::Minimal,
+                mipmap_levels: 0,
+                entity_shadows: false,
+                animated_textures: false,
+                entity_distance: 48,
+                mesh_threads: 2,
+                ..balanced
+            },
+            Self::Quality => Profile {
+                render_distance: 16,
+                max_fps: 240,
+                ..balanced
+            },
+        }
+    }
+}
+
 pub const MAX_VANILLA_RENDER_DISTANCE: u8 = 32;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,6 +415,9 @@ pub struct GameOptions {
     pub particles: Particles,
     pub mipmap_levels: u8,
     pub entity_shadows: bool,
+    pub animated_textures: bool,
+    pub entity_distance: u8,
+    pub mesh_threads: u8,
     pub alternate_blocks: bool,
     pub lang: String,
     pub force_unicode_font: bool,
@@ -382,6 +467,9 @@ impl Default for GameOptions {
             particles: Particles::All,
             mipmap_levels: 4,
             entity_shadows: true,
+            animated_textures: true,
+            entity_distance: 0,
+            mesh_threads: 0,
             alternate_blocks: true,
             lang: "en_US".into(),
             force_unicode_font: false,
@@ -410,6 +498,26 @@ pub const FAR_DISTANCES: [u16; 9] = [0, 64, 128, 256, 512, 1024, 2048, 4096, 10_
 
 pub const EXACT_DISTANCES: [u8; 7] = [8, 12, 16, 24, 32, 48, 64];
 pub const DEFAULT_EXACT_DISTANCE: u8 = 16;
+
+pub const ENTITY_DISTANCES: [u8; 4] = [0, 32, 48, 64];
+pub const MESH_THREAD_CHOICES: [u8; 5] = [0, 1, 2, 3, 4];
+
+fn clamp_entity_distance(blocks: u8) -> u8 {
+    ENTITY_DISTANCES
+        .iter()
+        .copied()
+        .rev()
+        .find(|step| *step <= blocks)
+        .unwrap_or(0)
+}
+
+fn next_choice(choices: &[u8], current: u8) -> u8 {
+    choices
+        .iter()
+        .copied()
+        .find(|step| *step > current)
+        .unwrap_or(choices[0])
+}
 
 fn clamp_exact_distance(chunks: u8) -> u8 {
     EXACT_DISTANCES
@@ -480,6 +588,53 @@ impl GameOptions {
         self.particles = defaults.particles;
         self.mipmap_levels = defaults.mipmap_levels;
         self.entity_shadows = defaults.entity_shadows;
+        self.animated_textures = defaults.animated_textures;
+        self.entity_distance = defaults.entity_distance;
+        self.mesh_threads = defaults.mesh_threads;
+    }
+
+    fn profile(&self) -> Profile {
+        Profile {
+            render_distance: self.render_distance,
+            far_distance: self.far_distance,
+            far_detail: self.far_detail,
+            max_fps: self.max_fps,
+            inactivity_fps: self.inactivity_fps,
+            fancy_graphics: self.fancy_graphics,
+            smooth_lighting: self.smooth_lighting,
+            clouds: self.clouds,
+            particles: self.particles,
+            mipmap_levels: self.mipmap_levels,
+            entity_shadows: self.entity_shadows,
+            animated_textures: self.animated_textures,
+            entity_distance: self.entity_distance,
+            mesh_threads: self.mesh_threads,
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: PerformancePreset) {
+        let profile = preset.profile();
+        self.render_distance = profile.render_distance;
+        self.far_distance = profile.far_distance;
+        self.far_detail = profile.far_detail;
+        self.max_fps = profile.max_fps;
+        self.inactivity_fps = profile.inactivity_fps;
+        self.fancy_graphics = profile.fancy_graphics;
+        self.smooth_lighting = profile.smooth_lighting;
+        self.clouds = profile.clouds;
+        self.particles = profile.particles;
+        self.mipmap_levels = profile.mipmap_levels;
+        self.entity_shadows = profile.entity_shadows;
+        self.animated_textures = profile.animated_textures;
+        self.entity_distance = profile.entity_distance;
+        self.mesh_threads = profile.mesh_threads;
+    }
+
+    pub fn performance_preset(&self) -> Option<PerformancePreset> {
+        let profile = self.profile();
+        PerformancePreset::ALL
+            .into_iter()
+            .find(|preset| preset.profile() == profile)
     }
 
     pub fn get(&self, slider: Slider) -> f32 {
@@ -704,6 +859,32 @@ impl GameOptions {
 
     pub fn toggle_entity_shadows(&mut self) {
         self.entity_shadows = !self.entity_shadows;
+    }
+
+    pub fn entity_distance_label(&self) -> String {
+        match self.entity_distance {
+            0 => "Entity Distance: Unlimited".into(),
+            blocks => format!("Entity Distance: {blocks} blocks"),
+        }
+    }
+
+    pub fn cycle_entity_distance(&mut self) {
+        self.entity_distance = next_choice(&ENTITY_DISTANCES, self.entity_distance);
+    }
+
+    pub fn entity_distance_blocks(&self) -> Option<f32> {
+        (self.entity_distance > 0).then(|| f32::from(self.entity_distance))
+    }
+
+    pub fn mesh_threads_label(&self) -> String {
+        match self.mesh_threads {
+            0 => "Chunk Builder Threads: Auto".into(),
+            count => format!("Chunk Builder Threads: {count}"),
+        }
+    }
+
+    pub fn cycle_mesh_threads(&mut self) {
+        self.mesh_threads = next_choice(&MESH_THREAD_CHOICES, self.mesh_threads);
     }
 
     pub fn alternate_blocks_label(&self) -> String {
@@ -946,6 +1127,21 @@ impl GameOptions {
                     self.entity_shadows = v;
                 }
             }
+            "makoAnimatedTextures" => {
+                if let Some(v) = parse_bool(value) {
+                    self.animated_textures = v;
+                }
+            }
+            "makoEntityDistance" => {
+                if let Ok(v) = value.trim().parse::<u8>() {
+                    self.entity_distance = clamp_entity_distance(v);
+                }
+            }
+            "makoMeshThreads" => {
+                if let Ok(v) = value.trim().parse::<u8>() {
+                    self.mesh_threads = v.min(MESH_THREAD_CHOICES[MESH_THREAD_CHOICES.len() - 1]);
+                }
+            }
             "allowBlockAlternatives" => {
                 if let Some(v) = parse_bool(value) {
                     self.alternate_blocks = v;
@@ -1094,6 +1290,9 @@ impl GameOptions {
         line("particles", (self.particles as u8).to_string());
         line("mipmapLevels", self.mipmap_levels.to_string());
         line("entityShadows", self.entity_shadows.to_string());
+        line("makoAnimatedTextures", self.animated_textures.to_string());
+        line("makoEntityDistance", self.entity_distance.to_string());
+        line("makoMeshThreads", self.mesh_threads.to_string());
         line("allowBlockAlternatives", self.alternate_blocks.to_string());
         line("lastServer", self.last_server.clone());
         line("lang", self.lang.clone());
@@ -1868,5 +2067,177 @@ mod resource_pack_tests {
         assert_eq!(bad.fullscreen_mode, FullscreenMode::Borderless);
         options.cycle_fullscreen_mode();
         assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+
+    #[test]
+    fn the_max_fps_preset_sets_the_low_end_values() {
+        let mut options = GameOptions::default();
+        options.apply_preset(PerformancePreset::MaxFps);
+        assert_eq!(options.render_distance, 6);
+        assert_eq!(options.far_distance, 0);
+        assert_eq!(options.far_detail, FarDetail::Low);
+        assert_eq!(options.max_fps, UNLIMITED_FPS);
+        assert_eq!(options.fps_limit(), None);
+        assert!(!options.fancy_graphics);
+        assert_eq!(options.smooth_lighting, SmoothLighting::Off);
+        assert_eq!(options.clouds, Clouds::Off);
+        assert_eq!(options.particles, Particles::Minimal);
+        assert_eq!(options.mipmap_levels, 0);
+        assert!(!options.entity_shadows);
+        assert!(!options.animated_textures);
+        assert_eq!(options.entity_distance, 48);
+        assert_eq!(options.mesh_threads, 2);
+        assert_eq!(
+            options.performance_preset(),
+            Some(PerformancePreset::MaxFps)
+        );
+    }
+
+    #[test]
+    fn the_balanced_preset_matches_the_defaults() {
+        let mut options = GameOptions {
+            render_distance: 3,
+            clouds: Clouds::Off,
+            ..GameOptions::default()
+        };
+        options.apply_preset(PerformancePreset::Balanced);
+        assert_eq!(GameOptions::default().profile(), BALANCED);
+        assert_eq!(options, GameOptions::default());
+        assert_eq!(
+            options.performance_preset(),
+            Some(PerformancePreset::Balanced)
+        );
+    }
+
+    #[test]
+    fn the_quality_preset_raises_distance_and_keeps_everything_on() {
+        let mut options = GameOptions::default();
+        options.apply_preset(PerformancePreset::Quality);
+        assert_eq!(options.render_distance, 16);
+        assert_eq!(options.max_fps, 240);
+        assert!(options.fancy_graphics);
+        assert_eq!(options.smooth_lighting, SmoothLighting::Maximum);
+        assert_eq!(options.clouds, Clouds::Fancy);
+        assert_eq!(options.particles, Particles::All);
+        assert!(options.animated_textures);
+        assert_eq!(options.entity_distance, 0);
+        assert_eq!(
+            options.performance_preset(),
+            Some(PerformancePreset::Quality)
+        );
+    }
+
+    #[test]
+    fn presets_keep_the_settings_that_are_not_about_speed() {
+        let mut options = GameOptions {
+            fov: 95.0,
+            sensitivity: 0.8,
+            gamma: 0.5,
+            vsync: false,
+            low_latency: false,
+            ..GameOptions::default()
+        };
+        let before = options.clone();
+        for preset in PerformancePreset::ALL {
+            options.apply_preset(preset);
+            assert_eq!(options.fov, before.fov);
+            assert_eq!(options.sensitivity, before.sensitivity);
+            assert_eq!(options.gamma, before.gamma);
+            assert_eq!(options.vsync, before.vsync);
+            assert_eq!(options.low_latency, before.low_latency);
+            assert_eq!(options.keys, before.keys);
+        }
+    }
+
+    #[test]
+    fn a_manual_change_makes_the_preset_custom() {
+        for preset in PerformancePreset::ALL {
+            let mut options = GameOptions::default();
+            options.apply_preset(preset);
+            options.cycle_particles();
+            assert_eq!(options.performance_preset(), None, "{preset:?}");
+            options.cycle_particles();
+            options.cycle_particles();
+            assert_eq!(options.performance_preset(), Some(preset), "{preset:?}");
+            options.cycle_mesh_threads();
+            assert_eq!(options.performance_preset(), None, "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn a_preset_survives_the_options_file() {
+        let mut options = GameOptions::default();
+        options.apply_preset(PerformancePreset::MaxFps);
+        let text = options.to_text();
+        assert!(text.contains("makoAnimatedTextures:false\n"));
+        assert!(text.contains("makoEntityDistance:48\n"));
+        assert!(text.contains("makoMeshThreads:2\n"));
+        let loaded = GameOptions::parse(&text);
+        assert_eq!(loaded, options);
+        assert_eq!(loaded.performance_preset(), Some(PerformancePreset::MaxFps));
+    }
+
+    #[test]
+    fn old_files_without_the_new_keys_load_with_defaults() {
+        let old = "fov:90\nrenderDistance:8\nparticles:2\nrenderClouds:false\n";
+        let options = GameOptions::parse(old);
+        assert_eq!(options.fov, 90.0);
+        assert_eq!(options.render_distance, 8);
+        assert!(options.animated_textures);
+        assert_eq!(options.entity_distance, 0);
+        assert_eq!(options.mesh_threads, 0);
+        assert_eq!(options.performance_preset(), None);
+    }
+
+    #[test]
+    fn bad_values_for_the_new_keys_are_fixed_or_ignored() {
+        let options = GameOptions::parse(
+            "makoAnimatedTextures:maybe\nmakoEntityDistance:50\nmakoMeshThreads:200\n",
+        );
+        assert!(options.animated_textures);
+        assert_eq!(options.entity_distance, 48);
+        assert_eq!(options.mesh_threads, 4);
+        let options = GameOptions::parse("makoEntityDistance:-1\nmakoMeshThreads:many\n");
+        assert_eq!(options.entity_distance, 0);
+        assert_eq!(options.mesh_threads, 0);
+    }
+
+    #[test]
+    fn entity_distance_and_mesh_threads_cycle_through_their_choices() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.entity_distance_blocks(), None);
+        assert_eq!(
+            options.entity_distance_label(),
+            "Entity Distance: Unlimited"
+        );
+        for expected in [32.0, 48.0, 64.0] {
+            options.cycle_entity_distance();
+            assert_eq!(options.entity_distance_blocks(), Some(expected));
+        }
+        options.cycle_entity_distance();
+        assert_eq!(options.entity_distance_blocks(), None);
+        assert_eq!(options.mesh_threads_label(), "Chunk Builder Threads: Auto");
+        for count in 1..=4 {
+            options.cycle_mesh_threads();
+            assert_eq!(options.mesh_threads, count);
+        }
+        options.cycle_mesh_threads();
+        assert_eq!(options.mesh_threads, 0);
+    }
+
+    #[test]
+    fn safe_mode_resets_the_new_speed_settings() {
+        let mut options = GameOptions::default();
+        options.apply_preset(PerformancePreset::MaxFps);
+        options.reset_graphics();
+        assert_eq!(
+            options.performance_preset(),
+            Some(PerformancePreset::Balanced)
+        );
     }
 }

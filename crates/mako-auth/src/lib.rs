@@ -26,12 +26,12 @@ pub use backend::{
 pub use browser::BrowserSignIn;
 pub use certificates::PlayerCertificates;
 pub use error::{AuthError, XboxProblem};
+pub use mako_protocol::play::players::texture_hash;
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
 pub use minecraft::{Account, Profile};
 pub use redact::redact;
 pub use secret::{Secret, SecretBytes};
 pub use session::{GameSession, HandoffError, MAX_HANDOFF_BYTES};
-pub use skin::texture_hash;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -133,9 +133,7 @@ impl Auth {
     }
 }
 
-pub(crate) fn valid_name(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-}
+pub(crate) use mako_protocol::play::players::valid_player_name as valid_name;
 
 pub(crate) fn valid_uuid(uuid: &str) -> bool {
     uuid.len() == 32 && uuid.bytes().all(|c| c.is_ascii_hexdigit())

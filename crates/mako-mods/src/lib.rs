@@ -11,6 +11,7 @@ mod freelook;
 mod glint;
 mod hit_particles;
 pub mod keys;
+mod kill_sounds;
 mod menu_blur;
 mod motion_blur;
 mod nick;
@@ -29,8 +30,8 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use combo::Combo;
 pub use config::{
-    ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
-    WALLPAPERS, Wallpaper, format_color, parse_color,
+    ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement,
+    SettingValue, WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
@@ -41,6 +42,7 @@ pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
 pub use hit_particles::HitParticles;
 pub use keys::{Capture, KeyBind, KeyCapture};
+pub use kill_sounds::{KILL_SOUND_EVENTS, KILL_WINDOW, KillTracker, kill_sound_event};
 pub use menu_blur::MenuBlur;
 pub use motion_blur::{blend_weight, strength as motion_blur_strength};
 pub use nick::{
@@ -86,6 +88,7 @@ pub const BLOCK_OUTLINE: &str = "block_outline";
 pub const FOV_CHANGER: &str = "fov_changer";
 pub const HIT_COLOUR: &str = "hit_colour";
 pub const NICK_HIDER: &str = "nick_hider";
+pub const NAMETAG: &str = "nametag";
 pub const HEALTH_INDICATOR: &str = "health_indicator";
 pub const COOLDOWNS: &str = "cooldowns";
 pub const GLINT_COLOR: &str = "glint_color";
@@ -100,6 +103,10 @@ pub const FLY_BOOST: &str = "fly_boost";
 pub const BLOCK_INFO: &str = "block_info";
 pub const TNT_COUNTDOWN: &str = "tnt_countdown";
 pub const CHUNK_BORDERS: &str = "chunk_borders";
+pub const HITBOX: &str = "hitbox";
+pub const ITEMS_2D: &str = "items_2d";
+pub const ITEM_PHYSICS: &str = "item_physics";
+pub const KILL_SOUNDS: &str = "kill_sounds";
 pub const SCROLL_TOOLTIPS: &str = "scroll_tooltips";
 pub const ENVIRONMENT: &str = "environment";
 pub const SPEEDOMETER: &str = "speedometer";
@@ -114,5 +121,6 @@ pub const CHAT: &str = "chat";
 pub const TAB_LIST: &str = "tab_list";
 pub const TITLES: &str = "titles";
 pub const BOSS_BAR: &str = "boss_bar";
+pub const ACTION_BAR: &str = "action_bar";
 pub const PAPER_DOLL: &str = "paper_doll";
 pub const COSMETICS: &str = "cosmetics";

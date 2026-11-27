@@ -2,15 +2,17 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use mako_mods::{KeyBind, SettingValue};
+use mako_mods::{CrosshairPixels, KeyBind, SettingValue};
 use serde_json::{Map, Value};
 
+use crate::crosshair;
+use crate::hud::Screen;
 use crate::keys;
-use crate::mods::{Column, RawMod, map_mods};
+use crate::mods::{Column, RawMod, map_mods, number_of};
 use crate::options::{self, KeyMode};
 use crate::reader::{Scan, valid_name};
 use crate::report::{
-    ImportReport, Install, ModChange, Reason, Unmapped, enable_all, note, set_setting,
+    ImportReport, Install, ModChange, Reason, Unmapped, change_for, enable_all, note, set_setting,
 };
 use crate::servers;
 
@@ -28,6 +30,8 @@ const PROFILE_KEYS: &[(&str, &str, &str)] = &[
 
 const OPTION_FILES: &[&str] = &["options.txt", "optionsLC.txt"];
 const MAX_CONTROL_NAME_CHARS: usize = 64;
+const MAX_GUI_SCALE: u8 = 3;
+const CUSTOM_CROSSHAIR_MODE: &str = "crosshairModeCustom";
 
 struct Source {
     dir: PathBuf,
@@ -39,15 +43,12 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     let root = install.game_dir.as_path();
     let game = root.join("settings").join("game");
     let profile = active_profile(&mut scan, &game);
-    let mut profile_keys = Vec::new();
+    let mut mods_json = None;
     if let Some(name) = &profile {
         let dir = game.join(name);
         let label = format!("settings/game/{name}/mods.json");
         if let Some(Value::Object(mods)) = scan.json(&dir.join("mods.json"), &label) {
-            let (changes, unmapped) = map_mods(&raw_mods(&mods), Column::Lunar);
-            report.mod_changes = changes;
-            scan.unmapped.extend(unmapped);
-            profile_keys = profile_keys_of(&mods);
+            mods_json = Some(mods);
         }
         let label = format!("settings/game/{name}/controls.json");
         if let Some(Value::Object(controls)) = scan.json(&dir.join("controls.json"), &label) {
@@ -78,6 +79,18 @@ pub(crate) fn import(install: &Install, report: &mut ImportReport) {
     report.option_lines = mapped.lines;
     report.sounds = mapped.sounds;
     scan.unmapped.extend(mapped.unmapped);
+
+    let mut profile_keys = Vec::new();
+    if let Some(mods) = &mods_json {
+        let (changes, unmapped) = map_mods(&raw_mods(mods), Column::Lunar, screen_of(&pairs));
+        report.mod_changes = changes;
+        scan.unmapped.extend(unmapped);
+        profile_keys = profile_keys_of(mods);
+        if let Some(pixels) = custom_crosshair(mods) {
+            change_for(&mut report.mod_changes, mako_mods::CUSTOM_CROSSHAIR).crosshair =
+                Some(pixels);
+        }
+    }
 
     let labels: Vec<String> = sources
         .iter()
@@ -170,31 +183,59 @@ fn active_profile(scan: &mut Scan, game: &Path) -> Option<String> {
     valid_name(name).then(|| name.to_string())
 }
 
-fn number(value: Option<&Value>) -> Option<f32> {
-    value?.as_f64().map(|n| n as f32).filter(|n| n.is_finite())
+fn screen_of(pairs: &[(String, String)]) -> Screen {
+    let setting = pairs
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "guiScale")
+        .and_then(|(_, value)| value.trim().parse::<u8>().ok())
+        .map_or(0, |scale| scale.min(MAX_GUI_SCALE));
+    Screen::for_gui_scale(setting)
+}
+
+fn raw_entry(id: &str, entry: &Map<String, Value>, nested: bool) -> RawMod {
+    let options = entry
+        .get("options")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let children = if nested {
+        entry
+            .iter()
+            .filter(|(name, _)| name.as_str() != "options")
+            .filter_map(|(name, value)| Some(raw_entry(name, value.as_object()?, false)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    RawMod {
+        id: id.to_string(),
+        enabled: entry.get("enabled").and_then(Value::as_bool),
+        anchor: entry
+            .get("position")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        x: entry.get("x").and_then(number_of),
+        y: entry.get("y").and_then(number_of),
+        scale: options.get("scale").and_then(number_of),
+        options,
+        children,
+    }
 }
 
 fn raw_mods(mods: &Map<String, Value>) -> Vec<RawMod> {
     mods.iter()
-        .filter_map(|(id, value)| {
-            let entry = value.as_object()?;
-            Some(RawMod {
-                id: id.clone(),
-                enabled: entry.get("enabled").and_then(Value::as_bool),
-                anchor: entry
-                    .get("position")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                x: number(entry.get("x")),
-                y: number(entry.get("y")),
-                scale: number(
-                    entry
-                        .get("options")
-                        .and_then(|options| options.get("scale")),
-                ),
-            })
-        })
+        .filter_map(|(id, value)| Some(raw_entry(id, value.as_object()?, true)))
         .collect()
+}
+
+fn custom_crosshair(mods: &Map<String, Value>) -> Option<CrosshairPixels> {
+    let normal = mods.get("CROSSHAIR")?.get("CROSSHAIR_NORMAL")?;
+    let mode = normal.pointer("/options/crosshairMode")?.as_str()?;
+    if mode != CUSTOM_CROSSHAIR_MODE {
+        return None;
+    }
+    crosshair::decode(normal.get("customCrosshair")?.as_str()?)
 }
 
 fn profile_keys_of(mods: &Map<String, Value>) -> Vec<(&'static str, i32)> {

@@ -1,4 +1,4 @@
-use mako_mods::{ModConfig, Placement, SettingKind, SettingValue, format_color};
+use mako_mods::{CrosshairPixels, ModConfig, Placement, SettingKind, SettingValue, format_color};
 use serde::Serialize;
 
 use crate::merge::{option_value, same_value};
@@ -135,6 +135,9 @@ pub(crate) enum Action {
         id: &'static str,
         placement: Placement,
     },
+    Crosshair {
+        pixels: CrosshairPixels,
+    },
     Sound {
         category: String,
         volume: f32,
@@ -151,6 +154,7 @@ impl Action {
                 config.set_value(id, key, *value);
             }
             Self::Place { id, placement } => config.set_placement(id, Some(*placement)),
+            Self::Crosshair { pixels } => config.set_crosshair_pixels(Some(*pixels)),
         }
     }
 }
@@ -299,6 +303,15 @@ fn setting_item_value(value: SettingValue, kind: SettingKind) -> ItemValue {
         SettingValue::Color(rgba) => ItemValue::Color {
             rgba: format_color(rgba),
         },
+    }
+}
+
+fn crosshair_value(pixels: CrosshairPixels) -> ItemValue {
+    let rows = pixels.rows();
+    let lit: u32 = rows.iter().map(|row| row.count_ones()).sum();
+    ItemValue::Text {
+        text: rows.map(|row| row.to_string()).join(","),
+        shown: format!("Drawing, {lit} pixels"),
     }
 }
 
@@ -461,6 +474,16 @@ fn mod_items(report: &ImportReport, config: &ModConfig, items: &mut Vec<PlanItem
                         .value(id, key)
                         .map(|value| setting_item_value(value, def.kind))
                 },
+            ));
+        }
+        if let Some(pixels) = change.crosshair {
+            items.extend(mod_item(
+                config,
+                format!("mod:{id}:pixels"),
+                Group::Mods,
+                format!("{}: Drawing", info.name),
+                Action::Crosshair { pixels },
+                |config| config.crosshair_pixels().map(crosshair_value),
             ));
         }
         if let Some(placement) = change.placement

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, ServerPolicy,
-    SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
+    COSMETICS, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, KillTracker, ModConfig,
+    ServerPolicy, SneakToggle, SprintToggle, Stopwatch, Zoom, control, player_file,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -12,8 +12,10 @@ use mako_world::Effects;
 use crate::chunk_borders::ChunkBorders;
 use crate::crosshair::Crosshair;
 use crate::debug_screen;
+use crate::hitbox::HitboxColors;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
+use crate::nametag::Nametag;
 use crate::ui_style::UiStyle;
 use crate::visual::Visual;
 
@@ -35,6 +37,7 @@ pub struct Mods {
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub combo: Combo,
+    pub kills: KillTracker,
     pub stopwatch: Stopwatch,
     pub cooldowns: Cooldowns,
     pub memory: ProcessMemory,
@@ -42,6 +45,8 @@ pub struct Mods {
     pub visual: Visual,
     pub ui: UiStyle,
     pub chunk_borders: Option<ChunkBorders>,
+    pub hitbox: Option<HitboxColors>,
+    pub nametag: Option<Nametag>,
     pub tooltip_scroll: Option<u32>,
     path: Option<PathBuf>,
 }
@@ -87,6 +92,7 @@ impl Mods {
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             combo: Combo::default(),
+            kills: KillTracker::default(),
             stopwatch: Stopwatch::default(),
             cooldowns: Cooldowns::default(),
             memory: ProcessMemory::default(),
@@ -94,11 +100,17 @@ impl Mods {
             visual: Visual::default(),
             ui: UiStyle::default(),
             chunk_borders: None,
+            hitbox: None,
+            nametag: None,
             tooltip_scroll: None,
             path,
         };
         mods.sync();
         mods
+    }
+
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
     }
 
     pub fn paused() -> Self {
@@ -119,6 +131,20 @@ impl Mods {
 
     pub fn active(&self, id: &str) -> bool {
         self.config.enabled(id) && self.policy.allows(id)
+    }
+
+    pub fn kill_sound(&self) -> Option<(&'static str, f32)> {
+        if !self.active(mako_mods::KILL_SOUNDS) {
+            return None;
+        }
+        let volume = match self.config.value(mako_mods::KILL_SOUNDS, "volume") {
+            Some(mako_mods::SettingValue::Number(v)) if v.is_finite() => {
+                (v / 100.0).clamp(0.0, 1.0)
+            }
+            _ => 0.8,
+        };
+        let sound = self.config.choice(mako_mods::KILL_SOUNDS, "sound");
+        Some((mako_mods::kill_sound_event(sound), volume))
     }
 
     pub fn fly_boost(&self) -> f32 {
@@ -186,6 +212,12 @@ impl Mods {
         self.chunk_borders = self
             .active(mako_mods::CHUNK_BORDERS)
             .then(|| ChunkBorders::from_config(&self.config));
+        self.hitbox = self
+            .active(mako_mods::HITBOX)
+            .then(|| HitboxColors::from_config(&self.config));
+        self.nametag = self
+            .active(mako_mods::NAMETAG)
+            .then(|| Nametag::from_config(&self.config));
         self.tooltip_scroll = self.active(mako_mods::SCROLL_TOOLTIPS).then(|| {
             match self.config.value(mako_mods::SCROLL_TOOLTIPS, "lines") {
                 Some(mako_mods::SettingValue::Number(lines)) if lines.is_finite() => {
@@ -201,6 +233,7 @@ impl Mods {
         self.left_clicks.clear();
         self.right_clicks.clear();
         self.combo.reset();
+        self.kills.reset();
         self.cooldowns.reset();
         self.freelook.end();
         self.sneak.release();
@@ -393,6 +426,12 @@ mod tests {
             mako_mods::ENVIRONMENT,
             mako_mods::BLOCK_INFO,
             mako_mods::CHUNK_BORDERS,
+            mako_mods::HITBOX,
+            mako_mods::ACTION_BAR,
+            mako_mods::NAMETAG,
+            mako_mods::ITEMS_2D,
+            mako_mods::ITEM_PHYSICS,
+            mako_mods::KILL_SOUNDS,
             mako_mods::SCROLL_TOOLTIPS,
             mako_mods::GLINT_COLOR,
             mako_mods::PARTICLE_CHANGER,
@@ -405,10 +444,12 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator","tnt_countdown","environment","block_info","chunk_borders","hitbox","nametag","items_2d","item_physics","action_bar","kill_sounds","scroll_tooltips","glint_color","particle_changer","menu_blur"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         assert_eq!(mods.chunk_borders, None);
+        assert_eq!(mods.hitbox, None);
+        assert_eq!(mods.nametag, None);
         assert_eq!(mods.tooltip_scroll, None);
         mods.leave_server();
         assert!(ids.iter().all(|id| mods.active(id)));

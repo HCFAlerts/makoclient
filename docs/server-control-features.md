@@ -43,6 +43,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `fov_changer` | FOV changer | Stops sprinting and speed effects from changing your field of view. | Off |
 | `hit_colour` | Hit colour | Changes the colour and strength of the red flash on hurt entities. | Off |
 | `nick_hider` | Nick hider | Replaces your own name with a custom text on your screen. Servers never see it. | Off |
+| `nametag` | Nametag | Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only. | Off |
 | `glint_color` | Glint color | Changes the color and speed of the enchantment glint. | Off |
 | `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
 | `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
@@ -60,8 +61,13 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `tab_list` | Tab list | Changes the player list that the Tab key opens. | Off |
 | `titles` | Titles | Changes the big titles and the text above the hotbar. | Off |
 | `boss_bar` | Boss bar | Changes the boss bar at the top of the screen. | Off |
+| `action_bar` | Action bar | Moves and resizes the text above the hotbar that servers send. Drawing only. | Off |
 | `tnt_countdown` | TNT countdown | Shows the seconds left above lit TNT. | Off |
 | `chunk_borders` | Chunk borders | Draws lines on the edges of the chunk you stand in, like F3+G. | Off |
+| `hitbox` | Hitbox | Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach. | Off |
+| `items_2d` | 2D items | Draws dropped items as flat pictures that face you, one per stack. Blocks stay 3D. Drawing only. | Off |
+| `item_physics` | Item physics | Dropped items lie flat on the ground instead of floating and spinning. Drawing only: where items are and when you pick them up stays vanilla. | Off |
+| `kill_sounds` | Kill sounds | Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it. | Off |
 | `scroll_tooltips` | Scrollable tooltips | Scroll item tooltips that are taller than the screen with the mouse wheel. | Off |
 | `environment` | Environment | Sets your own time of day, weather, fog and clouds. Only you see it. | Off |
 | `fullbright` | Fullbright | Lights up dark caves and nights so you can see everything. | Off |

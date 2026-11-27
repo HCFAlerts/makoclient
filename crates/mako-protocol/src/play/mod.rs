@@ -424,6 +424,7 @@ mod tests {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         });
         round_trip(c::SetSlot {
             window_id: 0,
@@ -586,6 +587,7 @@ mod tests {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         };
         let air = s::PlayerBlockPlacement::in_air(Some(sword.clone()));
         assert_eq!(

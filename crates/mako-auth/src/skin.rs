@@ -1,14 +1,15 @@
 use serde::Deserialize;
 
-use crate::{Auth, AuthError, valid_uuid};
+use crate::{Auth, AuthError, texture_hash, valid_name, valid_uuid};
 
 const TEXTURES: &str = "Minecraft textures";
 const PROFILES: &str = "the Mojang profile server";
 const TEXTURES_PROPERTY: &str = "textures";
-const TEXTURE_HOSTS: [&str; 2] = [
-    "http://textures.minecraft.net/texture/",
-    "https://textures.minecraft.net/texture/",
-];
+
+#[derive(Deserialize)]
+struct ProfileId {
+    id: String,
+}
 
 #[derive(Deserialize)]
 struct ProfileReply {
@@ -20,13 +21,6 @@ struct ProfileReply {
 struct Property {
     name: String,
     value: String,
-}
-
-pub fn texture_hash(url: &str) -> Option<&str> {
-    let hash = TEXTURE_HOSTS
-        .iter()
-        .find_map(|prefix| url.strip_prefix(prefix))?;
-    ((1..=128).contains(&hash.len()) && hash.bytes().all(|c| c.is_ascii_hexdigit())).then_some(hash)
 }
 
 impl Auth {
@@ -64,6 +58,28 @@ impl Auth {
             .into_iter()
             .find(|p| p.name == TEXTURES_PROPERTY)
             .map(|p| p.value))
+    }
+
+    pub fn named_profile_textures(&self, name: &str) -> Result<Option<String>, AuthError> {
+        if !valid_name(name) {
+            return Err(AuthError::Unexpected(PROFILES));
+        }
+        let url = format!(
+            "{}/minecraft/profile/lookup/name/{name}",
+            self.endpoints().minecraft
+        );
+        let reply = self.send(self.http().get(url))?;
+        match reply.status {
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::NO_CONTENT => Ok(None),
+            status if status.is_success() => {
+                let profile: ProfileId = reply.json(PROFILES)?;
+                self.profile_textures(&profile.id)
+            }
+            status => Err(AuthError::Status {
+                service: PROFILES,
+                status: status.as_u16(),
+            }),
+        }
     }
 }
 
@@ -129,5 +145,39 @@ mod tests {
                 format!("GET /session/minecraft/profile/{empty}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_resolves_through_the_two_public_endpoints() {
+        let server = MockServer::start(|request| {
+            assert_eq!(request.method, "GET");
+            assert!(request.header("authorization").is_none());
+            match request.path.as_str() {
+                "/minecraft/profile/lookup/name/Valid_Name" => (
+                    200,
+                    br#"{"id":"0123456789abcdef0123456789abcdef"}"#.to_vec(),
+                ),
+                "/minecraft/profile/lookup/name/Missing" => (404, Vec::new()),
+                "/minecraft/profile/lookup/name/Bad_Id" => {
+                    (200, br#"{"id":"../../invalid"}"#.to_vec())
+                }
+                "/session/minecraft/profile/0123456789abcdef0123456789abcdef" => (
+                    200,
+                    br#"{"properties":[{"name":"textures","value":"dGV4"}]}"#.to_vec(),
+                ),
+                _ => panic!("unexpected endpoint"),
+            }
+        });
+        let auth = auth(&server);
+        assert_eq!(
+            auth.named_profile_textures("Valid_Name")
+                .unwrap()
+                .as_deref(),
+            Some("dGV4")
+        );
+        assert_eq!(auth.named_profile_textures("Missing").unwrap(), None);
+        assert!(auth.named_profile_textures("Bad_Id").is_err());
+        assert!(auth.named_profile_textures("../outside").is_err());
+        assert_eq!(server.paths().len(), 4);
     }
 }

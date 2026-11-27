@@ -338,6 +338,11 @@ impl World {
         if self.set_block(x, y, z, state).is_none() {
             return false;
         }
+        self.relight_block(x, y, z, dirty);
+        true
+    }
+
+    pub fn relight_block(&mut self, x: i32, y: i32, z: i32, dirty: &mut Vec<SectionPos>) {
         let start = dirty.len();
         affected_sections(x, y, z, dirty);
         let mut relight = Relight::new(self, Some(dirty));
@@ -346,7 +351,6 @@ impl World {
         touched.sort_unstable_by_key(|p| (p.x, p.y, p.z));
         touched.dedup();
         dirty.extend(touched);
-        true
     }
 
     pub fn insert_lit_column(
@@ -930,6 +934,48 @@ mod tests {
         assert_eq!(world.block_light_at(2, 61, 3), 0);
     }
 
+    fn roofed_world() -> World {
+        let mut world = flat_world(1, 60);
+        for x in -16..32 {
+            for z in -16..32 {
+                world.set_block(x, 64, z, STONE);
+            }
+        }
+        world.compute_light();
+        world
+    }
+
+    #[test]
+    fn relighting_after_a_plain_block_change_matches_a_lit_change() {
+        let mut predicted = roofed_world();
+        let mut confirmed = roofed_world();
+        assert_eq!(predicted.sky_light_at(3, 63, 3), 0);
+        predicted.set_block(3, 64, 3, BlockState::AIR);
+        assert_eq!(predicted.sky_light_at(3, 63, 3), 0);
+        let mut dirty = Vec::new();
+        predicted.relight_block(3, 64, 3, &mut dirty);
+        assert_eq!(predicted.sky_light_at(3, 64, 3), 15);
+        assert_eq!(predicted.sky_light_at(3, 63, 3), 15);
+        assert!(dirty.contains(&SectionPos { x: 0, y: 4, z: 0 }));
+        confirmed.set_block_lit(3, 64, 3, BlockState::AIR, &mut Vec::new());
+        assert_eq!(snapshot(&predicted, 1), snapshot(&confirmed, 1));
+    }
+
+    #[test]
+    fn relighting_a_border_block_marks_the_neighbour_sections() {
+        let mut world = flat_world(1, 60);
+        world.set_block(15, 63, 15, STONE);
+        world.compute_light();
+        world.set_block(15, 63, 15, BlockState::AIR);
+        let mut dirty = Vec::new();
+        world.relight_block(15, 63, 15, &mut dirty);
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!(
+                dirty.contains(&SectionPos { x, y: 3, z }),
+                "missing section {x} {z}"
+            );
+        }
+    }
     #[test]
     fn nether_has_no_sky_light() {
         let mut world = World::new();

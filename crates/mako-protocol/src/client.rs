@@ -2446,7 +2446,7 @@ mod tests {
         let giant = entities.get(22).unwrap();
         assert_eq!(giant.kind, EntityKind::Mob { kind: 53 });
         assert!(giant.is_invisible());
-        assert_eq!(giant.equipment[0].map(|worn| worn.item), Some(267));
+        assert_eq!(giant.equipment[0].as_ref().map(|worn| worn.item), Some(267));
 
         let frame = entities.get(23).unwrap();
         assert_eq!(
@@ -2456,7 +2456,7 @@ mod tests {
                 data: 2
             }
         );
-        let held = frame.equipment[0].unwrap();
+        let held = frame.equipment[0].as_ref().unwrap();
         assert_eq!((held.item, held.damage), (358, 7));
 
         assert_eq!(maps.len(), 2);

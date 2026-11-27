@@ -1273,7 +1273,11 @@ mod tests {
         let mut found: Vec<_> = world
             .entities
             .iter()
-            .filter_map(|(_, e)| e.equipment[mako_world::SLOT_HELD].map(|w| (w.item, e.count)))
+            .filter_map(|(_, e)| {
+                e.equipment[mako_world::SLOT_HELD]
+                    .as_ref()
+                    .map(|w| (w.item, e.count))
+            })
             .collect();
         found.sort_unstable();
         found

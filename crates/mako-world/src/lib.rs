@@ -38,7 +38,7 @@ pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
 pub use maps::{MAP_PIXELS, MAP_SIZE, MapData, MapIcon, MapPatch, Maps};
 pub use players::{
-    PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
+    PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures, SkullOwner,
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
