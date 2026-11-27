@@ -91,6 +91,11 @@ pub fn valid_id(id: &str) -> bool {
         && !id.contains("--")
 }
 
+/// The catalog id of a built-in mod: Mako's id (`toggle_sprint`) with `_` written as `-` (`toggle-sprint`).
+pub fn catalog_id(builtin_id: &str) -> String {
+    builtin_id.replace('_', "-")
+}
+
 fn small_number(part: &str) -> bool {
     (1..=4).contains(&part.len())
         && part.bytes().all(|b| b.is_ascii_digit())
