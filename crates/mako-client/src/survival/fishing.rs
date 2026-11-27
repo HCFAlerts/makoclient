@@ -24,7 +24,6 @@ pub enum RodUse {
 struct Hook {
     id: i32,
     shot: Projectile,
-    landed: bool,
     ground_ticks: u32,
 }
 
@@ -63,7 +62,11 @@ impl Fishing {
     pub fn use_rod(&mut self, world: &mut World, player: &Player, rng: &mut Rng) -> RodUse {
         if let Some(hook) = self.hook.take() {
             world.entities.remove(hook.id);
-            let wear = if hook.landed { GROUND_WEAR } else { 0 };
+            let wear = if hook.shot.is_in_ground() {
+                GROUND_WEAR
+            } else {
+                0
+            };
             return RodUse::Reeled { wear };
         }
         let pitch = 0.4 / (rng.unit() as f32 * 0.4 + 0.8);
@@ -88,7 +91,6 @@ impl Fishing {
             self.hook = Some(Hook {
                 id,
                 shot,
-                landed: false,
                 ground_ticks: 0,
             });
         }
@@ -110,10 +112,11 @@ impl Fishing {
         let mut done = !holds_rod || far;
         if !done {
             hook.shot.tick(world, &[], &mut self.scratch);
-            hook.landed |= hook.shot.is_in_ground();
-            if hook.landed {
+            if hook.shot.is_in_ground() {
                 hook.ground_ticks += 1;
                 done = hook.ground_ticks >= GROUND_LIFETIME;
+            } else {
+                hook.ground_ticks = 0;
             }
         }
         if done {
