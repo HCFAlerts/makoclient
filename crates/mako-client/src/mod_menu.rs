@@ -13,7 +13,7 @@ use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
 use crate::brand;
-use crate::cosmetics::CapeChoice;
+use crate::cosmetics::{CapeChoice, Claim};
 use crate::crosshair::Crosshair;
 use crate::game_options::{GameOptions, PerformancePreset, Slider};
 use crate::hud_mods::{self, HudFrame};
@@ -23,6 +23,7 @@ use crate::menu_theme::Palette;
 use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
+use crate::store::{Item as StoreItem, Offer};
 use crate::widgets::{Field, Rect};
 
 mod locker;
@@ -66,10 +67,11 @@ const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const STORE_CARD_H: f32 = 68.0;
-const STORE_CARD_MIN_W: f32 = 150.0;
+const STORE_CARD_MIN_W: f32 = 100.0;
 const STORE_CARD_MAX_H: f32 = 200.0;
-const STORE_BUTTON_W: f32 = 56.0;
-const STORE_BUTTON_H: f32 = 20.0;
+const STORE_BUTTON_W: f32 = 42.0;
+const STORE_BUTTON_H: f32 = 17.0;
+const CLAIM_ERROR: u32 = 0xf0_7a_7a;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
 const ROW_H: f32 = 26.0;
@@ -653,6 +655,9 @@ enum Hit {
     Equip,
     Cape(CapeChoice),
     StoreBuy(usize),
+    StoreEquip(usize),
+    ClaimField,
+    ClaimSend,
     EditorBlur,
     EditorGuides,
     EditorSnap,
@@ -768,6 +773,8 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::StoreBuy(_)
+                | Self::StoreEquip(_)
+                | Self::ClaimSend
                 | Self::LockerTab(_)
                 | Self::LockerGet
                 | Self::Equip
@@ -848,6 +855,7 @@ pub struct Outcome {
     pub click: bool,
     pub closed: bool,
     pub store: Option<&'static str>,
+    pub save_settings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,6 +987,8 @@ pub struct ModMenu {
     filter: usize,
     section: usize,
     search: TextEdit,
+    claim: TextEdit,
+    claim_text: String,
     search_text: String,
     query: String,
     grid_scroll: SmoothScroll,
@@ -1368,6 +1378,49 @@ fn ring(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, width: f32, from: f32, to: f3
             width,
             color,
         );
+    }
+}
+
+struct TextBox<'a> {
+    edit: &'a TextEdit,
+    text: &'a str,
+    hint: &'static str,
+    hovered: bool,
+    left: f32,
+}
+
+impl TextBox<'_> {
+    fn draw(&self, ui: &mut Ui, rect: Rect, palette: &Palette) {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, palette.well, 5.0);
+        let edge = if self.edit.is_empty() && !self.hovered {
+            palette.divider
+        } else {
+            palette.accent
+        };
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 5.0, 0.6);
+        let size = 6.0;
+        let line = ui.line_height(size);
+        let ty = rect.y + (rect.h - line) / 2.0;
+        let x = rect.x + self.left;
+        if self.edit.is_empty() {
+            ui.text(x + 3.0, ty, self.hint, size, Weight::Regular, palette.muted);
+        }
+        let prefix = |ui: &mut Ui, text: &str, count: usize| {
+            let mut buf = [0u8; 4];
+            text.chars()
+                .take(count)
+                .map(|c| ui.text_width(c.encode_utf8(&mut buf), size, Weight::Regular))
+                .sum::<f32>()
+        };
+        if let Some((from, to)) = self.edit.selection() {
+            let start = prefix(ui, self.text, from);
+            let end = prefix(ui, self.text, to);
+            let fill = alpha(palette.accent, 0.4);
+            ui.rect(x + start, ty, end - start, line, fill, 1.0);
+        }
+        ui.text(x, ty, self.text, size, Weight::Regular, rgb(TEXT));
+        let caret = x + prefix(ui, self.text, self.edit.cursor());
+        ui.rect(caret, ty, 0.8, line, palette.accent, 0.0);
     }
 }
 
@@ -1994,6 +2047,8 @@ impl ModMenu {
             filter: 0,
             section: 0,
             search: TextEdit::new(MAX_SEARCH_CHARS),
+            claim: TextEdit::new(mako_auth::MAX_CODE_CHARS),
+            claim_text: String::new(),
             search_text: String::new(),
             query: String::new(),
             grid_scroll: SmoothScroll::default(),
@@ -2554,12 +2609,30 @@ impl ModMenu {
         self.hub_opacity
     }
 
+    fn claim_code(&mut self) {
+        if crate::cosmetics::request_claim(&self.claim_text) {
+            self.claim.clear();
+            self.claim_text.clear();
+        }
+    }
+
+    fn clear_claim(&mut self) {
+        self.claim.clear();
+        self.claim_text.clear();
+        if matches!(crate::cosmetics::claim(), Claim::Done(_) | Claim::Failed(_)) {
+            crate::cosmetics::set_claim(Claim::Idle);
+        }
+    }
+
     pub fn set_crosshair_editor(&mut self, editor: bool) {
         self.crosshair_editor = editor;
     }
 
     pub fn show(&mut self, page: Page) {
         self.crosshair_editor = false;
+        if page == Page::Store {
+            self.clear_claim();
+        }
         if !matches!(page, Page::Mod(_)) {
             self.from_editor = false;
         }
@@ -3163,6 +3236,12 @@ impl ModMenu {
             KeyCode::ArrowLeft => self.focus = step(self.focus, -1),
             KeyCode::ArrowDown => self.focus = step(self.focus, wide),
             KeyCode::ArrowUp => self.focus = step(self.focus, -wide),
+            KeyCode::Enter | KeyCode::NumpadEnter
+                if self.page == Page::Store
+                    && (self.focus.is_none() || !self.claim_text.is_empty()) =>
+            {
+                self.claim_code();
+            }
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 let Some(hit) = self.focus.and_then(|f| focusable.get(f).copied()) else {
                     return Outcome::default();
@@ -3185,8 +3264,21 @@ impl ModMenu {
                 }
                 self.focus = None;
             }
+            KeyCode::Backspace if self.page == Page::Store => {
+                if self.claim.backspace(false) {
+                    self.claim_text = self.claim.text();
+                }
+                self.focus = None;
+            }
             KeyCode::Backspace if matches!(self.page, Page::Mod(_)) => return self.back(),
             _ => {
+                if self.page == Page::Store
+                    && let Some(text) = text
+                    && self.claim.insert(text)
+                {
+                    self.claim_text = self.claim.text();
+                    self.focus = None;
+                }
                 if self.page == Page::Mods
                     && let Some(text) = text
                     && self.search.insert(text)
@@ -3212,7 +3304,7 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if self.page != Page::Mods
+        if !matches!(self.page, Page::Mods | Page::Store)
             || self.nick_edit.is_some()
             || self.profiles.editing()
             || self.capture.is_some()
@@ -3222,7 +3314,11 @@ impl ModMenu {
         if matches!(key, EditKey::Left | EditKey::Right) && !word && !select {
             return false;
         }
-        if self.search.apply(key, word, select, clipboard) {
+        if self.page == Page::Store {
+            if self.claim.apply(key, word, select, clipboard) {
+                self.claim_text = self.claim.text();
+            }
+        } else if self.search.apply(key, word, select, clipboard) {
             self.refresh_search();
         }
         true
@@ -3236,6 +3332,7 @@ impl ModMenu {
         match hit {
             Hit::Backdrop
             | Hit::Search
+            | Hit::ClaimField
             | Hit::Card(usize::MAX)
             | Hit::Picker
             | Hit::Drawer
@@ -3259,13 +3356,29 @@ impl ModMenu {
                     self.pending_save = true;
                 }
             }
-            Hit::LockerGet => outcome.store = self.locker_pick.store_page(),
+            Hit::LockerGet => match self.locker_pick.offer() {
+                Some(Offer::Code) => self.show(Page::Store),
+                _ => outcome.store = self.locker_pick.store_page(),
+            },
             Hit::StoreBuy(i) => {
-                outcome.store = crate::store::ITEMS
-                    .get(i)
-                    .filter(|item| !item.owned())
-                    .map(|item| item.page)
+                outcome.store = crate::store::ITEMS.get(i).and_then(StoreItem::buyable);
             }
+            Hit::StoreEquip(i) => {
+                if let Some(cape) = crate::store::ITEMS
+                    .get(i)
+                    .filter(|item| item.owned())
+                    .and_then(|item| item.cape)
+                {
+                    let next = if crate::cosmetics::current() == cape {
+                        CapeChoice::None
+                    } else {
+                        cape
+                    };
+                    crate::cosmetics::set(next);
+                    outcome.save_settings = true;
+                }
+            }
+            Hit::ClaimSend => self.claim_code(),
             Hit::Section(n) => {
                 if self.page != Page::Settings {
                     self.show(Page::Settings);
@@ -4148,56 +4261,20 @@ impl ModMenu {
     }
 
     fn draw_search(&mut self, ui: &mut Ui, search: Rect) {
-        ui.rect(
-            search.x,
-            search.y,
-            search.w,
-            search.h,
-            self.palette.well,
-            5.0,
-        );
-        let edge = if self.search.is_empty() && !self.is_hovered(Hit::Search) {
-            self.palette.divider
-        } else {
-            self.palette.accent
-        };
-        ui.stroke(search.x, search.y, search.w, search.h, edge, 5.0, 0.6);
+        TextBox {
+            edit: &self.search,
+            text: &self.search_text,
+            hint: "Search mods",
+            hovered: self.is_hovered(Hit::Search),
+            left: 22.0,
+        }
+        .draw(ui, search, &self.palette);
         search_icon(
             ui,
             (search.x + 11.0, search.y + search.h / 2.0 - 0.5),
             3.0,
             self.palette.muted,
         );
-        let size = 6.0;
-        let line = ui.line_height(size);
-        let ty = search.y + (search.h - line) / 2.0;
-        let x = search.x + 22.0;
-        if self.search.is_empty() {
-            ui.text(
-                x + 3.0,
-                ty,
-                "Search mods",
-                size,
-                Weight::Regular,
-                self.palette.muted,
-            );
-        }
-        let prefix = |ui: &mut Ui, text: &str, count: usize| {
-            let mut buf = [0u8; 4];
-            text.chars()
-                .take(count)
-                .map(|c| ui.text_width(c.encode_utf8(&mut buf), size, Weight::Regular))
-                .sum::<f32>()
-        };
-        if let Some((from, to)) = self.search.selection() {
-            let start = prefix(ui, &self.search_text, from);
-            let end = prefix(ui, &self.search_text, to);
-            let fill = alpha(self.palette.accent, 0.4);
-            ui.rect(x + start, ty, end - start, line, fill, 1.0);
-        }
-        ui.text(x, ty, &self.search_text, size, Weight::Regular, rgb(TEXT));
-        let caret = x + prefix(ui, &self.search_text, self.search.cursor());
-        ui.rect(caret, ty, 0.8, line, self.palette.accent, 0.0);
         self.push(search, Hit::Search);
     }
 
@@ -4288,6 +4365,8 @@ impl ModMenu {
 
     fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
         let items = &crate::store::ITEMS;
+        let claim_w = (body.w * 0.46).clamp(150.0, 250.0);
+        let title_w = body.w - claim_w - GAP;
         ui.text(
             body.x + 1.0,
             body.y,
@@ -4297,15 +4376,24 @@ impl ModMenu {
             rgb(TEXT),
         );
         let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
+        let subtitle = fit(
+            ui,
+            "Beta access and capes for Mako Client.",
+            5.2,
+            Weight::Regular,
+            title_w,
+        );
         ui.text(
             body.x + 1.0,
             subtitle_y,
-            "Beta access and extras for Mako Client.",
+            &subtitle,
             5.2,
             Weight::Regular,
             self.palette.muted,
         );
-        let top = subtitle_y + ui.line_height(5.2) + GAP + 2.0;
+        let claim = Rect::new(body.x + body.w - claim_w, body.y, claim_w, STORE_BUTTON_H);
+        let status_y = self.draw_claim(ui, claim);
+        let top = (subtitle_y + ui.line_height(5.2)).max(status_y) + GAP;
         let note_h = ui.line_height(5.0);
         let available = (body.y + body.h - note_h - GAP - top).max(STORE_CARD_H);
         let columns =
@@ -4315,102 +4403,16 @@ impl ModMenu {
         let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
             .min(STORE_CARD_MAX_H)
             .floor();
-        for (i, item) in items.iter().enumerate() {
+        for i in 0..items.len() {
             let card = Rect::new(
                 body.x + (i % columns) as f32 * (card_w + GAP),
                 top + (i / columns) as f32 * (card_h + GAP),
                 card_w,
                 card_h,
             );
-            let hovered = self.is_hovered(Hit::StoreBuy(i));
-            let Rect { x, y, w, h } = card;
-            ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
-            if hovered {
-                ui.stroke(
-                    x,
-                    y,
-                    w,
-                    h,
-                    alpha(self.palette.accent, 0.9),
-                    CARD_RADIUS,
-                    0.8,
-                );
-            } else {
-                ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
-            }
-            let pad = 8.0;
-            let name_size = 6.8;
-            let detail_size = 5.2;
-            let info_h = ui.line_height(name_size)
-                + 2.0
-                + ui.line_height(detail_size)
-                + 8.0
-                + STORE_BUTTON_H;
-            let well = Rect::new(
-                x + pad,
-                y + pad,
-                w - 2.0 * pad,
-                (h - 3.0 * pad - info_h).max(24.0),
-            );
-            ui.rect(
-                well.x,
-                well.y,
-                well.w,
-                well.h,
-                self.palette.well,
-                CARD_RADIUS - 2.0,
-            );
-            self.draw_store_preview(ui, well, item.preview);
-            let text_y = well.y + well.h + pad;
-            let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
-            ui.text(
-                x + pad,
-                text_y,
-                &name,
-                name_size,
-                Weight::SemiBold,
-                rgb(TEXT),
-            );
-            let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
-            ui.text(
-                x + pad,
-                text_y + ui.line_height(name_size) + 2.0,
-                &detail,
-                detail_size,
-                Weight::Regular,
-                self.palette.muted,
-            );
-            let row_y = y + h - pad - STORE_BUTTON_H;
-            let price_y = row_y + (STORE_BUTTON_H - ui.line_height(7.0)) / 2.0;
-            let owned = item.owned();
-            ui.text(
-                x + pad,
-                price_y,
-                if owned { "Owned" } else { item.price },
-                7.0,
-                Weight::SemiBold,
-                if owned {
-                    self.palette.accent
-                } else {
-                    rgb(TEXT)
-                },
-            );
-            let buy = Rect::new(
-                x + w - pad - STORE_BUTTON_W,
-                row_y,
-                STORE_BUTTON_W,
-                STORE_BUTTON_H,
-            );
-            if !owned {
-                self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
-            }
+            self.draw_store_card(ui, card, i);
         }
-        let note = Rect::new(
-            body.x,
-            body.y + body.h - ui.line_height(5.0),
-            body.w,
-            ui.line_height(5.0),
-        );
+        let note = Rect::new(body.x, body.y + body.h - note_h, body.w, note_h);
         centered_text(
             ui,
             note,
@@ -4421,41 +4423,156 @@ impl ModMenu {
         );
     }
 
-    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, preview: crate::store::Preview) {
+    fn draw_claim(&mut self, ui: &mut Ui, row: Rect) -> f32 {
+        let state = crate::cosmetics::claim();
+        let busy = matches!(state, Claim::Requested(_) | Claim::Sending);
+        let button_w = 44.0;
+        let field = Rect::new(row.x, row.y, row.w - button_w - 4.0, row.h);
+        self.set_clip(ui, Some(field));
+        TextBox {
+            edit: &self.claim,
+            text: &self.claim_text,
+            hint: "Have a code? Type it here",
+            hovered: self.is_hovered(Hit::ClaimField),
+            left: 6.0,
+        }
+        .draw(ui, field, &self.palette);
+        self.set_clip(ui, None);
+        self.push(field, Hit::ClaimField);
+        let button = Rect::new(field.x + field.w + 4.0, row.y, button_w, row.h);
+        if busy {
+            LABEL.centered(ui, button, "Wait", self.palette.muted);
+        } else {
+            self.button(ui, button, Hit::ClaimSend, "Claim", true);
+        }
+        let (text, color) = match &state {
+            Claim::Idle => ("", self.palette.muted),
+            Claim::Requested(_) | Claim::Sending => ("Checking the code...", self.palette.muted),
+            Claim::Done(text) => (text.as_str(), self.palette.accent),
+            Claim::Failed(text) => (*text, rgb(CLAIM_ERROR)),
+        };
+        let y = row.y + row.h + 2.0;
+        let text = fit(ui, text, 5.0, Weight::Regular, row.w);
+        ui.text(row.x, y, &text, 5.0, Weight::Regular, color);
+        y + ui.line_height(5.0)
+    }
+
+    fn draw_store_card(&mut self, ui: &mut Ui, card: Rect, index: usize) {
+        let item = &crate::store::ITEMS[index];
+        let owned = item.owned();
+        let equipped = owned && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
+        let action = match (owned, item.cape, item.offer) {
+            (true, Some(_), _) if equipped => Some((Hit::StoreEquip(index), "Take off")),
+            (true, Some(_), _) => Some((Hit::StoreEquip(index), "Equip")),
+            (false, _, Offer::Buy(_)) => Some((Hit::StoreBuy(index), "Buy")),
+            _ => None,
+        };
+        let hovered = action.is_some_and(|(hit, _)| self.is_hovered(hit));
+        let Rect { x, y, w, h } = card;
+        ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
+        if hovered || equipped {
+            let edge = alpha(self.palette.accent, 0.9);
+            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
+        } else {
+            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        }
+        let pad = 6.0;
+        let (name_size, detail_size) = (6.2, 4.8);
+        let info_h = ui.line_height(name_size) + ui.line_height(detail_size) + 5.0 + STORE_BUTTON_H;
+        let well = Rect::new(
+            x + pad,
+            y + pad,
+            w - 2.0 * pad,
+            (h - 3.0 * pad - info_h).max(20.0),
+        );
+        ui.rect(
+            well.x,
+            well.y,
+            well.w,
+            well.h,
+            self.palette.well,
+            CARD_RADIUS - 2.0,
+        );
+        self.draw_store_preview(ui, well, item);
+        let text_y = well.y + well.h + pad - 1.0;
+        let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
+        ui.text(
+            x + pad,
+            text_y,
+            &name,
+            name_size,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
+        let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
+        ui.text(
+            x + pad,
+            text_y + ui.line_height(name_size) + 1.0,
+            &detail,
+            detail_size,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        let row_y = y + h - pad - STORE_BUTTON_H;
+        let (note, color) = match (equipped, owned, item.offer) {
+            (true, ..) => ("Equipped", self.palette.accent),
+            (_, true, _) => ("Owned", self.palette.accent),
+            (_, _, Offer::Buy(_)) => (item.note(), rgb(TEXT)),
+            _ => (item.note(), self.palette.muted),
+        };
+        let note_w = if action.is_some() {
+            w - 2.0 * pad - STORE_BUTTON_W - 3.0
+        } else {
+            w - 2.0 * pad
+        };
+        let note = fit(ui, note, 6.0, Weight::SemiBold, note_w);
+        ui.text(
+            x + pad,
+            row_y + (STORE_BUTTON_H - ui.line_height(6.0)) / 2.0,
+            &note,
+            6.0,
+            Weight::SemiBold,
+            color,
+        );
+        if let Some((hit, label)) = action {
+            let button = Rect::new(
+                x + w - pad - STORE_BUTTON_W,
+                row_y,
+                STORE_BUTTON_W,
+                STORE_BUTTON_H,
+            );
+            self.button(ui, button, hit, label, !equipped);
+        }
+    }
+
+    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, item: &StoreItem) {
         let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
-        match preview {
-            crate::store::Preview::Beta => {
-                let height = (well.h * 0.5).min(44.0);
-                let width = height * brand::MARK_ASPECT;
-                brand::mark(
-                    ui,
-                    (center.0 - width / 2.0, center.1 - height / 2.0),
-                    height,
-                    self.palette.brand,
-                );
-                let chip = "BETA";
-                let chip_w = ui.text_width(chip, 4.6, Weight::SemiBold) + 8.0;
-                let chip_h = ui.line_height(4.6) + 3.0;
-                ui.rect(
-                    well.x + 6.0,
-                    well.y + 6.0,
-                    chip_w,
-                    chip_h,
-                    self.palette.accent_soft,
-                    chip_h / 2.0,
-                );
-                ui.text(
-                    well.x + 10.0,
-                    well.y + 7.5,
-                    chip,
-                    4.6,
-                    Weight::SemiBold,
-                    self.palette.accent_text,
-                );
-            }
-            crate::store::Preview::Cape => {
-                locker::cape_art(ui, crate::store::cape_back(), center, well.h - 14.0, 1.0);
-            }
+        let Some(cape) = item.cape else {
+            let height = (well.h * 0.5).min(44.0);
+            let width = height * brand::MARK_ASPECT;
+            brand::mark(
+                ui,
+                (center.0 - width / 2.0, center.1 - height / 2.0),
+                height,
+                self.palette.brand,
+            );
+            return;
+        };
+        let scale = ui.scale().max(1.0);
+        let unit = (((well.h - 8.0) * scale / crate::store::CAPE_H as f32).floor() / scale)
+            .max(1.0 / scale);
+        let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
+        let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
+        let snap = |v: f32| (v * scale).round() / scale;
+        for &(px, py, color) in crate::store::cape_back(cape) {
+            ui.rect(
+                snap(left + f32::from(px) * unit),
+                snap(top + f32::from(py) * unit),
+                unit,
+                unit,
+                rgb(color),
+                0.0,
+            );
         }
     }
 
@@ -7263,6 +7380,60 @@ mod tests {
         assert!(!menu.edit_search(EditKey::Left, false, false, &mut clip));
         menu.show(Page::Settings);
         assert!(!menu.edit_search(EditKey::SelectAll, true, false, &mut clip));
+    }
+
+    #[test]
+    fn locker_get_goes_to_the_shop_the_store_or_nowhere() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Locker);
+        menu.locker_pick = CapeChoice::MakoBeta;
+        assert_eq!(
+            menu.activate(Hit::LockerGet, 1, &mut mods).store,
+            Some("beta")
+        );
+        menu.locker_pick = CapeChoice::Abyss;
+        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        assert_eq!(menu.page, Page::Locker);
+        menu.locker_pick = CapeChoice::Invited;
+        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        assert_eq!(menu.page, Page::Store);
+    }
+
+    #[test]
+    fn store_claims_a_typed_or_pasted_code_once() {
+        use crate::cosmetics::{claim, request_claim, set_claim, take_claim};
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Store);
+        draw(&mut menu, &mods, &fixture);
+        assert!(!request_claim("   "));
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert_eq!(claim(), Claim::Idle);
+
+        menu.key(KeyCode::KeyM, Some("MAKO-12"), false, &mut mods);
+        menu.key(KeyCode::Backspace, None, false, &mut mods);
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert_eq!(claim(), Claim::Requested("MAKO-1".into()));
+        assert!(menu.claim_text.is_empty());
+        assert!(!request_claim("MAKO-2"));
+        assert_eq!(take_claim().as_deref(), Some("MAKO-1"));
+        assert_eq!(take_claim(), None);
+        assert_eq!(claim(), Claim::Sending);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::ClaimSend));
+
+        set_claim(Claim::Failed("no"));
+        let mut clip = Clip(Some("MAKO-3".into()));
+        assert!(menu.edit_search(EditKey::Paste, true, false, &mut clip));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::ClaimSend);
+        assert_eq!(take_claim().as_deref(), Some("MAKO-3"));
+        set_claim(Claim::Done("ok".into()));
+        menu.show(Page::Store);
+        assert_eq!(claim(), Claim::Idle);
     }
 
     #[test]

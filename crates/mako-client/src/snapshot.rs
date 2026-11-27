@@ -713,6 +713,13 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" => Some(ModPage::Store),
+        "store-owned" => {
+            use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
+            set_owned(Owned::from_items(["beta", "mako_beta", "mako_invited"]));
+            set(CapeChoice::Invited);
+            set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
+            Some(ModPage::Store)
+        }
         "locker" => Some(ModPage::Locker),
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
