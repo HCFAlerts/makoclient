@@ -96,10 +96,6 @@
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
   .hero { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M15 4h2v10h-2zM15 18h2v10h-2zM4 15h10v2H4zM18 15h10v2H18z' fill='%23eef4fa' stroke='%2302060f' stroke-width='0.6'/%3E%3C/svg%3E") 16 16, crosshair; }
   .hero a { cursor: pointer; }
-  canvas#fx { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
-  .cps-chip { position: absolute; z-index: 2; left: 24px; top: 72px; padding: 6px 12px; border-radius: 4px; background: rgba(2, 6, 15, 0.7); border: 1px solid var(--edge); font-size: 14px; color: var(--text); opacity: 0; transform: translateY(-6px); transition: opacity 0.25s, transform 0.25s; pointer-events: none; font-variant-numeric: tabular-nums; }
-  .cps-chip.on { opacity: 1; transform: none; }
-  .cps-chip b { color: var(--blue-light); font-weight: 600; }
   .steps { display: block; width: 100%; height: 48px; margin-top: -47px; position: relative; z-index: 1; pointer-events: none; }
   .more { bottom: 64px; z-index: 2; }
 </style>
@@ -116,8 +112,6 @@
   </nav>
   <canvas id="sky" aria-hidden="true"></canvas>
   <div class="shade"></div>
-  <canvas id="fx" aria-hidden="true"></canvas>
-  <div class="cps-chip" aria-hidden="true"><b>0</b> CPS</div>
   <div class="hero-content">
     <h1><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span></h1>
     <p class="tagline">The <strong>#1 PvP optimized client</strong>, built in Rust.</p>
@@ -296,50 +290,6 @@
     window.addEventListener("resize", resize);
     resize();
     requestAnimationFrame(loop);
-  })();
-</script>
-<script>
-  (function () {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const hero = document.querySelector(".hero");
-    const fx = document.getElementById("fx");
-    const ctx = fx.getContext("2d");
-    const chip = document.querySelector(".cps-chip");
-    const count = chip.querySelector("b");
-    const colors = ["#eef4fa", "#5aa2ff", "#0772fe"];
-    let sparks = [];
-    let clicks = [];
-    let hide = 0;
-
-    function step() {
-      ctx.clearRect(0, 0, fx.width, fx.height);
-      sparks = sparks.filter(function (s) { return s.life-- > 0; });
-      sparks.forEach(function (s) {
-        s.x += s.vx; s.y += s.vy; s.vy += 0.08;
-        ctx.fillStyle = s.color;
-        ctx.fillRect(Math.round(s.x), Math.round(s.y), 1, 1);
-      });
-      if (sparks.length) requestAnimationFrame(step);
-    }
-
-    hero.addEventListener("pointerdown", function (event) {
-      if (event.target.closest("a")) return;
-      fx.width = Math.ceil(fx.clientWidth / 4);
-      fx.height = Math.ceil(fx.clientHeight / 4);
-      const box = hero.getBoundingClientRect();
-      const start = !sparks.length;
-      for (let i = 0; i < 14; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        sparks.push({ x: (event.clientX - box.left) / 4, y: (event.clientY - box.top) / 4, vx: Math.cos(angle) * 1.4, vy: Math.sin(angle) * 1.4 - 1, life: 30, color: colors[i % 3] });
-      }
-      if (start) requestAnimationFrame(step);
-      const now = performance.now();
-      clicks = clicks.filter(function (t) { return now - t < 1000; }).concat(now);
-      count.textContent = clicks.length;
-      chip.classList.add("on");
-      clearTimeout(hide);
-      hide = setTimeout(function () { chip.classList.remove("on"); }, 1600);
-    });
   })();
 </script>
 </body>
