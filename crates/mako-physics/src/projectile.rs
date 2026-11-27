@@ -297,6 +297,10 @@ impl Projectile {
         self.stuck.is_some()
     }
 
+    pub fn is_in_ground(&self) -> bool {
+        self.in_ground
+    }
+
     pub fn is_removed(&self) -> bool {
         self.removed
     }

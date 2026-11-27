@@ -3,7 +3,9 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mako_physics::{Aabb, EntityHit, HitBox, Projectile, entity_box};
+use mako_physics::{
+    Aabb, EntityHit, HitBox, Player, Projectile, entity_box, hook_cast_motion, hook_cast_start,
+};
 use mako_protocol::play::ClientboundPacket;
 use mako_world::{BlockState, Column, ColumnPos, FixedPos, World, angle_degrees};
 use serde_json::Value;
@@ -13,6 +15,8 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const OBJECT_ARROW: u8 = 60;
 const OBJECT_BOBBER: u8 = 90;
 const FIRST_TARGET_ID: i32 = 90_000;
+const VELOCITY_SCALE: f64 = 8000.0;
+const CAST_SPREAD_LIMIT: i32 = 400;
 
 fn dir(kind: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -329,6 +333,81 @@ fn projectiles_match_the_189_client_tick_by_tick() -> Result {
         errors.extend(e.into_iter().take(5));
     }
     assert!(checked > 400, "only {checked} projectile states compared");
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok(())
+}
+
+fn received(state: &Value) -> Result<Vec<ClientboundPacket>> {
+    let mut packets = Vec::new();
+    for r in state["received"].as_array().into_iter().flatten() {
+        if r["type"] != "entity" {
+            continue;
+        }
+        let mut payload = vec![u8::try_from(int(&r["id"])?)?];
+        payload.extend(from_hex(r["wire"].as_str().ok_or("wire")?)?);
+        packets.push(ClientboundPacket::decode(&payload)?);
+    }
+    Ok(packets)
+}
+
+fn check_cast(trace_path: &Path) -> Result<Option<Vec<String>>> {
+    let trace: Value = serde_json::from_str(&fs::read_to_string(trace_path)?)?;
+    let name = trace["scenario"].as_str().ok_or("scenario")?.to_owned();
+    let mut hook = None;
+    for state in trace["ticks"].as_array().ok_or("ticks")? {
+        for packet in received(state)? {
+            match (packet, &hook) {
+                (ClientboundPacket::SpawnObject(p), None) if p.kind == OBJECT_BOBBER => {
+                    let player = Player::new(
+                        f64_bits(&state["x"])?,
+                        f64_bits(&state["y"])?,
+                        f64_bits(&state["z"])?,
+                        f32_bits(&state["yaw"])?,
+                        f32_bits(&state["pitch"])?,
+                    );
+                    hook = Some((p.entity_id, p.pos, player));
+                }
+                (ClientboundPacket::EntityVelocity(v), Some((id, pos, player)))
+                    if v.entity_id == *id =>
+                {
+                    let start = hook_cast_start(player).map(|c| (c * 32.0).floor() as i32);
+                    let aim =
+                        hook_cast_motion(player, [0.0; 3]).map(|c| (c * VELOCITY_SCALE) as i32);
+                    let mut errors = Vec::new();
+                    if start != [pos.x, pos.y, pos.z] {
+                        errors.push(format!(
+                            "{name}: hook starts at {start:?}, Java at {:?}",
+                            [pos.x, pos.y, pos.z]
+                        ));
+                    }
+                    for (axis, (&ours, &java)) in aim.iter().zip(&v.velocity).enumerate() {
+                        if (ours - i32::from(java)).abs() > CAST_SPREAD_LIMIT {
+                            errors.push(format!(
+                                "{name}: cast motion axis {axis} is {ours}, Java {java}"
+                            ));
+                        }
+                    }
+                    return Ok(Some(errors));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn fishing_rod_casts_start_and_aim_like_the_189_server() -> Result {
+    let mut casts = 0;
+    let mut errors = Vec::new();
+    for entry in fs::read_dir(dir("traces"))? {
+        let path = entry?.path();
+        if let Some(found) = check_cast(&path)? {
+            casts += 1;
+            errors.extend(found);
+        }
+    }
+    assert!(casts >= 3, "only {casts} rod casts found");
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
 }

@@ -137,6 +137,9 @@ impl Tracked {
             OBJECT_BOBBER => Some(data),
             _ => None,
         };
+        if kind == OBJECT_BOBBER && entity.velocity_updates != 0 {
+            projectile.set_velocity(entity.velocity);
+        }
         projectile.set_owner(owner);
         projectile.seed_random(i64::from(id));
         Some(Self {
@@ -400,6 +403,46 @@ mod tests {
         );
         projectiles.sync(&entities);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 3.0);
+    }
+
+    #[test]
+    fn a_bobber_keeps_a_velocity_that_arrives_with_its_spawn() {
+        let world = World::default();
+        let spawn = |entities: &mut Entities| {
+            entities.spawn(1, object(OBJECT_BOBBER, 7, [0.5, 80.0, 0.5], [0; 3]));
+        };
+        let mut batched = Entities::default();
+        spawn(&mut batched);
+        batched.set_velocity(1, [0, 2400, 12_000]);
+        let mut together = Projectiles::default();
+        together.sync(&batched);
+        let mut single = Entities::default();
+        spawn(&mut single);
+        let mut apart = Projectiles::default();
+        apart.sync(&single);
+        single.set_velocity(1, [0, 2400, 12_000]);
+        apart.sync(&single);
+        for _ in 0..4 {
+            together.advance(TICK_SECONDS as f32, &world, None, None);
+            apart.advance(TICK_SECONDS as f32, &world, None, None);
+        }
+        let flown = together.get(1).unwrap().position();
+        assert_eq!(flown, apart.get(1).unwrap().position());
+        assert!(flown[2] > 4.0, "{flown:?}");
+    }
+
+    #[test]
+    fn a_bobber_ignores_the_spawn_packet_velocity() {
+        let world = World::default();
+        let mut entities = Entities::default();
+        entities.spawn(
+            1,
+            object(OBJECT_BOBBER, 7, [0.5, 80.0, 0.5], [0, 0, 12_000]),
+        );
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        projectiles.advance(TICK_SECONDS as f32, &world, None, None);
+        assert_eq!(projectiles.get(1).unwrap().position()[2], 0.5);
     }
 
     #[test]

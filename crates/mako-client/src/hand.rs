@@ -11,6 +11,7 @@ const BOW_PULL_SMALL: f32 = 13.0;
 const BOW_PULL_LARGE: f32 = 18.0;
 const SWAY_CHASE: f32 = 0.5;
 const ITEM_FISHING_ROD: u16 = 346;
+pub const ROD_CAST_MODEL: &str = "fishing_rod_cast";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Carried {

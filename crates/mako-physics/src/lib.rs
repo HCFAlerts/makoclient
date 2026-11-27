@@ -10,6 +10,7 @@ mod dragon;
 mod drop_look;
 mod dropped;
 mod fall;
+mod fishing;
 mod lift;
 mod liquid;
 mod math;
@@ -46,6 +47,7 @@ pub use drop_look::{
 };
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
+pub use fishing::{hook_cast_motion, hook_cast_start};
 pub use lift::push_up_from_blocks;
 pub use math::{atan2, cos, floor_double, sin, skylight_subtracted, sqrt_float};
 pub use placing::has_solid_top;
