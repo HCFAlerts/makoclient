@@ -1666,6 +1666,7 @@ fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option
     };
     let (at, yaw, pitch) = match name {
         "horizon-seam" => (eye(sx, sz, 24.0), 0.0, -0.16),
+        "horizon-high" => (eye(sx, sz, 90.0), 0.0, -0.9),
         "horizon-ground" => (eye(sx, sz, 2.0), 0.0, -0.02),
         "horizon-forest" => {
             let (x, z) = find(&|x, z| {
