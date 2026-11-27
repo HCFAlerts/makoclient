@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mako Client</title>
-<meta name="description" content="Mako Client: the PvP client for Minecraft: Java Edition 1.8.9, with its own engine in Rust and 61 built-in mods.">
+<meta name="description" content="Mako Client: the #1 PvP optimized client for Minecraft: Java Edition, built in Rust.">
 <meta name="theme-color" content="#02060f">
 <meta property="og:title" content="Mako Client">
-<meta property="og:description" content="The PvP client for Minecraft 1.8.9, built in Rust.">
+<meta property="og:description" content="The #1 PvP optimized client, built in Rust.">
 <meta property="og:image" content="assets/og-image-1200x630.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/mako-favicon.svg" type="image/svg+xml">
@@ -18,423 +18,201 @@
   :root {
     --bg: #02060f;
     --panel: #08101e;
-    --panel-2: #0c1628;
     --edge: rgba(159, 183, 214, 0.12);
     --text: #eef4fa;
     --muted: #9fb7d6;
     --dim: #6f86a6;
     --blue: #0772fe;
     --blue-light: #5aa2ff;
-    --green: #45d483;
+    --lh: min(104px, 14vw);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); }
   html { scroll-behavior: smooth; }
-  body { font: 400 16px/1.6 "Poppins", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow-x: hidden; }
-  img { max-width: 100%; }
-  a:focus-visible, button:focus-visible, .stage:focus-visible, .stage [tabindex="0"]:focus-visible { outline: 2px solid var(--blue-light); outline-offset: 2px; }
-
-  .nav { position: absolute; z-index: 3; inset: 0 0 auto; }
-  .nav-in { max-width: 1200px; margin: 0 auto; padding: 18px 24px; display: flex; align-items: center; gap: 28px; }
-  .nav .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; color: var(--text); text-decoration: none; font-weight: 600; font-size: 18px; }
-  .nav .brand img { height: 30px; width: auto; }
-  .nav .brand span { color: var(--blue); }
-  .nav a.link { color: var(--muted); text-decoration: none; font-size: 15px; }
-  .nav a.link:hover { color: var(--text); }
-  .nav .pill { padding: 9px 18px; border-radius: 999px; background: var(--blue); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none; }
-  .nav .pill:hover { background: #1a80ff; }
-
-  .hero { position: relative; min-height: 100vh; overflow: hidden; }
+  body { font: 400 16px/1.6 "Poppins", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .hero { position: relative; height: 100vh; min-height: 520px; overflow: hidden; }
   canvas#sky { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
-  .shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(2, 6, 15, 0.92) 0%, rgba(2, 6, 15, 0.55) 45%, rgba(2, 6, 15, 0.25) 100%), linear-gradient(180deg, rgba(2, 6, 15, 0) 70%, var(--bg)); pointer-events: none; }
-  .hero-in { position: relative; z-index: 1; max-width: 1200px; min-height: 100vh; margin: 0 auto; padding: 110px 24px 80px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 48px; }
-  .hero h1 { margin: 0; font-size: clamp(40px, 6.2vw, 76px); line-height: 1.02; font-weight: 600; letter-spacing: -0.03em; text-transform: uppercase; }
-  .hero h1 em { font-style: normal; color: var(--blue); display: block; filter: drop-shadow(0 0 24px rgba(7, 114, 254, 0.45)); }
-  .checks { margin: 28px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; color: var(--text); font-size: 16px; }
-  .checks li { display: flex; align-items: center; gap: 12px; }
-  .checks svg { flex: none; width: 20px; height: 20px; padding: 3px; border-radius: 6px; background: rgba(7, 114, 254, 0.2); stroke: var(--blue-light); stroke-width: 3; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 34px; }
-  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 26px; border-radius: 10px; font-size: 15px; font-weight: 600; text-decoration: none; letter-spacing: 0.04em; text-transform: uppercase; }
-  .btn.primary { background: var(--blue); color: #fff; box-shadow: 0 10px 30px rgba(7, 114, 254, 0.35); }
-  .btn.primary:hover { background: #1a80ff; }
-  .btn.ghost { border: 1px solid rgba(159, 183, 214, 0.3); color: var(--text); background: rgba(8, 16, 30, 0.6); }
-  .btn.ghost:hover { border-color: var(--blue-light); }
-  .window { position: relative; border-radius: 14px; border: 1px solid rgba(159, 183, 214, 0.18); background: var(--panel); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(7, 114, 254, 0.08), 0 0 80px rgba(7, 114, 254, 0.18); overflow: hidden; transform: perspective(1400px) rotateY(-7deg) rotateX(2deg); }
-  .window .bar-top { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--edge); background: var(--panel-2); }
-  .window .bar-top i { width: 10px; height: 10px; border-radius: 50%; background: rgba(159, 183, 214, 0.25); }
-  .window img { display: block; width: 100%; height: auto; }
-  .scroll { position: absolute; z-index: 1; left: 50%; bottom: 24px; transform: translateX(-50%); color: var(--dim); font-size: 12px; letter-spacing: 0.25em; text-transform: uppercase; text-decoration: none; }
-  .scroll:hover { color: var(--text); }
-
-  .stats { position: relative; z-index: 1; max-width: 1200px; margin: -40px auto 0; padding: 0 24px; }
-  .stats ul { margin: 0; padding: 22px; list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; border: 1px solid var(--edge); border-radius: 16px; background: rgba(8, 16, 30, 0.85); backdrop-filter: blur(8px); }
-  .stats li { text-align: center; }
-  .stats strong { display: block; font-size: clamp(24px, 3vw, 34px); font-weight: 600; color: var(--text); }
-  .stats span { color: var(--muted); font-size: 14px; }
-
-  section.block { max-width: 1200px; margin: 0 auto; padding: clamp(64px, 9vw, 120px) 24px 0; }
-  .center { text-align: center; }
+  .shade { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 40%, rgba(2, 6, 15, 0) 0%, rgba(2, 6, 15, 0.5) 100%), linear-gradient(180deg, rgba(2, 6, 15, 0) 70%, var(--bg)); pointer-events: none; }
+  .hero-content { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 16px 20vh; text-align: center; }
+  h1 { margin: 0; font-size: calc(var(--lh) * 0.71); line-height: 1; font-weight: 600; white-space: nowrap; filter: drop-shadow(0 0 26px rgba(7, 114, 254, 0.42)); }
+  h1 img { height: var(--lh); width: auto; vertical-align: calc(var(--lh) * -0.246); }
+  h1 span { color: var(--blue); margin-left: calc(var(--lh) * 0.16); letter-spacing: -0.01em; }
+  .tagline { margin: calc(var(--lh) * 0.42) 0 0; font-size: clamp(16px, 2vw, 21px); color: var(--muted); }
+  .tagline strong { color: var(--text); font-weight: 600; }
+  .status { display: inline-flex; align-items: center; gap: 10px; margin-top: 28px; padding: 10px 18px; border: 1px solid var(--edge); border-radius: 8px; background: rgba(8, 16, 30, 0.6); color: var(--muted); font-size: 14px; }
+  .status::before { content: ""; width: 8px; height: 8px; background: var(--blue-light); box-shadow: 0 0 12px var(--blue); }
+  .cta { margin-top: 18px; padding: 12px 24px; border-radius: 8px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; }
+  .cta:hover { background: #1a80ff; }
+  .more { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); color: var(--dim); font-size: 13px; text-decoration: none; letter-spacing: 0.2em; text-transform: uppercase; }
+  .more:hover { color: var(--text); }
+  section.block { max-width: 1120px; margin: 0 auto; padding: clamp(56px, 9vw, 112px) 24px 0; }
   .kicker { margin: 0; color: var(--blue-light); font-size: 13px; font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase; }
-  h2 { margin: 10px 0 0; font-size: clamp(30px, 4.4vw, 50px); line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; text-transform: uppercase; }
-  h2 em { font-style: normal; color: var(--blue); }
-  .lead { max-width: 700px; margin: 16px 0 0; color: var(--muted); font-size: clamp(16px, 1.6vw, 18px); }
-  .center .lead { margin-left: auto; margin-right: auto; }
-
-  .inside { margin-top: 40px; }
-  .tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 0 0 22px; padding: 0; list-style: none; }
-  .tabs button { padding: 9px 16px; border: 1px solid var(--edge); border-radius: 999px; background: var(--panel); color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
-  .tabs button:hover { color: var(--text); }
-  .tabs button[aria-selected="true"] { border-color: var(--blue); background: rgba(7, 114, 254, 0.18); color: var(--text); font-weight: 600; }
-  .viewer { position: relative; display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; align-items: center; gap: 12px; }
-  .viewer figure { margin: 0; }
-  .viewer .frame { border-radius: 14px; border: 1px solid rgba(159, 183, 214, 0.18); overflow: hidden; background: var(--panel); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), 0 0 60px rgba(7, 114, 254, 0.12); aspect-ratio: 16 / 9; }
-  .viewer .frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
-  .viewer figcaption { margin-top: 18px; text-align: center; }
-  .viewer figcaption strong { display: block; font-size: 20px; font-weight: 600; }
-  .viewer figcaption span { color: var(--muted); font-size: 15px; }
-  .arrow { width: 44px; height: 44px; border: 1px solid var(--edge); border-radius: 50%; background: var(--panel); color: var(--text); font: inherit; font-size: 20px; cursor: pointer; }
-  .arrow:hover { border-color: var(--blue-light); }
-
-  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 40px; }
-  .feature { padding: 26px 24px; border: 1px solid var(--edge); border-radius: 14px; background: linear-gradient(180deg, var(--panel-2), var(--panel)); }
-  .feature:hover { border-color: rgba(7, 114, 254, 0.45); }
-  .feature h3 { margin: 0; font-size: 18px; font-weight: 600; }
-  .feature p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
-  .feature a { color: var(--blue-light); }
-  .icon { width: 42px; height: 42px; margin-bottom: 18px; display: grid; place-items: center; border-radius: 10px; background: rgba(7, 114, 254, 0.14); color: var(--blue-light); }
-  .icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-
-  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: center; }
-  .points { display: grid; gap: 18px; margin: 28px 0 0; padding: 0; list-style: none; }
-  .points li { padding-left: 18px; border-left: 3px solid var(--blue); }
-  .points strong { display: block; font-size: 17px; font-weight: 600; }
-  .points span { color: var(--muted); font-size: 15px; }
-  .shot { display: block; width: 100%; height: auto; border: 1px solid var(--edge); border-radius: 14px; }
-  .go { display: inline-block; margin-top: 28px; color: var(--blue-light); font-weight: 600; text-decoration: none; }
-  .go:hover { color: var(--text); }
-
-  .faq { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 36px; }
-  .faq div { padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 14px; }
+  h2 { margin: 10px 0 0; font-size: clamp(28px, 4vw, 44px); line-height: 1.15; font-weight: 600; letter-spacing: -0.015em; }
+  .lead { max-width: 680px; margin: 16px 0 0; color: var(--muted); font-size: clamp(16px, 1.6vw, 18px); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 36px; }
+  .card { padding: 26px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
+  .card h3 { margin: 0; font-size: 19px; font-weight: 600; }
+  .card a { color: var(--blue-light); }
+  .card p { margin: 10px 0 0; color: var(--muted); font-size: 15px; }
+  .icon { width: 36px; height: 36px; margin-bottom: 18px; display: grid; place-items: center; border-radius: 8px; background: rgba(7, 114, 254, 0.14); color: var(--blue-light); }
+  .icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .faq { display: grid; gap: 14px; margin-top: 36px; }
+  .shot { display: block; width: 100%; height: auto; border: 1px solid var(--edge); border-radius: 12px; }
+  .anim { margin-top: 32px; }
+  .pause { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+  .pause:hover { color: var(--text); }
+  .sub { margin: 56px 0 0; font-size: 24px; font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { .pause { display: none; } }
+  .shots { margin: 20px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 20px; }
+  .shots span { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
+  .faq div { padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
   .faq h3 { margin: 0; font-size: 17px; font-weight: 600; }
   .faq p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
-  .faq a, .official a, .privacy a { color: var(--blue-light); }
-  .official { max-width: 760px; margin-top: 28px; padding: 4px 0 4px 20px; border-left: 3px solid var(--blue); }
+  .faq a { color: var(--blue-light); }
+  .privacy { max-width: 680px; margin-top: 8px; padding: 22px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
+  .privacy h3 { margin: 0; font-size: 17px; font-weight: 600; }
+  .privacy p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+  .privacy a { color: var(--blue-light); }
+  footer { max-width: 1120px; margin: 0 auto; padding: 72px 24px 32px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; color: var(--dim); font-size: 12px; }
+  footer a { color: var(--muted); }
+  .official { max-width: 680px; margin-top: 28px; padding: 4px 0 4px 20px; border-left: 3px solid var(--blue); }
   .official p { margin: 0; color: var(--muted); font-size: 16px; }
   .official p + p { margin-top: 10px; }
+  .official a { color: var(--blue-light); }
   .official strong { color: var(--text); font-weight: 600; }
-
-  .band { max-width: 1200px; margin: clamp(72px, 10vw, 128px) auto 0; padding: 0 24px; }
-  .band-in { position: relative; overflow: hidden; padding: clamp(40px, 6vw, 72px) clamp(24px, 5vw, 64px); border-radius: 20px; background: radial-gradient(ellipse at 85% 20%, rgba(90, 162, 255, 0.45), transparent 55%), linear-gradient(120deg, #0552c2, #0772fe); }
-  .band h2 { max-width: 760px; }
-  .band p { max-width: 640px; margin: 14px 0 0; color: rgba(255, 255, 255, 0.85); font-size: 17px; }
-  .band .btn.primary { background: #fff; color: #02306f; box-shadow: none; }
-  .band .btn.primary:hover { background: #e7f0ff; }
-  .band .btn.ghost { border-color: rgba(255, 255, 255, 0.5); background: transparent; color: #fff; }
-  .privacy { max-width: 760px; margin-top: 32px; padding-top: 18px; border-top: 1px solid rgba(255, 255, 255, 0.2); color: rgba(255, 255, 255, 0.7); font-size: 12px; line-height: 1.55; }
-  .privacy p { margin: 6px 0 0; }
-  .band .privacy a { color: #fff; }
-
-  footer { max-width: 1200px; margin: 0 auto; padding: 56px 24px 32px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; color: var(--dim); font-size: 12px; }
-  footer a { color: var(--muted); }
-
-  @media (max-width: 960px) {
-    .hero-in { grid-template-columns: 1fr; padding-top: 96px; gap: 36px; }
-    .window { transform: none; }
-    .split { grid-template-columns: 1fr; }
-    .stats ul { grid-template-columns: repeat(2, 1fr); }
-    .viewer { grid-template-columns: 1fr; }
-    .viewer .arrow { display: none; }
-  }
-  @media (max-width: 640px) {
-    .nav-in { padding: 14px 16px; gap: 16px; }
-    .nav a.link { display: none; }
-    .hero-in, section.block, .stats, .band { padding-left: 16px; padding-right: 16px; }
-    .stats { margin-top: 0; }
-    .btn { width: 100%; justify-content: center; }
-    .tabs { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
-    .tabs button { white-space: nowrap; }
-  }
-  .demo { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); margin-top: 36px; border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; background: var(--panel); }
-  .side { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--edge); }
-  .who { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 14px; }
-  .demo button { font: inherit; color: inherit; cursor: pointer; }
-  .who button, .tool { padding: 9px 12px; border: 1px solid var(--edge); border-radius: 8px; background: transparent; color: var(--muted); font-size: 14px; }
-  .who button[aria-pressed="true"], .tool[aria-pressed="true"] { border-color: var(--blue); background: rgba(7, 114, 254, 0.18); color: var(--text); font-weight: 600; }
+  .nav { position: absolute; z-index: 2; inset: 0 0 auto; background: rgba(2, 6, 15, 0.82); }
+  .nav-in { max-width: 1120px; margin: 0 auto; padding: 16px 24px; display: flex; align-items: center; justify-content: flex-end; gap: 8px 28px; flex-wrap: wrap; font-size: 15px; }
+  .nav a { color: var(--muted); text-decoration: none; }
+  .nav a:hover { color: var(--text); }
+  .nav a.strong { color: var(--text); font-weight: 600; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--blue-light); outline-offset: 2px; }
   .tool:hover, .who button:hover { color: var(--text); }
-  .mods { display: grid; }
-  .mod { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; padding: 10px 16px; border: 0; background: transparent; text-align: left; }
-  .mod:hover { background: rgba(159, 183, 214, 0.06); }
-  .mod strong { display: block; font-size: 15px; font-weight: 600; }
-  .mod small { display: block; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
-  .mod i { flex: none; position: relative; width: 36px; height: 20px; border-radius: 10px; background: rgba(159, 183, 214, 0.2); transition: background 0.15s; }
-  .mod i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
-  .mod[aria-checked="true"] i { background: var(--blue); }
-  .mod[aria-checked="true"] i::after { transform: translateX(16px); }
-  .mod[aria-disabled="true"] { cursor: not-allowed; }
-  .mod[aria-disabled="true"] strong { color: var(--dim); }
-  .mod[aria-disabled="true"] small { color: #ffb3a6; }
-  .stage { position: relative; min-height: 460px; overflow: hidden; background: var(--bg); user-select: none; -webkit-user-select: none; touch-action: manipulation; cursor: crosshair; }
-  .stage canvas { position: absolute; inset: -3%; width: 106%; height: 106%; image-rendering: pixelated; transform: translateX(var(--pan, 0)); transition: transform 0.2s ease-out; transform-origin: 50% 50%; }
-  .stage.zoomed canvas { transform: scale(3); }
-  .stage [hidden] { display: none; }
-  .aim { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); fill: currentColor; stroke: currentColor; pointer-events: none; }
-  .hud { position: absolute; padding: 6px 10px; border-radius: 4px; background: rgba(2, 6, 15, 0.62); color: #fff; font-size: 14px; white-space: nowrap; }
-  .hud b { font-weight: 600; }
-  .fps { left: 3%; top: 4%; }
-  .cps { left: 3%; top: 13%; }
-  .clock { right: 3%; top: 4%; }
-  .direction { left: 50%; top: 4%; transform: translateX(-50%); }
-  .sprint { left: 3%; bottom: 17%; }
-  .keys { right: 3%; bottom: 5%; display: grid; grid-template-columns: repeat(6, 22px); gap: 4px; padding: 0; background: none; }
-  .keys span { display: grid; place-items: center; grid-column: span 2; height: 44px; border-radius: 4px; background: rgba(2, 6, 15, 0.62); font-weight: 600; }
-  .keys .w { grid-column: 3 / span 2; }
-  .keys .w + span { grid-column: 1 / span 2; }
-  .keys .half { grid-column: span 3; height: 34px; font-size: 13px; }
-  .keys .wide { grid-column: span 6; height: 18px; }
-  .keys .wide::after { content: ""; width: 40px; height: 2px; background: currentColor; }
-  .keys .down { background: #fff; color: #02060f; }
-  .editing .hud { cursor: move; outline: 1px dashed var(--blue-light); outline-offset: 2px; touch-action: none; }
-  .bar { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); display: flex; gap: 8px; cursor: default; }
-  .bar .tool { background: rgba(2, 6, 15, 0.72); white-space: nowrap; }
-  .tools { padding: 14px 16px 18px; border-top: 1px solid var(--edge); font-size: 13.5px; color: var(--muted); }
-  .tools[hidden] { display: none; }
-  .tools label { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 10px; min-height: 32px; }
-  .tools select { min-width: 0; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
-  .tools { color-scheme: dark; }
-  .tools input { width: 100%; height: 20px; margin: 0; appearance: none; background: linear-gradient(var(--edge), var(--edge)) center / 100% 4px no-repeat; cursor: pointer; }
-  .tools input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--blue-light); }
-  .tools input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--blue-light); }
-  .tools p { margin: 0 0 10px; }
-  .tools pre { margin: 0 0 12px; padding: 10px 12px; border-radius: 6px; background: var(--bg); color: var(--blue-light); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .pair { display: flex; flex-wrap: wrap; gap: 8px; }
   .fine { margin: 14px 0 0; color: var(--dim); font-size: 14px; }
-  @media (max-width: 860px) {
-    .demo { grid-template-columns: 1fr; }
-    .side { order: 2; border-right: 0; border-top: 1px solid var(--edge); }
-    .stage { min-height: 400px; }
-    .sprint { bottom: auto; top: 22%; }
-    .bar { left: 3%; transform: none; flex-direction: column; }
+  .go { display: inline-block; margin-top: 32px; padding: 12px 24px; border-radius: 8px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; }
+  .go:hover { background: #1a80ff; }
+  @media (max-width: 640px) {
+    .nav-in { justify-content: center; padding: 18px 16px; gap: 6px 20px; font-size: 14px; }
+    .nav .wide-only { display: none; }
   }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .stage canvas, .mod i, .mod i::after { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
 <header class="hero">
   <nav class="nav" aria-label="Main">
     <div class="nav-in">
-      <a class="brand" href="#"><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span></a>
-      <a class="link" href="#inside">Inside</a>
-      <a class="link" href="#features">Features</a>
-      <a class="link" href="#try">Try it</a>
-      <a class="link" href="server-control.html">For servers</a>
-      <a class="pill" href="#join">Join</a>
+      <a href="#menu">In game</a>
+      <a class="wide-only" href="#why">Why Mako</a>
+      <a class="wide-only" href="#faq">Questions</a>
+      <a class="strong" href="beta.html">Beta access</a>
     </div>
   </nav>
   <canvas id="sky" aria-hidden="true"></canvas>
   <div class="shade"></div>
-  <div class="hero-in">
-    <div>
-      <p class="kicker">Minecraft: Java Edition 1.8.9</p>
-      <h1>The PvP client <em>built for you</em></h1>
-      <ul class="checks">
-        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>61 built-in mods in one menu</li>
-        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Own engine in Rust, made for steady FPS</li>
-        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Plays exactly like the real game</li>
-        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Bring your settings from other clients</li>
-        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>No trackers, no ads</li>
-      </ul>
-      <div class="actions">
-        <a class="btn primary" href="#join">Join the Discord</a>
-        <a class="btn ghost" href="#inside">Take a look inside</a>
-      </div>
-    </div>
-    <div class="window" aria-hidden="true">
-      <div class="bar-top"><i></i><i></i><i></i></div>
-      <img src="assets/inside/mods.webp" alt="" width="1280" height="726">
-    </div>
+  <div class="hero-content">
+    <h1><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span></h1>
+    <p class="tagline">The <strong>#1 PvP optimized client</strong>, built in Rust.</p>
+    <p class="status">In development · Minecraft 1.8.9 first</p>
+    <a class="cta" href="#waitlist">Join the waitlist</a>
   </div>
-  <a class="scroll" href="#inside">Scroll ↓</a>
+  <a class="more" href="#menu">See it ↓</a>
 </header>
 
-<div class="stats">
-  <ul>
-    <li><strong>61</strong><span>built-in mods</span></li>
-    <li><strong>1,400+</strong><span>scenes checked against the real game</span></li>
-    <li><strong>0</strong><span>trackers and ads</span></li>
-    <li><strong>Win + Linux</strong><span>one launcher</span></li>
-  </ul>
-</div>
-
 <main>
-  <section class="block center" id="inside">
+  <section class="block" id="menu">
     <p class="kicker">In game</p>
-    <h2>Take a look <em>inside</em></h2>
-    <p class="lead">The real Mako menus, straight from the client. Press Right Shift in game to open them.</p>
-    <div class="inside" id="gallery">
-      <ul class="tabs" role="tablist" aria-label="Screens">
-        <li><button type="button" role="tab" aria-selected="true" data-shot="0">A menu for every mod</button></li>
-        <li><button type="button" role="tab" aria-selected="false" data-shot="1">Draw your crosshair</button></li>
-        <li><button type="button" role="tab" aria-selected="false" data-shot="2">Bring your settings</button></li>
-        <li><button type="button" role="tab" aria-selected="false" data-shot="3">Store</button></li>
-        <li><button type="button" role="tab" aria-selected="false" data-shot="4">Mako or Sakura</button></li>
-      </ul>
-      <div class="viewer">
-        <button type="button" class="arrow prev" aria-label="Previous screen">‹</button>
-        <figure>
-          <div class="frame"><img src="assets/inside/mods.webp" alt="The in-game mod menu with mod tiles, icons and on and off buttons" width="1280" height="726" decoding="async"></div>
-          <figcaption aria-live="polite"><strong>A menu for every mod</strong><span>Press Right Shift. Search, favorite, pick a profile and switch 61 mods on.</span></figcaption>
-        </figure>
-        <button type="button" class="arrow next" aria-label="Next screen">›</button>
-      </div>
+    <h2>Press Right Shift.</h2>
+    <p class="lead">All 61 built-in mods live in one menu. Search, turn one on, and change how it looks without leaving the game.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/tour.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/tour.gif" alt="A tour of the in-game menu: turning mods on, the crosshair editor, the zoom key and the settings" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
     </div>
+    <ul class="shots">
+      <li><img class="shot" src="assets/menu/mods-mixed.webp" alt="The in-game mods menu with Keystrokes, FPS and Coordinates turned on" width="1280" height="725" loading="lazy" decoding="async"><span>Search, favorite and switch mods on.</span></li>
+      <li><img class="shot" src="assets/menu/crosshair-editor.webp" alt="The custom crosshair editor with a pixel grid and a preview" width="1280" height="725" loading="lazy" decoding="async"><span>Draw your own crosshair, pixel by pixel.</span></li>
+      <li><img class="shot" src="assets/menu/zoom.webp" alt="The zoom settings while a new key is being chosen" width="1280" height="725" loading="lazy" decoding="async"><span>Put each key where you want it.</span></li>
+      <li><img class="shot" src="assets/menu/mods-server.webp" alt="The mods menu on a server that locked Coordinates and Freelook" width="1280" height="725" loading="lazy" decoding="async"><span>When a server turns a mod off, you see it is locked.</span></li>
+    </ul>
+    <h3 class="sub">Mako or Sakura.</h3>
+    <p class="lead">Two themes come with the client. Switch between them in the menu settings.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/theme.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/theme.gif" alt="The menu settings switching from the Mako theme to the Sakura theme" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
+    </div>
+    <ul class="shots">
+      <li><img class="shot" src="assets/menu/title-mako.webp" alt="The title screen in the Mako theme, dark mountains by a lake" width="1280" height="720" loading="lazy" decoding="async"><span>Mako, the default theme.</span></li>
+      <li><img class="shot" src="assets/menu/title-sakura.webp" alt="The title screen in the Sakura theme, cherry blossoms by a lake" width="1280" height="720" loading="lazy" decoding="async"><span>Sakura.</span></li>
+    </ul>
+    <h3 class="sub">Your color.</h3>
+    <p class="lead">Pick one of eight accent colors, or any color you like.</p>
+    <div class="anim">
+      <picture>
+        <source srcset="assets/menu/accent.webp" media="(prefers-reduced-motion: reduce)" type="image/webp">
+        <img class="shot" src="assets/menu/accent.gif" alt="The same menu in eight accent colors" width="960" height="544" loading="lazy" decoding="async">
+      </picture>
+      <button type="button" class="pause" aria-pressed="false">Stop animation</button>
+    </div>
+    <p class="fine">The real in-game menus, put together from still frames. Button text on the title screen uses your Minecraft font in the game. In a new install every mod is off until you turn it on.</p>
   </section>
 
-  <section class="block" id="features">
-    <p class="kicker">What you get</p>
-    <h2>Everything you need. <em>Nothing unfair.</em></h2>
-    <p class="lead">Mako is a whole client with its own engine, not a mod pack. Here is what comes with it.</p>
-    <div class="features">
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
-        <h3>61 built-in mods</h3>
-        <p>Keystrokes, CPS, armor and potion status, zoom, freelook, toggle sprint and many more. Every mod stays off until you turn it on.</p>
+  <section class="block" id="why">
+    <p class="kicker">Why Mako</p>
+    <h2>A PvP client built from scratch.</h2>
+    <p class="lead">Mako Client is a Minecraft: Java Edition client with its own engine, written in Rust. It is made for PvP: fast, smooth and fair.</p>
+    <div class="grid">
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></div>
+        <h3>Plays like vanilla</h3>
+        <p>More than 1,400 scenes recorded from the real 1.8.9 client are our tests for movement, combat and packets.</p>
       </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4M19 9V5h-4M5 15v4h4M19 15v4h-4"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></div>
-        <h3>HUD editor</h3>
-        <p>Drag, snap and scale every HUD mod. Undo a move, or reset a mod with one right click.</p>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div>
+        <h3>Fast by design</h3>
+        <p>Our own Rust engine with 61 built-in mods, measured against vanilla with the same scenes and servers.</p>
       </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></div>
-        <h3>Crosshair editor</h3>
-        <p>Pick a shape and color, or draw your own crosshair pixel by pixel.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2.5"/></svg></div>
-        <h3>Mod profiles</h3>
-        <p>Save whole setups and switch between them. A Low-end profile is ready for weaker PCs.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div>
-        <h3>Performance presets</h3>
-        <p>Max FPS, Balanced or Quality in one click. Only visual and speed options change, never the game rules.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg></div>
-        <h3>Import your settings</h3>
-        <p>Coming from Lunar, Feather, Badlion or vanilla? Bring your HUD positions, keybinds, crosshair and options along.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18"/></svg></div>
-        <h3>Themes and colors</h3>
-        <p>Choose the Mako or Sakura theme and any accent color you like.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l-1 18-5-3-5 3z"/></svg></div>
-        <h3>Capes and Locker</h3>
-        <p>See your cape on your player before you pick it. Cosmetics only, never an advantage.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M5 20V10l7-6 7 6v10"/><path d="M10 20v-5h4v5"/></svg></div>
-        <h3>Singleplayer</h3>
-        <p>Create worlds and play right inside the client. No Java and no server download needed.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 7h4M19 5v4"/></svg></div>
-        <h3>Account switcher</h3>
-        <p>Keep several Microsoft accounts and switch between them in game.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></div>
-        <h3>Automatic updates</h3>
-        <p>A launcher for Windows and Linux that keeps Mako up to date with signed updates.</p>
-      </article>
-      <article class="feature">
-        <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
         <h3>Private by default</h3>
-        <p>No trackers and no ads. Your Microsoft login stays on your PC and never reaches our servers.</p>
+        <p>No trackers and no selling of data. Your Microsoft login stays on your computer and never goes to our servers.</p>
       </article>
-    </div>
-  </section>
-
-  <section class="block" id="try">
-    <p class="kicker">Try it</p>
-    <h2>Play with the <em>mods</em>.</h2>
-    <p class="lead">Eight of the 61 built-in mods, working in your browser. Click in the scene, press WASD, hold C to zoom. Then switch sides and see what a server can turn off.</p>
-    <div class="demo" id="demo">
-      <div class="side">
-        <div class="who" role="group" aria-label="Whose view">
-          <button type="button" data-view="player" aria-pressed="true">Player</button>
-          <button type="button" data-view="server" aria-pressed="false">Server owner</button>
-        </div>
-        <div class="mods" aria-label="Mods"></div>
-        <div class="tools server-tools" hidden>
-          <p>Your server sends this on <code>mako:control</code>, one message per line:</p>
-          <pre class="wire" aria-live="polite"></pre>
-          <div class="pair">
-            <button type="button" class="tool all-off">Turn everything off</button>
-            <button type="button" class="tool reset">Allow everything</button>
-          </div>
-        </div>
-        <div class="tools crosshair-tools">
-          <label>Shape <select data-crosshair="shape"><option>Cross</option><option>Gapped cross</option><option>Dot</option></select></label>
-          <label>Color <select data-crosshair="color"><option>White</option><option>Red</option><option>Green</option><option>Cyan</option><option>Yellow</option></select></label>
-          <label>Size <input data-crosshair="size" type="range" min="2" max="10" step="1" value="6"></label>
-          <label>Thickness <input data-crosshair="thickness" type="range" min="1" max="3" step="0.5" value="2"></label>
-          <label>Center gap <input data-crosshair="gap" type="range" min="1" max="5" step="0.5" value="2"></label>
-        </div>
-      </div>
-      <div class="stage" tabindex="0" aria-label="HUD demo. Click to count clicks, press W, A, S, D and space to light up the keys, hold C to zoom.">
-        <canvas aria-hidden="true"></canvas>
-        <svg class="aim" viewBox="-30 -30 60 60" aria-hidden="true"></svg>
-        <div class="hud fps" data-mod="fps"><b>0</b> FPS</div>
-        <div class="hud cps" data-mod="cps"><b>0 | 0</b> CPS</div>
-        <div class="hud clock" data-mod="clock"></div>
-        <div class="hud direction" data-mod="direction"></div>
-        <div class="hud sprint" data-mod="toggle_sprint"></div>
-        <div class="hud keys" data-mod="keystrokes">
-          <span class="w" data-key="w">W</span>
-          <span data-key="a">A</span><span data-key="s">S</span><span data-key="d">D</span>
-          <span class="half" data-key="left">LMB</span><span class="half" data-key="right">RMB</span>
-          <span class="wide" data-key="space"></span>
-        </div>
-        <div class="bar">
-          <button type="button" class="tool zoom">Hold to zoom</button>
-          <button type="button" class="tool edit" aria-pressed="false">Move the HUD</button>
-        </div>
-      </div>
-    </div>
-    <p class="fine">A browser demo on our own art, not a game screenshot. FPS is your browser's. In a new install every mod is off until you turn it on.</p>
-  </section>
-
-  <section class="block" id="fair">
-    <div class="split">
-      <div>
-        <p class="kicker">Fair play</p>
-        <h2>Plays like vanilla. <em>Servers stay in control.</em></h2>
-        <ul class="points">
-          <li><strong>Checked against the real game</strong><span>More than 1,400 scenes recorded from the real 1.8.9 client test our movement, combat and packets.</span></li>
-          <li><strong>No cheats, ever</strong><span>No reach, aim assist, autoclicker, X-ray or ESP.</span></li>
-          <li><strong>Every mod can be turned off</strong><span>A server sends one plugin message and the player sees which mods are locked, with the server's reason.</span></li>
-        </ul>
-        <a class="go" href="server-control.html">See every feature a server can turn off →</a>
-      </div>
-      <img class="shot" src="assets/menu/mods-server.webp" alt="The mods menu on a server that locked Coordinates and Freelook" width="1280" height="725" loading="lazy" decoding="async">
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg></div>
+        <h3>Fair play only</h3>
+        <p>No reach, aim assist, autoclicker, X-ray or ESP. <a href="server-control.html">Servers can turn off any Mako feature</a>.</p>
+      </article>
     </div>
   </section>
 
   <section class="block" id="download">
-    <p class="kicker">Stay safe</p>
-    <h2>Only from <em>makoclient.com</em></h2>
-    <div class="official">
+    <p class="kicker">Download</p>
+    <h2>Only download from makoclient.com.</h2>
+        <div class="official">
       <p><strong>Fake client sites exist and they spread malware.</strong> If a site, video or Discord message offers Mako Client somewhere else, do not run it.</p>
-      <p>The launcher has no ads and does not sell your data. The <a href="privacy.html">privacy page</a> lists everything it can send.</p>
+      <p>The launcher has no ads and does not sell your data. See the <a href="privacy.html">privacy page</a> for everything it can send.</p>
+    </div>
+  </section>
+
+  <section class="block" id="waitlist">
+    <p class="kicker">Waitlist</p>
+    <h2>The waitlist is on Discord.</h2>
+    <p class="lead">Join the Mako Discord to hear first when beta access opens. Access goes out in waves: to creators, in giveaways and to people on the waitlist.</p>
+    <a class="go" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join the Discord</a>
+    <div class="privacy">
+      <h3>Before you join</h3>
+      <p>Discord is a separate service with its own rules, minimum age and <a href="https://discord.com/privacy" rel="noopener noreferrer">privacy policy</a>. This page loads nothing from Discord: it is only a link. We never ask for your password, a code or a file there, and Mako Client is only ever downloaded from makoclient.com.</p>
+      <p>On Discord the bot stores your Discord ID and the time you joined the waitlist, only to message you when beta access opens. Leave removes it. Nothing else is stored. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ). <a href="privacy.html">Full privacy page</a>.</p>
     </div>
   </section>
 
   <section class="block" id="faq">
     <p class="kicker">Questions</p>
-    <h2>Good to know</h2>
+    <h2>Good to know.</h2>
     <div class="faq">
       <div>
         <h3>Do I need to own Minecraft?</h3>
@@ -445,16 +223,8 @@
         <p>Mako Client has no cheating features and behaves like the normal game. Every Mako feature <a href="server-control.html">can be turned off by a server</a>.</p>
       </div>
       <div>
-        <h3>How do I get it?</h3>
-        <p>Join the <a href="#join">Mako Discord</a>, or get <a href="beta.html">beta access</a>.</p>
-      </div>
-      <div>
-        <h3>Which systems?</h3>
-        <p>Windows and Linux, from one launcher that updates itself.</p>
-      </div>
-      <div>
-        <h3>Do cosmetics change the game?</h3>
-        <p>No. Capes and other cosmetics are only looks. Nothing you can buy gives an advantage.</p>
+        <h3>When can I play?</h3>
+        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="#waitlist">Join the waitlist on Discord</a> to hear when it opens for you.</p>
       </div>
       <div>
         <h3>Who makes it?</h3>
@@ -464,61 +234,12 @@
   </section>
 </main>
 
-<section class="band" id="join">
-  <div class="band-in">
-    <h2>Up your game.</h2>
-    <p>Join the Mako Discord to hear first when access opens for you, and talk to the people who build it.</p>
-    <div class="actions">
-      <a class="btn primary" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join the Discord</a>
-      <a class="btn ghost" href="beta.html">Beta access</a>
-    </div>
-    <div class="privacy">
-      <p>Discord is a separate service with its own rules, minimum age and <a href="https://discord.com/privacy" rel="noopener noreferrer">privacy policy</a>. This page loads nothing from Discord: it is only a link. We never ask for your password, a code or a file there, and Mako Client is only ever downloaded from makoclient.com.</p>
-      <p>On Discord the bot stores your Discord ID and the time you joined the waitlist, only to message you when access opens. Leave removes it. Nothing else is stored. Questions, or a request to see your data: <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a>. You can also complain to the Czech data protection office (ÚOOÚ). <a href="privacy.html">Full privacy page</a>.</p>
-    </div>
-  </div>
-</section>
-
 <footer>
-  <span>© 2026 Mako Client · <a href="privacy.html">Privacy</a> · <a href="server-control.html">For servers</a> · <a href="beta.html">Beta access</a></span>
+  <span>© 2026 Mako Client · <a href="privacy.html">Privacy</a> · <a href="server-control.html">For servers</a></span>
   <span>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</span>
 </footer>
 <script src="scene.js"></script>
-<script src="showcase.js"></script>
-<script>
-  (function () {
-    const shots = [
-      { src: "assets/inside/mods.webp", title: "A menu for every mod", text: "Press Right Shift. Search, favorite, pick a profile and switch 61 mods on.", alt: "The in-game mod menu with mod tiles, icons and on and off buttons" },
-      { src: "assets/inside/crosshair-editor.webp", title: "Draw your crosshair", text: "Pixel by pixel, with a live preview.", alt: "The custom crosshair editor with a pixel grid and a preview" },
-      { src: "assets/inside/import.webp", title: "Bring your settings", text: "Choose what to import from Lunar Client and keep the rest.", alt: "The import screen listing the settings that will be brought over from Lunar Client" },
-      { src: "assets/inside/store.webp", title: "Store", text: "Cosmetics only, never an advantage.", alt: "The Store screen with beta access and the Mako Beta cape" },
-      { src: "assets/inside/themes.webp", title: "Mako or Sakura", text: "Two themes, eight accent colors or any color you like.", alt: "The menu settings in the Sakura theme with the accent color row" }
-    ];
-    const root = document.getElementById("gallery");
-    const tabs = Array.from(root.querySelectorAll("[data-shot]"));
-    const img = root.querySelector(".frame img");
-    const title = root.querySelector("figcaption strong");
-    const text = root.querySelector("figcaption span");
-    let current = 0;
-    function show(index) {
-      current = (index + shots.length) % shots.length;
-      const shot = shots[current];
-      img.src = shot.src;
-      img.alt = shot.alt;
-      title.textContent = shot.title;
-      text.textContent = shot.text;
-      tabs.forEach(function (tab, i) { tab.setAttribute("aria-selected", String(i === current)); });
-    }
-    tabs.forEach(function (tab, i) { tab.addEventListener("click", function () { show(i); }); });
-    root.querySelector(".prev").addEventListener("click", function () { show(current - 1); });
-    root.querySelector(".next").addEventListener("click", function () { show(current + 1); });
-    root.addEventListener("keydown", function (event) {
-      if (event.key === "ArrowLeft") show(current - 1);
-      if (event.key === "ArrowRight") show(current + 1);
-    });
-    shots.forEach(function (shot) { const preload = new Image(); preload.src = shot.src; });
-  })();
-</script>
+<script src="preview.js"></script>
 <script>
   (function () {
     const canvas = document.getElementById("sky");
