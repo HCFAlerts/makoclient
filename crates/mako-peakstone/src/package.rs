@@ -22,9 +22,12 @@ pub struct TrustedKey {
     pub public_key: &'static str,
 }
 
-/// Peakstone's public keys. Empty until Peakstone creates its first production key: until then every package is
-/// rejected, which is the safe default.
-pub const TRUSTED_KEYS: &[TrustedKey] = &[];
+/// Peakstone's public signing keys. The secret keys never leave the founder's server; rotate by adding `ps2` here and
+/// signing new versions with it, and remove a key only when nothing in the catalog is signed with it any more.
+pub const TRUSTED_KEYS: &[TrustedKey] = &[TrustedKey {
+    id: "ps1",
+    public_key: "RWT3rfvqmN/BrdyqsaVagIxdTkKZsAT8hmbRA6oNJdfSxWIrdz+obtQ/",
+}];
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PackageError {

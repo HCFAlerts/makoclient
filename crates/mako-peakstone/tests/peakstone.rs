@@ -461,3 +461,18 @@ fn builtin_ids_have_a_valid_catalog_form() {
         assert!(valid_id(&catalog_id(id)), "{id}");
     }
 }
+
+#[test]
+fn every_trusted_key_decodes() {
+    use mako_peakstone::TRUSTED_KEYS;
+    assert!(!TRUSTED_KEYS.is_empty());
+    let mut ids = std::collections::HashSet::new();
+    for key in TRUSTED_KEYS {
+        assert!(ids.insert(key.id), "duplicate key id {}", key.id);
+        assert!(
+            minisign_verify::PublicKey::from_base64(key.public_key).is_ok(),
+            "{}",
+            key.id
+        );
+    }
+}
