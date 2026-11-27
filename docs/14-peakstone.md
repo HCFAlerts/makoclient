@@ -8,11 +8,19 @@ One ecosystem instead of one product:
 
 | Part | What it is | Domain |
 | --- | --- | --- |
-| **Peakstone** | Marketplace for Rust-based mods (and later cosmetics) | peakstone.app |
+| **Peakstone** | The marketplace for Rust Minecraft mods, Rust only (and later cosmetics) | peakstone.app |
 | **Mako Client** | Launcher and game client | makoclient.com |
 | **Server software** | Mako servers that understand Mako mods and settings | makomc.eu |
 
 Each part brings players to the other two: players find mods on Peakstone, play them in Mako Client and join servers that trust them.
+
+### Rust only, open to every Rust launcher (decided 2026-11-27)
+
+- **Rust only.** Peakstone lists only Rust mods compiled to WebAssembly. No Java mods, plugins or SDKs. Peakstone is rebranded around this, starting with the website.
+- **The go-to marketplace for Rust launchers.** The founder expects more Minecraft launchers and clients written in Rust. Peakstone wants to be the one place they all get mods from, not only Mako.
+- **Open mod standard.** The interface a mod may call (HUD drawing, events, settings, server control) is published as an open standard (a WIT description for the WebAssembly component model, MIT or Apache-2.0), so any launcher can host Peakstone mods. Mako Client is the reference implementation. Mods declare the standard version they need.
+- **Public API for launchers.** A documented, versioned public API (catalog, search, versions, download, signature check, and later licences for paid mods) that any launcher may use. The Mako launcher contract in [peakstone-api.md](peakstone-api.md) grows into it.
+- **Open questions:** what happens to the existing Java products on Peakstone (server plugins, `Jan1k1/peakstone-sdk`); Rust server plugins (for servers such as Pumpkin or FerrumC) as a later second category.
 
 ## Mods
 
