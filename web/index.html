@@ -97,6 +97,20 @@
   .fine { margin: 14px 0 0; color: var(--dim); font-size: 14px; }
   .go { display: inline-block; margin-top: 32px; padding: 12px 24px; border-radius: 8px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; }
   .go:hover { background: #1a80ff; }
+  .ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 18px; }
+  .ctas .cta { margin-top: 0; }
+  .cta.ghost, .go.ghost { background: rgba(8, 16, 30, 0.6); border: 1px solid var(--edge); color: var(--text); }
+  .cta.ghost:hover, .go.ghost:hover { background: var(--panel); border-color: var(--muted); }
+  .paths { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; max-width: 900px; margin-top: 36px; }
+  .path { display: flex; flex-direction: column; align-items: flex-start; padding: 26px 24px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
+  .path.paid { border-color: rgba(90, 162, 255, 0.45); }
+  .path h3 { margin: 0; font-size: 19px; font-weight: 600; }
+  .path .price { margin: 6px 0 0; font-size: 28px; font-weight: 600; }
+  .path .price small { color: var(--muted); font-size: 14px; font-weight: 400; }
+  .path p { margin: 10px 0 0; color: var(--muted); font-size: 15px; }
+  .path .go { margin-top: auto; }
+  .path .gap { flex: 1; min-height: 24px; }
+  .paths + .privacy { margin-top: 16px; }
   @media (max-width: 640px) {
     .nav-in { justify-content: center; padding: 18px 16px; gap: 6px 20px; font-size: 14px; }
     .nav .wide-only { display: none; }
@@ -124,7 +138,10 @@
     <h1><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span></h1>
     <p class="tagline">The <strong>#1 PvP optimized client</strong>, built in Rust.</p>
     <p class="status">In development · Minecraft 1.8.9 first</p>
-    <a class="cta" href="#waitlist">Join the waitlist</a>
+    <div class="ctas">
+      <a class="cta" href="beta.html">Get early access · $15</a>
+      <a class="cta ghost" href="#waitlist">Join the free waitlist</a>
+    </div>
   </div>
   <a class="more" href="#menu">See it ↓</a>
 </header>
@@ -211,10 +228,25 @@
   </section>
 
   <section class="block" id="waitlist">
-    <p class="kicker">Waitlist</p>
-    <h2>The waitlist is on Discord.</h2>
-    <p class="lead">Join the Mako Discord to hear first when beta access opens. Access goes out in waves: to creators, in giveaways and to people on the waitlist.</p>
-    <a class="go" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join the Discord</a>
+    <p class="kicker">Get in</p>
+    <h2>Two ways into the beta.</h2>
+    <p class="lead">Pay once and play the Minecraft 1.8.9 beta now, or join the free waitlist and get in when your wave opens.</p>
+    <div class="paths">
+      <div class="path paid">
+        <h3>Early access</h3>
+        <p class="price">$15 <small>one payment, VAT included</small></p>
+        <p>Play the beta now, before everyone else, and wear the BETA cape in game.</p>
+        <div class="gap"></div>
+        <a class="go" href="beta.html">Get early access</a>
+      </div>
+      <div class="path">
+        <h3>Free waitlist</h3>
+        <p class="price">Free <small>on Discord</small></p>
+        <p>For everyone who wants to wait. Access goes out in waves: to creators, in giveaways and to people on the waitlist. The bot sends you a message when your wave opens.</p>
+        <div class="gap"></div>
+        <a class="go ghost" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join the waitlist on Discord</a>
+      </div>
+    </div>
     <div class="privacy">
       <h3>Before you join</h3>
       <p>Discord is a separate service with its own rules, minimum age and <a href="https://discord.com/privacy" rel="noopener noreferrer">privacy policy</a>. This page loads nothing from Discord: it is only a link. We never ask for your password, a code or a file there, and Mako Client is only ever downloaded from makoclient.com.</p>
@@ -236,7 +268,7 @@
       </div>
       <div>
         <h3>When can I play?</h3>
-        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="#waitlist">Join the waitlist on Discord</a> to hear when it opens for you.</p>
+        <p>A closed beta for Minecraft 1.8.9 comes first. <a href="beta.html">Get early access for $15</a> to play now, or <a href="#waitlist">join the free waitlist on Discord</a> to get in when your wave opens.</p>
       </div>
       <div>
         <h3>Who makes it?</h3>
