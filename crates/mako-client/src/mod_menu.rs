@@ -3237,7 +3237,8 @@ impl ModMenu {
             KeyCode::ArrowDown => self.focus = step(self.focus, wide),
             KeyCode::ArrowUp => self.focus = step(self.focus, -wide),
             KeyCode::Enter | KeyCode::NumpadEnter
-                if self.page == Page::Store && self.focus.is_none() =>
+                if self.page == Page::Store
+                    && (self.focus.is_none() || !self.claim_text.is_empty()) =>
             {
                 self.claim_code();
             }
@@ -7413,6 +7414,7 @@ mod tests {
 
         menu.key(KeyCode::KeyM, Some("MAKO-12"), false, &mut mods);
         menu.key(KeyCode::Backspace, None, false, &mut mods);
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
         menu.key(KeyCode::Enter, None, false, &mut mods);
         assert_eq!(claim(), Claim::Requested("MAKO-1".into()));
         assert!(menu.claim_text.is_empty());
