@@ -452,14 +452,19 @@ impl Accounts {
         });
     }
 
-    pub fn sign_in(self: &Arc<Self>, via_link: bool) -> Result<(), String> {
-        self.sign_in_with(via_link, open_microsoft)
+    pub fn sign_in(
+        self: &Arc<Self>,
+        via_link: bool,
+        returned: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
+        self.sign_in_with(via_link, open_microsoft, returned)
     }
 
     fn sign_in_with(
         self: &Arc<Self>,
         via_link: bool,
         open: impl FnOnce(&str) -> Result<(), AuthError> + Send + 'static,
+        returned: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         let client_id = self.client_id.clone().ok_or(NO_SIGN_IN)?;
         let (attempt, cancel) = self
@@ -492,6 +497,7 @@ impl Accounts {
                     auth.finish_browser_sign_in(&client_id, sign_in, &cancelled)?
                 };
                 accounts.set_phase(attempt, Phase::Checking);
+                returned();
                 auth.complete_sign_in(tokens)
             };
             match run() {
@@ -762,7 +768,7 @@ impl crate::link::Provider for Arc<Accounts> {
     }
 
     fn add_account(&self, code: bool) -> Result<(), String> {
-        self.sign_in(code)
+        self.sign_in(code, || {})
     }
 
     fn add_progress(&self) -> Result<AddProgress, String> {
@@ -1038,7 +1044,11 @@ mod tests {
         let path = temp_roster("sign-in");
         let accounts = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
         assert!(accounts.session_for_launch().is_err());
-        accounts.sign_in_with(true, |_| Ok(())).unwrap();
+        let returned = Arc::new(AtomicBool::new(false));
+        let flag = returned.clone();
+        accounts
+            .sign_in_with(true, |_| Ok(()), move || flag.store(true, Ordering::SeqCst))
+            .unwrap();
         let phase = wait_for(&accounts, |p| {
             matches!(p, Phase::SignedIn { .. } | Phase::Failed { .. })
         });
@@ -1050,6 +1060,7 @@ mod tests {
                 head: None
             }
         );
+        assert!(returned.load(Ordering::SeqCst));
         let stored = items.0.lock().unwrap().clone();
         assert_eq!(stored.len(), 1);
         assert!(stored.values().all(|v| v.starts_with(b"R")));
@@ -1085,7 +1096,7 @@ mod tests {
             None,
         ));
         assert_eq!(dev.launch_session(), Ok(None));
-        dev.sign_in_with(true, |_| Ok(())).unwrap();
+        dev.sign_in_with(true, |_| Ok(()), || {}).unwrap();
         assert!(matches!(
             wait_for(&dev, |p| matches!(
                 p,
@@ -1101,7 +1112,7 @@ mod tests {
         let mock = mock(false);
         let items = MemoryItems::default();
         let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
-        accounts.sign_in_with(true, |_| Ok(())).unwrap();
+        accounts.sign_in_with(true, |_| Ok(()), || {}).unwrap();
         let phase = wait_for(&accounts, |p| {
             matches!(p, Phase::SignedIn { .. } | Phase::Failed { .. })
         });
@@ -1116,7 +1127,7 @@ mod tests {
 
         let none = self::accounts(&mock, &items, None);
         assert!(!none.view().available);
-        assert_eq!(none.sign_in(false), Err(NO_SIGN_IN.to_string()));
+        assert_eq!(none.sign_in(false, || {}), Err(NO_SIGN_IN.to_string()));
         assert_eq!(none.session_for_launch(), Err(NO_SIGN_IN.to_string()));
     }
 
@@ -1125,7 +1136,7 @@ mod tests {
         let mock = mock(true);
         let items = MemoryItems::default();
         let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
-        accounts.sign_in_with(true, |_| Ok(())).unwrap();
+        accounts.sign_in_with(true, |_| Ok(()), || {}).unwrap();
         accounts.cancel_sign_in();
         assert_eq!(accounts.view().phase, Phase::SignedOut);
         std::thread::sleep(Duration::from_millis(300));

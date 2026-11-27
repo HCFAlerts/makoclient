@@ -512,14 +512,27 @@ fn cancel_download(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 }
 
 #[tauri::command]
-fn sign_in(state: State<'_, Mutex<Launcher>>, via_link: Option<bool>) -> CommandResult {
+fn sign_in(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    via_link: Option<bool>,
+) -> CommandResult {
     with_launcher(state, |launcher| {
         launcher
             .accounts
-            .sign_in(via_link.unwrap_or(false))
+            .sign_in(via_link.unwrap_or(false), move || bring_to_front(&app))
             .map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
+}
+
+fn bring_to_front(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[tauri::command]
