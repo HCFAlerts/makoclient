@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -21,6 +22,10 @@ fn clean_nick(text: &str) -> String {
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
+/// Element ids of Peakstone mods in the HUD editor start with this, followed by the mod id.
+pub const PEAKSTONE_PREFIX: &str = "peakstone:";
+const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
+const MAX_PEAKSTONE_ID: usize = 64;
 
 pub fn parse_color(text: &str) -> Option<u32> {
     let hex = text.strip_prefix('#')?;
@@ -140,6 +145,7 @@ pub struct ModConfig {
     pub accent: u32,
     pub panel_opacity: f32,
     pub gui_height: GuiHeight,
+    peakstone_placements: BTreeMap<String, Placement>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +274,7 @@ impl Default for ModConfig {
             accent: DEFAULT_ACCENT,
             panel_opacity: 0.0,
             gui_height: GuiHeight::default(),
+            peakstone_placements: BTreeMap::new(),
         }
     }
 }
@@ -339,6 +346,29 @@ fn to_json_value(kind: SettingKind, value: SettingValue) -> Value {
             .map_or(Value::Null, |o| Value::String((*o).to_string())),
         (_, SettingValue::Choice(i)) => Value::from(i),
     }
+}
+
+fn placement_from(entry: &Map<String, Value>) -> Option<Placement> {
+    let (x, y) = (number(entry, "x")?, number(entry, "y")?);
+    let scale = number(entry, "scale").unwrap_or(1.0);
+    Some(Placement { x, y, scale }.clamped())
+}
+
+fn placement_to(p: Placement) -> Value {
+    let mut hud = Map::new();
+    for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
+        if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
+            hud.insert(key.into(), Value::Number(n));
+        }
+    }
+    Value::Object(hud)
+}
+
+fn valid_peakstone_id(id: &str) -> bool {
+    (1..=MAX_PEAKSTONE_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
@@ -414,6 +444,18 @@ impl ModConfig {
                 snap: enabled("snap"),
             };
         }
+        if let Some(placed) = root.get("peakstone_hud").and_then(Value::as_object) {
+            for (id, entry) in placed {
+                if config.peakstone_placements.len() >= MAX_PEAKSTONE_PLACEMENTS {
+                    break;
+                }
+                if let Some(placement) = entry.as_object().and_then(placement_from)
+                    && valid_peakstone_id(id)
+                {
+                    config.peakstone_placements.insert(id.clone(), placement);
+                }
+            }
+        }
         let Some(mods) = root.get("mods").and_then(Value::as_object) else {
             return Ok(config);
         };
@@ -456,11 +498,12 @@ impl ModConfig {
                     .and_then(CrosshairPixels::from_rows);
             }
             if info.hud.is_some()
-                && let Some(hud) = entry.get("hud").and_then(Value::as_object)
-                && let (Some(x), Some(y)) = (number(hud, "x"), number(hud, "y"))
+                && let Some(placement) = entry
+                    .get("hud")
+                    .and_then(Value::as_object)
+                    .and_then(placement_from)
             {
-                let scale = number(hud, "scale").unwrap_or(1.0);
-                state.placement = Some(Placement { x, y, scale }.clamped());
+                state.placement = Some(placement);
             }
         }
         Ok(config)
@@ -490,13 +533,7 @@ impl ModConfig {
                 entry.insert("text".into(), Value::from(self.nick_text.as_str()));
             }
             if let Some(p) = state.placement {
-                let mut hud = Map::new();
-                for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
-                    if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
-                        hud.insert(key.into(), Value::Number(n));
-                    }
-                }
-                entry.insert("hud".into(), Value::Object(hud));
+                entry.insert("hud".into(), placement_to(p));
             }
             mods.insert(info.id.to_string(), Value::Object(entry));
         }
@@ -520,6 +557,14 @@ impl ModConfig {
             }),
         );
         root.insert("mods".into(), Value::Object(mods));
+        if !self.peakstone_placements.is_empty() {
+            let placed: Map<String, Value> = self
+                .peakstone_placements
+                .iter()
+                .map(|(id, p)| (id.clone(), placement_to(*p)))
+                .collect();
+            root.insert("peakstone_hud".into(), Value::Object(placed));
+        }
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
 
@@ -609,6 +654,9 @@ impl ModConfig {
     }
 
     pub fn placement(&self, id: &str) -> Option<Placement> {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            return self.peakstone_placements.get(mod_id).copied();
+        }
         let i = Self::index(id)?;
         let (x, y) = BUILTIN[i].hud?;
         let scale = DEFAULT_SCALE
@@ -634,11 +682,32 @@ impl ModConfig {
     }
 
     pub fn set_placement(&mut self, id: &str, placement: Option<Placement>) {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            match placement {
+                Some(p) if valid_peakstone_id(mod_id) => {
+                    if self.peakstone_placements.len() < MAX_PEAKSTONE_PLACEMENTS
+                        || self.peakstone_placements.contains_key(mod_id)
+                    {
+                        self.peakstone_placements
+                            .insert(mod_id.to_string(), p.clamped());
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.peakstone_placements.remove(mod_id);
+                }
+            }
+            return;
+        }
         if let Some(i) = Self::index(id)
             && BUILTIN[i].hud.is_some()
         {
             self.states[i].placement = placement.map(Placement::clamped);
         }
+    }
+
+    pub fn clear_peakstone_placements(&mut self) {
+        self.peakstone_placements.clear();
     }
 
     pub fn reset(&mut self, id: &str) {
@@ -679,6 +748,51 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peakstone_placements_round_trip_and_reject_bad_entries() {
+        let mut config = ModConfig::default();
+        let id = "peakstone:nether-coords";
+        assert_eq!(config.placement(id), None);
+        let placed = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.5,
+        };
+        config.set_placement(id, Some(placed));
+        config.set_placement(
+            "peakstone:Bad Id",
+            Some(Placement {
+                x: 0.5,
+                y: 0.5,
+                scale: 1.0,
+            }),
+        );
+        assert_eq!(config.placement(id), Some(placed));
+        assert_eq!(config.placement("peakstone:Bad Id"), None);
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded, config);
+
+        let json = r#"{"peakstone_hud":{"a-mod":{"x":2,"y":-1,"scale":9},"BAD":{"x":0,"y":0},"no-y":{"x":0},"x":[]}}"#;
+        let loaded = ModConfig::from_json(json).unwrap();
+        assert_eq!(
+            loaded.placement("peakstone:a-mod"),
+            Some(Placement {
+                x: 1.0,
+                y: 0.0,
+                scale: Placement::MAX_SCALE,
+            })
+        );
+        for missing in ["peakstone:BAD", "peakstone:no-y", "peakstone:x"] {
+            assert_eq!(loaded.placement(missing), None);
+        }
+
+        config.set_placement(id, None);
+        assert_eq!(config.placement(id), None);
+        config.set_placement(id, Some(placed));
+        config.clear_peakstone_placements();
+        assert_eq!(config, ModConfig::default());
+    }
 
     #[test]
     fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {

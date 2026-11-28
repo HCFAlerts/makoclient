@@ -4,13 +4,15 @@
 //! id `peakstone:<id>`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, PoisonError};
 
+use mako_mods::{ModConfig, PEAKSTONE_PREFIX, Placement};
 use mako_peakstone::http::{Http, base_url};
 use mako_peakstone::mods::{self, Catalog, Folders, Installed, import_drops, installed_packages};
 use mako_peakstone::store::write_atomic;
@@ -25,7 +27,9 @@ use peakstone_host::{
 use winit::keyboard::KeyCode;
 
 use crate::font::{BitmapFont, LINE};
+use crate::hud_mods;
 use crate::items::ItemIcons;
+use crate::widgets::Rect;
 
 pub const GAME_VERSION: &str = "1.8.9";
 const DEFAULT_AREA: Size = Size {
@@ -221,7 +225,57 @@ pub struct Status {
 
 struct Slot {
     status: Status,
+    /// `peakstone:<id>`: the id servers turn the mod off with and the HUD editor places it by.
+    element: &'static str,
+    label: &'static str,
     module: Option<Mod<GameHost>>,
+}
+
+/// A Peakstone mod's HUD area as the HUD editor sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub size: (f32, f32),
+}
+
+/// Keeps each distinct element id and mod name once for the life of the game, so the HUD editor can hold them
+/// like the built-in mod ids.
+fn intern(text: &str) -> &'static str {
+    static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&known) = seen.get(text) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    seen.insert(kept);
+    kept
+}
+
+/// Where each area goes: its saved placement, or else stacked down the right edge at full size, in order.
+pub fn layout(
+    config: &ModConfig,
+    areas: &[Area],
+    (screen, base): ((f32, f32), f32),
+    out: &mut Vec<(&'static str, Rect, f32)>,
+) {
+    let mut y = MARGIN;
+    for area in areas {
+        let (w, h) = area.size;
+        let placed = match config.placement(area.id) {
+            Some(p) => {
+                let scale = hud_mods::snapped_scale(p.scale, base);
+                let rect = hud_mods::element_rect(Placement { scale, ..p }, area.size, screen);
+                (rect, scale)
+            }
+            None => {
+                let rect = Rect::new((screen.0 - w - MARGIN).round(), y, w, h);
+                y += h + GAP;
+                (rect, 1.0)
+            }
+        };
+        out.push((area.id, placed.0, placed.1));
+    }
 }
 
 impl Slot {
@@ -261,10 +315,9 @@ pub struct PeakstoneMods {
     disabled: HashSet<String>,
     in_world: bool,
     messages: Vec<String>,
-}
-
-pub fn policy_id(id: &str) -> String {
-    format!("peakstone:{id}")
+    areas: Vec<Area>,
+    drawn: Vec<usize>,
+    rects: Vec<(&'static str, Rect, f32)>,
 }
 
 fn load_settings(file: &PathBuf) -> BTreeMap<String, String> {
@@ -290,6 +343,9 @@ impl PeakstoneMods {
             disabled,
             in_world: false,
             messages: Vec::new(),
+            areas: Vec::new(),
+            drawn: Vec::new(),
+            rects: Vec::new(),
         }
     }
 
@@ -336,6 +392,8 @@ impl PeakstoneMods {
             permissions: manifest.permissions.clone(),
             problem: None,
         };
+        let element = intern(&format!("{PEAKSTONE_PREFIX}{}", manifest.id));
+        let label = intern(&manifest.name);
         let settings_file = folders.settings.join(format!("{}.json", manifest.id));
         let host = GameHost {
             frame: Rc::clone(&self.frame),
@@ -357,12 +415,16 @@ impl PeakstoneMods {
                     .push(format!("{} was not loaded: {error}", manifest.name));
                 return Slot {
                     status,
+                    element,
+                    label,
                     module: None,
                 };
             }
         };
         let mut slot = Slot {
             status,
+            element,
+            label,
             module: Some(module),
         };
         if let Some(message) = slot.call(Mod::init) {
@@ -417,7 +479,7 @@ impl PeakstoneMods {
     ) {
         for slot in &mut self.slots {
             if slot.running()
-                && allows(&policy_id(&slot.status.id))
+                && allows(slot.element)
                 && let Some(message) = call(slot)
             {
                 self.messages.push(message);
@@ -496,20 +558,21 @@ impl PeakstoneMods {
         });
     }
 
-    /// Runs `render` for every mod with `hud` and draws what it asked for in its area, stacked down the right edge.
+    /// Runs `render` for every mod with `hud` and draws what it asked for in its area, where the player placed it
+    /// in the HUD editor or else stacked down the right edge.
     pub fn draw(
         &mut self,
         ui: &mut Ui,
         font: &BitmapFont,
         items: &ItemIcons,
         allows: &dyn Fn(&str) -> bool,
+        config: &ModConfig,
     ) {
-        let (screen_w, _) = ui.size();
-        let mut y = MARGIN;
+        self.areas.clear();
+        self.drawn.clear();
         let mut messages = Vec::new();
-        for slot in &mut self.slots {
-            if !slot.running() || !slot.has(Permission::Hud) || !allows(&policy_id(&slot.status.id))
-            {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if !slot.running() || !slot.has(Permission::Hud) || !allows(slot.element) {
                 continue;
             }
             if let Some(module) = slot.module.as_mut() {
@@ -522,13 +585,38 @@ impl PeakstoneMods {
             let Some(module) = slot.module.as_mut() else {
                 continue;
             };
-            let host = module.host_mut();
-            let (w, h) = (host.area.width as f32, host.area.height as f32);
-            let origin = ((screen_w - w - MARGIN).round(), y);
-            paint(ui, font, items, origin, (w, h), &host.draws);
-            y += h + GAP;
+            let area = module.host_mut().area;
+            self.areas.push(Area {
+                id: slot.element,
+                name: slot.label,
+                size: (area.width as f32, area.height as f32),
+            });
+            self.drawn.push(index);
         }
         self.messages.extend(messages);
+        self.rects.clear();
+        layout(
+            config,
+            &self.areas,
+            (ui.size(), ui.scale()),
+            &mut self.rects,
+        );
+        let base = ui.scale();
+        for (&index, &(_, rect, scale)) in self.drawn.iter().zip(&self.rects) {
+            let Some(module) = self.slots.get_mut(index).and_then(|s| s.module.as_mut()) else {
+                continue;
+            };
+            ui.set_scale(base * scale);
+            let origin = (rect.x / scale, rect.y / scale);
+            let size = (rect.w / scale, rect.h / scale);
+            paint(ui, font, items, origin, size, &module.host_mut().draws);
+            ui.set_scale(base);
+        }
+    }
+
+    /// The areas drawn in the last frame, for the HUD editor.
+    pub fn areas(&self) -> &[Area] {
+        &self.areas
     }
 
     /// Saves every mod's settings, for example when the game closes.
@@ -830,6 +918,66 @@ mod tests {
     }
 
     #[test]
+    fn unplaced_areas_stack_down_the_right_edge_and_placed_ones_keep_their_spot() {
+        let areas = [
+            Area {
+                id: "peakstone:a",
+                name: "A",
+                size: (100.0, 20.0),
+            },
+            Area {
+                id: "peakstone:b",
+                name: "B",
+                size: (50.0, 10.0),
+            },
+            Area {
+                id: "peakstone:c",
+                name: "C",
+                size: (60.0, 30.0),
+            },
+        ];
+        let screen = (640.0, 360.0);
+        let mut config = ModConfig::default();
+        let mut out = Vec::new();
+        layout(&config, &areas, (screen, 2.0), &mut out);
+        assert_eq!(
+            out,
+            vec![
+                ("peakstone:a", Rect::new(538.0, 2.0, 100.0, 20.0), 1.0),
+                ("peakstone:b", Rect::new(588.0, 26.0, 50.0, 10.0), 1.0),
+                ("peakstone:c", Rect::new(578.0, 40.0, 60.0, 30.0), 1.0),
+            ]
+        );
+
+        let placed = Placement {
+            x: 0.0,
+            y: 1.0,
+            scale: 2.0,
+        };
+        config.set_placement("peakstone:a", Some(placed));
+        out.clear();
+        layout(&config, &areas, (screen, 2.0), &mut out);
+        assert_eq!(
+            out[0],
+            (
+                "peakstone:a",
+                hud_mods::element_rect(placed, (100.0, 20.0), screen),
+                2.0
+            )
+        );
+        assert_eq!(out[0].1.y + out[0].1.h, screen.1 - MARGIN);
+        assert_eq!(out[1].1, Rect::new(588.0, 2.0, 50.0, 10.0));
+        assert_eq!(out[2].1, Rect::new(578.0, 16.0, 60.0, 30.0));
+    }
+
+    #[test]
+    fn interned_ids_are_kept_once() {
+        let a = intern(&format!("{PEAKSTONE_PREFIX}same"));
+        let b = intern("peakstone:same");
+        assert!(std::ptr::eq(a, b));
+    }
+
+    #[test]
     fn a_folder_without_mods_loads_nothing_and_says_nothing() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
@@ -918,6 +1066,25 @@ mod tests {
                 color: 0x11223344
             }]
         );
+
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 2.0);
+        let (font, items) = (BitmapFont::from_atlas(&[]), ItemIcons::default());
+        let config = ModConfig::default();
+        mods.draw(&mut ui, &font, &items, &|_| false, &config);
+        assert!(mods.areas().is_empty());
+        let before = ui.vertex_count();
+        mods.draw(&mut ui, &font, &items, &|_| true, &config);
+        assert_eq!(
+            mods.areas(),
+            [Area {
+                id: "peakstone:drawing-mod",
+                name: "Drawing mod",
+                size: (100.0, 20.0),
+            }]
+        );
+        assert!(ui.vertex_count() > before);
+        assert_eq!(ui.scale(), 2.0);
 
         mods.set_enabled("drawing-mod", false);
         assert!(!mods.slots[0].running());
