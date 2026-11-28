@@ -1285,7 +1285,7 @@ main {
 .play-row {
   flex: none;
   display: grid;
-  grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
 }
 .panel {

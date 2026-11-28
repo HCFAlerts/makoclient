@@ -23,7 +23,7 @@ const invoke = window.__TAURI__?.core?.invoke;
 const preview = !invoke;
 const previewOptions = new URLSearchParams(location.search);
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
-const PAGES = ["play", "servers", "mods", "settings"];
+const PAGES = ["play", "mods", "settings"];
 const LOG_POLL = 1000;
 const STATE_POLL = 1500;
 const IMPORT_WAIT = 4000;
@@ -46,7 +46,6 @@ let startAfterDownload = null;
 let fileSamples = [];
 let savedServers = [];
 const serverReach = new Map();
-const SERVER_POLL = 60000;
 
 const defaults = {
   player_name: "MakoDev",
@@ -2698,11 +2697,6 @@ try {
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
-  loadServers();
-  setInterval(() => {
-    if (!document.hidden && ["play", "servers"].includes(document.body.dataset.page))
-      loadServers();
-  }, SERVER_POLL);
   setInterval(() => {
     if (!document.hidden) refresh();
   }, STATE_POLL);
