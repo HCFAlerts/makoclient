@@ -434,7 +434,8 @@ mod tests {
         let version = |v: &str, released: &str, games: &[&str]| {
             serde_json::json!({
                 "version": v, "game_versions": games, "mako_api": 1, "content_type": "mako_mod",
-                "file": {"url": "https://example.test/x.mpk", "sha256": "00", "size": 1},
+                "file": {"url": "https://example.test/x.mpk", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 1},
+                "signature": "sig", "key_id": "ps1",
                 "permissions": ["hud"], "released": released
             })
         };
