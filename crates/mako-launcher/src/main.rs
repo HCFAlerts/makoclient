@@ -418,27 +418,21 @@ async fn version_art(app: tauri::AppHandle, line: String) -> Option<String> {
 }
 
 #[tauri::command]
-async fn mod_catalog(game_version: String) -> std::result::Result<peakstone::Catalog, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let folders = peakstone::Folders::new()?;
-        let (client, base) = peakstone::http()?;
-        peakstone::load(&folders, &peakstone::fetcher(client), &base, &game_version)
-    })
-    .await
-    .map_err(|_| "Could not load the mods.".to_string())?
-    .map_err(|error| format!("{error:#}"))
+async fn mod_catalog(
+    game_version: String,
+) -> std::result::Result<mako_peakstone::mods::Catalog, String> {
+    tauri::async_runtime::spawn_blocking(move || peakstone::catalog(&game_version))
+        .await
+        .map_err(|_| "Could not load the mods.".to_string())?
+        .map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 async fn install_mod(id: String, game_version: String) -> std::result::Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let folders = peakstone::Folders::new()?;
-        let (client, _) = peakstone::http()?;
-        peakstone::install(&folders, &client, &id, &game_version)
-    })
-    .await
-    .map_err(|_| "Could not install the mod.".to_string())?
-    .map_err(|error| format!("{error:#}"))
+    tauri::async_runtime::spawn_blocking(move || peakstone::install(&id, &game_version))
+        .await
+        .map_err(|_| "Could not install the mod.".to_string())?
+        .map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -451,28 +445,20 @@ fn add_own_mod(request: tauri::ipc::Request<'_>) -> std::result::Result<String, 
         .get("Mako-Game-Version")
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| "No game version was given.".to_string())?;
-    peakstone::Folders::new()
-        .and_then(|folders| peakstone::add_local(&folders, bytes.clone(), game_version))
-        .map_err(|error| format!("{error:#}"))
+    peakstone::add_local(bytes.clone(), game_version).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 fn remove_mod(id: String, local: bool, game_version: String) -> std::result::Result<(), String> {
-    peakstone::Folders::new()
-        .and_then(|folders| peakstone::remove(&folders, &id, local, &game_version))
-        .map_err(|error| format!("{error:#}"))
+    peakstone::remove(&id, local, &game_version).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 async fn mod_icon(id: String, local: bool, game_version: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let folders = peakstone::Folders::new().ok()?;
-        let (client, _) = peakstone::http().ok()?;
-        peakstone::icon(&folders, &client, &id, local, &game_version)
-    })
-    .await
-    .ok()
-    .flatten()
+    tauri::async_runtime::spawn_blocking(move || peakstone::icon(&id, local, &game_version))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]

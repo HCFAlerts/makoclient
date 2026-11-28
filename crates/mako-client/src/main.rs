@@ -83,6 +83,7 @@ mod pack_cache;
 mod pack_menu;
 mod packs;
 mod particles;
+mod peakstone_mods;
 mod pickup;
 mod plugin_channels;
 mod profile_chip;

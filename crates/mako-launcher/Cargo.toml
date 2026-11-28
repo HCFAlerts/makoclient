@@ -14,7 +14,7 @@ mako-assets.workspace = true
 mako-auth.workspace = true
 mako-import.workspace = true
 mako-mods.workspace = true
-mako-peakstone.workspace = true
+mako-peakstone = { workspace = true, features = ["http"] }
 mako-protocol.workspace = true
 mako-sysmem.workspace = true
 minisign-verify = "0.3"
@@ -30,7 +30,6 @@ thiserror.workspace = true
 tokio = { version = "1", features = ["time"] }
 url = "2"
 zeroize = "1"
-zip.workspace = true
 
 [build-dependencies]
 tauri-build = "2.7.4"
