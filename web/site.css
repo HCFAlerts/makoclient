@@ -63,7 +63,7 @@ main, footer.foot { position: relative; z-index: 2; }
 .btn:hover { background: var(--blue-hi); border-color: #166ce0; text-decoration: none; }
 .btn:active { transform: translateY(2px); box-shadow: 0 0 0 var(--blue-edge); }
 .btn:disabled { background: #1a2638; border-color: #253349; color: var(--dim); box-shadow: none; cursor: default; transform: none; }
-.btn.ghost { background: rgba(5, 11, 22, 0.78); border-color: var(--edge-hi); color: var(--text); box-shadow: 0 2px 0 #010308; }
+.btn.ghost { background: rgba(5, 11, 22, 0.78); border-color: var(--edge-hi); color: var(--text); box-shadow: 0 2px 0 #010308; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .btn.ghost:hover { background: var(--glass-hi); border-color: rgba(238, 244, 250, 0.38); }
 .btn-sm { height: 36px; padding: 0 14px; font-size: 13.5px; }
 
