@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "edit_server",
     "remove_server",
     "ping_server",
+    "version_art",
     "sign_in",
     "cancel_sign_in",
     "sign_out",

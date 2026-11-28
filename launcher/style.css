@@ -1058,6 +1058,12 @@ main {
   display: block;
   height: var(--art-h);
 }
+.version-art.photo,
+.version-poster.photo {
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
 .version-card.soon .version-art {
   filter: grayscale(1) brightness(0.55);
 }
