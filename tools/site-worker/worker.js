@@ -1,11 +1,16 @@
 export default {
   async fetch(request, env) {
-    const response = await env.ASSETS.fetch(request);
-    const range = request.headers.get("Range");
-    if (response.status !== 200 || request.method !== "GET") {
-      return withAcceptRanges(response);
+    const url = new URL(request.url);
+    if (url.hostname === "www.makoclient.com") {
+      url.hostname = "makoclient.com";
+      return Response.redirect(url.toString(), 301);
     }
-    if (!range) {
+    const response = await env.ASSETS.fetch(request);
+    if (!url.pathname.endsWith(".mp4")) {
+      return response;
+    }
+    const range = request.headers.get("Range");
+    if (response.status !== 200 || request.method !== "GET" || !range) {
       return withAcceptRanges(response);
     }
     const body = await response.arrayBuffer();
