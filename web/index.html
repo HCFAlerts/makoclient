@@ -133,7 +133,11 @@
   .bench .val { padding: 9px 14px 9px 6px; text-align: right; white-space: nowrap; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
   .bench .val small { margin-left: 8px; color: var(--dim); font-size: 13px; }
   .bench .mako .val { color: var(--text); font-weight: 600; }
-  .bench tr:hover th, .bench tr:hover td { background: rgba(159, 183, 214, 0.06); }
+  .bench tr[data-clip] { cursor: pointer; }
+  .bench tr[data-clip]:hover th, .bench tr[data-clip]:hover td { background: rgba(159, 183, 214, 0.06); }
+  .bench tr.on th, .bench tr.on td { background: rgba(7, 114, 254, 0.14); }
+  .bench .pick { all: unset; display: inline-flex; align-items: center; vertical-align: middle; cursor: pointer; }
+  .bench .pick:focus-visible { outline: 2px solid var(--blue-light); outline-offset: 3px; border-radius: 4px; }
   .speed video { display: block; width: 100%; height: auto; aspect-ratio: 9 / 16; background: #000; border: 1px solid var(--edge); border-radius: 12px; }
   .speed .fine { margin: 14px 6px 0; font-size: 13px; }
   @media (max-width: 820px) { .speed { grid-template-columns: 1fr; } .speed video { max-width: 300px; margin: 0 auto; } }
@@ -247,19 +251,18 @@
   <section class="block" id="speed">
     <p class="kicker">Launch speed</p>
     <h2>In the menu in 1.7 seconds.</h2>
-    <p class="lead">Mako has no Java to start. From the click on Play to the main menu, it was 2.8 to 24 times faster than the Java clients we tested.</p>
     <div class="speed">
       <div class="bench-wrap">
         <table class="bench">
-          <caption>Time from Play to the main menu, Minecraft 1.8.9</caption>
+          <caption>Play to main menu, Minecraft 1.8.9. Click a client to watch.</caption>
           <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 4.1%"></div></td><td class="val">1.72 s</td></tr>
-          <tr><th scope="row"><span class="mono" aria-hidden="true">P</span>Prism Launcher</th><td class="bar"><div class="fill" style="width: 11.7%"></div></td><td class="val">4.95 s<small>2.8× slower</small></td></tr>
-          <tr><th scope="row"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</th><td class="bar"><div class="fill" style="width: 45.0%"></div></td><td class="val">18.95 s<small>11× slower</small></td></tr>
-          <tr><th scope="row"><img src="assets/bench/lunar.png" alt="" width="28" height="28">Lunar Client</th><td class="bar"><div class="fill" style="width: 58.1%"></div></td><td class="val">24.50 s<small>14× slower</small></td></tr>
-          <tr><th scope="row"><img src="assets/bench/dawn.png" alt="" width="28" height="28">Dawn Client</th><td class="bar"><div class="fill" style="width: 71.4%"></div></td><td class="val">30.10 s<small>17× slower</small></td></tr>
-          <tr><th scope="row"><img src="assets/bench/badlion.png" alt="" width="28" height="28">Badlion Client</th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">42.15 s<small>24× slower</small></td></tr>
+          <tr data-clip="prism"><th scope="row"><button type="button" class="pick" aria-pressed="false"><span class="mono" aria-hidden="true">P</span>Prism Launcher</button></th><td class="bar"><div class="fill" style="width: 11.7%"></div></td><td class="val">4.95 s<small>2.8× slower</small></td></tr>
+          <tr data-clip="oneclient"><th scope="row"><button type="button" class="pick" aria-pressed="false"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</button></th><td class="bar"><div class="fill" style="width: 45.0%"></div></td><td class="val">18.95 s<small>11× slower</small></td></tr>
+          <tr data-clip="lunar" class="on"><th scope="row"><button type="button" class="pick" aria-pressed="true"><img src="assets/bench/lunar.png" alt="" width="28" height="28">Lunar Client</button></th><td class="bar"><div class="fill" style="width: 58.1%"></div></td><td class="val">24.50 s<small>14× slower</small></td></tr>
+          <tr data-clip="dawn"><th scope="row"><button type="button" class="pick" aria-pressed="false"><img src="assets/bench/dawn.png" alt="" width="28" height="28">Dawn Client</button></th><td class="bar"><div class="fill" style="width: 71.4%"></div></td><td class="val">30.10 s<small>17× slower</small></td></tr>
+          <tr data-clip="badlion"><th scope="row"><button type="button" class="pick" aria-pressed="false"><img src="assets/bench/badlion.png" alt="" width="28" height="28">Badlion Client</button></th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">42.15 s<small>24× slower</small></td></tr>
         </table>
-        <p class="fine">One recorded launch per client on the same laptop: HP EliteBook 845 G8, Ryzen 5 PRO 5650U, 16 GB RAM, Fedora 44. Recorded in November 2026. Prism Launcher runs vanilla 1.8.9.</p>
+        <p class="fine">One launch each on the same laptop: Ryzen 5 PRO 5650U, 16 GB RAM, Fedora 44.</p>
       </div>
       <video id="speed-video" src="assets/bench/mako-vs-lunar.mp4" poster="assets/bench/mako-vs-lunar.jpg" muted loop playsinline preload="none" width="540" height="960" aria-label="Recording: Lunar Client and Mako Client launched side by side on the same laptop"></video>
     </div>
@@ -383,9 +386,27 @@
   (function () {
     const video = document.getElementById("speed-video");
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const narrow = window.matchMedia("(max-width: 820px)");
+    const rows = document.querySelectorAll(".bench tr[data-clip]");
+    function play() { video.play().catch(function () { video.controls = true; }); }
+    rows.forEach(function (row) {
+      row.addEventListener("click", function () {
+        const clip = row.dataset.clip;
+        const name = row.querySelector(".pick").textContent;
+        rows.forEach(function (r) {
+          r.classList.toggle("on", r === row);
+          r.querySelector(".pick").setAttribute("aria-pressed", r === row ? "true" : "false");
+        });
+        video.poster = "assets/bench/mako-vs-" + clip + ".jpg";
+        video.src = "assets/bench/mako-vs-" + clip + ".mp4";
+        video.setAttribute("aria-label", "Recording: " + name + " and Mako Client launched side by side on the same laptop");
+        if (narrow.matches) video.scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "center" });
+        if (!reduce.matches) play();
+      });
+    });
     if (reduce.matches) { video.controls = true; return; }
     new IntersectionObserver(function (entries) {
-      if (entries[0].isIntersecting) video.play().catch(function () { video.controls = true; });
+      if (entries[0].isIntersecting) play();
       else video.pause();
     }, { threshold: 0.4 }).observe(video);
   })();
