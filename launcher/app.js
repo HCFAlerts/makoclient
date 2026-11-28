@@ -1779,7 +1779,7 @@ async function addOwnMod(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   await modTask(
     () => invoke("add_own_mod", bytes, { headers: { "Mako-Game-Version": gameVersion() } }),
-    (name) => `${name} added.`,
+    (name) => `${name} added. It runs the next time you join a world.`,
   );
 }
 
@@ -1799,7 +1799,7 @@ async function modAction(card, action) {
   } else {
     await modTask(
       () => invoke("install_mod", { id, gameVersion: gameVersion() }),
-      (installed) => `${installed} installed.`,
+      (installed) => `${installed} installed. It runs the next time you join a world.`,
     );
   }
 }

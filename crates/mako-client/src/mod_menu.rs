@@ -27,7 +27,10 @@ use crate::store::{Item as StoreItem, Offer};
 use crate::widgets::{Field, Rect};
 
 mod locker;
+mod peakstone;
 mod profiles;
+
+pub use peakstone::PeakstoneAction;
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
@@ -98,6 +101,7 @@ pub enum Page {
     HudEditor,
     Store,
     Locker,
+    Peakstone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,6 +630,12 @@ enum Hit {
     Close,
     TabMods,
     TabSettings,
+    TabPeakstone,
+    PeakstoneReload,
+    PeakstoneFolder,
+    PeakstoneToggle(usize),
+    PeakstoneRemove(usize),
+    PeakstoneInstall(usize),
     Theme(MenuTheme),
     WallpaperMode(Wallpaper),
     Preset(ColorTarget, usize),
@@ -999,6 +1009,8 @@ pub struct ModMenu {
     drawer: f32,
     tab_anim: f32,
     locker_anim: f32,
+    peakstone_anim: f32,
+    peakstone: peakstone::PeakstoneView,
     locker_yaw: f32,
     locker_drag: Option<(f32, f32)>,
     locker_pick: CapeChoice,
@@ -2059,6 +2071,8 @@ impl ModMenu {
             drawer: 0.0,
             tab_anim: 0.0,
             locker_anim: 0.0,
+            peakstone_anim: 0.0,
+            peakstone: peakstone::PeakstoneView::default(),
             locker_yaw: locker::START_YAW,
             locker_drag: None,
             locker_pick: CapeChoice::None,
@@ -2560,6 +2574,11 @@ impl ModMenu {
             0.0
         };
         let locker = if self.page == Page::Locker { 1.0 } else { 0.0 };
+        let peakstone = if self.page == Page::Peakstone {
+            1.0
+        } else {
+            0.0
+        };
         match dt {
             Some(dt) => {
                 self.grid_scroll.step(dt);
@@ -2567,6 +2586,7 @@ impl ModMenu {
                 self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
                 self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
                 self.locker_anim = approach(self.locker_anim, locker, dt / TAB_SECONDS);
+                self.peakstone_anim = approach(self.peakstone_anim, peakstone, dt / TAB_SECONDS);
                 if locker > 0.0 && self.locker_drag.is_none() {
                     self.locker_yaw = (self.locker_yaw + dt * locker::SPIN_DEGREES) % 360.0;
                 }
@@ -2577,6 +2597,7 @@ impl ModMenu {
                 self.drawer = target;
                 self.tab_anim = tab;
                 self.locker_anim = locker;
+                self.peakstone_anim = peakstone;
             }
         }
     }
@@ -2640,6 +2661,9 @@ impl ModMenu {
         self.focus = None;
         self.drag = None;
         self.locker_drag = None;
+        if page == Page::Peakstone {
+            self.open_peakstone();
+        }
         if page == Page::Locker {
             self.locker_pick = crate::cosmetics::effective();
             self.locker_yaw = locker::START_YAW;
@@ -3128,7 +3152,7 @@ impl ModMenu {
                 wheel(&mut self.list_scroll);
                 self.picker = None;
             }
-            Page::Locker => wheel(&mut self.list_scroll),
+            Page::Locker | Page::Peakstone => wheel(&mut self.list_scroll),
             Page::Store => {}
         }
     }
@@ -3158,7 +3182,7 @@ impl ModMenu {
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
             Page::Store => self.show(Page::HudEditor),
-            Page::Mod(_) | Page::Settings | Page::Locker => self.show(Page::Mods),
+            Page::Mod(_) | Page::Settings | Page::Locker | Page::Peakstone => self.show(Page::Mods),
         }
         Outcome::default()
     }
@@ -3341,6 +3365,12 @@ impl ModMenu {
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Shop => self.show(Page::Store),
             Hit::Locker | Hit::TabLocker => self.show(Page::Locker),
+            Hit::TabPeakstone => self.show(Page::Peakstone),
+            Hit::PeakstoneReload
+            | Hit::PeakstoneFolder
+            | Hit::PeakstoneToggle(_)
+            | Hit::PeakstoneRemove(_)
+            | Hit::PeakstoneInstall(_) => self.peakstone_hit(hit),
             Hit::LockerTab(n) => {
                 self.locker_tab = n;
                 self.list_scroll.reset();
@@ -3659,7 +3689,12 @@ impl ModMenu {
                 ui.fade_since(start, opacity);
                 None
             }
-            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store | Page::Locker => {
+            Page::Mods
+            | Page::Settings
+            | Page::Mod(_)
+            | Page::Store
+            | Page::Locker
+            | Page::Peakstone => {
                 self.animate();
                 let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
@@ -3758,13 +3793,21 @@ impl ModMenu {
         }
         let settings = smoothstep(self.tab_anim);
         let locker = smoothstep(self.locker_anim);
+        let peakstone = smoothstep(self.peakstone_anim);
         for (hit, label, glyph, active, open) in [
             (
                 Hit::TabMods,
                 "Mods",
                 Glyph::All,
                 matches!(self.page, Page::Mods | Page::Mod(_)),
-                (1.0 - settings - locker).max(0.0),
+                (1.0 - settings - locker - peakstone).max(0.0),
+            ),
+            (
+                Hit::TabPeakstone,
+                "Peakstone",
+                Glyph::Import,
+                self.page == Page::Peakstone,
+                peakstone,
             ),
             (
                 Hit::TabLocker,
@@ -3868,6 +3911,7 @@ impl ModMenu {
             Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
             Page::Store => self.draw_store(ui, body),
             Page::Locker => self.draw_locker(ui, body, mods, gui_scale),
+            Page::Peakstone => self.draw_peakstone(ui, body),
             Page::HudEditor => {}
         }
         self.set_clip(ui, None);
