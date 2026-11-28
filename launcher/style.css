@@ -954,7 +954,10 @@ main {
   grid-row: 1 / span 2;
   position: sticky;
   top: 6rem;
-  height: clamp(16rem, 58vh, 40rem);
+  width: min(100%, 26rem);
+  aspect-ratio: 1;
+  max-height: max(16rem, 58vh);
+  overflow: hidden;
   border-radius: 12px;
 }
 .version-poster.soon {
@@ -1031,7 +1034,8 @@ main {
   outline: 2px solid var(--accent-bright);
 }
 .version-card {
-  --art-h: clamp(14rem, 56vh, 38rem);
+  --art-h: max(12rem, min(100cqi, 48vh));
+  container-type: inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1060,9 +1064,27 @@ main {
 }
 .version-art.photo,
 .version-poster.photo {
+  isolation: isolate;
+  overflow: hidden;
+  background: #050d1c;
+}
+.version-art.photo {
+  position: relative;
+}
+.version-art.photo::before,
+.version-poster.photo::before,
+.version-art.photo::after,
+.version-poster.photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--photo) center / contain no-repeat;
+}
+.version-art.photo::before,
+.version-poster.photo::before {
+  inset: -10%;
   background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
+  filter: blur(24px) brightness(0.55);
 }
 .version-card.soon .version-art {
   filter: grayscale(1) brightness(0.55);

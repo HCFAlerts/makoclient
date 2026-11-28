@@ -649,7 +649,7 @@ function versionArt(line) {
 
 function showVersionArt(element, line) {
   element.classList.remove("photo");
-  element.style.removeProperty("background-image");
+  element.style.removeProperty("--photo");
   [element.dataset.art, element.dataset.focus] = artFor(line);
   element.dataset.artLine = line;
   versionArt(line).then((url) => {
@@ -658,7 +658,7 @@ function showVersionArt(element, line) {
     element.classList.add("photo");
     element.style.removeProperty("background-size");
     element.style.removeProperty("background-position");
-    element.style.setProperty("background-image", `url("${url}")`);
+    element.style.setProperty("--photo", `url("${url}")`);
   });
 }
 
