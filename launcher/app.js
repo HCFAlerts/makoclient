@@ -445,7 +445,6 @@ function renderUpdate() {
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
-  $("#news-release").textContent = `Mako Launcher ${version}`;
   const badge = environment(version);
   $("#env-badge").hidden = !badge;
   if (badge) {
@@ -1727,9 +1726,6 @@ if (appWindow) {
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
-$("[data-news=changelog]").addEventListener("click", () =>
-  $("#build-dialog").showModal(),
-);
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
 
