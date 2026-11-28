@@ -7733,22 +7733,30 @@ mod tests {
                 .unwrap()
         };
         let check_hits = |menu: &ModMenu| {
-            for hit in [Hit::TabMods, Hit::TabLocker, Hit::TabSettings] {
+            for hit in [
+                Hit::TabMods,
+                Hit::TabPeakstone,
+                Hit::TabLocker,
+                Hit::TabSettings,
+            ] {
                 let r = rect(menu, hit);
                 for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
                     assert_eq!(menu.hit_at(point), Some(hit));
                 }
             }
         };
-        let (mods_tab, locker_tab, settings_tab) = (
+        let (mods_tab, peakstone_tab, locker_tab, settings_tab) = (
             rect(&menu, Hit::TabMods),
+            rect(&menu, Hit::TabPeakstone),
             rect(&menu, Hit::TabLocker),
             rect(&menu, Hit::TabSettings),
         );
         assert_eq!(settings_tab.w, TAB_H);
         assert_eq!(locker_tab.w, TAB_H);
+        assert_eq!(peakstone_tab.w, TAB_H);
         assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
-        assert!((locker_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((peakstone_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((locker_tab.x - (peakstone_tab.x + peakstone_tab.w + 8.0)).abs() < 1.0);
         assert!((settings_tab.x - (locker_tab.x + locker_tab.w + 8.0)).abs() < 1.0);
         check_hits(&menu);
 
@@ -7758,13 +7766,15 @@ mod tests {
         for _ in 0..12 {
             menu.advance(Some(TAB_SECONDS / 10.0));
             draw(&mut menu, &mods, &fixture);
-            let (m, l, s) = (
+            let (m, p, l, s) = (
                 rect(&menu, Hit::TabMods),
+                rect(&menu, Hit::TabPeakstone),
                 rect(&menu, Hit::TabLocker),
                 rect(&menu, Hit::TabSettings),
             );
             assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
-            assert!((l.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((p.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((l.x - (p.x + p.w + 8.0)).abs() < 1.0);
             assert!((s.x - (l.x + l.w + 8.0)).abs() < 1.0);
             check_hits(&menu);
             (settings_w, mods_w) = (s.w, m.w);
