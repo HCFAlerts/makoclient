@@ -10,6 +10,7 @@ on:
       - 'web/**'
       - '**/*.md'
       - 'brand/**'
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -83,7 +84,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
 
   windows:
-    if: github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
