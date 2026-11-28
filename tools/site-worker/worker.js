@@ -5,6 +5,10 @@ export default {
       url.hostname = "makoclient.com";
       return Response.redirect(url.toString(), 301);
     }
+    if (/^\/google[0-9a-f]+\.html$/.test(url.pathname)) {
+      url.pathname = url.pathname.slice(0, -".html".length);
+      return env.ASSETS.fetch(new Request(url, request));
+    }
     const response = await env.ASSETS.fetch(request);
     if (!url.pathname.endsWith(".mp4")) {
       return response;
