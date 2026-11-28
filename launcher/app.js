@@ -634,6 +634,36 @@ function artFor(line) {
   return VERSION_ART[line] ?? ["dusk", "120,70"];
 }
 
+// Patch-note art from Mojang's launcher feed, fetched by the launcher at run time (version_art.rs). Only the version
+// picker shows it; until it arrives, or when it cannot be had, the picker keeps Mako's own art.
+const versionArtCache = new Map();
+
+function versionArt(line) {
+  if (preview) return Promise.resolve(null);
+  if (!versionArtCache.has(line)) {
+    versionArtCache.set(
+      line,
+      invoke("version_art", { line }).catch(() => null),
+    );
+  }
+  return versionArtCache.get(line);
+}
+
+function showVersionArt(element, line) {
+  element.classList.remove("photo");
+  element.style.removeProperty("background-image");
+  [element.dataset.art, element.dataset.focus] = artFor(line);
+  element.dataset.artLine = line;
+  versionArt(line).then((url) => {
+    if (!url || element.dataset.artLine !== line) return;
+    delete element.dataset.art;
+    element.classList.add("photo");
+    element.style.removeProperty("background-size");
+    element.style.removeProperty("background-position");
+    element.style.setProperty("background-image", `url("${url}")`);
+  });
+}
+
 function versionLine(id) {
   const [major, minor] = id.split(".");
   return major === "1" ? `1.${minor}` : major;
@@ -671,7 +701,7 @@ function versionCard(line, versions, selected) {
   card.classList.toggle("soon", !ready);
   card.setAttribute("aria-current", String(versionLine(selected) === line));
   const picture = span("version-art");
-  [picture.dataset.art, picture.dataset.focus] = artFor(line);
+  showVersionArt(picture, line);
   const summary =
     versions.length === 1 ? versions[0].summary : `${versions.length} versions`;
   const info = span("version-info");
@@ -714,7 +744,7 @@ function showVersionLine(line) {
   if (!line) return;
   const ready = versions.some((version) => version.available);
   const poster = $("#version-poster");
-  [poster.dataset.art, poster.dataset.focus] = artFor(line);
+  showVersionArt(poster, line);
   poster.classList.toggle("soon", !ready);
   fitArt(poster);
   exact.hidden = versions.length === 1;

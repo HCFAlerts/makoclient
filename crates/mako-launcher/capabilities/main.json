@@ -18,6 +18,7 @@
     "allow-edit-server",
     "allow-remove-server",
     "allow-ping-server",
+    "allow-version-art",
     "allow-sign-in",
     "allow-cancel-sign-in",
     "allow-sign-out",
