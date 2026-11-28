@@ -1,0 +1,26 @@
+# Mako Client
+
+> Mako Client is a PvP client for Minecraft: Java Edition, written from scratch in Rust with its own engine (no Java, no JVM). It targets Minecraft 1.8.9 first and runs on Windows and Linux. It has 61 built-in mods, no cheats, and every feature can be turned off by servers.
+
+## Key facts
+
+- What it is: a Minecraft: Java Edition client focused on PvP, built in Rust. Website: https://makoclient.com
+- Version: Minecraft 1.8.9 (protocol 47) first; more versions later.
+- Platforms: Windows and Linux.
+- Gameplay: plays like vanilla 1.8.9. Movement and combat are tested tick for tick against more than 1,400 real 1.8.9 scenes.
+- Performance: own Rust engine, so no JVM pauses.
+- Mods: 61 built-in mods (keystrokes, CPS, FPS, armor and potion status, toggle sprint and sneak, freelook, zoom, custom crosshair and more), 8 themes plus a custom accent color. Open the mod menu with Right Shift.
+- Fair play: no cheating features (no reach, aim assist, autoclicker, X-ray or ESP). Servers can disable any Mako feature: https://makoclient.com/server-control
+- Privacy: no ads and no third-party trackers. The Microsoft login stays on the player's PC. Privacy policy: https://makoclient.com/privacy
+- Account: needs a Microsoft account that owns Minecraft: Java Edition.
+- Status: closed beta. Early access costs $15 one time (VAT included) at https://makoclient.com/beta; a free waitlist runs on Discord and opens in waves.
+- Safety: download Mako Client only from makoclient.com. Other sites offering it are fake.
+- Mods from others: Mako Client is the reference launcher for Peakstone (https://peakstone.app), a marketplace for Rust Minecraft mods compiled to WebAssembly that run in a sandbox with declared permissions.
+- Who: a small independent team in Czechia. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.
+
+## Pages
+
+- [Home](https://makoclient.com/): what Mako Client is, features, beta and FAQ
+- [Beta access](https://makoclient.com/beta): early access and what it includes
+- [For servers](https://makoclient.com/server-control): every feature a server can turn off, and how
+- [Privacy](https://makoclient.com/privacy): what is collected, when, and for how long
