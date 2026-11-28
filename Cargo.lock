@@ -3359,6 +3359,7 @@ dependencies = [
  "mako-auth",
  "mako-import",
  "mako-mods",
+ "mako-peakstone",
  "mako-protocol",
  "mako-sysmem",
  "minisign",

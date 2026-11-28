@@ -4,6 +4,14 @@ import { startInfoTips } from "./info-tips.js";
 import { applyHero, DEFAULT_HERO, heroById } from "./heroes.js";
 import { quickServers, serverFormError } from "./servers-ui.js";
 import {
+  actionFor,
+  actionLabel,
+  catalogNote,
+  isPackageName,
+  matches,
+  permissionNames,
+} from "./mods-ui.js";
+import {
   changedIds,
   importErrorMessage,
   groupSummary,
@@ -170,6 +178,7 @@ function page(name) {
   });
   document.body.dataset.page = name;
   if (name === "servers" && state) loadServers();
+  if (name === "mods") loadMods();
   renderUpdate();
   $("main").scrollTo(0, 0);
 }
@@ -1634,108 +1643,200 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 
-const MODS = [
-  ["Keystrokes", "PvP HUD", "Shows your movement keys and mouse buttons."],
-  ["CPS", "PvP HUD", "Shows your clicks per second."],
-  ["FPS", "PvP HUD", "Shows your frames per second."],
-  ["Armor status", "PvP HUD", "Shows your armor and its durability."],
-  ["Potion status", "PvP HUD", "Shows active potion effects and their time left."],
-  ["Coordinates", "PvP HUD", "Shows your position and facing direction."],
-  ["Toggle sprint", "PvP HUD", "Press sprint once to keep sprinting."],
-  ["Freelook", "Visual", "Look around without turning your player."],
-  ["Ping", "PvP HUD", "Shows your server-reported latency."],
-  ["Direction", "PvP HUD", "Shows your heading as a direction, compass point or degrees."],
-  ["Custom crosshair", "Visual", "Customize the aiming mark at the center of your screen."],
-  ["Zoom", "Visual", "Magnifies your view while you hold the zoom key."],
-  ["Creative fly boost", "PvP HUD", "Flies faster in creative when you hold sprint."],
-  ["Item counter", "PvP HUD", "Counts one item across your inventory and hotbar."],
-  ["Playtime", "PvP HUD", "Shows how long you have been in this session."],
-  ["Day counter", "PvP HUD", "Shows the in-game day, counted like the F3 screen."],
-  ["Stopwatch", "PvP HUD", "A stopwatch on a key: press to start, again to stop, again to reset."],
-  ["Combo counter", "PvP HUD", "Counts your hits on players in a row without taking damage."],
-  ["Health indicator", "PvP HUD", "Shows the health of other players under their name tag and above mobs."],
-  ["Block info", "PvP HUD", "Shows the name of the block you are looking at and the tool it needs."],
-  ["Cooldowns", "PvP HUD", "Shows a timer after you throw an ender pearl or eat a golden apple."],
-  ["Clock", "PvP HUD", "Shows the local time."],
-  ["Pack display", "PvP HUD", "Lists your active resource packs and opens the pack organizer in game."],
-  ["Server address", "PvP HUD", "Shows the address of the server you joined."],
-  ["Memory", "Performance", "Shows how much memory the game process uses."],
-  ["Toggle sneak", "PvP HUD", "Press sneak once to keep sneaking."],
-  ["Hurt cam", "Visual", "Scales the camera tilt when you take damage."],
-  ["Block outline", "Visual", "Changes the colour, thickness and fill of the block selection outline."],
-  ["FOV changer", "Visual", "Stops sprinting and speed effects from changing your field of view."],
-  ["Hit colour", "Visual", "Changes the colour and strength of the red flash on hurt entities."],
-  ["Nick hider", "Visual", "Replaces your own name with a custom text on your screen. Servers never see it."],
-  ["Nametag", "Visual", "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only."],
-  ["Glint color", "Visual", "Changes the color and speed of the enchantment glint."],
-  ["Motion blur", "Visual", "Blends each frame of the world with the one before it."],
-  ["Particle changer", "Visual", "Shows more or bigger crit and sharpness particles when hits land."],
-  ["Menu blur", "Visual", "Blurs the game behind menus and inventories and sets its colour strength."],
-  ["Speedometer", "PvP HUD", "Shows how fast you move."],
-  ["Saturation", "PvP HUD", "Shows the saturation the server sent with your food level."],
-  ["Compass", "PvP HUD", "A compass strip that turns with you."],
-  ["Inventory HUD", "PvP HUD", "Shows the items of your inventory on the screen."],
-  ["Paper doll", "PvP HUD", "Shows your own player model on the screen."],
-  ["Low fire", "Visual", "Lowers the flames on your screen while you burn."],
-  ["View model", "Visual", "Moves and resizes your hand and the item in it. Drawing only."],
-  ["Low health warning", "Visual", "Tints the edges of the screen red while your health is low."],
-  ["Scoreboard", "Visual", "Changes the scoreboard on the side of the screen."],
-  ["Chat", "Visual", "Adds times, stacked repeats and a smooth chat."],
-  ["Tab list", "Visual", "Changes the player list that the Tab key opens."],
-  ["Titles", "Visual", "Changes the big titles and the text above the hotbar."],
-  ["Boss bar", "Visual", "Changes the boss bar at the top of the screen."],
-  ["Action bar", "Visual", "Moves and resizes the text above the hotbar that servers send. Drawing only."],
-  ["TNT countdown", "Visual", "Shows the seconds left above lit TNT."],
-  ["Chunk borders", "Visual", "Draws lines on the edges of the chunk you stand in, like F3+G."],
-  ["Hitbox", "Visual", "Colors the F3+B hitboxes. The boxes keep the vanilla size and never show whether a target is in reach."],
-  ["2D items", "Visual", "Draws dropped items as flat pictures that face you, one per stack. Blocks stay 3D. Drawing only."],
-  ["Item physics", "Visual", "Dropped items lie flat on the ground instead of floating and spinning. Drawing only: where items are and when you pick them up stays vanilla."],
-  ["Kill sounds", "Visual", "Plays a sound of your choice on your screen when a player you just hit dies. Only you hear it."],
-  ["Scrollable tooltips", "Visual", "Scroll item tooltips that are taller than the screen with the mouse wheel."],
-  ["Environment", "Visual", "Sets your own time of day, weather, fog and clouds. Only you see it."],
-  ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],
-  ["Waypoints", "Visual", "Marks places you save yourself, with a name, a color, the distance and a beacon line. Saved per server and per world."],
-  ["1.7 animations", "Visual", "Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only."],
-];
 const modGrid = $("#mod-grid");
-const modFilters = document.querySelectorAll(".filter-button");
+const modInstalled = $("#mods-installed");
+const modSearch = $("#mod-search");
+const modFile = $("#mod-file");
+const modDrop = $("#mods-drop");
+const modIcons = new Map();
+let mods = null;
+let modsBusy = false;
 
-function renderMods(filter) {
-  modGrid.replaceChildren(
-    ...MODS.filter(([, category]) => filter === "all" || category === filter).map(
-      ([name, category, description]) => {
-        const item = document.createElement("li");
-        item.className = "mod-card";
-        const tag = document.createElement("span");
-        tag.className = "mod-category";
-        tag.textContent = category;
-        const title = document.createElement("h3");
-        title.textContent = name;
-        const text = document.createElement("p");
-        text.textContent = description;
-        item.append(tag, title, text);
-        return item;
-      },
-    ),
+const previewMods = {
+  reach: "fresh",
+  message: null,
+  catalog: [
+    { id: "travel-stats", name: "Travel stats", summary: "Distance walked, sprinted and flown this session.", author: "Peakstone", categories: ["hud"], permissions: ["hud", "player_state"], version: "1.1.0", installed: "1.0.0", local: false, has_icon: false },
+    { id: "break-reminder", name: "Break reminder", summary: "A quiet note on screen after an hour of play.", author: "Peakstone", categories: ["utility"], permissions: ["hud", "config"], version: "1.0.0", installed: null, local: false, has_icon: false },
+    { id: "nether-coords", name: "Nether coords", summary: "Shows where you would be in the other dimension.", author: "Peakstone", categories: ["hud"], permissions: ["hud", "player_state"], version: null, installed: null, local: false, has_icon: false },
+  ],
+  installed: [
+    { id: "my-hud", name: "My HUD", summary: "", author: "", categories: [], permissions: ["hud"], version: "0.1.0", installed: "0.1.0", local: true, has_icon: false },
+  ],
+};
+
+function gameVersion() {
+  return state?.preferences?.game_version ?? "1.8.9";
+}
+
+function modIcon(mod) {
+  const tile = span("mod-icon");
+  tile.textContent = [...mod.name][0]?.toUpperCase() ?? "?";
+  if (preview || !mod.has_icon) return tile;
+  const key = `${mod.local ? "local" : "catalog"}:${mod.id}:${gameVersion()}`;
+  if (!modIcons.has(key)) {
+    modIcons.set(
+      key,
+      invoke("mod_icon", { id: mod.id, local: mod.local, gameVersion: gameVersion() }).catch(() => null),
+    );
+  }
+  modIcons.get(key).then((url) => {
+    if (!url) return;
+    tile.textContent = "";
+    tile.classList.add("photo");
+    tile.style.setProperty("--photo", `url("${url}")`);
+  });
+  return tile;
+}
+
+function modCard(mod) {
+  const item = document.createElement("li");
+  item.className = "mod-card";
+  item.dataset.id = mod.id;
+  item.dataset.local = String(mod.local);
+  const head = span("mod-head");
+  const title = document.createElement("h3");
+  title.textContent = mod.name;
+  const by = span("mod-by", mod.local ? "Your mod" : mod.author ? `by ${mod.author}` : "");
+  const names = span("mod-names");
+  names.append(title, by);
+  head.append(modIcon(mod), names);
+  item.append(head);
+  if (mod.summary) {
+    const text = document.createElement("p");
+    text.textContent = mod.summary;
+    item.append(text);
+  }
+  const foot = span("mod-foot");
+  const tags = span("mod-tags");
+  for (const name of permissionNames(mod.permissions)) tags.append(span("mod-tag", name));
+  const action = actionFor(mod);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `btn mod-action${action === "install" || action === "update" ? " accent" : ""}`;
+  button.dataset.action = action;
+  button.textContent = actionLabel(action, gameVersion());
+  button.disabled = action === "none";
+  foot.append(tags, button);
+  item.append(foot);
+  return item;
+}
+
+function renderMods() {
+  if (!mods) return;
+  const query = modSearch.value;
+  const installed = mods.installed.filter((mod) => matches(mod, query));
+  const catalog = mods.catalog.filter((mod) => matches(mod, query));
+  $("#mods-installed-section").hidden = !installed.length;
+  $("#mods-installed-count").textContent = installed.length;
+  $("#mods-catalog-count").textContent = mods.catalog.length || "";
+  modInstalled.replaceChildren(...installed.map(modCard));
+  modGrid.replaceChildren(...catalog.map(modCard));
+  const note = catalogNote(mods, catalog.length);
+  $("#mods-empty").hidden = !note;
+  $("#mods-empty").textContent = note ?? "";
+}
+
+async function loadMods() {
+  if (preview) {
+    mods = structuredClone(previewMods);
+    renderMods();
+    return;
+  }
+  try {
+    mods = await invoke("mod_catalog", { gameVersion: gameVersion() });
+  } catch (error) {
+    mods = { reach: "unavailable", message: String(error), catalog: [], installed: [] };
+  }
+  renderMods();
+}
+
+async function modTask(work, done) {
+  if (modsBusy) return;
+  modsBusy = true;
+  document.body.classList.add("mods-busy");
+  try {
+    notify(done(await work()));
+    await loadMods();
+  } catch (error) {
+    notify(String(error), 6000);
+  } finally {
+    modsBusy = false;
+    document.body.classList.remove("mods-busy");
+  }
+}
+
+async function addOwnMod(file) {
+  if (!file) return;
+  if (!isPackageName(file.name)) {
+    notify("Choose a Mako mod package, a .mpk file.");
+    return;
+  }
+  if (preview) {
+    notify(`${file.name} added.`);
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  await modTask(
+    () => invoke("add_own_mod", bytes, { headers: { "Mako-Game-Version": gameVersion() } }),
+    (name) => `${name} added.`,
   );
 }
 
-for (const button of modFilters) {
-  const count = button.dataset.filter === "all"
-    ? MODS.length
-    : MODS.filter(([, category]) => category === button.dataset.filter).length;
-  button.querySelector("span").textContent = count;
-  button.addEventListener("click", () => {
-    for (const other of modFilters) other.setAttribute("aria-pressed", String(other === button));
-    renderMods(button.dataset.filter);
+async function modAction(card, action) {
+  const id = card.dataset.id;
+  const local = card.dataset.local === "true";
+  const name = card.querySelector("h3").textContent;
+  if (preview) {
+    notify(`${name}: ${action} in the real launcher.`);
+    return;
+  }
+  if (action === "remove") {
+    await modTask(
+      () => invoke("remove_mod", { id, local, gameVersion: gameVersion() }),
+      () => `${name} removed.`,
+    );
+  } else {
+    await modTask(
+      () => invoke("install_mod", { id, gameVersion: gameVersion() }),
+      (installed) => `${installed} installed.`,
+    );
+  }
+}
+
+for (const list of [modGrid, modInstalled]) {
+  list.addEventListener("click", (event) => {
+    const button = event.target.closest(".mod-action");
+    if (!button || button.disabled) return;
+    modAction(button.closest(".mod-card"), button.dataset.action);
   });
 }
-renderMods("all");
-modGrid.addEventListener("click", (event) => {
-  const card = event.target.closest(".mod-card");
-  if (!card) return;
-  const name = card.querySelector("h3").textContent;
-  notify(`${name}: turn it on in the game. Press Right Shift.`);
+modSearch.addEventListener("input", renderMods);
+$("#mod-add").addEventListener("click", () => modFile.click());
+modFile.addEventListener("change", () => {
+  addOwnMod(modFile.files?.[0]);
+  modFile.value = "";
+});
+const modsPage = $("#page-mods");
+let dragDepth = 0;
+modsPage.addEventListener("dragenter", (event) => {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  dragDepth += 1;
+  modDrop.hidden = false;
+});
+modsPage.addEventListener("dragover", (event) => {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+});
+modsPage.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) modDrop.hidden = true;
+});
+modsPage.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  modDrop.hidden = true;
+  addOwnMod(event.dataTransfer?.files?.[0]);
 });
 
 document.querySelectorAll("[data-page]").forEach((button) => {

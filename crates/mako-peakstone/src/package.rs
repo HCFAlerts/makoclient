@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zip::ZipArchive;
 
-use crate::catalog::{MAKO_API, PERMISSIONS, Project, Version};
+use crate::catalog::{
+    MAKO_API, MAX_PACKAGE_BYTES, PERMISSIONS, Project, Version, valid_game_version, valid_id,
+    valid_version,
+};
 
 pub const MAX_UNPACKED_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 1000;
@@ -55,6 +58,8 @@ pub enum PackageError {
     MakoApi(u32),
     #[error("unknown permission {0:?}")]
     Permission(String),
+    #[error("the package is larger than 25 MiB")]
+    TooLarge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -212,6 +217,44 @@ pub fn verify_package(
     }
     if !same_set(&manifest.permissions, &version.permissions) {
         return Err(PackageError::Mismatch("permissions"));
+    }
+    Ok(Verified { manifest, bytes })
+}
+
+/// Checks a mod package the player added from their own disk (`.mpk`, not from the catalog): the same zip limits,
+/// entry and permission rules as a catalog package, but no signature, since nobody but the player vouches for it.
+pub fn verify_local(bytes: Vec<u8>) -> Result<Verified, PackageError> {
+    if bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err(PackageError::TooLarge);
+    }
+    let manifest = read_manifest(&bytes, "mako_mod")?;
+    if manifest.content_type != "mako_mod" {
+        return Err(PackageError::Manifest(
+            "`content_type` must be mako_mod".to_owned(),
+        ));
+    }
+    if !valid_id(&manifest.id) {
+        return Err(PackageError::Manifest("`id` is not valid".to_owned()));
+    }
+    if !valid_version(&manifest.version) {
+        return Err(PackageError::Manifest("`version` is not valid".to_owned()));
+    }
+    if manifest.game_versions.is_empty()
+        || !manifest.game_versions.iter().all(|v| valid_game_version(v))
+    {
+        return Err(PackageError::Manifest(
+            "`game_versions` is not valid".to_owned(),
+        ));
+    }
+    if manifest.mako_api > MAKO_API {
+        return Err(PackageError::MakoApi(manifest.mako_api));
+    }
+    if let Some(p) = manifest
+        .permissions
+        .iter()
+        .find(|p| !PERMISSIONS.contains(&p.as_str()))
+    {
+        return Err(PackageError::Permission(p.clone()));
     }
     Ok(Verified { manifest, bytes })
 }

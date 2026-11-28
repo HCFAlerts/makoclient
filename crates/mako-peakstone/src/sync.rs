@@ -3,7 +3,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
-use crate::catalog::{BASE_URL, Snapshot};
+use crate::catalog::Snapshot;
 use crate::store::write_atomic;
 
 const SNAPSHOT_FILE: &str = "snapshot.json";
@@ -59,12 +59,15 @@ fn fallback(
     }
 }
 
-/// Fetches `snapshot.json` with the saved ETag. A new snapshot is saved only when it parses and is not older than the
+/// Fetches `<base>/snapshot.json` ([`crate::catalog::BASE_URL`] in release builds) with the saved ETag. A new snapshot is saved only when it parses and is not older than the
 /// saved one (a stale CDN copy never rolls the catalog back); otherwise the last good snapshot is kept.
-pub fn sync(fetch: &dyn Fetch, cache: &Path) -> Result<(Snapshot, Synced), SyncError> {
+pub fn sync(fetch: &dyn Fetch, base: &str, cache: &Path) -> Result<(Snapshot, Synced), SyncError> {
     let last = saved(cache);
     let etag = last.as_ref().and_then(|(_, e)| e.as_deref());
-    let reply = match fetch.get(&format!("{BASE_URL}/snapshot.json"), etag) {
+    let reply = match fetch.get(
+        &format!("{}/snapshot.json", base.trim_end_matches('/')),
+        etag,
+    ) {
         Ok(reply) => reply,
         Err(e) => return fallback(last, e),
     };

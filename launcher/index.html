@@ -274,30 +274,40 @@
         <div class="page-strip" aria-hidden="true"><div class="banner-art" data-art="storm" data-focus="120,80" data-top="40"></div></div>
         <div class="page-head">
           <h1 id="mods-heading">Mods</h1>
-          <p class="page-note">Peakstone mods are coming soon</p>
+          <div class="page-actions">
+            <button class="btn accent" id="mod-add" type="button">
+              <span data-icon="plus"></span><span>Add your own mod</span>
+            </button>
+            <input type="file" id="mod-file" accept=".mpk" hidden />
+          </div>
         </div>
-        <div class="mods-howto">
-          <kbd>Right Shift</kbd>
-          <p>
-            Change these in game. Press Right Shift, then choose Mods. All mods
-            are off until you turn them on. Servers can turn off any mod.
-          </p>
+        <p class="page-lede mods-lede">
+          Mods from Peakstone and your own <code>.mpk</code> files. Built-in
+          mods like Keystrokes and CPS are in the game: press
+          <kbd>Right Shift</kbd>.
+        </p>
+        <label class="mods-search">
+          <span data-icon="search"></span>
+          <input
+            type="search"
+            id="mod-search"
+            placeholder="Search mods"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </label>
+        <section class="mods-section" id="mods-installed-section" aria-labelledby="mods-installed-heading" hidden>
+          <h2 id="mods-installed-heading">Installed <span id="mods-installed-count"></span></h2>
+          <ul class="mod-grid" id="mods-installed"></ul>
+        </section>
+        <section class="mods-section" aria-labelledby="mods-catalog-heading">
+          <h2 id="mods-catalog-heading">Peakstone catalog <span id="mods-catalog-count"></span></h2>
+          <p class="mods-empty" id="mods-empty" hidden></p>
+          <ul class="mod-grid" id="mod-grid"></ul>
+        </section>
+        <div class="mods-drop" id="mods-drop" hidden>
+          <p>Drop your <code>.mpk</code> file to add the mod</p>
         </div>
-        <div class="mods-toolbar" role="group" aria-label="Filter by category">
-          <button class="filter-button" type="button" data-filter="all" aria-pressed="true">
-            All <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="PvP HUD" aria-pressed="false">
-            PvP HUD <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="Visual" aria-pressed="false">
-            Visual <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="Performance" aria-pressed="false">
-            Performance <span></span>
-          </button>
-        </div>
-        <ul class="mod-grid" id="mod-grid" aria-label="Built-in mods"></ul>
       </section>
       <section
         id="page-settings"
