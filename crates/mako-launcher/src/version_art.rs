@@ -1,5 +1,5 @@
-//! Art for the version picker, loaded at run time from Mojang's public launcher content feeds (the ones the official
-//! launcher shows news and patch notes from). Nothing from them is stored in the repository: the launcher downloads a
+//! Art for the version picker, loaded at run time from Mojang's public patch-note feed (the one the official launcher
+//! shows patch notes from). Nothing from them is stored in the repository: the launcher downloads a
 //! feed and the picture, keeps them in its cache folder and hands the picture to the page as a data URL.
 
 use std::fs;
@@ -15,11 +15,6 @@ use sha2::{Digest, Sha256};
 const HOST: &str = "https://launchercontent.mojang.com";
 const PATCH_NOTES: &str = "https://launchercontent.mojang.com/v2/javaPatchNotes.json";
 const PATCH_NOTES_FILE: &str = "javaPatchNotes.json";
-const NEWS: &str = "https://launchercontent.mojang.com/v2/news.json";
-const NEWS_FILE: &str = "news.json";
-/// News pictures that show a line larger than its patch-note square (540x540 or smaller): the line and the start of
-/// the news title. 1.21.11 is the Mounts of Mayhem drop.
-const NEWS_ART: &[(&str, &str)] = &[("1.21", "Play Mounts of Mayhem")];
 const FEED_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
@@ -45,30 +40,8 @@ struct Image {
     url: String,
 }
 
-#[derive(Deserialize)]
-struct News {
-    entries: Vec<Story>,
-}
-
-#[derive(Deserialize)]
-struct Story {
-    #[serde(default)]
-    title: String,
-    #[serde(default, rename = "playPageImage")]
-    play_page_image: Option<Image>,
-}
-
 fn json<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()
-}
-
-/// The news picture for a version line, when `NEWS_ART` names one and the news feed still has it.
-pub fn news_path(news: &[u8], line: &str) -> Option<String> {
-    let (_, title) = NEWS_ART.iter().find(|(l, _)| *l == line)?;
-    let news: News = json(news)?;
-    let story = news.entries.iter().find(|s| s.title.starts_with(title))?;
-    let path = &story.play_page_image.as_ref()?.url;
-    safe_path(path).then(|| path.clone())
 }
 
 /// The Minecraft release whose patch-note art stands for a version line. 1.8 has no entry in the feed, so it borrows
@@ -173,10 +146,8 @@ pub fn load(line: &str, cache: &Path) -> Option<String> {
         .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
-    let news = || feed(&client, cache, NEWS, NEWS_FILE).and_then(|n| news_path(&n, line));
-    let notes =
-        || feed(&client, cache, PATCH_NOTES, PATCH_NOTES_FILE).and_then(|n| image_path(&n, line));
-    let path = news().or_else(notes)?;
+    let path =
+        feed(&client, cache, PATCH_NOTES, PATCH_NOTES_FILE).and_then(|n| image_path(&n, line))?;
     let file = cache.join(cache_name(&path));
     let bytes = match fs::read(&file) {
         Ok(bytes) => bytes,
@@ -229,21 +200,6 @@ mod tests {
         assert!(!safe_path("/v2/images/a b.jpg"));
         assert!(!safe_path("/v2/images/x.svg"));
         assert!(!safe_path("/v1/images/x.jpg"));
-    }
-
-    #[test]
-    fn news_art_is_preferred_where_named() {
-        let body = br#"{"entries":[
-            {"title":"Mounts of Mayhem: Dungeon Descent add-on","playPageImage":{"url":"/v2/images/Other700x466.png"}},
-            {"title":"Play Mounts of Mayhem today","playPageImage":{"url":"/v2/images/MinecraftMountsOfMayhemLauncher700x466.png"}}
-        ]}"#;
-        let news = &[b"\xef\xbb\xbf".as_slice(), body.as_slice()].concat();
-        assert_eq!(
-            news_path(news, "1.21").as_deref(),
-            Some("/v2/images/MinecraftMountsOfMayhemLauncher700x466.png")
-        );
-        assert_eq!(news_path(news, "1.8"), None);
-        assert_eq!(news_path(b"{}", "1.21"), None);
     }
 
     #[test]
