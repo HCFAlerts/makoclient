@@ -8,7 +8,7 @@ On the Hills scene (Ryzen 5 PRO 5650U, Radeon iGPU on RADV, 1280x720 window thro
 2. **GPU occlusion culling costs about 0.3 ms per frame on this iGPU.** The two-phase Hi-Z chain (two compute passes with about 18 small dispatches, a split world pass and a depth pyramid) costs more than it saves at 8-12 chunks on an integrated GPU.
 3. **The 1 ms window minimum was too high on Linux.** It was measured for DXGI on Windows. On XWayland and on native Wayland (Mutter), 0.5 ms did not make presents block.
 
-Fixed in two pull requests: the pacer (hold a frame instead of drawing it off screen when it would delay the next present, 0.5 ms window minimum outside Windows) and CPU culling on integrated GPUs up to 12 chunks. Result on the same machine and display path as OneClient (XWayland): **628 → 1037 shown FPS, 1 % low 340 → 660**. OneClient's earlier runs on that path: 787 FPS, 1 % low 386. OneClient was not rerun in the same session (see Limits).
+Fixed in two pull requests: the pacer (hold a frame instead of drawing it off screen when it would delay the next present, 0.5 ms window minimum outside Windows) and CPU culling on integrated GPUs up to 12 chunks. Result on the same machine and display path as OneClient (XWayland): **628 → 1037 shown FPS, 1 % low 340 → 660**. OneClient's earlier runs on that path: 787 FPS, 1 % low 386; the founder's retest after the merge with the HUD hidden: Mako 1162 / 619, OneClient 998 / 356.
 
 ## Method
 
@@ -114,9 +114,21 @@ From reading our renderer (estimates, not measured): one draw per section instea
 
 Installed OneClient mods (names from the instance folder, descriptions from their public Modrinth pages): the only one that claims faster terrain rendering is Argentum (a 1.8.9 port of a Sodium-style terrain engine: section buffers, face-direction culling, an occlusion graph). The others are libraries, lighting (a Starlight port), memory (Sarcio), input and windowing (Pylon), text shadows (Sciophobia) and resource pack features (Cera).
 
+### Founder's retest after the merge (2026-11-29 evening)
+
+Isolated XWayland, 1280x720, 8 chunks, vsync and FPS caps off, game HUD and MangoHud overlay hidden, three process-cold runs per build, 12 s MangoHud sample per run (one camera revolution). The OneClient runs followed the Mako runs in a separate series, not interleaved.
+
+| Build | Presented FPS (runs) | Presented 1 % low | Drawn FPS |
+|---|---:|---:|---:|
+| Mako before the pacing changes | 598 (585, 607, 598) | 378 | 1020 |
+| Mako `c5dbfcbd` (both PRs) | **1162** (1137, 1166, 1162) | **619** | 1129 |
+| OneClient 2.13.0 | 998 (1206, 996, 998) | 356 | |
+
+Mako shows 16 % more frames per second than OneClient (median) and a 74 % higher 1 % low. OneClient's first run was the fastest single run; with separate series the averages can move with the laptop's temperature, the 1 % low gap is large either way.
+
 ## Limits
 
-- OneClient and Lunar were not rerun in these sessions; their numbers are from the earlier runs. Mako main measured 603 shown then and 628 in session s5, so conditions were close, but this is not a same-session comparison.
+- OneClient was rerun by the founder after the merge (above), in a separate series after Mako; Lunar was not rerun.
 - Sessions s2-s4 are discarded: MangoHud did not log (s2, s3), and in s4 a stray Mako test instance ran in the background.
 - One iGPU only. Discrete GPUs keep GPU culling; the Windows window minimum is unchanged.
 
