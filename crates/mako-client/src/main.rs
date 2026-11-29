@@ -104,6 +104,7 @@ mod skins;
 mod smooth_scroll;
 mod snapshot;
 mod sound;
+mod startup;
 mod statistics;
 mod stats_data;
 mod store;
@@ -147,6 +148,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const OFFLINE_ALLOWED: bool = cfg!(any(debug_assertions, feature = "dev"));
 
 fn main() -> Result<()> {
+    startup::begin();
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_hal=off,wgpu_core=warn"),
     )
@@ -316,9 +318,12 @@ fn main() -> Result<()> {
         record_packets: has("--record-packets"),
     };
 
+    startup::mark("arguments read");
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    startup::mark("event loop created");
     let mut app = App::new(options);
+    startup::mark("app created");
     event_loop.run_app(&mut app)?;
     app.finish()
 }
