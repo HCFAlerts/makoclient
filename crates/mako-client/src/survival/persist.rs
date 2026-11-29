@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mako_integrated_server::{SavedEnchantment, SavedSlot, SavedStack};
@@ -69,6 +71,8 @@ pub fn restored_stack(saved: &SavedStack) -> Option<ItemStack> {
         .and_then(|text| STANDARD.decode(text).ok())
         .filter(|raw| raw.len() <= MAX_TAG_BYTES)
         .map(Vec::into_boxed_slice);
+    stack.skull_owner =
+        mako_protocol::skull::item_owner(item, damage, stack.raw_tag.as_deref()).map(Arc::new);
     stack.tag_hash = if stack.raw_tag.is_some() || !stack.enchantments.is_empty() {
         saved.tag_hash
     } else {
@@ -146,6 +150,31 @@ mod tests {
             assert_eq!(loaded.slot(slot), inventory.slot(slot), "slot {slot}");
         }
         assert_eq!(loaded.selected(), 6);
+    }
+
+    #[test]
+    fn restoring_a_head_recovers_its_owner_from_the_saved_tag() {
+        use mako_protocol::nbt::{Nbt, write_root};
+        use mako_world::item_data::{ITEM_SKULL, PLAYER_SKULL};
+        use mako_world::{SkullOwner, Worn};
+
+        let mut head = ItemStack::new(ITEM_SKULL, 1, i16::from(PLAYER_SKULL));
+        let mut tag = Vec::new();
+        write_root(
+            &mut tag,
+            Some(&Nbt::Compound(vec![(
+                "SkullOwner".into(),
+                Nbt::String("Saved_Player".into()),
+            )])),
+        );
+        head.raw_tag = Some(tag.into_boxed_slice());
+
+        let restored = restored_stack(&saved_stack(&head)).unwrap();
+        assert_eq!(restored.raw_tag, head.raw_tag);
+        assert_eq!(
+            Worn::from_stack(&restored).skull_owner.as_deref(),
+            Some(&SkullOwner::Name("saved_player".into()))
+        );
     }
 
     #[test]

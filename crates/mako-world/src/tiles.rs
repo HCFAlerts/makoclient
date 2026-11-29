@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use crate::{BlockState, ColumnPos, SECTION_SIZE, Section};
+use crate::{BlockState, ColumnPos, SECTION_SIZE, Section, SkullOwner};
 
 pub const CHEST: u16 = 54;
 pub const TRAPPED_CHEST: u16 = 146;
@@ -68,8 +68,7 @@ pub enum TileData {
     Skull {
         kind: u8,
         rotation: u8,
-        owner: Option<String>,
-        texture: Option<String>,
+        owner: Option<SkullOwner>,
     },
     Banner {
         base: u8,

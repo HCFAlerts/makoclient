@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -21,6 +22,10 @@ fn clean_nick(text: &str) -> String {
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
+/// Element ids of Peakstone mods in the HUD editor start with this, followed by the mod id.
+pub const PEAKSTONE_PREFIX: &str = "peakstone:";
+const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
+const MAX_PEAKSTONE_ID: usize = 64;
 
 pub fn parse_color(text: &str) -> Option<u32> {
     let hex = text.strip_prefix('#')?;
@@ -115,6 +120,20 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GuiHeight(pub f32);
+
+impl PartialEq for GuiHeight {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+const HUD_MARGIN: f32 = 2.0;
+const TEXT_LINE: f32 = 8.0;
+const FROM_BOTTOM: &[(&str, f32)] = &[(crate::ACTION_BAR, 72.0)];
+const DEFAULT_SCALE: &[(&str, f32)] = &[(crate::INVENTORY_HUD, 0.6)];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModConfig {
     states: Vec<State>,
@@ -125,6 +144,8 @@ pub struct ModConfig {
     pub wallpaper: Wallpaper,
     pub accent: u32,
     pub panel_opacity: f32,
+    pub gui_height: GuiHeight,
+    peakstone_placements: BTreeMap<String, Placement>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +273,8 @@ impl Default for ModConfig {
             wallpaper: Wallpaper::default(),
             accent: DEFAULT_ACCENT,
             panel_opacity: 0.0,
+            gui_height: GuiHeight::default(),
+            peakstone_placements: BTreeMap::new(),
         }
     }
 }
@@ -323,6 +346,29 @@ fn to_json_value(kind: SettingKind, value: SettingValue) -> Value {
             .map_or(Value::Null, |o| Value::String((*o).to_string())),
         (_, SettingValue::Choice(i)) => Value::from(i),
     }
+}
+
+fn placement_from(entry: &Map<String, Value>) -> Option<Placement> {
+    let (x, y) = (number(entry, "x")?, number(entry, "y")?);
+    let scale = number(entry, "scale").unwrap_or(1.0);
+    Some(Placement { x, y, scale }.clamped())
+}
+
+fn placement_to(p: Placement) -> Value {
+    let mut hud = Map::new();
+    for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
+        if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
+            hud.insert(key.into(), Value::Number(n));
+        }
+    }
+    Value::Object(hud)
+}
+
+fn valid_peakstone_id(id: &str) -> bool {
+    (1..=MAX_PEAKSTONE_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
@@ -398,6 +444,18 @@ impl ModConfig {
                 snap: enabled("snap"),
             };
         }
+        if let Some(placed) = root.get("peakstone_hud").and_then(Value::as_object) {
+            for (id, entry) in placed {
+                if config.peakstone_placements.len() >= MAX_PEAKSTONE_PLACEMENTS {
+                    break;
+                }
+                if let Some(placement) = entry.as_object().and_then(placement_from)
+                    && valid_peakstone_id(id)
+                {
+                    config.peakstone_placements.insert(id.clone(), placement);
+                }
+            }
+        }
         let Some(mods) = root.get("mods").and_then(Value::as_object) else {
             return Ok(config);
         };
@@ -439,12 +497,13 @@ impl ModConfig {
                     })
                     .and_then(CrosshairPixels::from_rows);
             }
-            if info.hud.is_some()
-                && let Some(hud) = entry.get("hud").and_then(Value::as_object)
-                && let (Some(x), Some(y)) = (number(hud, "x"), number(hud, "y"))
+            if info.movable_hud()
+                && let Some(placement) = entry
+                    .get("hud")
+                    .and_then(Value::as_object)
+                    .and_then(placement_from)
             {
-                let scale = number(hud, "scale").unwrap_or(1.0);
-                state.placement = Some(Placement { x, y, scale }.clamped());
+                state.placement = Some(placement);
             }
         }
         Ok(config)
@@ -474,13 +533,7 @@ impl ModConfig {
                 entry.insert("text".into(), Value::from(self.nick_text.as_str()));
             }
             if let Some(p) = state.placement {
-                let mut hud = Map::new();
-                for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
-                    if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
-                        hud.insert(key.into(), Value::Number(n));
-                    }
-                }
-                entry.insert("hud".into(), Value::Object(hud));
+                entry.insert("hud".into(), placement_to(p));
             }
             mods.insert(info.id.to_string(), Value::Object(entry));
         }
@@ -504,6 +557,14 @@ impl ModConfig {
             }),
         );
         root.insert("mods".into(), Value::Object(mods));
+        if !self.peakstone_placements.is_empty() {
+            let placed: Map<String, Value> = self
+                .peakstone_placements
+                .iter()
+                .map(|(id, p)| (id.clone(), placement_to(*p)))
+                .collect();
+            root.insert("peakstone_hud".into(), Value::Object(placed));
+        }
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
 
@@ -593,21 +654,65 @@ impl ModConfig {
     }
 
     pub fn placement(&self, id: &str) -> Option<Placement> {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            return self.peakstone_placements.get(mod_id).copied();
+        }
         let i = Self::index(id)?;
-        let (x, y) = BUILTIN[i].hud?;
-        Some(
-            self.states[i]
-                .placement
-                .unwrap_or(Placement { x, y, scale: 1.0 }),
-        )
+        let default = BUILTIN[i].hud.map(|(x, y)| {
+            let scale = DEFAULT_SCALE
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map_or(1.0, |(_, scale)| *scale);
+            let y = self.bottom_anchor(id).unwrap_or(y);
+            Placement { x, y, scale }
+        });
+        self.states[i].placement.or(default)
+    }
+
+    fn bottom_anchor(&self, id: &str) -> Option<f32> {
+        let (_, lift) = FROM_BOTTOM.iter().find(|(known, _)| *known == id)?;
+        let height = self.gui_height.0;
+        if !height.is_finite() || height <= TEXT_LINE + 2.0 * HUD_MARGIN {
+            return None;
+        }
+        let room = height - TEXT_LINE - 2.0 * HUD_MARGIN;
+        Some(((height - lift - HUD_MARGIN) / room).clamp(0.0, 1.0))
     }
 
     pub fn set_placement(&mut self, id: &str, placement: Option<Placement>) {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            match placement {
+                Some(p) if valid_peakstone_id(mod_id) => {
+                    if self.peakstone_placements.len() < MAX_PEAKSTONE_PLACEMENTS
+                        || self.peakstone_placements.contains_key(mod_id)
+                    {
+                        self.peakstone_placements
+                            .insert(mod_id.to_string(), p.clamped());
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.peakstone_placements.remove(mod_id);
+                }
+            }
+            return;
+        }
         if let Some(i) = Self::index(id)
-            && BUILTIN[i].hud.is_some()
+            && BUILTIN[i].movable_hud()
         {
             self.states[i].placement = placement.map(Placement::clamped);
         }
+    }
+
+    pub fn saved_placement(&self, id: &str) -> Option<Placement> {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            return self.peakstone_placements.get(mod_id).copied();
+        }
+        self.states[Self::index(id)?].placement
+    }
+
+    pub fn clear_peakstone_placements(&mut self) {
+        self.peakstone_placements.clear();
     }
 
     pub fn reset(&mut self, id: &str) {
@@ -648,6 +753,86 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_hud_mods_save_editor_placements() {
+        let mut config = ModConfig::default();
+        let placed = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.25,
+        };
+        for id in [crate::BOSS_BAR, crate::SCOREBOARD] {
+            assert!(!config.enabled(id));
+            config.set_placement(id, Some(placed));
+            assert_eq!(config.placement(id), Some(placed));
+            assert_eq!(config.saved_placement(id), Some(placed));
+        }
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+    }
+
+    #[test]
+    fn saved_placement_covers_peakstone_ids_and_ignores_defaults() {
+        let mut config = ModConfig::default();
+        assert_eq!(config.saved_placement(crate::BOSS_BAR), None);
+        assert_eq!(config.saved_placement(crate::ACTION_BAR), None);
+        assert!(config.placement(crate::ACTION_BAR).is_some());
+        let placed = Placement {
+            x: 0.5,
+            y: 0.5,
+            scale: 1.0,
+        };
+        config.set_placement("peakstone:nether-coords", Some(placed));
+        assert_eq!(
+            config.saved_placement("peakstone:nether-coords"),
+            Some(placed)
+        );
+    }
+
+    #[test]
+    fn peakstone_placements_round_trip_and_reject_bad_entries() {
+        let mut config = ModConfig::default();
+        let id = "peakstone:nether-coords";
+        assert_eq!(config.placement(id), None);
+        let placed = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.5,
+        };
+        config.set_placement(id, Some(placed));
+        config.set_placement(
+            "peakstone:Bad Id",
+            Some(Placement {
+                x: 0.5,
+                y: 0.5,
+                scale: 1.0,
+            }),
+        );
+        assert_eq!(config.placement(id), Some(placed));
+        assert_eq!(config.placement("peakstone:Bad Id"), None);
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded, config);
+
+        let json = r#"{"peakstone_hud":{"a-mod":{"x":2,"y":-1,"scale":9},"BAD":{"x":0,"y":0},"no-y":{"x":0},"x":[]}}"#;
+        let loaded = ModConfig::from_json(json).unwrap();
+        assert_eq!(
+            loaded.placement("peakstone:a-mod"),
+            Some(Placement {
+                x: 1.0,
+                y: 0.0,
+                scale: Placement::MAX_SCALE,
+            })
+        );
+        for missing in ["peakstone:BAD", "peakstone:no-y", "peakstone:x"] {
+            assert_eq!(loaded.placement(missing), None);
+        }
+
+        config.set_placement(id, None);
+        assert_eq!(config.placement(id), None);
+        config.set_placement(id, Some(placed));
+        config.clear_peakstone_placements();
+        assert_eq!(config, ModConfig::default());
+    }
 
     #[test]
     fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {
@@ -818,6 +1003,37 @@ mod tests {
         assert_eq!(Wallpaper::from_key("missing"), None);
     }
 
+    #[test]
+    fn the_action_bar_default_sits_72_units_above_the_bottom_at_every_height() {
+        let mut config = ModConfig::default();
+        for height in [240.0_f32, 270.0, 360.0, 540.0] {
+            config.gui_height = GuiHeight(height);
+            let placement = config.placement(crate::ACTION_BAR).unwrap();
+            let room = height - TEXT_LINE - 2.0 * HUD_MARGIN;
+            let top = HUD_MARGIN + placement.y * room;
+            assert!((top - (height - 72.0)).abs() < 1e-3, "{height}: {top}");
+            assert_eq!((placement.x, placement.scale), (0.5, 1.0));
+        }
+        config.gui_height = GuiHeight(0.0);
+        assert_eq!(config.placement(crate::ACTION_BAR).unwrap().y, 0.73);
+        config.set_placement(
+            crate::ACTION_BAR,
+            Some(Placement {
+                x: 0.1,
+                y: 0.2,
+                scale: 1.0,
+            }),
+        );
+        config.gui_height = GuiHeight(360.0);
+        assert_eq!(config.placement(crate::ACTION_BAR).unwrap().y, 0.2);
+    }
+
+    #[test]
+    fn the_inventory_hud_starts_small_and_other_huds_start_at_full_size() {
+        let config = ModConfig::default();
+        assert_eq!(config.placement(crate::INVENTORY_HUD).unwrap().scale, 0.6);
+        assert_eq!(config.placement(crate::FPS).unwrap().scale, 1.0);
+    }
     #[test]
     fn panorama_wallpaper_round_trips_and_old_configs_keep_loading() {
         let config = ModConfig {

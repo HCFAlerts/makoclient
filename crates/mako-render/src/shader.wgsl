@@ -2,6 +2,8 @@ struct Frame {
     view_proj: mat4x4<f32>,
     light: vec4<f32>,
     extra: vec4<f32>,
+    origin: vec4<i32>,
+    eye: vec4<f32>,
 };
 
 struct Statics {
@@ -12,7 +14,7 @@ struct Statics {
 @group(0) @binding(1) var<uniform> statics: Statics;
 @group(0) @binding(2) var atlas: texture_2d<f32>;
 @group(0) @binding(3) var atlas_sampler: sampler;
-@group(0) @binding(4) var<storage, read> origins: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> origins: array<vec4<i32>>;
 
 struct Fog {
     color_end: vec4<f32>,
@@ -179,13 +181,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let r1 = statics.tiles[overlay_tile];
 
     var out: VertexOutput;
-    let world = origins[in.section].xyz + local;
+    let section = origins[in.section];
+    let world = vec3<f32>(section.xyz - frame.origin.xyz) + local;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
-    out.rel = world - fog.eye_start.xyz;
+    out.rel = world - frame.eye.xyz;
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
     out.shade = lightmap(sky, block) * (occlusion * face_shade(shade_face));
-    out.tint = palette_tint(bitcast<u32>(origins[in.section].w), tint_index);
+    out.tint = palette_tint(bitcast<u32>(section.w), tint_index);
     out.overlay = select(0.0, 1.0, overlay_tile != 0u);
     return out;
 }

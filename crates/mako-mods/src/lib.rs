@@ -30,8 +30,8 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use combo::Combo;
 pub use config::{
-    ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
-    WALLPAPERS, Wallpaper, format_color, parse_color,
+    ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig,
+    PEAKSTONE_PREFIX, Placement, SettingValue, WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
@@ -121,5 +121,6 @@ pub const CHAT: &str = "chat";
 pub const TAB_LIST: &str = "tab_list";
 pub const TITLES: &str = "titles";
 pub const BOSS_BAR: &str = "boss_bar";
+pub const ACTION_BAR: &str = "action_bar";
 pub const PAPER_DOLL: &str = "paper_doll";
 pub const COSMETICS: &str = "cosmetics";

@@ -82,4 +82,46 @@ chat /fill 204 125 130 204 134 130 dirt
 # pillar lane z=140: earlier pillars are cleared
 chat /fill 204 131 140 204 160 140 air
 3
+# fight stairs lane z=160: the stairs lane copied, with glass walls at z=159 and z=161 so fighters can't fall off the sides
+# the Bot moves next to it first, so its chunks are loaded (view-distance 6)
+chat /tp Bot 212.5 131 150.5 0 0
+100
+chat /fill 202 131 159 214 137 161 air
+3
+chat /setblock 203 131 160 stone_stairs 0
+3
+chat /setblock 204 131 160 stone
+3
+chat /setblock 204 132 160 stone_stairs 0
+3
+chat /fill 205 131 160 205 132 160 stone
+3
+chat /setblock 205 133 160 stone_stairs 0
+3
+chat /fill 206 131 160 206 133 160 stone
+3
+chat /setblock 206 134 160 stone_stairs 0
+3
+chat /fill 207 131 160 209 134 160 stone
+3
+chat /fill 210 131 160 210 133 160 stone
+3
+chat /setblock 210 134 160 stone_stairs 1
+3
+chat /fill 211 131 160 211 132 160 stone
+3
+chat /setblock 211 133 160 stone_stairs 1
+3
+chat /setblock 212 131 160 stone
+3
+chat /setblock 212 132 160 stone_stairs 1
+3
+chat /setblock 213 131 160 stone_stairs 1
+3
+chat /fill 202 131 159 214 137 159 glass
+3
+chat /fill 202 131 161 214 137 161 glass
+3
+chat /tp Bot 212.5 131 65.5 0 0
+30
 40

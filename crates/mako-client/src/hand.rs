@@ -11,8 +11,9 @@ const BOW_PULL_SMALL: f32 = 13.0;
 const BOW_PULL_LARGE: f32 = 18.0;
 const SWAY_CHASE: f32 = 0.5;
 const ITEM_FISHING_ROD: u16 = 346;
+pub const ROD_CAST_MODEL: &str = "fishing_rod_cast";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Carried {
     pub slot: u8,
     pub worn: Worn,
@@ -25,6 +26,7 @@ fn same_item(a: &Option<Carried>, b: &Option<Carried>) -> bool {
             a.slot == b.slot
                 && a.worn.item == b.worn.item
                 && (max_damage(a.worn.item) > 0 || a.worn.damage == b.worn.damage)
+                && a.worn.skull_owner == b.worn.skull_owner
         }
         _ => false,
     }
@@ -166,7 +168,7 @@ mod tests {
 
     fn run(state: &mut HandState, ticks: u32, carried: Option<Carried>) {
         for _ in 0..ticks {
-            state.tick(carried);
+            state.tick(carried.clone());
         }
     }
 
@@ -262,15 +264,34 @@ mod tests {
         assert!(state.lowered(0.0).abs() < 1e-5);
         assert!(state.shown().is_none());
         let mut worn = carried(0, 276);
-        run(&mut state, 6, worn);
+        run(&mut state, 6, worn.clone());
         worn.as_mut().unwrap().worn.damage = 40;
         state.tick(worn);
         assert!((state.current - 1.0).abs() < 1e-5);
         let mut block = carried(0, 35);
-        run(&mut state, 6, block);
+        run(&mut state, 6, block.clone());
         block.as_mut().unwrap().worn.damage = 3;
         state.tick(block);
         assert!(state.current < 1.0);
+    }
+
+    #[test]
+    fn replacing_a_head_in_the_same_slot_updates_the_displayed_owner() {
+        let head = |name: &str| {
+            let mut worn = Worn::plain(mako_world::item_data::ITEM_SKULL);
+            worn.damage = i16::from(mako_world::item_data::PLAYER_SKULL);
+            worn.skull_owner = Some(std::sync::Arc::new(mako_world::SkullOwner::Name(
+                name.into(),
+            )));
+            Some(Carried { slot: 0, worn })
+        };
+        let mut state = HandState::default();
+        run(&mut state, 6, head("first"));
+        run(&mut state, 6, head("second"));
+        assert_eq!(
+            state.shown().and_then(|worn| worn.skull_owner.as_deref()),
+            Some(&mako_world::SkullOwner::Name("second".into()))
+        );
     }
 
     #[test]

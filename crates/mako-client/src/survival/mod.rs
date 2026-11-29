@@ -9,6 +9,7 @@ pub(crate) mod enchanting;
 pub(crate) mod enchantments;
 mod experience;
 mod field;
+pub(crate) mod fishing;
 mod food;
 mod inhabited;
 mod orbs;
@@ -40,6 +41,7 @@ use effects::{ABSORPTION, Dose, ITEM_GOLDEN_APPLE, ITEM_MILK, ITEM_POTION};
 use experience::Experience;
 pub use field::Pickup;
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
+use fishing::{Fishing, ITEM_FISHING_ROD, RodUse};
 use food::meal_of;
 use inhabited::Inhabited;
 use orbs::OrbField;
@@ -137,6 +139,7 @@ pub struct Survival {
     mourned: bool,
     potions: Vec<ThrownPotion>,
     next_potion: i32,
+    fishing: Fishing,
     scratch: Vec<Aabb>,
 }
 
@@ -170,6 +173,7 @@ impl Survival {
             mourned: false,
             potions: Vec::new(),
             next_potion: 0,
+            fishing: Fishing::default(),
             scratch: Vec::new(),
         }
     }
@@ -495,6 +499,7 @@ impl Survival {
         let pulse = effects::pulse(&world.effects);
         self.settle_effects(world, player);
         self.fly_potions(world, player);
+        self.fishing.tick(world, player);
         if self.is_survival() {
             if self.vitals.is_dead() {
                 self.mourn(world, player);
@@ -673,6 +678,24 @@ impl Survival {
         }
     }
 
+    pub fn use_rod(
+        &mut self,
+        world: &mut World,
+        player: &Player,
+        stack: &ItemStack,
+    ) -> Option<RodUse> {
+        if stack.item != ITEM_FISHING_ROD {
+            return None;
+        }
+        let used = self.fishing.use_rod(world, player, &mut self.rng);
+        if let RodUse::Reeled { wear } = used
+            && wear > 0
+        {
+            self.wear_held(world, wear);
+        }
+        Some(used)
+    }
+
     fn fly_potions(&mut self, world: &mut World, player: &Player) {
         let mut potions = std::mem::take(&mut self.potions);
         let mut splashes = Vec::new();
@@ -774,6 +797,7 @@ impl Survival {
         for potion in self.potions.drain(..) {
             world.entities.remove(potion.id);
         }
+        self.fishing.clear(world);
         if let Some(head) = self.bed {
             if let Some(at) = bed::standing_spot(bed_surroundings.unwrap_or(world), head) {
                 return at;
@@ -1273,7 +1297,11 @@ mod tests {
         let mut found: Vec<_> = world
             .entities
             .iter()
-            .filter_map(|(_, e)| e.equipment[mako_world::SLOT_HELD].map(|w| (w.item, e.count)))
+            .filter_map(|(_, e)| {
+                e.equipment[mako_world::SLOT_HELD]
+                    .as_ref()
+                    .map(|w| (w.item, e.count))
+            })
             .collect();
         found.sort_unstable();
         found

@@ -12,7 +12,7 @@ function Add-Box($g, $c0, $r0, $c1, $r1) {
 function Add-Fill($g, $c0, $r0, $c1, $r1) { for ($c = $c0; $c -le $c1; $c++) { for ($r = $r0; $r -le $r1; $r++) { Add-Cell $g $c $r } } }
 function Add-Rows($g, $rows) { foreach ($r in $rows.Keys) { foreach ($c in $rows[$r]) { Add-Cell $g $c $r } } }
 
-function New-Icon($name, $g, $inner, $ox = 1, $oy = 1.5) {
+function New-Icon($name, $g, $inner, $ox = 1, $oy = 1.5, [switch]$Game) {
   $rects = ($g | ForEach-Object { $c, $r = $_.Split(','); "<rect x=`"$c`" y=`"$r`" width=`"1`" height=`"1`"/>" }) -join ''
   $svg = "<svg xmlns=`"http://www.w3.org/2000/svg`" viewBox=`"0 0 16 16`">`n  <g transform=`"translate($ox $oy)`">`n    <g fill=`"#eef4fa`" shape-rendering=`"crispEdges`">$rects</g>`n    <g fill=`"none`" stroke=`"#eef4fa`" stroke-width=`"0.4`" stroke-linecap=`"round`" stroke-linejoin=`"round`">`n$inner`n    </g>`n  </g>`n</svg>`n"
   Set-Content "$Root\$name.svg" $svg -NoNewline
@@ -20,7 +20,9 @@ function New-Icon($name, $g, $inner, $ox = 1, $oy = 1.5) {
   Remove-Item $big -ErrorAction SilentlyContinue
   Start-Process -FilePath $b -ArgumentList @('--headless=new', '--disable-gpu', '--hide-scrollbars', "--user-data-dir=$s\edge", '--default-background-color=00000000', '--virtual-time-budget=1000', '--window-size=512,512', "--screenshot=$big", ([Uri]"$Root\$name.svg").AbsoluteUri) -Wait -WindowStyle Hidden
   $src = [System.Drawing.Image]::FromFile($big)
-  foreach ($z in 24, 48, 96, 256) {
+  $sizes = 24, 48, 96, 256
+  if ($Game) { $sizes = @(16) + $sizes }
+  foreach ($z in $sizes) {
     $bmp = New-Object System.Drawing.Bitmap $z, $z
     $gr = [System.Drawing.Graphics]::FromImage($bmp)
     $gr.InterpolationMode = 'HighQualityBicubic'; $gr.PixelOffsetMode = 'HighQuality'
@@ -169,7 +171,32 @@ Add-Box $me 0 0 13 7; Add-Fill $me 2 2 3 4; Add-Fill $me 6 2 7 4; Add-Fill $me 1
 Add-Rows $me @{ 8 = @(1, 3, 5, 8, 10, 12); 9 = @(1, 3, 5, 8, 10, 12) }
 New-Icon 'memory' $me '' 1 3
 
-$batch = 'armor-hud', 'keystrokes', 'cps', 'fps', 'potion-status', 'coordinates', 'toggle-sneak', 'toggle-sprint', 'freelook', 'ping', 'direction', 'custom-crosshair', 'zoom', 'item-counter', 'playtime', 'stopwatch', 'day-counter', 'cooldowns', 'health-indicator', 'combo', 'scoreboard', 'chat', 'tab-list', 'titles', 'boss-bar', 'speedometer', 'saturation', 'compass', 'inventory-hud', 'low-fire', 'view-model', 'low-health', 'clock', 'server-address', 'memory'
+$i2 = New-Grid
+Add-Box $i2 1 0 12 11
+Add-Rows $i2 @{ 2 = @(6, 7); 3 = @(5, 8); 4 = @(4, 9); 5 = @(4, 9); 6 = @(5, 8); 7 = @(6, 7) }
+New-Icon 'items-2d' $i2 '' 1 2 -Game
+
+$ip = New-Grid
+Add-Fill $ip 6 0 7 4
+Add-Rows $ip @{ 2 = @(4, 9); 3 = @(5, 8); 7 = @(3..10); 8 = @(2, 11); 9 = @(3..10); 11 = @(0..13) }
+New-Icon 'item-physics' $ip '' 1 2 -Game
+
+$ks = New-Grid
+Add-Fill $ks 7 0 7 12; Add-Fill $ks 0 4 0 8; Add-Fill $ks 13 3 13 9
+Add-Rows $ks @{ 1 = @(6, 11); 2 = @(5, 12); 3 = @(4, 10); 4 = @(1..3 + 11); 5 = @(11); 6 = @(11); 7 = @(11); 8 = @(1..3 + 11); 9 = @(4, 10); 10 = @(5, 12); 11 = @(6, 11) }
+New-Icon 'kill-sounds' $ks '' 1 1 -Game
+
+$nt = New-Grid
+Add-Box $nt 0 0 13 4
+Add-Rows $nt @{ 2 = @(3, 4) + (6..10); 6 = @(5..8); 7 = @(5, 8); 8 = @(5, 8); 9 = @(5..8); 10 = @(4, 9); 11 = @(3, 10); 12 = @(3..10) }
+New-Icon 'nametag' $nt '' 1 1 -Game
+
+$ab = New-Grid
+Add-Box $ab 0 8 13 12; Add-Fill $ab 4 9 4 11; Add-Fill $ab 9 9 9 11
+Add-Rows $ab @{ 1 = @(2..11); 3 = @(4..9); 10 = @(6, 7) }
+New-Icon 'action-bar' $ab '' 1 1 -Game
+
+$batch = 'armor-hud', 'keystrokes', 'cps', 'fps', 'potion-status', 'coordinates', 'toggle-sneak', 'toggle-sprint', 'freelook', 'ping', 'direction', 'custom-crosshair', 'zoom', 'item-counter', 'playtime', 'stopwatch', 'day-counter', 'cooldowns', 'health-indicator', 'combo', 'scoreboard', 'chat', 'tab-list', 'titles', 'boss-bar', 'speedometer', 'saturation', 'compass', 'inventory-hud', 'low-fire', 'view-model', 'low-health', 'clock', 'server-address', 'memory', 'items-2d', 'item-physics', 'kill-sounds', 'nametag', 'action-bar'
 $html = "$s\batch.html"
 $imgs = ($batch | ForEach-Object { $u = ([Uri]"$Root\$_.svg").AbsoluteUri; $q = ([Uri]"$Root\$_-24.png").AbsoluteUri; "<div style='text-align:center;width:130px'><img src='$u' width='110'><div style='display:flex;justify-content:center;align-items:center;gap:14px;height:56px'><img src='$u' width='48'><img src='$q' width='24'></div><div style='color:#7d8796;font:11px sans-serif;margin-top:6px'>$_</div></div>" }) -join ''
 $w = 20 + [Math]::Min($batch.Count, 7) * 150; $h = 20 + [Math]::Ceiling($batch.Count / 7) * 220

@@ -14,6 +14,11 @@ use crate::pack_cache::PackCache;
 const MAX_DOWNLOAD: u64 = 50 * 1024 * 1024;
 pub const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 pub const MAX_PENDING: usize = 16;
+const CACHE_FOLDER: &str = "server-resource-packs";
+
+pub fn cache_folder(client_cache: &Path) -> PathBuf {
+    client_cache.join(CACHE_FOLDER)
+}
 
 fn http_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
@@ -344,6 +349,12 @@ mod tests {
             "Resource pack download test"
         );
         assert!(load_level(&dir.path().join("missing.zip")).is_err());
+    }
+
+    #[test]
+    fn the_pack_cache_stays_inside_the_client_cache() {
+        let client = Path::new("cache").join("mako-client");
+        assert_eq!(cache_folder(&client), client.join("server-resource-packs"));
     }
 
     #[test]

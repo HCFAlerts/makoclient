@@ -7,7 +7,7 @@ use super::{
 use crate::cosmetics::{self, CapeChoice};
 use crate::mod_preview::LockerPreview;
 use crate::mods::Mods;
-use crate::store::{CAPE_H, CAPE_W};
+use crate::store::{CAPE_H, CAPE_W, Offer};
 use crate::widgets::Rect;
 
 pub(super) const TABS: [(&str, Glyph); 1] = [("Capes", Glyph::Locker)];
@@ -31,7 +31,6 @@ const FLOOR_STEPS: usize = 9;
 const FOOT_PAD: f32 = 8.0;
 const FOOT_GAP: f32 = 10.0;
 const BUTTON_W: f32 = 76.0;
-const SHOP_NOTE: &str = "Buying opens makoclient.com in your browser.";
 const SERVER_NOTE: &str = "This server turns cosmetics off. Others will not see yours here.";
 
 pub(super) fn count(tab: usize) -> usize {
@@ -524,9 +523,15 @@ impl ModMenu {
             Weight::Regular,
             muted,
         ));
+        let offer = match choice.offer() {
+            Some(Offer::Buy(_)) => Some(("Get it", "Buying opens makoclient.com in your browser.")),
+            Some(Offer::Code) => Some(("Use a code", "Type your code on the Store page.")),
+            _ => None,
+        };
         if !open {
+            let note = offer.map_or("Not for sale yet.", |(_, note)| note);
             lines.push((
-                fit(ui, SHOP_NOTE, 4.6, Weight::Regular, text_w),
+                fit(ui, note, 4.6, Weight::Regular, text_w),
                 4.6,
                 Weight::Regular,
                 alpha(muted, 0.75),
@@ -565,7 +570,9 @@ impl ModMenu {
         }
 
         if !open {
-            self.button(ui, row, Hit::LockerGet, "Get it", true);
+            if let Some((label, _)) = offer {
+                self.button(ui, row, Hit::LockerGet, label, true);
+            }
         } else if equipped {
             let line = ui.line_height(LABEL.size);
             ui.rect(row.x, row.y, row.w, row.h, alpha(accent, 0.14), 4.0);

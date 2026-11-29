@@ -15,6 +15,7 @@ struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     light: [f32; 4],
     extra: [f32; 4],
+    origin: [f32; 4],
 }
 
 struct Stream {
@@ -337,6 +338,7 @@ impl TileRenderer {
             view_proj: view_proj.to_cols_array_2d(),
             light,
             extra,
+            origin: uniforms.origin().extend(0.0).to_array(),
         };
         uniforms.set(Slot::Tiles, bytemuck::bytes_of(&uniform));
     }

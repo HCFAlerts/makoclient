@@ -63,7 +63,9 @@ impl Rig {
             .entities
             .iter()
             .filter_map(|(_, e)| match e.kind {
-                EntityKind::Object { kind: 2, .. } => e.equipment[SLOT_HELD].map(|w| w.item),
+                EntityKind::Object { kind: 2, .. } => {
+                    e.equipment[SLOT_HELD].as_ref().map(|w| w.item)
+                }
                 _ => None,
             })
             .collect();
@@ -622,7 +624,7 @@ fn burning_animals_drop_cooked_meat_and_sheep_drop_their_wool() {
         .world
         .entities
         .iter()
-        .filter_map(|(_, e)| e.equipment[SLOT_HELD])
+        .filter_map(|(_, e)| e.equipment[SLOT_HELD].as_ref())
         .find(|w| w.item == 35)
         .expect("wool");
     assert_eq!(wool.damage, 11);

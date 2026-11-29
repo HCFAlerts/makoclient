@@ -43,7 +43,7 @@
           Play
         </button>
         <button class="nav-item" data-page="mods">Mods</button>
-        <button class="nav-item" data-page="servers">Servers</button>
+        <button class="nav-item" data-page="servers" hidden>Servers</button>
         <button class="nav-item settings-nav" data-page="settings">
           Settings
         </button>
@@ -231,13 +231,6 @@
           </div>
         </div>
         <div class="play-row">
-          <section class="panel servers-panel" aria-labelledby="servers-heading">
-            <div class="section-heading">
-              <h2 id="servers-heading">Your servers</h2>
-              <span class="section-note" id="servers-note"></span>
-            </div>
-            <div class="quick-servers" id="quick-servers" hidden></div>
-          </section>
           <section class="panel whats-new" aria-labelledby="update-heading">
             <div class="section-heading">
               <h2 id="update-heading">What’s new</h2>
@@ -245,54 +238,7 @@
                 Changelog <span data-icon="arrow"></span>
               </button>
             </div>
-            <div class="news-grid">
-              <button class="news-card" type="button" data-news="changelog">
-                <span
-                  class="news-art"
-                  data-art="storm"
-                  data-focus="150,48"
-                  aria-hidden="true"
-                ></span
-                ><span class="news-body"
-                  ><span class="news-tag">Update</span
-                  ><span class="news-title" id="news-release"
-                    >Mako Launcher 0.1.0</span
-                  ><span class="news-text"
-                    >Microsoft sign-in, automatic updates and a new Play page.</span
-                  ></span
-                >
-              </button>
-              <button class="news-card" type="button" data-page="servers">
-                <span
-                  class="news-art"
-                  data-art="isle"
-                  data-focus="118,52"
-                  aria-hidden="true"
-                ></span
-                ><span class="news-body"
-                  ><span class="news-tag">In game</span
-                  ><span class="news-title">Server browser</span
-                  ><span class="news-text"
-                    >Browse, join and save servers from the title screen.</span
-                  ></span
-                >
-              </button>
-              <button class="news-card" type="button" data-page="mods">
-                <span
-                  class="news-art"
-                  data-art="dusk"
-                  data-focus="80,78"
-                  aria-hidden="true"
-                ></span
-                ><span class="news-body"
-                  ><span class="news-tag">Coming soon</span
-                  ><span class="news-title">Peakstone Mods</span
-                  ><span class="news-text"
-                    >Fair mods that any server can turn off.</span
-                  ></span
-                >
-              </button>
-            </div>
+            <p class="news-soon">Coming soon</p>
           </section>
         </div>
       </section>
@@ -325,33 +271,41 @@
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="page-strip" aria-hidden="true"><div class="banner-art" data-art="storm" data-focus="120,80" data-top="40"></div></div>
+        <div class="page-strip" aria-hidden="true"><div class="banner-art" data-art="peaks" data-focus="150,38"></div></div>
         <div class="page-head">
           <h1 id="mods-heading">Mods</h1>
-          <p class="page-note">Peakstone mods are coming soon</p>
+          <div class="page-actions">
+            <button class="btn accent" id="mod-add" type="button">
+              <span data-icon="plus"></span><span>Add mod</span>
+            </button>
+            <input type="file" id="mod-file" accept=".mpk" hidden />
+          </div>
         </div>
-        <div class="mods-howto">
-          <kbd>Right Shift</kbd>
-          <p>
-            Change these in game. Press Right Shift, then choose Mods. All mods
-            are off until you turn them on. Servers can turn off any mod.
-          </p>
+        <div class="mods-bar">
+          <label class="mods-search">
+            <span data-icon="search"></span>
+            <input
+              type="search"
+              id="mod-search"
+              placeholder="Search mods"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <p class="mods-hint">Built-in mods: <kbd>Right Shift</kbd> in game</p>
         </div>
-        <div class="mods-toolbar" role="group" aria-label="Filter by category">
-          <button class="filter-button" type="button" data-filter="all" aria-pressed="true">
-            All <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="PvP HUD" aria-pressed="false">
-            PvP HUD <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="Visual" aria-pressed="false">
-            Visual <span></span>
-          </button>
-          <button class="filter-button" type="button" data-filter="Performance" aria-pressed="false">
-            Performance <span></span>
-          </button>
+        <section class="mods-section" id="mods-installed-section" aria-labelledby="mods-installed-heading" hidden>
+          <h2 id="mods-installed-heading">Installed <span id="mods-installed-count"></span></h2>
+          <ul class="mod-grid" id="mods-installed"></ul>
+        </section>
+        <section class="mods-section" aria-labelledby="mods-catalog-heading">
+          <h2 id="mods-catalog-heading">Peakstone <span id="mods-catalog-count"></span></h2>
+          <p class="mods-empty" id="mods-empty" hidden></p>
+          <ul class="mod-grid" id="mod-grid"></ul>
+        </section>
+        <div class="mods-drop" id="mods-drop" hidden>
+          <p>Drop a <code>.mpk</code> to add it</p>
         </div>
-        <ul class="mod-grid" id="mod-grid" aria-label="Built-in mods"></ul>
       </section>
       <section
         id="page-settings"

@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::sync::Arc;
 
 use mako_world::{Enchantment, ItemStack};
 
@@ -353,14 +354,17 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
         let raw = (!capture.overflow).then(|| capture.raw.into_boxed_slice());
         (hash, raw)
     };
+    let item = item as u16;
+    let skull_owner = crate::skull::item_owner(item, damage, raw_tag.as_deref()).map(Arc::new);
     Ok(Some(ItemStack {
-        item: item as u16,
+        item,
         count: count as u8,
         damage,
         enchantments,
         tag_hash,
         raw_tag,
         dye,
+        skull_owner,
     }))
 }
 
@@ -428,6 +432,7 @@ mod tests {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         }
     }
 
@@ -487,6 +492,27 @@ mod tests {
         round_trip(None);
         round_trip(Some(stack(&[])));
         round_trip(Some(stack(&[(32, 5), (34, 3)])));
+    }
+
+    #[test]
+    fn player_head_slots_keep_the_owner_and_round_trip_the_original_tag() {
+        let mut tags = string_tag("SkullOwner", "Test_Player");
+        tags.push(TAG_END);
+        let mut bytes = with_root(&tags);
+        bytes[..2].copy_from_slice(&397i16.to_be_bytes());
+        bytes[3..5].copy_from_slice(&3i16.to_be_bytes());
+        let stack = read_slot(&mut bytes.as_slice()).unwrap().unwrap();
+        assert_eq!(
+            stack.skull_owner.as_deref(),
+            Some(&mako_world::SkullOwner::Name("test_player".into()))
+        );
+        let mut written = Vec::new();
+        write_slot(&mut written, Some(&stack));
+        assert_eq!(written, bytes);
+
+        bytes[4] = 4;
+        let creeper = read_slot(&mut bytes.as_slice()).unwrap().unwrap();
+        assert!(creeper.skull_owner.is_none());
     }
 
     #[test]
