@@ -1,8 +1,12 @@
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
+use mako_mods::Placement;
 use mako_render::badge::{BADGE_ADVANCE, BADGE_RUNS};
 use mako_render::{Ui, rgb, rgba};
-use mako_world::scoreboard::{ObjectiveKind, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard};
+use mako_world::scoreboard::{
+    ObjectiveKind, ObjectiveMode, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard,
+};
 use mako_world::{PlayerInfo, PlayerList, SkinModel};
 use rustc_hash::FxHashSet;
 
@@ -10,9 +14,11 @@ use crate::chat::{self, Format, Span};
 use crate::font::{BitmapFont, LINE};
 use crate::heads;
 use crate::hud::icon;
+use crate::hud_mods::element_rect;
 use crate::server_ui::mask_spans;
 use crate::text::{draw_spans, spans_width, wrap_spans};
 use crate::ui_style::{BoardStyle, TabStyle};
+use crate::widgets::Rect;
 
 const WHITE: u32 = 0xffffff;
 const RED: u32 = 0xff5555;
@@ -65,6 +71,27 @@ pub fn sidebar_objective<'a>(board: &'a Scoreboard, local: &str) -> Option<&'a s
 }
 
 impl Sidebar {
+    pub fn preview(font: &BitmapFont) -> &'static Self {
+        static SAMPLE: OnceLock<Sidebar> = OnceLock::new();
+        SAMPLE.get_or_init(|| {
+            let mut board = Scoreboard::default();
+            board.apply_objective(
+                "preview",
+                ObjectiveMode::Create {
+                    display_name: "Match stats".to_owned(),
+                    kind: ObjectiveKind::Integer,
+                },
+            );
+            board.set_display(SLOT_SIDEBAR, "preview");
+            for (name, score) in [("Kills", 8), ("Wins", 4), ("Points", 24)] {
+                board.set_score(name, "preview", score);
+            }
+            let mut sidebar = Self::default();
+            sidebar.sync(&board, "", None, font);
+            sidebar
+        })
+    }
+
     pub fn sync(&mut self, board: &Scoreboard, local: &str, nick: Option<&str>, font: &BitmapFont) {
         let objective = sidebar_objective(board, local);
         let key = (
@@ -111,37 +138,117 @@ impl Sidebar {
         self.lines.is_empty()
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: BoardStyle) {
+    fn text_width(&self, style: BoardStyle) -> f32 {
+        if style.numbers {
+            self.width
+        } else {
+            self.plain_width
+        }
+    }
+
+    pub fn size(&self, style: BoardStyle) -> Option<(f32, f32)> {
+        (!self.is_empty() && !style.hidden).then(|| {
+            (
+                self.text_width(style) + 4.0,
+                (self.lines.len() as f32 + 1.0) * LINE + 1.0,
+            )
+        })
+    }
+
+    fn default_scale(&self, style: BoardStyle, height: f32) -> f32 {
+        let rows = self.lines.len() as f32 * LINE;
+        let reach = (rows - (rows / 3.0).floor() + LINE + 1.0) * 2.0;
+        fitted(style.scale, height / reach)
+    }
+
+    fn default_origin(&self, (w, h): (f32, f32), style: BoardStyle) -> (f32, f32) {
+        let (w, h) = (w.ceil(), h.ceil());
+        let rows = self.lines.len() as f32 * LINE;
+        let bottom = (h / 2.0).floor() + (rows / 3.0).floor() + (h * style.offset).round();
+        let left = if style.left {
+            SIDEBAR_MARGIN
+        } else {
+            w - self.text_width(style) - SIDEBAR_MARGIN
+        };
+        (left, bottom)
+    }
+
+    pub fn layout(
+        &self,
+        screen: (f32, f32),
+        style: BoardStyle,
+        placement: Option<Placement>,
+    ) -> Option<(Rect, f32)> {
+        let size = self.size(style)?;
+        if let Some(placement) = placement {
+            return Some((element_rect(placement, size, screen), placement.scale));
+        }
+        let scale = self.default_scale(style, screen.1);
+        let (left, bottom) = self.default_origin((screen.0 / scale, screen.1 / scale), style);
+        let rect = Rect {
+            x: (left - 2.0) * scale,
+            y: (bottom - size.1) * scale,
+            w: size.0 * scale,
+            h: size.1 * scale,
+        };
+        Some((rect, scale))
+    }
+
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BoardStyle,
+        placement: Option<Placement>,
+    ) {
+        if let Some(placement) = placement {
+            if let Some((rect, scale)) = self.layout(ui.size(), style, Some(placement)) {
+                self.draw_positioned(ui, font, style, rect, scale);
+            }
+            return;
+        }
         if self.is_empty() || style.hidden {
             return;
         }
         let base = ui.scale();
-        let rows = self.lines.len() as f32 * LINE;
-        let reach = (rows - (rows / 3.0).floor() + LINE + 1.0) * 2.0;
-        let scale = fitted(style.scale, ui.size().1 / reach);
-        if scale != 1.0 {
-            ui.set_scale(base * scale);
-        }
-        self.draw_at(ui, font, style);
+        let scale = self.default_scale(style, ui.size().1);
+        ui.set_scale(base * scale);
+        let origin = self.default_origin(ui.size(), style);
+        self.draw_at(ui, font, style, origin);
         ui.set_scale(base);
     }
 
-    fn draw_at(&self, ui: &mut Ui, font: &BitmapFont, style: BoardStyle) {
-        let (w, h) = ui.size();
-        let (w, h) = (w.ceil(), h.ceil());
+    pub fn draw_positioned(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BoardStyle,
+        rect: Rect,
+        scale: f32,
+    ) {
+        let Some((_, height)) = self.size(style) else {
+            return;
+        };
+        let base = ui.scale();
+        ui.set_scale(base * scale);
+        self.draw_at(
+            ui,
+            font,
+            style,
+            (rect.x / scale + 2.0, rect.y / scale + height),
+        );
+        ui.set_scale(base);
+    }
+
+    fn draw_at(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BoardStyle,
+        (left, bottom): (f32, f32),
+    ) {
         let count = self.lines.len();
-        let total = count as f32 * LINE;
-        let bottom = (h / 2.0).floor() + (total / 3.0).floor() + (h * style.offset).round();
-        let width = if style.numbers {
-            self.width
-        } else {
-            self.plain_width
-        };
-        let left = if style.left {
-            SIDEBAR_MARGIN
-        } else {
-            w - width - SIDEBAR_MARGIN
-        };
+        let width = self.text_width(style);
         let right = left + width + 2.0;
         let dark = |alpha: f32| rgba(0, (alpha / 255.0 * style.background).min(1.0));
         let row = dark(80.0);
@@ -622,7 +729,12 @@ mod tests {
         assert_eq!(sidebar.key, key);
         let mut ui = Ui::new();
         ui.begin(1280, 720, 3.0);
-        sidebar.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().board);
+        sidebar.draw(
+            &mut ui,
+            &font(),
+            crate::ui_style::UiStyle::default().board,
+            None,
+        );
     }
 
     #[test]
@@ -657,7 +769,12 @@ mod tests {
         assert!(sidebar.is_empty());
         let mut ui = Ui::new();
         ui.begin(800, 600, 2.0);
-        sidebar.draw(&mut ui, &font(), crate::ui_style::UiStyle::default().board);
+        sidebar.draw(
+            &mut ui,
+            &font(),
+            crate::ui_style::UiStyle::default().board,
+            None,
+        );
         TabList::default().draw(&mut ui, &font(), crate::ui_style::UiStyle::default().tab);
     }
 

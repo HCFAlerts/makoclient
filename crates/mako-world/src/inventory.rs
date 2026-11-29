@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use crate::SkullOwner;
+
 pub const PLAYER_WINDOW_SLOTS: usize = 45;
 pub const HOTBAR_START: usize = 36;
 pub const MAIN_START: usize = 9;
@@ -21,6 +25,7 @@ pub struct ItemStack {
     pub tag_hash: u64,
     pub raw_tag: Option<Box<[u8]>>,
     pub dye: Option<u32>,
+    pub skull_owner: Option<Arc<SkullOwner>>,
 }
 
 impl ItemStack {
@@ -33,6 +38,7 @@ impl ItemStack {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         }
     }
 
@@ -294,6 +300,7 @@ mod tests {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         }
     }
 

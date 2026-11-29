@@ -2,6 +2,7 @@ struct Weather {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     params: vec4<f32>,
+    origin: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> weather: Weather;
@@ -67,7 +68,7 @@ fn vs_streak(v: StreakIn) -> StreakOut {
         falloff = (1.0 - dist2 / (radius * radius)) * 0.5 + 0.5;
     }
     var out: StreakOut;
-    out.clip = weather.view_proj * vec4<f32>(xz.x, y, xz.y, 1.0);
+    out.clip = weather.view_proj * vec4<f32>(vec3<f32>(xz.x, y, xz.y) - weather.origin.xyz, 1.0);
     out.uv = uv;
     out.flags = v.flags;
     out.alpha = clamp(falloff, 0.0, 1.0) * weather.params.x;
@@ -99,7 +100,7 @@ struct BoltOut {
 @vertex
 fn vs_bolt(v: BoltIn) -> BoltOut {
     var out: BoltOut;
-    out.clip = weather.view_proj * vec4<f32>(v.pos, 1.0);
+    out.clip = weather.view_proj * vec4<f32>(v.pos - weather.origin.xyz, 1.0);
     out.alpha = v.alpha * weather.params.w;
     return out;
 }

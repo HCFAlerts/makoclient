@@ -35,6 +35,7 @@ struct CrackVertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CrackUniform {
     view_proj: [[f32; 4]; 4],
+    origin: [f32; 4],
 }
 
 pub struct CrackRenderer {
@@ -415,6 +416,7 @@ impl CrackRenderer {
         }
         let uniform = CrackUniform {
             view_proj: view_proj.to_cols_array_2d(),
+            origin: uniforms.origin().extend(0.0).to_array(),
         };
         uniforms.set(Slot::Cracks, bytemuck::bytes_of(&uniform));
     }

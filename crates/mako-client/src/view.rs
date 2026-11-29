@@ -78,24 +78,17 @@ pub fn render_camera(
 ) -> Camera {
     let look = first.forward();
     match perspective {
-        Perspective::First => Camera {
-            position: first.position - look * FIRST_PERSON_OFFSET,
-            ..*first
-        },
+        Perspective::First => first.shifted(-look * FIRST_PERSON_OFFSET),
         Perspective::Back => {
             let distance = clipped_distance(first.position, -look, &solid);
-            Camera {
-                position: first.position - look * distance,
-                ..*first
-            }
+            first.shifted(-look * distance)
         }
         Perspective::Front => {
             let distance = clipped_distance(first.position, look, &solid);
             Camera {
-                position: first.position + look * distance,
                 yaw: first.yaw + std::f32::consts::PI,
                 pitch: -first.pitch,
-                ..*first
+                ..first.shifted(look * distance)
             }
         }
     }
@@ -186,7 +179,8 @@ mod tests {
         let first = camera();
         let view = render_camera(&first, Perspective::First, |_, _, _| true);
         assert!(
-            ((first.position - view.position) - first.forward() * FIRST_PERSON_OFFSET).length()
+            ((first.eye() - view.eye()) - (first.forward() * FIRST_PERSON_OFFSET).as_dvec3())
+                .length()
                 < 1e-6
         );
         assert_eq!(

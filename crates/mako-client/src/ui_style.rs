@@ -1,4 +1,6 @@
-use mako_mods::{BOSS_BAR, CHAT, ModConfig, SCOREBOARD, SettingValue, TAB_LIST, TITLES};
+use mako_mods::{
+    ACTION_BAR, BOSS_BAR, CHAT, ModConfig, SCOREBOARD, SettingValue, TAB_LIST, TITLES,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoardStyle {
@@ -50,9 +52,12 @@ pub struct ChatStyle {
 pub struct UiStyle {
     pub board: BoardStyle,
     pub boss: BossStyle,
+    pub board_editable: bool,
+    pub boss_editable: bool,
     pub titles: TitleStyle,
     pub tab: TabStyle,
     pub chat: ChatStyle,
+    pub action_bar_moved: bool,
 }
 
 pub const VANILLA_CHAT_KEEP: usize = 100;
@@ -87,6 +92,8 @@ impl Default for UiStyle {
                 scale: 1.0,
                 offset: 0.0,
             },
+            board_editable: false,
+            boss_editable: false,
             titles: TitleStyle {
                 titles: true,
                 action_bar: true,
@@ -102,6 +109,7 @@ impl Default for UiStyle {
                 scale: 1.0,
             },
             chat: ChatStyle::default(),
+            action_bar_moved: false,
         }
     }
 }
@@ -116,6 +124,7 @@ impl UiStyle {
         let flag = |id: &str, key: &str| config.flag(id, key);
         let mut style = Self::default();
         if active(SCOREBOARD) {
+            style.board_editable = true;
             style.board = BoardStyle {
                 hidden: flag(SCOREBOARD, "hide"),
                 numbers: !flag(SCOREBOARD, "hide_numbers"),
@@ -127,6 +136,7 @@ impl UiStyle {
             };
         }
         if active(BOSS_BAR) {
+            style.boss_editable = true;
             style.boss = BossStyle {
                 hidden: flag(BOSS_BAR, "hide"),
                 name: flag(BOSS_BAR, "name"),
@@ -143,6 +153,7 @@ impl UiStyle {
                 offset: percent(TITLES, "offset", 0.0),
             };
         }
+        style.action_bar_moved = active(ACTION_BAR);
         if active(TAB_LIST) {
             style.tab = TabStyle {
                 header: flag(TAB_LIST, "header"),
@@ -173,6 +184,20 @@ mod tests {
     fn mods_that_are_off_keep_the_vanilla_look() {
         let config = ModConfig::default();
         assert_eq!(UiStyle::from_config(&config, |_| false), UiStyle::default());
+    }
+
+    #[test]
+    fn the_action_bar_mod_only_takes_over_the_action_bar() {
+        let config = ModConfig::default();
+        let style = UiStyle::from_config(&config, |id| id == ACTION_BAR);
+        assert!(style.action_bar_moved);
+        assert_eq!(
+            UiStyle {
+                action_bar_moved: false,
+                ..style
+            },
+            UiStyle::default()
+        );
     }
 
     #[test]

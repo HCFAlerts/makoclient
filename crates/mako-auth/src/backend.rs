@@ -90,6 +90,34 @@ fn status_error(status: u16) -> AuthError {
     }
 }
 
+pub const MAX_CODE_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Redeem {
+    Granted(Vec<String>),
+    Invalid,
+    Used,
+    Owned,
+}
+
+#[derive(Deserialize)]
+struct RedeemReply {
+    granted: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ErrorReply {
+    error: String,
+}
+
+fn valid_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= MAX_CODE_CHARS
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')
+}
+
 impl Auth {
     pub fn backend_config(&self) -> Result<BackendConfig, AuthError> {
         let url = format!("{}/v1/config", self.endpoints().backend);
@@ -171,6 +199,40 @@ impl Auth {
             return Err(AuthError::Unexpected(BACKEND));
         }
         Ok(equipped)
+    }
+
+    pub fn backend_redeem(&self, token: &Secret, code: &str) -> Result<Redeem, AuthError> {
+        if !valid_code(code) {
+            return Ok(Redeem::Invalid);
+        }
+        let url = format!("{}/v1/me/redeem", self.endpoints().backend);
+        let reply = self.send(
+            self.http()
+                .post(url)
+                .bearer_auth(token.expose())
+                .json(&json!({ "code": code })),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => {
+                let RedeemReply { granted } = reply.json(BACKEND)?;
+                if granted.is_empty()
+                    || granted.len() > MAX_ITEMS
+                    || !granted.iter().all(|item| valid_item(item))
+                {
+                    return Err(AuthError::Unexpected(BACKEND));
+                }
+                Ok(Redeem::Granted(granted))
+            }
+            401 => Err(AuthError::InvalidSession),
+            429 => Err(AuthError::RateLimited),
+            status @ (400 | 409) => match reply.json::<ErrorReply>(BACKEND)?.error.as_str() {
+                "code_invalid" => Ok(Redeem::Invalid),
+                "code_used" => Ok(Redeem::Used),
+                "already_owned" => Ok(Redeem::Owned),
+                _ => Err(status_error(status)),
+            },
+            status => Err(status_error(status)),
+        }
     }
 
     pub fn backend_lookup(&self, uuids: &[String]) -> Result<Vec<PlayerCosmetics>, AuthError> {
@@ -400,6 +462,46 @@ mod tests {
             auth(&server).backend_equip(&token, None),
             Ok(Equipped::default())
         );
+    }
+
+    #[test]
+    fn redeem_sends_the_code_and_reads_every_answer() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            assert_eq!(request.json(), serde_json::json!({"code": "MAKO-1"}));
+            json(200, serde_json::json!({"granted": ["beta", "mako_beta"]}))
+        });
+        assert_eq!(
+            auth(&server).backend_redeem(&token, "MAKO-1"),
+            Ok(Redeem::Granted(vec!["beta".into(), "mako_beta".into()]))
+        );
+        assert_eq!(server.paths(), ["POST /v1/me/redeem"]);
+
+        for (status, error, expected) in [
+            (400, "code_invalid", Ok(Redeem::Invalid)),
+            (409, "code_used", Ok(Redeem::Used)),
+            (409, "already_owned", Ok(Redeem::Owned)),
+            (401, "unauthorized", Err(AuthError::InvalidSession)),
+            (429, "rate_limited", Err(AuthError::RateLimited)),
+        ] {
+            let server =
+                MockServer::start(move |_| json(status, serde_json::json!({ "error": error })));
+            assert_eq!(auth(&server).backend_redeem(&token, "A"), expected);
+        }
+
+        let server = MockServer::start(|_| json(200, serde_json::json!({"granted": ["Bad"]})));
+        assert_eq!(
+            auth(&server).backend_redeem(&token, "A"),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+        let server = MockServer::start(|_| panic!("must not be called"));
+        for bad in ["", "a\u{e9}", &"A".repeat(65)] {
+            assert_eq!(
+                auth(&server).backend_redeem(&token, bad),
+                Ok(Redeem::Invalid)
+            );
+        }
     }
 
     #[test]

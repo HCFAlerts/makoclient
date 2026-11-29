@@ -410,7 +410,7 @@ impl Rig {
         mesh.set_lamp(lamp);
         if draw_hand {
             let light = pose.light(self.sim.player.yaw);
-            if let Some(worn) = self.hand.shown().copied() {
+            if let Some(worn) = self.hand.shown() {
                 if worn.item == ITEM_FILLED_MAP {
                     if !self.invisible {
                         let arm = HandArm {
@@ -442,9 +442,9 @@ impl Rig {
                 } else {
                     let held = match pose.using {
                         HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
-                            icons.held_named(hand::bow_model(drawn), &worn)
+                            icons.held_named(hand::bow_model(drawn), worn)
                         }
-                        _ => icons.held(&worn),
+                        _ => icons.held(worn),
                     };
                     if let Some(held) = held {
                         let matrix =
@@ -477,7 +477,7 @@ impl Rig {
             ..HudInfo::default()
         };
         self.hud
-            .draw(ui, &info, &self.world.inventory, Instant::now(), None);
+            .draw(ui, &info, &self.world.inventory, Instant::now(), None, None);
 
         let image = self.renderer.capture(&camera)?;
         let png = mako_assets::encode_png(&image)?;

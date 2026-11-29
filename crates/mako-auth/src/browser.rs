@@ -123,7 +123,7 @@ impl BrowserSignIn {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
                     let callback = request_line(&mut stream).and_then(|line| self.callback(&line));
-                    respond(&mut stream, callback.is_some());
+                    respond(&mut stream, callback.as_ref().map(Result::is_ok));
                     if let Some(result) = callback {
                         return result;
                     }
@@ -158,12 +158,51 @@ fn request_line(stream: &mut TcpStream) -> Option<String> {
     None
 }
 
-fn respond(stream: &mut TcpStream, accepted: bool) {
-    let (status, body) = if accepted {
-        (
-            "200 OK",
-            "<!doctype html><title>Mako Client</title><h1>Return to Mako Client</h1><p>Check the launcher to finish signing in. You can close this tab.</p>",
+macro_rules! return_page {
+    ($title:literal, $refresh:literal, $($line:literal),+) => {
+        concat!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+            $refresh,
+            "<title>", $title, " · Mako Client</title><style>",
+            "html,body{margin:0;height:100%;background:#02060f;color:#eef4fa;",
+            "font:400 16px/1.6 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}",
+            "main{min-height:100%;display:flex;flex-direction:column;align-items:center;",
+            "justify-content:center;gap:18px;padding:24px;box-sizing:border-box;text-align:center}",
+            "svg{width:min(260px,70vw);height:auto}",
+            "h1{margin:8px 0 0;font-size:26px;font-weight:600}",
+            "p{margin:0;color:#9fb7d6}",
+            "a{color:#5aa2ff}",
+            "</style></head><body><main>",
+            include_str!("../../../web/assets/mako-logo-on-dark.svg"),
+            "<h1>", $title, "</h1>",
+            $("<p>", $line, "</p>",)+
+            "</main></body></html>"
         )
+    };
+}
+
+const SIGNED_IN_PAGE: &str = return_page!(
+    "You are signed in",
+    "<meta http-equiv=\"refresh\" content=\"4;url=https://makoclient.com/\">",
+    "Mako Launcher is back in front and finishes the rest.",
+    "You can close this tab. It moves on to <a href=\"https://makoclient.com/\">makoclient.com</a> in a moment."
+);
+
+const NOT_SIGNED_IN_PAGE: &str = return_page!(
+    "Sign-in did not finish",
+    "",
+    "Go back to Mako Launcher to try again. You can close this tab."
+);
+
+fn respond(stream: &mut TcpStream, signed_in: Option<bool>) {
+    let (status, body) = if let Some(signed_in) = signed_in {
+        let page = if signed_in {
+            SIGNED_IN_PAGE
+        } else {
+            NOT_SIGNED_IN_PAGE
+        };
+        ("200 OK", page)
     } else {
         (
             "400 Bad Request",
@@ -173,7 +212,7 @@ fn respond(stream: &mut TcpStream, accepted: bool) {
     let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -228,7 +267,10 @@ mod tests {
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 assert!(request(port, "/?code=BAD&state=incorrect").starts_with("HTTP/1.1 400"));
-                assert!(request(port, &target).contains("Return to Mako Client"));
+                let page = request(port, &target);
+                assert!(page.contains("You are signed in"));
+                assert!(page.contains("style-src 'unsafe-inline'"));
+                assert!(!page.contains("<script"));
             });
             let tokens = auth
                 .finish_browser_sign_in("test-client", sign_in, &|| false)
@@ -246,6 +288,30 @@ mod tests {
             requests[0].form("redirect_uri").as_deref(),
             Some(params["redirect_uri"].as_str())
         );
+    }
+
+    #[test]
+    fn a_declined_sign_in_does_not_say_signed_in() {
+        let auth = Auth::new(Endpoints::default()).unwrap();
+        let sign_in = auth.start_browser_sign_in("test-client").unwrap();
+        let state = sign_in
+            .authorization_url()
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .map(|(_, value)| value.into_owned())
+            .unwrap();
+        let port = sign_in.redirect.port().unwrap();
+        let target = format!("/?error=access_denied&state={state}");
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let page = request(port, &target);
+                assert!(page.starts_with("HTTP/1.1 200"));
+                assert!(page.contains("Sign-in did not finish"));
+                assert!(!page.contains("You are signed in"));
+                assert!(!page.contains("http-equiv"));
+            });
+            assert_eq!(sign_in.wait(&|| false), Err(AuthError::Declined));
+        });
     }
 
     #[test]

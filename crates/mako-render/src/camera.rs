@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3};
+use glam::{DVec3, IVec3, Mat4, Vec3};
 
 const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
 const MOUSE_SENSITIVITY: f32 = 0.0025;
@@ -6,6 +6,7 @@ const NEAR: f32 = 0.05;
 const DEFAULT_FAR: f32 = 1000.0;
 const WORLD_DEPTH_SPAN: f32 = 320.0;
 const FAR_MARGIN: f32 = 1.2;
+const PRECISE_TOLERANCE: f64 = 0.25;
 
 pub fn world_far(render_chunks: Option<u32>) -> f32 {
     let Some(chunks) = render_chunks else {
@@ -26,6 +27,7 @@ pub struct MoveInput {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub position: Vec3,
+    pub precise: DVec3,
     pub yaw: f32,
     pub pitch: f32,
     pub fov_y: f32,
@@ -35,6 +37,7 @@ impl Camera {
     pub fn new(position: Vec3, yaw: f32, pitch: f32) -> Self {
         Self {
             position,
+            precise: position.as_dvec3(),
             yaw,
             pitch: pitch.clamp(-MAX_PITCH, MAX_PITCH),
             fov_y: 70.0_f32.to_radians(),
@@ -67,7 +70,47 @@ impl Camera {
         if flat.length_squared() > 1.0 {
             flat = flat.normalize();
         }
-        self.position += (flat + Vec3::Y * input.up.clamp(-1.0, 1.0)) * speed * dt;
+        self.shift((flat + Vec3::Y * input.up.clamp(-1.0, 1.0)) * speed * dt);
+    }
+
+    pub fn set_eye(&mut self, eye: DVec3) {
+        self.precise = eye;
+        self.position = eye.as_vec3();
+    }
+
+    pub fn shift(&mut self, delta: Vec3) {
+        self.set_eye(self.eye() + delta.as_dvec3());
+    }
+
+    pub fn shifted(&self, delta: Vec3) -> Self {
+        let mut moved = *self;
+        moved.shift(delta);
+        moved
+    }
+
+    pub fn eye(&self) -> DVec3 {
+        if (self.precise - self.position.as_dvec3())
+            .abs()
+            .max_element()
+            <= PRECISE_TOLERANCE
+        {
+            self.precise
+        } else {
+            self.position.as_dvec3()
+        }
+    }
+
+    pub fn render_origin(&self) -> IVec3 {
+        self.eye().floor().as_ivec3()
+    }
+
+    pub fn eye_offset(&self) -> Vec3 {
+        (self.eye() - self.render_origin().as_dvec3()).as_vec3()
+    }
+
+    pub fn relative_view_proj_reaching(&self, aspect: f32, eye: Mat4, far: f32) -> Mat4 {
+        let proj = Mat4::perspective_rh(self.fov_y, aspect.max(0.01), NEAR, far);
+        proj * eye * self.orientation() * Mat4::from_translation(-self.eye_offset())
     }
 
     fn orientation(&self) -> Mat4 {
@@ -212,6 +255,70 @@ mod tests {
                 assert!(point.x.abs() < 1e-3, "pitch {pitch}: {point}");
             }
         }
+    }
+
+    fn far_camera() -> Camera {
+        let mut camera = Camera::new(Vec3::ZERO, 0.7, -0.3);
+        camera.set_eye(DVec3::new(433357.383, 92.0, 433495.542));
+        camera
+    }
+
+    #[test]
+    fn far_eye_keeps_its_fraction_relative_to_the_render_origin() {
+        let camera = far_camera();
+        assert_eq!(camera.render_origin(), IVec3::new(433357, 92, 433495));
+        let offset = camera.eye_offset();
+        assert!((offset - Vec3::new(0.383, 0.0, 0.542)).abs().max_element() < 1e-5);
+        let section = IVec3::new(433344, 80, 433488) - camera.render_origin();
+        assert_eq!(section, IVec3::new(-13, -12, -7));
+    }
+
+    #[test]
+    fn far_projection_matches_the_same_view_near_the_origin() {
+        let far = far_camera();
+        let near = {
+            let mut near = far;
+            near.set_eye(DVec3::new(0.383, 92.0, 0.542));
+            near
+        };
+        for point in [
+            Vec3::new(-13.0, -12.0, -7.0),
+            Vec3::new(2.0625, -1.5, -3.25),
+            Vec3::new(0.5, 0.0, -1.0),
+        ] {
+            let relative =
+                far.relative_view_proj_reaching(1.0, Mat4::IDENTITY, 1000.0) * point.extend(1.0);
+            let expected = near.view_proj(1.0) * (point + Vec3::new(0.0, 92.0, 0.0)).extend(1.0);
+            let (a, b) = (
+                relative.truncate() / relative.w,
+                expected.truncate() / expected.w,
+            );
+            assert!((a - b).abs().max_element() < 1e-4, "{point}: {a} != {b}");
+        }
+    }
+
+    #[test]
+    fn far_projection_moves_smoothly_with_the_camera() {
+        let mut camera = far_camera();
+        let point = Vec3::new(-13.0, -12.0, -7.0);
+        let project = |camera: &Camera| {
+            assert_eq!(camera.render_origin(), IVec3::new(433357, 92, 433495));
+            let clip =
+                camera.relative_view_proj_reaching(1.0, Mat4::IDENTITY, 1000.0) * point.extend(1.0);
+            clip.truncate() / clip.w
+        };
+        let before = project(&camera);
+        camera.shift(Vec3::new(1e-3, 0.0, 0.0));
+        let after = project(&camera);
+        let moved = (after - before).abs().max_element();
+        assert!(moved > 0.0 && moved < 1e-3, "{moved}");
+    }
+
+    #[test]
+    fn a_position_set_without_the_precise_eye_is_still_used() {
+        let mut camera = far_camera();
+        camera.position = Vec3::new(10.0, 70.0, 10.0);
+        assert_eq!(camera.render_origin(), IVec3::new(10, 70, 10));
     }
 
     #[test]
