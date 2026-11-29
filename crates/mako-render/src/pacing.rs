@@ -5,6 +5,7 @@ const PRESENTS_PER_REFRESH: u32 = 32;
 const WINDOWED_MIN_INTERVAL: Duration = Duration::from_millis(1);
 const FULLSCREEN_MIN_INTERVAL: Duration = Duration::from_micros(500);
 const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
+const PRESENT_SPIN: Duration = Duration::from_micros(300);
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 pub const LOW_LATENCY_FRAMES_IN_FLIGHT: usize = 1;
@@ -35,6 +36,7 @@ pub struct PresentPacer {
     last: Option<Instant>,
     began: Option<Instant>,
     work: Option<Duration>,
+    prep: Option<Duration>,
 }
 
 fn average(old: Option<Duration>, sample: Duration) -> Duration {
@@ -48,6 +50,7 @@ impl PresentPacer {
             last: None,
             began: None,
             work: None,
+            prep: None,
         }
     }
 
@@ -64,14 +67,32 @@ impl PresentPacer {
         self.last = Some(now);
     }
 
+    pub fn reached(&mut self, now: Instant) {
+        if let Some(began) = self.began {
+            self.prep = Some(average(self.prep, now.saturating_duration_since(began)));
+        }
+    }
+
+    pub fn spin_until(&self, now: Instant) -> Option<Instant> {
+        let due = self.last? + self.interval;
+        let wait = due.checked_duration_since(now)?;
+        (!wait.is_zero() && wait <= PRESENT_SPIN.min(self.interval / 2)).then_some(due)
+    }
+
     pub fn hold(&mut self, now: Instant) -> Option<Instant> {
         if let Some(began) = self.began.take() {
             self.work = Some(average(self.work, now.saturating_duration_since(began)));
         }
-        let due = self.last.map(|last| last + self.interval);
-        let wait = due.and_then(|due| due.checked_duration_since(now));
-        match (due, wait, self.work) {
-            (Some(due), Some(wait), Some(work)) if !wait.is_zero() && wait < work => Some(due),
+        let prep = self.prep.unwrap_or_default();
+        let start = self
+            .last
+            .map(|last| last + self.interval)
+            .map(|due| due.checked_sub(prep).unwrap_or(due));
+        let slack = start.and_then(|start| start.checked_duration_since(now));
+        match (start, slack, self.work) {
+            (Some(start), Some(slack), Some(work)) if !slack.is_zero() && slack < work => {
+                Some(start)
+            }
             _ => {
                 self.began = Some(now);
                 None
@@ -189,6 +210,29 @@ mod tests {
         assert_eq!(pacer.hold(start + us(600)), None);
         assert_eq!(pacer.hold(start + us(800)), None);
         assert_eq!(pacer.hold(start + us(900)), Some(start + us(1_000)));
+    }
+
+    #[test]
+    fn pacer_starts_early_by_the_preparation_time() {
+        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let start = Instant::now();
+        assert_eq!(pacer.hold(start), None);
+        pacer.reached(start + us(400));
+        pacer.presented(start + us(400));
+        assert_eq!(pacer.hold(start + us(900)), Some(start + us(1_000)));
+        assert_eq!(pacer.hold(start + us(1_000)), None);
+        pacer.reached(start + us(1_400));
+        assert!(pacer.due(start + us(1_400)));
+    }
+
+    #[test]
+    fn pacer_spins_only_for_the_last_moment_before_the_present() {
+        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let start = Instant::now();
+        pacer.presented(start);
+        assert_eq!(pacer.spin_until(start + us(500)), None);
+        assert_eq!(pacer.spin_until(start + us(800)), Some(start + us(1_000)));
+        assert_eq!(pacer.spin_until(start + us(1_000)), None);
     }
 
     #[test]

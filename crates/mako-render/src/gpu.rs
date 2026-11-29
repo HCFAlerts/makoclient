@@ -2062,7 +2062,16 @@ impl Renderer {
             self.render_offscreen(camera);
             return true;
         };
-        let now = Instant::now();
+        let mut now = Instant::now();
+        if let Some(pacing) = &mut self.pacing {
+            pacing.pacer.reached(now);
+            if let Some(due) = pacing.pacer.spin_until(now) {
+                while Instant::now() < due {
+                    std::hint::spin_loop();
+                }
+                now = Instant::now();
+            }
+        }
         let skip_present = self
             .pacing
             .as_ref()
