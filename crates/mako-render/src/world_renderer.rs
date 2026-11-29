@@ -254,6 +254,7 @@ pub struct WorldRenderer {
     by_page: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
+    eye_in_solid: bool,
     render_distance: Option<u32>,
     sun_brightness: f32,
     gamma: f32,
@@ -726,6 +727,7 @@ impl WorldRenderer {
             by_page: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
+            eye_in_solid: false,
             render_distance: None,
             sun_brightness: 1.0,
             gamma: 0.0,
@@ -916,6 +918,13 @@ impl WorldRenderer {
         self.atlas = atlas.clone();
         self.rebuild_atlas();
         self.update_tiles();
+    }
+
+    pub fn set_eye_in_solid(&mut self, solid: bool) {
+        if self.eye_in_solid != solid {
+            self.eye_in_solid = solid;
+            self.generation += 1;
+        }
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
@@ -1330,7 +1339,7 @@ impl WorldRenderer {
             self.view_turns += 1;
         }
         self.visible.clear();
-        let reached = if self.occlusion_enabled {
+        let reached = if self.occlusion_enabled && !self.eye_in_solid {
             self.occlusion.flood(eye)
         } else {
             None

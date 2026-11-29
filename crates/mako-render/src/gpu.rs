@@ -1146,6 +1146,10 @@ impl Renderer {
         &mut self.world
     }
 
+    pub fn set_eye_in_solid(&mut self, solid: bool) {
+        self.world.set_eye_in_solid(solid);
+    }
+
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
         self.world.set_occlusion_culling(enabled);
     }
