@@ -614,6 +614,12 @@ struct Gpu {
     multi_draw: bool,
 }
 
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 pub struct OpenedGpu {
     surface: wgpu::Surface<'static>,
     gpu: Gpu,
@@ -794,67 +800,96 @@ impl Renderer {
         let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
         let frame_arena = FrameArena::new(&device);
-        let mut world = WorldRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            atlas,
-            config.format,
-            adapter_info.device_type,
-            multi_draw,
-        );
-        world.set_occlusion_refresh(OCCLUSION_REFRESH);
-        let ui_renderer = UiRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let box_renderer = BoxRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let entity_renderer =
-            EntityRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let outline = OutlineRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let sky = SkyRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let water_overlay = WaterOverlay::new(&device, config.format, DEPTH_FORMAT);
-        let screen_overlay = ScreenOverlay::new(&device, config.format, DEPTH_FORMAT);
-        let cracks = CrackRenderer::new(
-            &device,
-            &frame_uniforms,
-            &queue,
-            atlas,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let clouds = CloudRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let shadow_renderer = ShadowRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let mut particles =
-            ParticleRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let format = config.format;
+        let device_type = adapter_info.device_type;
+        let (
+            mut world,
+            ui_renderer,
+            box_renderer,
+            entity_renderer,
+            outline,
+            sky,
+            water_overlay,
+            screen_overlay,
+            cracks,
+            weather_renderer,
+            clouds,
+            shadow_renderer,
+            particles,
+            tiles,
+            panorama,
+        ) = std::thread::scope(|scope| {
+            let world = scope.spawn(|| {
+                let mut world = WorldRenderer::new(
+                    &device,
+                    &queue,
+                    &frame_uniforms,
+                    atlas,
+                    format,
+                    device_type,
+                    multi_draw,
+                );
+                world.set_occlusion_refresh(OCCLUSION_REFRESH);
+                world
+            });
+            let ui_renderer = scope
+                .spawn(|| UiRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT));
+            let box_renderer =
+                scope.spawn(|| BoxRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let entity_renderer =
+                scope.spawn(|| EntityRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let outline = scope
+                .spawn(|| OutlineRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let sky = scope
+                .spawn(|| SkyRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT));
+            let water_overlay = scope.spawn(|| WaterOverlay::new(&device, format, DEPTH_FORMAT));
+            let screen_overlay = scope.spawn(|| ScreenOverlay::new(&device, format, DEPTH_FORMAT));
+            let cracks = scope.spawn(|| {
+                CrackRenderer::new(
+                    &device,
+                    &frame_uniforms,
+                    &queue,
+                    atlas,
+                    format,
+                    DEPTH_FORMAT,
+                )
+            });
+            let weather_renderer =
+                scope.spawn(|| WeatherRenderer::new(&device, &queue, format, DEPTH_FORMAT));
+            let clouds = scope.spawn(|| {
+                CloudRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT)
+            });
+            let shadow_renderer = scope.spawn(|| {
+                ShadowRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT)
+            });
+            let particles = scope
+                .spawn(|| ParticleRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let tiles =
+                scope.spawn(|| TileRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let panorama = scope.spawn(|| PanoramaRenderer::new(&device, &queue, format));
+            (
+                joined(world),
+                joined(ui_renderer),
+                joined(box_renderer),
+                joined(entity_renderer),
+                joined(outline),
+                joined(sky),
+                joined(water_overlay),
+                joined(screen_overlay),
+                joined(cracks),
+                joined(weather_renderer),
+                joined(clouds),
+                joined(shadow_renderer),
+                joined(particles),
+                joined(tiles),
+                joined(panorama),
+            )
+        });
+        let mut particles = particles;
         particles.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
-        let tiles = TileRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
         let mut lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
         lod.set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
-        let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         world.set_depth(&depth_view, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
