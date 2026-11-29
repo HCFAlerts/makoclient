@@ -431,6 +431,7 @@ pub struct App {
     peakstone: crate::peakstone_mods::PeakstoneMods,
     peakstone_job: Option<std::sync::mpsc::Receiver<crate::peakstone_mods::Done>>,
     held_codes: Vec<i32>,
+    assets: Option<std::thread::JoinHandle<LoadedAssets>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1045,6 +1046,34 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     }
 }
 
+struct LoadedAssets {
+    local_packs: Vec<ResourcePack>,
+    assets: mako_assets::Result<ClientAssets>,
+    fallback: Option<BlockAtlas>,
+}
+
+fn load_game_assets(names: &[String], checker: bool, code: &str) -> LoadedAssets {
+    let mut local_packs = if names.is_empty() {
+        Vec::new()
+    } else {
+        selected_packs(&pack_inventory(), names)
+    };
+    let assets = ClientAssets::load(local_packs.clone(), checker, code).or_else(|error| {
+        if local_packs.is_empty() {
+            return Err(error);
+        }
+        log::warn!("cannot load selected resource packs: {error}");
+        local_packs.clear();
+        ClientAssets::load(Vec::new(), checker, code)
+    });
+    let fallback = assets.is_err().then(|| load_atlas(checker));
+    LoadedAssets {
+        local_packs,
+        assets,
+        fallback,
+    }
+}
+
 impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
@@ -1073,6 +1102,16 @@ impl App {
             benchmark.apply(&mut game_options);
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
+        let assets = {
+            let names = game_options.resource_packs.clone();
+            let code = game_options.lang.clone();
+            let checker = options.checker;
+            std::thread::Builder::new()
+                .name("mako-assets".into())
+                .spawn(move || load_game_assets(&names, checker, &code))
+                .map_err(|error| log::warn!("cannot load the assets in the background: {error}"))
+                .ok()
+        };
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
             -std::f32::consts::FRAC_PI_2,
@@ -1288,6 +1327,7 @@ impl App {
             ),
             peakstone_job: None,
             held_codes: Vec::new(),
+            assets,
         }
     }
 
@@ -1314,34 +1354,7 @@ impl App {
     }
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
-        let names = &self.game_options.resource_packs;
-        if !names.is_empty() {
-            self.local_packs = selected_packs(&pack_inventory(), names);
-        }
-        let checker = self.options.checker;
-        let code = self.game_options.lang.clone();
         crate::startup::mark("graphics setup begins");
-        let assets =
-            ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
-                if self.local_packs.is_empty() {
-                    return Err(error);
-                }
-                log::warn!("cannot load selected resource packs: {error}");
-                self.local_packs.clear();
-                ClientAssets::load(Vec::new(), checker, &code)
-            });
-        crate::startup::mark("client assets loaded");
-        let fallback;
-        let atlas = match &assets {
-            Ok(assets) => &assets.atlas,
-            Err(error) => {
-                log::warn!("cannot load 1.8.9 resources: {error}");
-                fallback = load_atlas(checker);
-                &fallback
-            }
-        };
-        self.particles
-            .set_tiles(mako_render::BlockTiles::new(atlas));
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -1382,23 +1395,22 @@ impl App {
                 }
             };
             crate::startup::mark("graphics instance and surface created");
-            match pollster::block_on(Renderer::new(
+            match pollster::block_on(Renderer::connect(
                 &instance,
                 surface,
                 (size.width, size.height),
-                atlas,
                 self.options.vsync && self.game_options.vsync,
                 refresh_millihertz(&window),
             )) {
-                Ok(renderer) => {
+                Ok(gpu) => {
                     if attempt > 0 {
                         log::warn!(
                             "graphics fell back to {:?} because {:?} did not start",
-                            renderer.adapter_info().backend,
+                            gpu.adapter_info().backend,
                             candidates[0]
                         );
                     }
-                    opened = Some(renderer);
+                    opened = Some(gpu);
                     break;
                 }
                 Err(error) => {
@@ -1407,11 +1419,30 @@ impl App {
                 }
             }
         }
-        let mut renderer = match (opened, failure) {
-            (Some(renderer), _) => renderer,
+        let gpu = match (opened, failure) {
+            (Some(gpu), _) => gpu,
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
         };
+        crate::startup::mark("graphics device opened");
+        let LoadedAssets {
+            local_packs,
+            assets,
+            fallback,
+        } = self.loaded_assets();
+        crate::startup::mark("client assets ready");
+        self.local_packs = local_packs;
+        let atlas = match (&assets, &fallback) {
+            (Ok(assets), _) => &assets.atlas,
+            (Err(error), Some(fallback)) => {
+                log::warn!("cannot load 1.8.9 resources: {error}");
+                fallback
+            }
+            (Err(error), None) => bail!("cannot load 1.8.9 resources: {error}"),
+        };
+        self.particles
+            .set_tiles(mako_render::BlockTiles::new(atlas));
+        let mut renderer = Renderer::from_opened(gpu, atlas)?;
         crate::startup::mark("renderer ready");
         if self.frame_stats.is_some() {
             renderer.track_presents();
@@ -1484,6 +1515,17 @@ impl App {
         let mut gfx = Gfx { window, renderer };
         self.apply_options_to(&mut gfx);
         Ok(gfx)
+    }
+
+    fn loaded_assets(&mut self) -> LoadedAssets {
+        match self.assets.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(loaded)) => loaded,
+            Some(Err(_)) | None => load_game_assets(
+                &self.game_options.resource_packs,
+                self.options.checker,
+                &self.game_options.lang,
+            ),
+        }
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
