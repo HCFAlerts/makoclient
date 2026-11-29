@@ -1,8 +1,8 @@
 use mako_render::{Color, Ui, Weight, rgb, rgba};
 
 use super::{
-    CARD_RADIUS, DANGER, Glyph, Hit, LABEL, ModMenu, STORE_BUTTON_H, TEXT, alpha, centered_text,
-    cosmetics_icon, fit, lock_icon, outline,
+    CARD_RADIUS, DANGER, Glyph, Hit, LABEL, ModMenu, TEXT, alpha, centered_text, cosmetics_icon,
+    fit, lock_icon, outline,
 };
 use crate::cosmetics::{self, CapeChoice};
 use crate::mod_preview::LockerPreview;
@@ -15,24 +15,40 @@ pub(super) const START_YAW: f32 = 155.0;
 pub(super) const SPIN_DEGREES: f32 = 14.0;
 pub(super) const DRAG_DEGREES: f32 = 0.8;
 
-const STAGE_SHARE: f32 = 0.46;
+const STAGE_SHARE: f32 = 0.36;
 const STAGE_MIN_W: f32 = 150.0;
-const STAGE_MAX_W: f32 = 270.0;
-const STAGE_MAX_W_SCREEN: f32 = 420.0;
-const COLUMN_GAP: f32 = 16.0;
+const STAGE_MAX_W: f32 = 360.0;
+const COLUMN_GAP: f32 = 14.0;
 const TILE_GAP: f32 = 8.0;
-const TILE_RATIO: f32 = 1.3;
-const TILE_MIN_W: f32 = 62.0;
-const TILE_MAX_W: f32 = 132.0;
+const TILE_RATIO: f32 = 1.55;
+const TILE_MIN_W: f32 = 70.0;
+const TILE_MAX_W: f32 = 120.0;
 const TILE_LIFT: f32 = 1.5;
 const TILE_INSET: f32 = 2.0;
 const WELL_PAD: f32 = 5.0;
 const LIGHT_STEPS: usize = 16;
 const FLOOR_STEPS: usize = 9;
-const FOOT_PAD: f32 = 8.0;
-const FOOT_GAP: f32 = 10.0;
-const BUTTON_W: f32 = 76.0;
+const CHIP_H: f32 = 14.0;
+const CHIP_GAP: f32 = 5.0;
+const CARD_BUTTON_H: f32 = 13.0;
 const SERVER_NOTE: &str = "This server turns cosmetics off. Others will not see yours here.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CapeAction {
+    Equip,
+    Store,
+    Nothing,
+}
+
+pub(super) fn cape_action(choice: CapeChoice, owned: Option<cosmetics::Owned>) -> CapeAction {
+    if cosmetics::unlocked_in(choice, owned) {
+        CapeAction::Equip
+    } else if choice.offer() == Some(Offer::Code) {
+        CapeAction::Store
+    } else {
+        CapeAction::Nothing
+    }
+}
 
 pub(super) fn count(tab: usize) -> usize {
     items(tab).len()
@@ -147,39 +163,89 @@ fn state_label(choice: CapeChoice) -> &'static str {
 
 impl ModMenu {
     pub(super) fn draw_locker(&mut self, ui: &mut Ui, body: Rect, mods: &Mods, gui_scale: f32) {
-        let allowed = mods.cosmetics_allowed();
-        let foot_h = FOOT_PAD
-            + (ui.line_height(7.2)
-                + 2.0
-                + ui.line_height(5.0)
-                + ui.line_height(4.6)
-                + if allowed {
-                    0.0
-                } else {
-                    ui.line_height(4.8) + 2.0
-                })
-            .max(STORE_BUTTON_H);
-        let foot = Rect::new(body.x, body.y + body.h - foot_h, body.w, foot_h);
-        let top_h = (foot.y - FOOT_GAP - body.y).max(0.0);
-        let max_w = if self.locker_only {
-            STAGE_MAX_W_SCREEN
-        } else {
-            STAGE_MAX_W
-        };
-        let stage_w = (body.w * STAGE_SHARE)
-            .clamp(STAGE_MIN_W, max_w)
-            .min(body.w)
+        let top = self.draw_locker_chips(ui, body, mods.cosmetics_allowed());
+        let content = Rect::new(body.x, top, body.w, (body.y + body.h - top).max(0.0));
+        let stage_w = (content.w * STAGE_SHARE)
+            .clamp(STAGE_MIN_W, STAGE_MAX_W)
+            .min(content.w)
             .floor();
-        let stage = Rect::new(body.x, body.y, stage_w, top_h);
-        self.draw_locker_stage(ui, stage, gui_scale);
+        let stage = Rect::new(
+            content.x + content.w - stage_w,
+            content.y,
+            stage_w,
+            content.h,
+        );
         let col = Rect::new(
-            stage.x + stage.w + COLUMN_GAP,
-            body.y,
-            (body.x + body.w - stage.x - stage.w - COLUMN_GAP).max(0.0),
-            top_h,
+            content.x,
+            content.y,
+            (stage.x - COLUMN_GAP - content.x).max(0.0),
+            content.h,
         );
         self.draw_locker_items(ui, col);
-        self.draw_locker_foot(ui, foot, allowed);
+        ui.rect(
+            stage.x,
+            stage.y,
+            stage.w,
+            stage.h,
+            self.palette.well,
+            CARD_RADIUS,
+        );
+        ui.stroke(
+            stage.x,
+            stage.y,
+            stage.w,
+            stage.h,
+            self.palette.card_edge,
+            CARD_RADIUS,
+            0.5,
+        );
+        self.draw_locker_stage(ui, stage, gui_scale);
+    }
+
+    fn draw_locker_chips(&mut self, ui: &mut Ui, body: Rect, allowed: bool) -> f32 {
+        let muted = self.palette.muted;
+        let mut x = body.x;
+        for (i, (label, _)) in TABS.iter().enumerate() {
+            let text = format!("{label}  {}", count(i));
+            let w = ui.text_width(&text, 5.6, Weight::SemiBold) + 14.0;
+            let chip = Rect::new(x, body.y, w, CHIP_H);
+            let hit = Hit::LockerTab(i);
+            let active = self.locker_tab == i;
+            let fill = if active {
+                self.palette.control
+            } else if self.is_hovered(hit) {
+                self.palette.card_hover
+            } else {
+                rgba(TEXT, 0.03)
+            };
+            ui.rect(chip.x, chip.y, chip.w, chip.h, fill, CHIP_H / 2.0);
+            if self.is_focused(hit) {
+                outline(ui, chip, self.palette.accent, CHIP_H / 2.0);
+            }
+            let color = if active { rgb(TEXT) } else { muted };
+            centered_text(ui, chip, &text, 5.6, Weight::SemiBold, color);
+            self.push(chip, hit);
+            x += w + CHIP_GAP;
+        }
+        let list = items(self.locker_tab.min(TABS.len() - 1));
+        let unlocked = list.iter().filter(|&&c| cosmetics::unlocked(c)).count();
+        let about = format!("{unlocked} of {} unlocked", list.len());
+        let about_w = ui.text_width(&about, 5.2, Weight::Regular);
+        ui.text(
+            body.x + body.w - about_w,
+            body.y + (CHIP_H - ui.line_height(5.2)) / 2.0,
+            &about,
+            5.2,
+            Weight::Regular,
+            muted,
+        );
+        let mut top = body.y + CHIP_H + 8.0;
+        if !allowed {
+            let note = fit(ui, SERVER_NOTE, 4.8, Weight::Regular, body.w);
+            ui.text(body.x, top, &note, 4.8, Weight::Regular, rgb(DANGER));
+            top += ui.line_height(4.8) + 6.0;
+        }
+        top
     }
 
     fn draw_locker_stage(&mut self, ui: &mut Ui, stage: Rect, gui_scale: f32) {
@@ -238,18 +304,23 @@ impl ModMenu {
             gui_scale,
         ));
 
+        let text_x = stage.x + 8.0;
+        let text_w = (stage.w - 16.0).max(0.0);
+        let mut y = stage.y + 7.0;
         if shown != self.locker_pick {
-            LABEL.draw(ui, (stage.x + 2.0, stage.y), "Preview", muted);
-            let name = fit(ui, shown.label(), 7.4, Weight::SemiBold, stage.w - 4.0);
-            ui.text(
-                stage.x + 2.0,
-                stage.y + ui.line_height(LABEL.size) + 1.0,
-                &name,
-                7.4,
-                Weight::SemiBold,
-                rgb(TEXT),
-            );
+            LABEL.draw(ui, (text_x, y), "Preview", muted);
+            y += ui.line_height(LABEL.size) + 1.0;
         }
+        let name = fit(ui, shown.label(), 7.4, Weight::SemiBold, text_w);
+        ui.text(text_x, y, &name, 7.4, Weight::SemiBold, rgb(TEXT));
+        y += ui.line_height(7.4) + 1.0;
+        let hint = if cosmetics::unlocked(shown) {
+            shown.hint()
+        } else {
+            shown.locked_hint()
+        };
+        let hint = fit(ui, hint, 5.0, Weight::Regular, text_w);
+        ui.text(text_x, y, &hint, 5.0, Weight::Regular, muted);
         let active = self.locker_drag.is_some() || self.is_hovered(Hit::LockerStage);
         let hint = Rect::new(stage.x, stage.y + stage.h - 10.0, stage.w, 10.0);
         centered_text(
@@ -263,25 +334,9 @@ impl ModMenu {
     }
 
     fn draw_locker_items(&mut self, ui: &mut Ui, col: Rect) {
-        let muted = self.palette.muted;
         let tab = self.locker_tab.min(TABS.len() - 1);
-        let (title, _) = TABS[tab];
-        let title_w = ui.text(col.x, col.y - 1.0, title, 8.4, Weight::SemiBold, rgb(TEXT));
         let list = items(tab);
-        let unlocked = list.iter().filter(|&&c| cosmetics::unlocked(c)).count();
-        let about = format!("{unlocked} of {} unlocked", list.len());
-        let about_y = col.y - 1.0 + ui.line_height(8.4) - ui.line_height(5.2) - 0.5;
-        ui.text(
-            col.x + title_w + 6.0,
-            about_y,
-            &about,
-            5.2,
-            Weight::Regular,
-            muted,
-        );
-
-        let grid_top = col.y + ui.line_height(8.4) + 8.0;
-        let grid = Rect::new(col.x, grid_top, col.w, (col.y + col.h - grid_top).max(0.0));
+        let grid = col;
         let inner = Rect::new(
             grid.x + TILE_INSET,
             grid.y + TILE_INSET,
@@ -294,8 +349,7 @@ impl ModMenu {
         let content = (rows as f32 * (tile_h + TILE_GAP) - TILE_GAP).max(0.0);
         self.list_scroll.set_max(content - inner.h);
         let offset = self.list_scroll.offset();
-        let used = columns as f32 * (tile_w + TILE_GAP) - TILE_GAP;
-        let left = inner.x + ((inner.w - used) / 2.0).max(0.0).floor();
+        let left = inner.x;
         self.set_clip(ui, Some(grid));
         for (n, &choice) in list.iter().enumerate() {
             let tile = Rect::new(
@@ -353,7 +407,12 @@ impl ModMenu {
 
         let name_size = 6.2;
         let state_size = 4.8;
-        let info_h = ui.line_height(name_size) + 1.0 + ui.line_height(state_size) + 2.0 * 5.0;
+        let info_h = ui.line_height(name_size)
+            + 1.0
+            + ui.line_height(state_size)
+            + 2.0 * 5.0
+            + CARD_BUTTON_H
+            + WELL_PAD;
         let well = Rect::new(
             card.x + WELL_PAD,
             card.y + WELL_PAD,
@@ -494,104 +553,71 @@ impl ModMenu {
             ui.stroke(card.x, card.y, card.w, card.h, color, CARD_RADIUS, width);
         }
         self.push(tile, hit);
-    }
 
-    fn draw_locker_foot(&mut self, ui: &mut Ui, foot: Rect, allowed: bool) {
-        let accent = self.palette.accent;
-        let muted = self.palette.muted;
-        let choice = self.locker_pick;
-        let open = cosmetics::unlocked(choice);
-        let equipped = choice == cosmetics::effective();
-        ui.rect(foot.x, foot.y, foot.w, 0.6, self.palette.divider, 0.0);
-        let inner = Rect::new(foot.x, foot.y + FOOT_PAD, foot.w, foot.h - FOOT_PAD);
-        let row = Rect::new(
-            inner.x + inner.w - BUTTON_W,
-            inner.y + (inner.h - STORE_BUTTON_H) / 2.0,
-            BUTTON_W,
-            STORE_BUTTON_H,
+        let button = Rect::new(
+            card.x + WELL_PAD,
+            card.y + card.h - WELL_PAD - CARD_BUTTON_H,
+            card.w - 2.0 * WELL_PAD,
+            CARD_BUTTON_H,
         );
-        let text_w = (row.x - 12.0 - inner.x).max(0.0);
-
-        let mut lines: Vec<(String, f32, Weight, Color)> = vec![(
-            fit(ui, choice.label(), 7.2, Weight::SemiBold, text_w),
-            7.2,
-            Weight::SemiBold,
-            rgb(TEXT),
-        )];
-        let hint = if open {
-            choice.hint()
-        } else {
-            choice.locked_hint()
-        };
-        lines.push((
-            fit(ui, hint, 5.0, Weight::Regular, text_w),
-            5.0,
-            Weight::Regular,
-            muted,
-        ));
-        let offer = match choice.offer() {
-            Some(Offer::Code) => Some(("Use a code", "Type your code on the Store page.")),
-            _ => None,
-        };
-        if !open {
-            let note = offer.map_or("Not for sale yet.", |(_, note)| note);
-            lines.push((
-                fit(ui, note, 4.6, Weight::Regular, text_w),
-                4.6,
-                Weight::Regular,
-                alpha(muted, 0.75),
-            ));
-        }
-        if !allowed {
-            lines.push((
-                fit(ui, SERVER_NOTE, 4.8, Weight::Regular, text_w),
-                4.8,
-                Weight::Regular,
-                rgb(DANGER),
-            ));
-        }
-        let block: f32 = lines
-            .iter()
-            .map(|(_, size, ..)| ui.line_height(*size))
-            .sum::<f32>()
-            + 2.0;
-        let mut y = inner.y + ((inner.h - block) / 2.0).max(0.0);
-        for (n, (text, size, weight, color)) in lines.iter().enumerate() {
-            let end = ui.text(inner.x, y, text, *size, *weight, *color);
-            if n == 0 {
-                let state_x = inner.x + end + 6.0;
-                let state_y = y + (ui.line_height(*size) - ui.line_height(LABEL.size)) / 2.0;
-                let state_color = if equipped {
-                    self.palette.accent_text
-                } else {
-                    alpha(muted, 0.8)
-                };
-                if state_x + 30.0 < row.x {
-                    LABEL.draw(ui, (state_x, state_y), state_label(choice), state_color);
-                }
-                y += 2.0;
-            }
-            y += ui.line_height(*size);
-        }
-
-        if !open {
-            if let Some((label, _)) = offer {
-                self.button(ui, row, Hit::LockerGet, label, true);
-            }
-        } else if equipped {
+        let action = Hit::CapeButton(choice);
+        if equipped {
+            ui.rect(
+                button.x,
+                button.y,
+                button.w,
+                button.h,
+                alpha(accent, 0.14),
+                4.0,
+            );
+            ui.stroke(
+                button.x,
+                button.y,
+                button.w,
+                button.h,
+                alpha(accent, 0.4),
+                4.0,
+                0.6,
+            );
             let line = ui.line_height(LABEL.size);
-            ui.rect(row.x, row.y, row.w, row.h, alpha(accent, 0.14), 4.0);
-            ui.stroke(row.x, row.y, row.w, row.h, alpha(accent, 0.4), 4.0, 0.6);
             let label = "Equipped";
             let width = LABEL.width(ui, label);
             LABEL.draw(
                 ui,
-                (row.x + (row.w - width) / 2.0, row.y + (row.h - line) / 2.0),
+                (
+                    button.x + (button.w - width) / 2.0,
+                    button.y + (button.h - line) / 2.0,
+                ),
                 label,
                 self.palette.accent_text,
             );
         } else {
-            self.button(ui, row, Hit::Equip, "Equip", true);
+            match cape_action(choice, cosmetics::owned()) {
+                CapeAction::Equip => self.button(ui, button, action, "Equip", true),
+                CapeAction::Store => self.button(ui, button, action, "Use a code", false),
+                CapeAction::Nothing => {
+                    ui.rect(
+                        button.x,
+                        button.y,
+                        button.w,
+                        button.h,
+                        rgba(TEXT, 0.03),
+                        4.0,
+                    );
+                    let line = ui.line_height(LABEL.size);
+                    let label = "Locked";
+                    let width = LABEL.width(ui, label);
+                    LABEL.draw(
+                        ui,
+                        (
+                            button.x + (button.w - width) / 2.0,
+                            button.y + (button.h - line) / 2.0,
+                        ),
+                        label,
+                        alpha(muted, 0.6),
+                    );
+                }
+            }
         }
     }
 }

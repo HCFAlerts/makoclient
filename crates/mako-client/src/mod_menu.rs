@@ -24,7 +24,7 @@ use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
 use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
-use crate::store::{Item as StoreItem, Offer};
+use crate::store::Item as StoreItem;
 use crate::widgets::{Field, Rect};
 
 mod locker;
@@ -668,8 +668,7 @@ enum Hit {
     TabLocker,
     LockerStage,
     LockerTab(usize),
-    LockerGet,
-    Equip,
+    CapeButton(CapeChoice),
     Cape(CapeChoice),
     StoreEquip(usize),
     ClaimField,
@@ -791,8 +790,7 @@ impl Hit {
                 | Self::StoreEquip(_)
                 | Self::ClaimSend
                 | Self::LockerTab(_)
-                | Self::LockerGet
-                | Self::Equip
+                | Self::CapeButton(_)
                 | Self::Cape(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
@@ -3548,15 +3546,15 @@ impl ModMenu {
                 outcome.click = false;
             }
             Hit::Cape(choice) => self.locker_pick = choice,
-            Hit::Equip => {
-                if crate::cosmetics::unlocked(self.locker_pick) {
-                    crate::cosmetics::set(self.locker_pick);
-                    self.pending_save = true;
-                }
-            }
-            Hit::LockerGet => {
-                if self.locker_pick.offer() == Some(Offer::Code) {
-                    self.show(Page::Store);
+            Hit::CapeButton(choice) => {
+                self.locker_pick = choice;
+                match locker::cape_action(choice, crate::cosmetics::owned()) {
+                    locker::CapeAction::Equip => {
+                        crate::cosmetics::set(choice);
+                        self.pending_save = true;
+                    }
+                    locker::CapeAction::Store => self.show(Page::Store),
+                    locker::CapeAction::Nothing => {}
                 }
             }
             Hit::StoreEquip(i) => {
@@ -3951,7 +3949,7 @@ impl ModMenu {
         ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
         self.push(p, Hit::Card(usize::MAX));
 
-        let sidebar = !self.themes_only;
+        let sidebar = !self.themes_only && !self.locker_only;
         let left = if sidebar {
             p.x + RAIL_W + (DRAWER_W - RAIL_W) * self.drawer_amount()
         } else {
@@ -7969,16 +7967,26 @@ mod tests {
     }
 
     #[test]
-    fn locker_get_opens_the_store_only_for_code_capes() {
-        let mut mods = Mods::new(ModConfig::default(), None);
-        let mut menu = ModMenu::new();
-        menu.open(Page::Locker);
-        menu.locker_pick = CapeChoice::None;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Locker);
-        menu.locker_pick = CapeChoice::MakoBeta;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Store);
+    fn a_cape_button_equips_an_owned_cape_and_opens_the_store_for_a_locked_one() {
+        use crate::cosmetics::Owned;
+        let none = Some(Owned::from_items([]));
+        let beta = Some(Owned::from_items(["mako_beta"]));
+        assert_eq!(
+            locker::cape_action(CapeChoice::None, none),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, None),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, beta),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, none),
+            locker::CapeAction::Store
+        );
     }
 
     #[test]
@@ -8370,10 +8378,7 @@ mod tests {
         assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert_eq!(menu.page, Page::HudEditor);
         menu.open_locker();
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        menu.locker_pick = CapeChoice::Invited;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Store);
+        menu.show(Page::Store);
         assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert_eq!(menu.page, Page::Locker);
     }
