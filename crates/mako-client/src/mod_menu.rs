@@ -7930,13 +7930,10 @@ mod tests {
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open(Page::Locker);
+        menu.locker_pick = CapeChoice::None;
+        menu.activate(Hit::LockerGet, 1, &mut mods);
+        assert_eq!(menu.page, Page::Locker);
         menu.locker_pick = CapeChoice::MakoBeta;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Locker);
-        menu.locker_pick = CapeChoice::Abyss;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Locker);
-        menu.locker_pick = CapeChoice::Invited;
         menu.activate(Hit::LockerGet, 1, &mut mods);
         assert_eq!(menu.page, Page::Store);
     }

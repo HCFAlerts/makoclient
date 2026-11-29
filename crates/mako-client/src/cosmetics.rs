@@ -7,11 +7,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum CapeChoice {
     MakoBeta,
-    Invited,
-    Abyss,
-    Koi,
-    Storm,
-    Sunset,
     #[default]
     #[serde(other)]
     None,
@@ -26,77 +21,22 @@ struct CapeInfo {
     png: &'static [u8],
 }
 
-const SOON: &str = "Not available yet";
-
 static MAKO_BETA: CapeInfo = CapeInfo {
     label: "Mako Beta",
-    hint: "Comes with the beta",
-    locked: "Get beta access to unlock it",
+    hint: "For players who report a bug",
+    locked: "Report a bug to get a code for it",
     item: "mako_beta",
     key: "mako-beta",
     png: include_bytes!("../assets/capes/mako-beta.png"),
 };
-static INVITED: CapeInfo = CapeInfo {
-    label: "Invited",
-    hint: "For players a friend invited",
-    locked: "Claim it with an invite code",
-    item: "mako_invited",
-    key: "invited",
-    png: include_bytes!("../assets/capes/invited.png"),
-};
-static ABYSS: CapeInfo = CapeInfo {
-    label: "Abyss",
-    hint: "A light in the deep",
-    locked: SOON,
-    item: "mako_abyss",
-    key: "abyss",
-    png: include_bytes!("../assets/capes/abyss.png"),
-};
-static KOI: CapeInfo = CapeInfo {
-    label: "Koi",
-    hint: "Swims upstream",
-    locked: SOON,
-    item: "mako_koi",
-    key: "koi",
-    png: include_bytes!("../assets/capes/koi.png"),
-};
-static STORM: CapeInfo = CapeInfo {
-    label: "Storm",
-    hint: "Thunder over open water",
-    locked: SOON,
-    item: "mako_storm",
-    key: "storm",
-    png: include_bytes!("../assets/capes/storm.png"),
-};
-static SUNSET: CapeInfo = CapeInfo {
-    label: "Sunset",
-    hint: "The last light of the day",
-    locked: SOON,
-    item: "mako_sunset",
-    key: "sunset",
-    png: include_bytes!("../assets/capes/sunset.png"),
-};
 
 impl CapeChoice {
-    pub const ALL: [Self; 7] = [
-        Self::None,
-        Self::MakoBeta,
-        Self::Invited,
-        Self::Abyss,
-        Self::Koi,
-        Self::Storm,
-        Self::Sunset,
-    ];
+    pub const ALL: [Self; 2] = [Self::None, Self::MakoBeta];
 
     fn info(self) -> Option<&'static CapeInfo> {
         match self {
             Self::None => None,
             Self::MakoBeta => Some(&MAKO_BETA),
-            Self::Invited => Some(&INVITED),
-            Self::Abyss => Some(&ABYSS),
-            Self::Koi => Some(&KOI),
-            Self::Storm => Some(&STORM),
-            Self::Sunset => Some(&SUNSET),
         }
     }
 
