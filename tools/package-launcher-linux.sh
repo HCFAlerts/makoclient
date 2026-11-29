@@ -5,22 +5,30 @@
 #              MAKO_UPDATE_ENDPOINT (https URL of latest.json), MAKO_UPDATE_PUBKEY (public key text).
 # Optional: --config-extra FILE  extra Tauri config merged last, and --skip-manifest (both used by
 #           tools/test-launcher-updates.py, which builds against a local http server).
+#           --unsigned  build a plain AppImage without updater signing or self-update (CI builds for
+#           GitHub Releases; the signing key never leaves the founder's machine). Needs no environment.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 extra=""
 skip_manifest=0
+unsigned=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --config-extra) extra="${2:?--config-extra needs a file}"; shift 2 ;;
     --skip-manifest) skip_manifest=1; shift ;;
+    --unsigned) unsigned=1; skip_manifest=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-for name in TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY; do
-  if [ -z "${!name:-}" ]; then echo "$name is not set." >&2; exit 1; fi
-done
+if [ "$unsigned" = 0 ]; then
+  for name in TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY; do
+    if [ -z "${!name:-}" ]; then echo "$name is not set." >&2; exit 1; fi
+  done
+else
+  unset TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY
+fi
 command -v cargo-tauri >/dev/null || { echo "Install the Tauri CLI first: cargo install tauri-cli --version '^2' --locked" >&2; exit 1; }
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD-}"
 
@@ -41,13 +49,15 @@ mkdir -p "$out" "$work"
 
 cargo build --release -p mako-client
 client="$target/release/mako-client"
-python3 - "$client" "$work/tauri.linux.json" <<'PY'
+python3 - "$client" "$work/tauri.linux.json" "$unsigned" <<'PY'
 import json, os, sys
+signed = sys.argv[3] == "0"
 config = {
-    "bundle": {"active": True, "targets": ["appimage"], "createUpdaterArtifacts": True,
+    "bundle": {"active": True, "targets": ["appimage"], "createUpdaterArtifacts": signed,
                "resources": {sys.argv[1]: "mako-client"}},
-    "plugins": {"updater": {"pubkey": os.environ["MAKO_UPDATE_PUBKEY"], "requireSignedVersion": True}},
 }
+if signed:
+    config["plugins"] = {"updater": {"pubkey": os.environ["MAKO_UPDATE_PUBKEY"], "requireSignedVersion": True}}
 json.dump(config, open(sys.argv[2], "w"))
 PY
 configs=(--config "$work/tauri.linux.json")
@@ -66,7 +76,8 @@ trap restore EXIT
 
 bundle="$target/release/bundle/appimage"
 appimage="$(find "$bundle" -maxdepth 1 -name '*.AppImage' -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)"
-[ -f "$appimage" ] && [ -f "$appimage.sig" ] || { echo "Bundle output is incomplete in $bundle" >&2; exit 1; }
+[ -f "$appimage" ] || { echo "No AppImage in $bundle" >&2; exit 1; }
+[ "$unsigned" = 1 ] || [ -f "$appimage.sig" ] || { echo "Bundle output is incomplete in $bundle" >&2; exit 1; }
 host_arch="$(uname -m)"
 case "$host_arch" in
   x86_64) linux_platform=linux-x86_64 ;;
@@ -75,7 +86,7 @@ case "$host_arch" in
 esac
 name="MakoClient-$version-$linux_platform"
 cp "$appimage" "$out/$name.AppImage"
-cp "$appimage.sig" "$out/$name.AppImage.sig"
+[ "$unsigned" = 1 ] || cp "$appimage.sig" "$out/$name.AppImage.sig"
 (cd "$out" && sha256sum "$name.AppImage" > "SHA256SUMS-linux")
 
 if [ "$skip_manifest" = 0 ]; then
@@ -83,6 +94,10 @@ if [ "$skip_manifest" = 0 ]; then
   --artifact "$out/$name.AppImage" --platform "$linux_platform" --platform "${linux_platform}-appimage"
 fi
 
+if [ "$unsigned" = 1 ]; then
+  echo "Unsigned AppImage: $out/$name.AppImage"
+  exit 0
+fi
 base="${MAKO_UPDATE_ENDPOINT%%\?*}"
 base="${base%/*}"
 echo

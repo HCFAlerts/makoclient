@@ -36,7 +36,15 @@ It is a beta. Expect bugs, and please [report them](https://github.com/Jan1k1/ma
 
 ## Download
 
-Windows 10 and 11: get the installer from [Releases](https://github.com/Jan1k1/makoclient/releases) or [makoclient.com](https://makoclient.com/#download). The launcher updates itself. Linux: build from source (below). Only download Mako from these two places.
+Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/Jan1k1/makoclient/releases). The launcher updates itself.
+
+Linux (x86_64, any distro): run this to install or update:
+
+```
+curl -fsSL https://makoclient.com/install.sh | sh
+```
+
+It downloads the newest AppImage from Releases, checks its SHA-256 and adds Mako Launcher to your app menu. Only download Mako from makoclient.com or this repository.
 
 ## What is in this repository
 

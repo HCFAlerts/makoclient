@@ -11,6 +11,9 @@ export default {
     if (url.pathname === "/download/windows") {
       return windowsInstaller();
     }
+    if (url.pathname === "/download/linux") {
+      return linuxAppImage();
+    }
     if (/^\/google[0-9a-f]+\.html$/.test(url.pathname)) {
       url.pathname = url.pathname.slice(0, -".html".length);
       return env.ASSETS.fetch(new Request(url, request));
@@ -55,7 +58,30 @@ async function windowsInstaller() {
       }
     }
   } catch {}
-  return Response.redirect("https://makoclient.com/#download", 302);
+  return Response.redirect("https://makoclient.com/download", 302);
+}
+
+const RELEASES = "https://api.github.com/repos/Jan1k1/makoclient/releases?per_page=20";
+const RELEASE_FILES = "https://github.com/Jan1k1/makoclient/releases/download/";
+
+async function linuxAppImage() {
+  try {
+    const response = await fetch(RELEASES, {
+      headers: { "User-Agent": "mako-site", Accept: "application/vnd.github+json" },
+      cf: { cacheTtl: 300 },
+    });
+    if (response.ok) {
+      const releases = await response.json();
+      for (const release of Array.isArray(releases) ? releases : []) {
+        const asset = (release?.assets ?? []).find((a) => /-linux-x86_64\.AppImage$/.test(a?.name ?? ""));
+        const target = typeof asset?.browser_download_url === "string" ? asset.browser_download_url : "";
+        if (target.startsWith(RELEASE_FILES)) {
+          return new Response(null, { status: 302, headers: { Location: target, "Cache-Control": "no-store" } });
+        }
+      }
+    }
+  } catch {}
+  return Response.redirect("https://makoclient.com/download", 302);
 }
 
 function withAcceptRanges(response) {
