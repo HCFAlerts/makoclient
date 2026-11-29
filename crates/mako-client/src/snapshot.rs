@@ -717,8 +717,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "store" => Some(ModPage::Store),
         "store-owned" => {
             use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
-            set_owned(Owned::from_items(["beta", "mako_beta", "mako_invited"]));
-            set(CapeChoice::Invited);
+            set_owned(Owned::from_items(["beta", "mako_beta"]));
+            set(CapeChoice::MakoBeta);
             set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
             Some(ModPage::Store)
         }
