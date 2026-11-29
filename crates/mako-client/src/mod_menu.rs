@@ -35,6 +35,7 @@ pub use peakstone::PeakstoneAction;
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
+const PRESS_A_KEY: &str = "Press a key...";
 const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
 const CARD_H: f32 = 92.0;
@@ -637,6 +638,7 @@ enum Hit {
     PeakstoneToggle(usize),
     PeakstoneRemove(usize),
     PeakstoneInstall(usize),
+    PeakstoneBind(usize, usize),
     Theme(MenuTheme),
     WallpaperMode(Wallpaper),
     Preset(ColorTarget, usize),
@@ -2357,6 +2359,7 @@ impl ModMenu {
 
     pub fn cancel_capture(&mut self) {
         self.capture = None;
+        self.peakstone.cancel_capture();
     }
 
     pub fn capture(&mut self, code: Option<i32>, pressed: bool, mods: &mut Mods) -> Outcome {
@@ -2710,7 +2713,7 @@ impl ModMenu {
         self.stroke = None;
         self.picker = None;
         self.slider = None;
-        self.capture = None;
+        self.cancel_capture();
         self.profiles.reset();
         self.list_scroll.reset();
         self.hits.clear();
@@ -2725,7 +2728,7 @@ impl ModMenu {
         self.stroke = None;
         self.picker = None;
         self.slider = None;
-        self.capture = None;
+        self.cancel_capture();
         self.nick_edit = None;
         self.profiles.reset();
         self.from_editor = false;
@@ -3432,7 +3435,8 @@ impl ModMenu {
             | Hit::PeakstoneFolder
             | Hit::PeakstoneToggle(_)
             | Hit::PeakstoneRemove(_)
-            | Hit::PeakstoneInstall(_) => self.peakstone_hit(hit),
+            | Hit::PeakstoneInstall(_)
+            | Hit::PeakstoneBind(..) => self.peakstone_hit(hit),
             Hit::LockerTab(n) => {
                 self.locker_tab = n;
                 self.list_scroll.reset();
@@ -5000,21 +5004,24 @@ impl ModMenu {
             .capture
             .filter(|(i, s, _)| *i == index && *s == slot)
             .map(|(.., keys)| keys);
-        let Rect { x, y, w, h } = rect;
-        let (label, color) = match capture {
+        let label = match capture {
             Some(keys) => match keys.pending() {
-                Some(code) => (
-                    format!("{} + ...", code_label(code)),
-                    self.palette.accent_text,
-                ),
-                None => ("Press a key...".to_string(), self.palette.accent_text),
+                Some(code) => format!("{} + ...", code_label(code)),
+                None => PRESS_A_KEY.to_string(),
             },
-            None => (
-                bind_label(mods.config.key(info.id, info.settings[slot].key)),
-                rgb(TEXT),
-            ),
+            None => bind_label(mods.config.key(info.id, info.settings[slot].key)),
         };
-        let fill = if capture.is_some() {
+        self.chip_face(ui, rect, hit, &label, capture.is_some());
+    }
+
+    fn chip_face(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, label: &str, capturing: bool) {
+        let Rect { x, y, w, h } = rect;
+        let color = if capturing {
+            self.palette.accent_text
+        } else {
+            rgb(TEXT)
+        };
+        let fill = if capturing {
             self.palette.accent_soft
         } else if self.is_hovered(hit) {
             self.palette.control_hover
@@ -5022,7 +5029,7 @@ impl ModMenu {
             self.palette.control
         };
         ui.rect(x, y, w, h, fill, 3.0);
-        let edge = if capture.is_some() {
+        let edge = if capturing {
             self.palette.accent
         } else {
             self.palette.divider
@@ -5031,7 +5038,7 @@ impl ModMenu {
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 3.0);
         }
-        let label = fit(ui, &label, 5.0, Weight::SemiBold, w - 6.0);
+        let label = fit(ui, label, 5.0, Weight::SemiBold, w - 6.0);
         centered_text(ui, rect, &label, 5.0, Weight::SemiBold, color);
         self.push(rect, hit);
     }
@@ -7320,6 +7327,83 @@ mod tests {
             menu.hub_blocks(VIEW),
             "a widget reaching outside: the button wins"
         );
+    }
+
+    #[test]
+    fn peakstone_binds_show_under_their_mod_and_take_a_new_key() {
+        use crate::peakstone_mods::{BindStatus, Status};
+        use peakstone_host::Button;
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Peakstone);
+        let bind = |name: &str, button| BindStatus {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            button,
+        };
+        menu.peakstone_view().installed = vec![Status {
+            id: "bind-mod".to_owned(),
+            name: "Bind mod".to_owned(),
+            version: "1.0.0".to_owned(),
+            local: true,
+            enabled: true,
+            permissions: vec!["input".to_owned()],
+            problem: None,
+            binds: vec![bind("toggle", Some(Button::Key(11))), bind("zoom", None)],
+        }];
+        assert_eq!(menu.take_peakstone_action(), Some(PeakstoneAction::Refresh));
+        assert!(reveal(&mut menu, &mods, &fixture, Hit::PeakstoneBind(0, 1)));
+        let (row, chip) = (
+            center_of(&menu, Hit::PeakstoneToggle(0)),
+            center_of(&menu, Hit::PeakstoneBind(0, 0)),
+        );
+        assert!(chip.1 > row.1);
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 1));
+        assert!(menu.peakstone_capturing());
+        assert_eq!(
+            menu.peakstone_capture(Button::Key(229), true),
+            Outcome::default()
+        );
+        assert_eq!(
+            menu.peakstone_capture(Button::Key(10), false),
+            Outcome::default()
+        );
+        assert!(menu.peakstone_capture(Button::Key(10), true).click);
+        assert!(!menu.peakstone_capturing());
+        assert_eq!(
+            menu.take_peakstone_action(),
+            Some(PeakstoneAction::Bind(
+                "bind-mod".to_owned(),
+                "zoom".to_owned(),
+                Some(Button::Key(10))
+            ))
+        );
+        assert_eq!(
+            menu.peakstone_view().installed[0].binds[1].button,
+            Some(Button::Key(10))
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.peakstone_capture(Button::Key(41), true);
+        assert!(!menu.peakstone_capturing());
+        assert_eq!(menu.take_peakstone_action(), None);
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.peakstone_capture(Button::Key(42), true);
+        assert_eq!(
+            menu.take_peakstone_action(),
+            Some(PeakstoneAction::Bind(
+                "bind-mod".to_owned(),
+                "toggle".to_owned(),
+                None
+            ))
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.close();
+        assert!(!menu.peakstone_capturing());
     }
 
     #[test]

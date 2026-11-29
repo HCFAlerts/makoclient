@@ -24,7 +24,8 @@ use peakstone_host::{
     ArmorPiece, ArmorSlot, Bind, Button, CallError, Clicks, Color, Durability, Effect, Event, Host,
     Mod, Permission, Rotation, Runtime, Size, Vec3,
 };
-use winit::keyboard::KeyCode;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::font::{BitmapFont, LINE};
 use crate::hud_mods;
@@ -45,6 +46,11 @@ const GAP: f32 = 4.0;
 const NO_END: i32 = 32767;
 /// Ids of mods the player turned off in the Peakstone menu.
 const DISABLED_FILE: &str = "disabled.json";
+/// Keys the player chose for mod binds, by mod id and bind name: `"key 44"`, `"mouse 3"` or `"none"`.
+const BINDS_FILE: &str = "binds.json";
+
+/// The player's own button for each changed bind, by mod id and bind name. `None` means unbound.
+type Chosen = BTreeMap<String, BTreeMap<String, Option<Button>>>;
 
 /// What every mod may read this frame. Filled by the game before each call.
 #[derive(Debug, Default)]
@@ -221,6 +227,65 @@ pub struct Status {
     pub permissions: Vec<String>,
     /// Why the mod is not running: refused at load, stopped by a trap or a limit.
     pub problem: Option<String>,
+    pub binds: Vec<BindStatus>,
+}
+
+/// One of a mod's key binds as the Peakstone menu shows it, with the button that fires it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindStatus {
+    pub name: String,
+    pub label: String,
+    pub button: Option<Button>,
+}
+
+fn bound(chosen: Option<&BTreeMap<String, Option<Button>>>, bind: &Bind) -> Option<Button> {
+    chosen
+        .and_then(|c| c.get(&bind.name))
+        .copied()
+        .unwrap_or(bind.default_button)
+}
+
+fn button_text(button: Option<Button>) -> String {
+    button.map_or_else(|| "none".to_owned(), |b| b.to_string())
+}
+
+fn parse_button(text: &str) -> Option<Option<Button>> {
+    if text == "none" {
+        return Some(None);
+    }
+    match text.split_once(' ')? {
+        ("key", id) => id.parse().ok().map(|id| Some(Button::Key(id))),
+        ("mouse", index) => index.parse().ok().map(|index| Some(Button::Mouse(index))),
+        _ => None,
+    }
+}
+
+fn load_chosen(file: &PathBuf) -> Chosen {
+    let saved: BTreeMap<String, BTreeMap<String, String>> = fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    saved
+        .into_iter()
+        .map(|(id, binds)| {
+            let binds = binds
+                .into_iter()
+                .filter_map(|(name, text)| Some((name, parse_button(&text)?)))
+                .collect();
+            (id, binds)
+        })
+        .collect()
+}
+
+/// A short name for a button in the menu. Example: `Some(Button::Key(4))` is `"A"`.
+pub fn button_label(button: Option<Button>) -> String {
+    match button {
+        None => "None".to_owned(),
+        Some(Button::Key(id)) => {
+            key_code(id).map_or_else(|| format!("Key {id}"), crate::keybinds::key_label)
+        }
+        Some(Button::Mouse(index)) => format!("Mouse {}", u16::from(index) + 1),
+    }
 }
 
 struct Slot {
@@ -313,6 +378,7 @@ pub struct PeakstoneMods {
     frame: Rc<RefCell<Frame>>,
     slots: Vec<Slot>,
     disabled: HashSet<String>,
+    chosen: Chosen,
     in_world: bool,
     messages: Vec<String>,
     areas: Vec<Area>,
@@ -335,12 +401,17 @@ impl PeakstoneMods {
             .and_then(|f| fs::read(f.settings.join(DISABLED_FILE)).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let chosen = folders
+            .as_ref()
+            .map(|f| load_chosen(&f.settings.join(BINDS_FILE)))
+            .unwrap_or_default();
         Self {
             runtime: Runtime::default(),
             folders,
             frame: Rc::new(RefCell::new(Frame::default())),
             slots: Vec::new(),
             disabled,
+            chosen,
             in_world: false,
             messages: Vec::new(),
             areas: Vec::new(),
@@ -391,6 +462,7 @@ impl PeakstoneMods {
             enabled,
             permissions: manifest.permissions.clone(),
             problem: None,
+            binds: Vec::new(),
         };
         let element = intern(&format!("{PEAKSTONE_PREFIX}{}", manifest.id));
         let label = intern(&manifest.name);
@@ -434,7 +506,60 @@ impl PeakstoneMods {
     }
 
     pub fn statuses(&self) -> Vec<Status> {
-        self.slots.iter().map(|s| s.status.clone()).collect()
+        self.slots
+            .iter()
+            .map(|slot| {
+                let chosen = self.chosen.get(&slot.status.id);
+                let binds = slot.module.as_ref().map_or(&[][..], Mod::binds);
+                Status {
+                    binds: binds
+                        .iter()
+                        .map(|b| BindStatus {
+                            name: b.name.clone(),
+                            label: b.label.clone(),
+                            button: bound(chosen, b),
+                        })
+                        .collect(),
+                    ..slot.status.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// Sets the button that fires one of a mod's binds and saves it. Choosing the mod's own default forgets the
+    /// change, so a new default in a later version of the mod applies.
+    pub fn set_bind(&mut self, id: &str, name: &str, button: Option<Button>) {
+        let default = self
+            .slots
+            .iter()
+            .filter(|s| s.status.id == id)
+            .find_map(|s| s.module.as_ref()?.binds().iter().find(|b| b.name == name))
+            .map(|b| b.default_button);
+        let Some(default) = default else {
+            return;
+        };
+        let chosen = self.chosen.entry(id.to_owned()).or_default();
+        if button == default {
+            chosen.remove(name);
+        } else {
+            chosen.insert(name.to_owned(), button);
+        }
+        if chosen.is_empty() {
+            self.chosen.remove(id);
+        }
+        if let Some(folders) = &self.folders {
+            let saved: BTreeMap<&String, BTreeMap<&String, String>> = self
+                .chosen
+                .iter()
+                .map(|(id, binds)| {
+                    let binds = binds.iter().map(|(n, &b)| (n, button_text(b))).collect();
+                    (id, binds)
+                })
+                .collect();
+            if let Ok(json) = serde_json::to_vec(&saved) {
+                let _ = write_atomic(&folders.settings.join(BINDS_FILE), &json);
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -529,22 +654,23 @@ impl PeakstoneMods {
         } else {
             Event::ButtonReleased(button)
         };
-        self.each_running(allows, |slot| {
-            if !slot.has(Permission::Input) {
-                return None;
+        for slot in &mut self.slots {
+            if !slot.running() || !allows(slot.element) || !slot.has(Permission::Input) {
+                continue;
             }
+            let chosen = self.chosen.get(&slot.status.id);
             let binds: Vec<u32> = slot
                 .module
                 .as_ref()
                 .map(|m| {
                     m.binds()
                         .iter()
-                        .filter(|b| b.default_button == Some(button))
+                        .filter(|b| bound(chosen, b) == Some(button))
                         .map(|b| b.id)
                         .collect()
                 })
                 .unwrap_or_default();
-            slot.call(|m| {
+            let message = slot.call(|m| {
                 m.on_event(event)?;
                 for id in binds {
                     m.on_event(if pressed {
@@ -554,8 +680,9 @@ impl PeakstoneMods {
                     })?;
                 }
                 Ok(())
-            })
-        });
+            });
+            self.messages.extend(message);
+        }
     }
 
     /// Runs `render` for every mod with `hud` and draws what it asked for in its area, where the player placed it
@@ -746,136 +873,155 @@ pub fn effects(effects: &Effects) -> Vec<Effect> {
         .collect()
 }
 
+/// Each key the game reads and its USB HID usage id, as the standard names keys.
+const HID_KEYS: &[(KeyCode, u16)] = {
+    use KeyCode as K;
+    &[
+        (K::KeyA, 4),
+        (K::KeyB, 5),
+        (K::KeyC, 6),
+        (K::KeyD, 7),
+        (K::KeyE, 8),
+        (K::KeyF, 9),
+        (K::KeyG, 10),
+        (K::KeyH, 11),
+        (K::KeyI, 12),
+        (K::KeyJ, 13),
+        (K::KeyK, 14),
+        (K::KeyL, 15),
+        (K::KeyM, 16),
+        (K::KeyN, 17),
+        (K::KeyO, 18),
+        (K::KeyP, 19),
+        (K::KeyQ, 20),
+        (K::KeyR, 21),
+        (K::KeyS, 22),
+        (K::KeyT, 23),
+        (K::KeyU, 24),
+        (K::KeyV, 25),
+        (K::KeyW, 26),
+        (K::KeyX, 27),
+        (K::KeyY, 28),
+        (K::KeyZ, 29),
+        (K::Digit1, 30),
+        (K::Digit2, 31),
+        (K::Digit3, 32),
+        (K::Digit4, 33),
+        (K::Digit5, 34),
+        (K::Digit6, 35),
+        (K::Digit7, 36),
+        (K::Digit8, 37),
+        (K::Digit9, 38),
+        (K::Digit0, 39),
+        (K::Enter, 40),
+        (K::Escape, 41),
+        (K::Backspace, 42),
+        (K::Tab, 43),
+        (K::Space, 44),
+        (K::Minus, 45),
+        (K::Equal, 46),
+        (K::BracketLeft, 47),
+        (K::BracketRight, 48),
+        (K::Backslash, 49),
+        (K::Semicolon, 51),
+        (K::Quote, 52),
+        (K::Backquote, 53),
+        (K::Comma, 54),
+        (K::Period, 55),
+        (K::Slash, 56),
+        (K::CapsLock, 57),
+        (K::F1, 58),
+        (K::F2, 59),
+        (K::F3, 60),
+        (K::F4, 61),
+        (K::F5, 62),
+        (K::F6, 63),
+        (K::F7, 64),
+        (K::F8, 65),
+        (K::F9, 66),
+        (K::F10, 67),
+        (K::F11, 68),
+        (K::F12, 69),
+        (K::PrintScreen, 70),
+        (K::ScrollLock, 71),
+        (K::Pause, 72),
+        (K::Insert, 73),
+        (K::Home, 74),
+        (K::PageUp, 75),
+        (K::Delete, 76),
+        (K::End, 77),
+        (K::PageDown, 78),
+        (K::ArrowRight, 79),
+        (K::ArrowLeft, 80),
+        (K::ArrowDown, 81),
+        (K::ArrowUp, 82),
+        (K::NumLock, 83),
+        (K::NumpadDivide, 84),
+        (K::NumpadMultiply, 85),
+        (K::NumpadSubtract, 86),
+        (K::NumpadAdd, 87),
+        (K::NumpadEnter, 88),
+        (K::Numpad1, 89),
+        (K::Numpad2, 90),
+        (K::Numpad3, 91),
+        (K::Numpad4, 92),
+        (K::Numpad5, 93),
+        (K::Numpad6, 94),
+        (K::Numpad7, 95),
+        (K::Numpad8, 96),
+        (K::Numpad9, 97),
+        (K::Numpad0, 98),
+        (K::NumpadDecimal, 99),
+        (K::IntlBackslash, 100),
+        (K::ControlLeft, 224),
+        (K::ShiftLeft, 225),
+        (K::AltLeft, 226),
+        (K::SuperLeft, 227),
+        (K::ControlRight, 228),
+        (K::ShiftRight, 229),
+        (K::AltRight, 230),
+        (K::SuperRight, 231),
+    ]
+};
+
+/// The button a key or mouse event is about, as the standard names it, and whether it went down.
+pub fn input(event: &WindowEvent) -> Option<(Button, bool)> {
+    match event {
+        WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+            let PhysicalKey::Code(code) = event.physical_key else {
+                return None;
+            };
+            Some((
+                Button::Key(hid(code)?),
+                event.state == ElementState::Pressed,
+            ))
+        }
+        WindowEvent::MouseInput { state, button, .. } => Some((
+            Button::Mouse(mouse(*button)?),
+            *state == ElementState::Pressed,
+        )),
+        _ => None,
+    }
+}
+
+fn mouse(button: MouseButton) -> Option<u8> {
+    Some(match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        MouseButton::Other(_) => return None,
+    })
+}
+
 /// The USB HID usage id of a key, as the standard names keys.
 pub fn hid(code: KeyCode) -> Option<u16> {
-    use KeyCode as K;
-    let letters = [
-        K::KeyA,
-        K::KeyB,
-        K::KeyC,
-        K::KeyD,
-        K::KeyE,
-        K::KeyF,
-        K::KeyG,
-        K::KeyH,
-        K::KeyI,
-        K::KeyJ,
-        K::KeyK,
-        K::KeyL,
-        K::KeyM,
-        K::KeyN,
-        K::KeyO,
-        K::KeyP,
-        K::KeyQ,
-        K::KeyR,
-        K::KeyS,
-        K::KeyT,
-        K::KeyU,
-        K::KeyV,
-        K::KeyW,
-        K::KeyX,
-        K::KeyY,
-        K::KeyZ,
-    ];
-    if let Some(i) = letters.iter().position(|&k| k == code) {
-        return Some(4 + i as u16);
-    }
-    let digits = [
-        K::Digit1,
-        K::Digit2,
-        K::Digit3,
-        K::Digit4,
-        K::Digit5,
-        K::Digit6,
-        K::Digit7,
-        K::Digit8,
-        K::Digit9,
-        K::Digit0,
-    ];
-    if let Some(i) = digits.iter().position(|&k| k == code) {
-        return Some(30 + i as u16);
-    }
-    let function = [
-        K::F1,
-        K::F2,
-        K::F3,
-        K::F4,
-        K::F5,
-        K::F6,
-        K::F7,
-        K::F8,
-        K::F9,
-        K::F10,
-        K::F11,
-        K::F12,
-    ];
-    if let Some(i) = function.iter().position(|&k| k == code) {
-        return Some(58 + i as u16);
-    }
-    let numpad = [
-        K::Numpad1,
-        K::Numpad2,
-        K::Numpad3,
-        K::Numpad4,
-        K::Numpad5,
-        K::Numpad6,
-        K::Numpad7,
-        K::Numpad8,
-        K::Numpad9,
-        K::Numpad0,
-    ];
-    if let Some(i) = numpad.iter().position(|&k| k == code) {
-        return Some(89 + i as u16);
-    }
-    Some(match code {
-        K::Enter => 40,
-        K::Escape => 41,
-        K::Backspace => 42,
-        K::Tab => 43,
-        K::Space => 44,
-        K::Minus => 45,
-        K::Equal => 46,
-        K::BracketLeft => 47,
-        K::BracketRight => 48,
-        K::Backslash => 49,
-        K::Semicolon => 51,
-        K::Quote => 52,
-        K::Backquote => 53,
-        K::Comma => 54,
-        K::Period => 55,
-        K::Slash => 56,
-        K::CapsLock => 57,
-        K::PrintScreen => 70,
-        K::ScrollLock => 71,
-        K::Pause => 72,
-        K::Insert => 73,
-        K::Home => 74,
-        K::PageUp => 75,
-        K::Delete => 76,
-        K::End => 77,
-        K::PageDown => 78,
-        K::ArrowRight => 79,
-        K::ArrowLeft => 80,
-        K::ArrowDown => 81,
-        K::ArrowUp => 82,
-        K::NumLock => 83,
-        K::NumpadDivide => 84,
-        K::NumpadMultiply => 85,
-        K::NumpadSubtract => 86,
-        K::NumpadAdd => 87,
-        K::NumpadEnter => 88,
-        K::NumpadDecimal => 99,
-        K::IntlBackslash => 100,
-        K::ControlLeft => 224,
-        K::ShiftLeft => 225,
-        K::AltLeft => 226,
-        K::SuperLeft => 227,
-        K::ControlRight => 228,
-        K::ShiftRight => 229,
-        K::AltRight => 230,
-        K::SuperRight => 231,
-        _ => return None,
-    })
+    HID_KEYS.iter().find(|(k, _)| *k == code).map(|&(_, id)| id)
+}
+
+fn key_code(id: u16) -> Option<KeyCode> {
+    HID_KEYS.iter().find(|(_, i)| *i == id).map(|&(k, _)| k)
 }
 
 #[cfg(test)]
@@ -1010,12 +1156,48 @@ mod tests {
       (func (export "on-event") (param i32 i32 i32))
     )"#;
 
+    const BIND_MOD: &str = r#"(module
+      (import "peakstone:mods/input@1.0.0" "register-bind"
+        (func $register_bind (param i32 i32 i32 i32 i32 i32 i32 i32)))
+      (import "peakstone:mods/config@1.0.0" "set" (func $config_set (param i32 i32 i32 i32 i32)))
+      (memory (export "memory") 2)
+      (global $heap (mut i32) (i32.const 65536))
+      (data (i32.const 64) "toggle")
+      (data (i32.const 80) "Show or hide")
+      (data (i32.const 100) "zoom")
+      (data (i32.const 112) "Zoom")
+      (data (i32.const 128) "pressed")
+      (data (i32.const 140) "01")
+      (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+        (local $p i32)
+        (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                               (i32.sub (i32.const 0) (local.get 2))))
+        (global.set $heap (i32.add (local.get $p) (local.get 3)))
+        (local.get $p))
+      (func (export "init") (result i32)
+        (call $register_bind (i32.const 64) (i32.const 6) (i32.const 80) (i32.const 12)
+          (i32.const 1) (i32.const 0) (i32.const 11) (i32.const 200))
+        (call $register_bind (i32.const 100) (i32.const 4) (i32.const 112) (i32.const 4)
+          (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 208))
+        (i32.const 16))
+      (func (export "tick"))
+      (func (export "render"))
+      (func (export "on-event") (param i32 i32 i32)
+        (if (i32.eqz (local.get 0))
+          (then (call $config_set (i32.const 128) (i32.const 7)
+            (i32.add (i32.const 140) (local.get 1)) (i32.const 1) (i32.const 32)))))
+    )"#;
+
     fn package(id: &str, wasm: &[u8]) -> Vec<u8> {
+        package_with(id, wasm, &["hud", "config"])
+    }
+
+    fn package_with(id: &str, wasm: &[u8], permissions: &[&str]) -> Vec<u8> {
         use std::io::Write;
         let manifest = serde_json::json!({
             "id": id, "name": "Drawing mod", "version": "1.0.0", "content_type": "mako_mod",
             "mako_api": 1, "game_versions": [GAME_VERSION], "entry": "mod.wasm",
-            "permissions": ["hud", "config"]
+            "permissions": permissions
         });
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, data) in [
@@ -1089,6 +1271,103 @@ mod tests {
         assert!(!mods.slots[0].running());
         mods.reload(&BitmapFont::from_atlas(&[]));
         assert!(!mods.statuses()[0].enabled);
+    }
+
+    #[test]
+    fn mod_binds_are_listed_fire_on_their_button_and_can_be_changed() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let folders = Folders::at(tmp.path());
+        let wasm = wat::parse_str(BIND_MOD).expect("wat");
+        let mpk = package_with("bind-mod", &wasm, &["input", "config"]);
+        mako_peakstone::mods::add_local(&folders, mpk, GAME_VERSION).expect("add");
+        let font = BitmapFont::from_atlas(&[]);
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.reload(&font);
+        assert!(mods.take_messages().is_empty());
+        let binds = |mods: &PeakstoneMods| mods.statuses()[0].binds.clone();
+        assert_eq!(
+            binds(&mods),
+            vec![
+                BindStatus {
+                    name: "toggle".to_owned(),
+                    label: "Show or hide".to_owned(),
+                    button: Some(Button::Key(11)),
+                },
+                BindStatus {
+                    name: "zoom".to_owned(),
+                    label: "Zoom".to_owned(),
+                    button: None,
+                },
+            ]
+        );
+
+        let pressed =
+            || fs::read_to_string(folders.settings.join("bind-mod.json")).unwrap_or_default();
+        mods.button(Button::Key(11), true, &|_| false);
+        assert_eq!(pressed(), "");
+        mods.button(Button::Key(11), true, &|_| true);
+        assert_eq!(pressed(), r#"{"pressed":"0"}"#);
+
+        mods.set_bind("bind-mod", "zoom", Some(Button::Key(10)));
+        mods.set_bind("bind-mod", "toggle", None);
+        mods.set_bind("bind-mod", "missing", Some(Button::Key(12)));
+        mods.set_bind("other-mod", "zoom", Some(Button::Key(12)));
+        mods.button(Button::Key(10), true, &|_| true);
+        assert_eq!(pressed(), r#"{"pressed":"1"}"#);
+        mods.set_bind("bind-mod", "zoom", Some(Button::Mouse(3)));
+        mods.button(Button::Key(11), true, &|_| true);
+        mods.button(Button::Key(10), true, &|_| true);
+        assert_eq!(pressed(), r#"{"pressed":"1"}"#);
+        let saved = fs::read_to_string(folders.settings.join(BINDS_FILE)).expect("binds");
+        assert_eq!(saved, r#"{"bind-mod":{"toggle":"none","zoom":"mouse 3"}}"#);
+
+        let mut again = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        again.reload(&font);
+        let after: Vec<_> = binds(&again).into_iter().map(|b| b.button).collect();
+        assert_eq!(after, vec![None, Some(Button::Mouse(3))]);
+        again.set_bind("bind-mod", "toggle", Some(Button::Key(11)));
+        again.set_bind("bind-mod", "zoom", None);
+        let saved = fs::read_to_string(folders.settings.join(BINDS_FILE)).expect("binds");
+        assert_eq!(saved, "{}");
+        assert!(again.chosen.is_empty());
+    }
+
+    #[test]
+    fn saved_buttons_read_back_and_bad_ones_are_dropped() {
+        for button in [None, Some(Button::Key(44)), Some(Button::Mouse(4))] {
+            assert_eq!(parse_button(&button_text(button)), Some(button));
+        }
+        for bad in ["", "key", "key x", "key 70000", "mouse 300", "pad 1"] {
+            assert_eq!(parse_button(bad), None, "{bad}");
+        }
+        let tmp = tempfile::tempdir().expect("tmp");
+        let file = tmp.path().join(BINDS_FILE);
+        fs::write(&file, r#"{"a":{"x":"key 4","y":"bad"},"b":{}}"#).expect("write");
+        let chosen = load_chosen(&file);
+        assert_eq!(chosen["a"].get("x"), Some(&Some(Button::Key(4))));
+        assert!(!chosen["a"].contains_key("y"));
+        fs::write(&file, "not json").expect("write");
+        assert!(load_chosen(&file).is_empty());
+    }
+
+    #[test]
+    fn buttons_have_short_names() {
+        assert_eq!(button_label(None), "None");
+        assert_eq!(button_label(Some(Button::Key(4))), "A");
+        assert_eq!(button_label(Some(Button::Key(30))), "1");
+        assert_eq!(button_label(Some(Button::Key(229))), "Right Shift");
+        assert_eq!(button_label(Some(Button::Key(999))), "Key 999");
+        assert_eq!(button_label(Some(Button::Mouse(0))), "Mouse 1");
+    }
+
+    #[test]
+    fn every_hid_key_maps_back_to_one_key() {
+        for &(key, id) in HID_KEYS {
+            assert_eq!(key_code(id), Some(key));
+            assert_eq!(hid(key), Some(id));
+        }
+        assert_eq!(mouse(MouseButton::Forward), Some(4));
+        assert_eq!(mouse(MouseButton::Other(9)), None);
     }
 
     #[test]

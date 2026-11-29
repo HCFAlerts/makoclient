@@ -2877,6 +2877,9 @@ impl App {
                     }
                 }
                 PeakstoneAction::Toggle(id, on) => self.peakstone.set_enabled(&id, on),
+                PeakstoneAction::Bind(id, name, button) => {
+                    self.peakstone.set_bind(&id, &name, button);
+                }
                 PeakstoneAction::Remove(id, local) => {
                     if let Some(folders) = self.peakstone.folders() {
                         let _ = mako_peakstone::mods::remove(
@@ -2920,34 +2923,8 @@ impl App {
     }
 
     fn peakstone_input(&mut self, event: &WindowEvent) {
-        let (button, pressed) = match event {
-            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
-                let PhysicalKey::Code(code) = event.physical_key else {
-                    return;
-                };
-                let Some(key) = crate::peakstone_mods::hid(code) else {
-                    return;
-                };
-                (
-                    peakstone_host::Button::Key(key),
-                    event.state == ElementState::Pressed,
-                )
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let index = match button {
-                    MouseButton::Left => 0,
-                    MouseButton::Right => 1,
-                    MouseButton::Middle => 2,
-                    MouseButton::Back => 3,
-                    MouseButton::Forward => 4,
-                    MouseButton::Other(_) => return,
-                };
-                (
-                    peakstone_host::Button::Mouse(index),
-                    *state == ElementState::Pressed,
-                )
-            }
-            _ => return,
+        let Some((button, pressed)) = crate::peakstone_mods::input(event) else {
+            return;
         };
         self.peakstone.frame_mut().typing = !self.game_focused();
         let policy = &self.mods.policy;
@@ -4847,6 +4824,14 @@ impl App {
             sample: false,
         };
         let outcome = match event {
+            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
+                if self.mod_menu.peakstone_capturing() =>
+            {
+                let Some((button, pressed)) = crate::peakstone_mods::input(event) else {
+                    return true;
+                };
+                self.mod_menu.peakstone_capture(button, pressed)
+            }
             WindowEvent::MouseInput { state, button, .. } if self.mod_menu.capturing() => {
                 let code = crate::keybinds::input_code(None, Some(*button));
                 self.mod_menu

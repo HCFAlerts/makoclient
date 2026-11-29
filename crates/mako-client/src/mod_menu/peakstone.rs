@@ -1,11 +1,12 @@
 use mako_peakstone::mods::{ModView, Reach};
 use mako_render::{Ui, Weight, rgb};
+use peakstone_host::Button;
 
 use super::{
-    CARD_RADIUS, DANGER, GAP, Hit, ModMenu, Page, SEARCH_H, TEXT, centered_text, contains_query,
-    fit,
+    CARD_RADIUS, DANGER, GAP, Hit, ModMenu, Outcome, PRESS_A_KEY, Page, SEARCH_H, TEXT,
+    centered_text, contains_query, fit,
 };
-use crate::peakstone_mods::{GAME_VERSION, Status};
+use crate::peakstone_mods::{GAME_VERSION, Status, button_label};
 use crate::widgets::Rect;
 
 const ROW_H: f32 = 30.0;
@@ -14,6 +15,15 @@ const HEAD_H: f32 = 16.0;
 const BUTTON_W: f32 = 46.0;
 const BUTTON_H: f32 = 16.0;
 const TOP_BUTTON_W: f32 = 50.0;
+const BIND_H: f32 = 18.0;
+const BIND_INDENT: f32 = 12.0;
+const CHIP_W: f32 = 56.0;
+const CHIP_H: f32 = 12.0;
+const ESCAPE: Button = Button::Key(41);
+const BACKSPACE: Button = Button::Key(42);
+const DELETE: Button = Button::Key(76);
+/// Right Shift opens and closes the menu, so a mod cannot take it.
+const MENU_KEY: Button = Button::Key(229);
 
 /// What the player asked for on the Peakstone page. The game does it and refreshes the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +34,8 @@ pub enum PeakstoneAction {
     Toggle(String, bool),
     Remove(String, bool),
     Install(String),
+    /// Mod id, bind name and the new button (`None` clears it).
+    Bind(String, String, Option<Button>),
 }
 
 /// The Peakstone page's data: what runs in the game and the catalog, filled by the game.
@@ -34,11 +46,20 @@ pub struct PeakstoneView {
     pub reach: Option<Reach>,
     pub busy: Option<String>,
     action: Option<PeakstoneAction>,
+    /// The installed mod and bind waiting for a key.
+    capture: Option<(usize, usize)>,
+}
+
+impl PeakstoneView {
+    pub(super) fn cancel_capture(&mut self) {
+        self.capture = None;
+    }
 }
 
 enum Row {
     Head(&'static str, usize),
     Installed(usize),
+    Bind(usize, usize),
     Catalog(usize),
     Note(String),
 }
@@ -65,6 +86,42 @@ impl ModMenu {
         self.peakstone.action.take()
     }
 
+    pub fn peakstone_capturing(&self) -> bool {
+        self.open && self.peakstone.capture.is_some()
+    }
+
+    /// A key or mouse button while a Peakstone bind waits for one: the first press sets it, Esc cancels and
+    /// Backspace or Delete clears it.
+    pub fn peakstone_capture(&mut self, button: Button, pressed: bool) -> Outcome {
+        if !pressed || button == MENU_KEY {
+            return Outcome::default();
+        }
+        let Some((i, b)) = self.peakstone.capture.take() else {
+            return Outcome::default();
+        };
+        let chosen = match button {
+            ESCAPE => return Outcome::default(),
+            BACKSPACE | DELETE => None,
+            other => Some(other),
+        };
+        let Some(status) = self.peakstone.installed.get_mut(i) else {
+            return Outcome::default();
+        };
+        let Some(bind) = status.binds.get_mut(b) else {
+            return Outcome::default();
+        };
+        bind.button = chosen;
+        self.peakstone.action = Some(PeakstoneAction::Bind(
+            status.id.clone(),
+            bind.name.clone(),
+            chosen,
+        ));
+        Outcome {
+            click: true,
+            ..Outcome::default()
+        }
+    }
+
     pub(super) fn open_peakstone(&mut self) {
         self.peakstone.action = Some(PeakstoneAction::Refresh);
     }
@@ -87,6 +144,11 @@ impl ModMenu {
                 .get(i)
                 .filter(|m| catalog_button(m).is_some_and(|(_, active)| active))
                 .map(|m| PeakstoneAction::Install(m.id.clone())),
+            Hit::PeakstoneBind(i, b) => {
+                let exists = view.installed.get(i).is_some_and(|s| b < s.binds.len());
+                self.peakstone.capture = exists.then_some((i, b));
+                return;
+            }
             _ => None,
         };
         if self.peakstone.busy.is_none() || matches!(action, Some(PeakstoneAction::Toggle(..))) {
@@ -121,7 +183,10 @@ impl ModMenu {
                 "No installed mod matches your search.".to_owned()
             }));
         }
-        rows.extend(installed.into_iter().map(Row::Installed));
+        for i in installed {
+            rows.push(Row::Installed(i));
+            rows.extend((0..view.installed[i].binds.len()).map(|b| Row::Bind(i, b)));
+        }
         rows.push(Row::Head("Peakstone catalog", catalog.len()));
         let note = match view.reach {
             None => Some("Loading the catalog...".to_owned()),
@@ -167,6 +232,7 @@ impl ModMenu {
         let rows = self.peakstone_rows();
         let height = |row: &Row| match row {
             Row::Head(..) => HEAD_H,
+            Row::Bind(..) => BIND_H,
             Row::Note(_) => ROW_H * 0.8,
             _ => ROW_H,
         };
@@ -200,6 +266,7 @@ impl ModMenu {
                         centered_text(ui, rect, &text, 5.4, Weight::Regular, self.palette.muted);
                     }
                     Row::Installed(i) => self.installed_row(ui, rect, *i),
+                    Row::Bind(i, b) => self.bind_row(ui, rect, *i, *b),
                     Row::Catalog(i) => self.catalog_row(ui, rect, *i),
                 }
             }
@@ -280,6 +347,42 @@ impl ModMenu {
             super::SWITCH_H,
         );
         self.toggle(ui, switch, Hit::PeakstoneToggle(i), status.enabled);
+    }
+
+    fn bind_row(&mut self, ui: &mut Ui, rect: Rect, i: usize, b: usize) {
+        let Some(bind) = self
+            .peakstone
+            .installed
+            .get(i)
+            .and_then(|s| s.binds.get(b))
+            .cloned()
+        else {
+            return;
+        };
+        let row = Rect::new(rect.x + BIND_INDENT, rect.y, rect.w - BIND_INDENT, rect.h);
+        ui.rect(row.x, row.y, row.w, row.h, self.palette.card, CARD_RADIUS);
+        let chip = Rect::new(
+            row.x + row.w - GAP - CHIP_W,
+            row.y + (row.h - CHIP_H) / 2.0,
+            CHIP_W,
+            CHIP_H,
+        );
+        let label = fit(
+            ui,
+            &bind.label,
+            5.4,
+            Weight::Regular,
+            chip.x - row.x - 10.0 - GAP,
+        );
+        let top = row.y + (row.h - ui.line_height(5.4)) / 2.0;
+        ui.text(row.x + 10.0, top, &label, 5.4, Weight::Regular, rgb(TEXT));
+        let capturing = self.peakstone.capture == Some((i, b));
+        let key = if capturing {
+            PRESS_A_KEY.to_owned()
+        } else {
+            button_label(bind.button)
+        };
+        self.chip_face(ui, chip, Hit::PeakstoneBind(i, b), &key, capturing);
     }
 
     fn catalog_row(&mut self, ui: &mut Ui, rect: Rect, i: usize) {
