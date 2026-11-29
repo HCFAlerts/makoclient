@@ -25,3 +25,7 @@ The launcher artwork, logo and icons are our own.
 ## GitHub mark
 
 The website's GitHub icon is the mark from Primer Octicons (copyright GitHub Inc., MIT License, https://github.com/primer/octicons), used only to link to our GitHub repository as GitHub's logo guidelines allow.
+
+## Distribution logos
+
+The Linux distribution logos on the download page (`web/download.html`) come from Simple Icons 16.39.0 (https://simpleicons.org, CC0-1.0). The logos are trademarks of their owners and are shown only to say which systems Mako runs on. The Windows mark on that page is our own drawing of four squares.
