@@ -1655,9 +1655,7 @@ mod tests {
                 crate::screenshot::write_png(&dir.join(format!("diff-{index}.png")), &mask)
                     .expect("png");
             }
-            renderer
-                .world_mut()
-                .set_gpu_culling(std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"));
+            renderer.world_mut().reset_gpu_culling();
         }
         renderer.set_gpu_timing(true);
         for turning in [false, true] {
