@@ -14,6 +14,12 @@ const MAX_NAME_BYTES: usize = 32;
 pub struct Entry {
     pub uuid: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
+}
+
+fn valid_skin(hash: &str) -> bool {
+    (1..=128).contains(&hash.len()) && hash.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -32,6 +38,22 @@ impl Roster {
         self.active.as_deref()
     }
 
+    pub fn active_entry(&self) -> Option<&Entry> {
+        let active = self.active.as_deref()?;
+        self.entries.iter().find(|entry| entry.uuid == active)
+    }
+
+    pub fn set_skin(&mut self, uuid: &str, skin: Option<&str>) -> bool {
+        let skin = skin.filter(|hash| valid_skin(hash)).map(str::to_string);
+        match self.entries.iter_mut().find(|entry| entry.uuid == uuid) {
+            Some(entry) if entry.skin != skin => {
+                entry.skin = skin;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn add(&mut self, uuid: &str, name: &str) -> bool {
         if !valid_profile_id(uuid) || name.len() > MAX_NAME_BYTES {
             return false;
@@ -44,6 +66,7 @@ impl Roster {
             self.entries.push(Entry {
                 uuid: uuid.to_string(),
                 name: name.to_string(),
+                skin: None,
             });
         }
         self.active = Some(uuid.to_string());
@@ -72,7 +95,8 @@ impl Roster {
 
     fn settle(&mut self) {
         let mut kept: Vec<Entry> = Vec::new();
-        for entry in std::mem::take(&mut self.entries) {
+        for mut entry in std::mem::take(&mut self.entries) {
+            entry.skin = entry.skin.take().filter(|hash| valid_skin(hash));
             if valid_profile_id(&entry.uuid)
                 && entry.name.len() <= MAX_NAME_BYTES
                 && kept.len() < MAX_ACCOUNTS
@@ -147,6 +171,27 @@ mod tests {
     }
 
     #[test]
+    fn the_skin_hash_is_kept_for_the_head_and_must_be_a_plain_hash() {
+        let mut roster = Roster::default();
+        roster.add("aaaa", "Alpha");
+        assert!(roster.set_skin("aaaa", Some("0123abcdEF")));
+        assert!(!roster.set_skin("aaaa", Some("0123abcdEF")));
+        assert_eq!(
+            roster
+                .active_entry()
+                .and_then(|entry| entry.skin.as_deref()),
+            Some("0123abcdEF")
+        );
+        assert!(roster.set_skin("aaaa", Some("../../x")));
+        assert_eq!(roster.active_entry().unwrap().skin, None);
+        assert!(!roster.set_skin("zzzz", Some("abcd")));
+        assert!(roster.set_skin("aaaa", Some("abcd")));
+        assert!(roster.set_skin("aaaa", None));
+        assert_eq!(roster.active_entry().unwrap().skin, None);
+        assert!(!serde_json::to_string(&roster).unwrap().contains("skin"));
+    }
+
+    #[test]
     fn switching_needs_a_known_account() {
         let mut roster = Roster::default();
         roster.add("aaaa", "Alpha");
@@ -191,6 +236,15 @@ mod tests {
         let loaded = Roster::load(&path);
         assert_eq!(loaded.entries().len(), 1);
         assert_eq!(loaded.active(), Some("cccc"));
+        fs::write(
+            &path,
+            r#"{"entries":[{"uuid":"cccc","name":"Gamma","skin":"../x"},{"uuid":"dddd","name":"Delta","skin":"ab12"},{"uuid":"eeee","name":"Old"}]}"#,
+        )
+        .unwrap();
+        let loaded = Roster::load(&path);
+        assert_eq!(loaded.entries()[0].skin, None);
+        assert_eq!(loaded.entries()[1].skin.as_deref(), Some("ab12"));
+        assert_eq!(loaded.entries()[2].skin, None);
         fs::write(&path, b"{").unwrap();
         assert!(Roster::load(&path).entries().is_empty());
         fs::remove_dir_all(directory).unwrap();

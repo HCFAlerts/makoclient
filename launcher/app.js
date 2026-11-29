@@ -1079,6 +1079,12 @@ function previewAccount(command) {
       head: previewHead(),
       accounts: [{ uuid: "preview", name: "MakoPlayer", active: true }],
     };
+  if (command === "failed")
+    return {
+      phase: "failed",
+      message: "Your Microsoft sign-in expired. Sign in again.",
+      accounts: [],
+    };
   if (command === "waiting")
     return {
       phase: "waiting",
@@ -2253,7 +2259,7 @@ function previewState() {
         offline: previewOptions.has("offline"),
       },
       ...previewAccount(
-        { "signed-in": "sign_in", waiting: "waiting" }[
+        { "signed-in": "sign_in", waiting: "waiting", failed: "failed" }[
           previewOptions.get("account")
         ],
       ),

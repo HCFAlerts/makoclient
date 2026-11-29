@@ -322,9 +322,10 @@ impl Accounts {
             return Ok(None);
         }
         if !self.dev_build {
+            drop(self.verify.lock());
             match self.beta.view().state {
                 beta::State::Open => {}
-                beta::State::Checking => return Err(BETA_CHECKING.into()),
+                beta::State::Checking => self.wait_for_beta()?,
                 beta::State::Locked => return Err(BETA_REQUIRED.into()),
             }
         }
@@ -335,17 +336,18 @@ impl Accounts {
         Auth::new(self.endpoints.clone())
     }
 
+    fn cached_head(&self, hash: &str) -> Option<String> {
+        let path = self.skin_cache.as_ref()?.join(format!("{hash}.png"));
+        head_data_url(&read_cached_skin(&path)?)
+    }
+
     fn head(&self, skin_url: &str) -> Option<String> {
         let hash = mako_auth::texture_hash(skin_url)?;
         let cached = self
             .skin_cache
             .as_ref()
             .map(|dir| dir.join(format!("{hash}.png")));
-        if let Some(head) = cached
-            .as_deref()
-            .and_then(read_cached_skin)
-            .and_then(|skin| head_data_url(&skin))
-        {
+        if let Some(head) = self.cached_head(hash) {
             return Some(head);
         }
         let skin = self.auth().ok()?.fetch_skin(skin_url).ok()?;
@@ -406,11 +408,15 @@ impl Accounts {
         let warning = saved
             .err()
             .map(|_| "Your sign-in could not be saved in the system keychain, so you will need to sign in again next time.".to_string());
-        let head = account
-            .profile
-            .skin_url
-            .as_deref()
-            .and_then(|url| self.head(url));
+        let skin_url = account.profile.skin_url.as_deref();
+        let head = skin_url.and_then(|url| self.head(url));
+        let skin = skin_url.and_then(mako_auth::texture_hash);
+        if self
+            .with(|inner| inner.roster.set_skin(&uuid, skin))
+            .unwrap_or(false)
+        {
+            self.persist_roster();
+        }
         let session = GameSession::from_account(&account);
         let current = self
             .with(|inner| {
@@ -671,11 +677,29 @@ impl Accounts {
         let Ok(Some(token)) = self.store.load(active.as_deref()) else {
             return;
         };
-        let Some((attempt, _)) = self.next_attempt(Phase::Checking) else {
+        let shown = self
+            .with(|inner| inner.roster.active_entry().cloned())
+            .flatten()
+            .map(|entry| Phase::SignedIn {
+                head: entry
+                    .skin
+                    .as_deref()
+                    .and_then(|hash| self.cached_head(hash)),
+                name: entry.name,
+                uuid: entry.uuid,
+            });
+        let Some((attempt, _)) = self.next_attempt(shown.unwrap_or(Phase::Checking)) else {
             return;
         };
         let accounts = self.clone();
         std::thread::spawn(move || {
+            let _only_one = accounts.verify.lock().unwrap_or_else(|e| e.into_inner());
+            if accounts
+                .with(|inner| inner.attempt != attempt || inner.account.is_some())
+                .unwrap_or(true)
+            {
+                return;
+            }
             match accounts
                 .auth()
                 .and_then(|auth| auth.refresh_account(&client_id, &token))
@@ -977,6 +1001,7 @@ mod tests {
     struct Mock {
         base: String,
         requests: Arc<std::sync::atomic::AtomicUsize>,
+        refreshes: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     fn mock(owns: bool) -> Mock {
@@ -984,6 +1009,8 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = requests.clone();
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refreshed = refreshes.clone();
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader, Read, Write};
             for stream in listener.incoming() {
@@ -1007,6 +1034,9 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                if path == "/oauth2/v2.0/token" {
+                    refreshed.fetch_add(1, Ordering::SeqCst);
+                }
                 let reply = match path.as_str() {
                     "/oauth2/v2.0/devicecode" => {
                         json!({"device_code": "D", "user_code": "ABCD", "verification_uri": "https://www.microsoft.com/link", "expires_in": 60, "interval": 0})
@@ -1041,7 +1071,11 @@ mod tests {
                 let _ = stream.write_all(&body);
             }
         });
-        Mock { base, requests }
+        Mock {
+            base,
+            requests,
+            refreshes,
+        }
     }
 
     fn accounts_with(
@@ -1112,13 +1146,95 @@ mod tests {
         let restored = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
         restored.restore();
         assert!(matches!(
-            wait_for(&restored, |p| matches!(p, Phase::SignedIn { .. })),
-            Phase::SignedIn { .. }
+            restored.view().phase,
+            Phase::SignedIn { ref name, .. } if name == "Notch"
         ));
+        wait_for_account(&restored);
         restored.sign_out().unwrap();
         assert!(items.0.lock().unwrap().is_empty());
         assert_eq!(restored.view().phase, Phase::SignedOut);
         assert!(restored.session_for_launch().is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn wait_for_account(accounts: &Accounts) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while accounts
+            .with(|inner| inner.account.is_none())
+            .unwrap_or(false)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn saved_account(mock: &Mock, name: &str) -> (Arc<Accounts>, MemoryItems, PathBuf) {
+        let items = MemoryItems::default();
+        let path = temp_roster(name);
+        let cache = path.parent().unwrap().join("skins");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("cafe.png"), skin([1, 1, 1, 255])).unwrap();
+        let mut roster = Roster::default();
+        roster.add(NOTCH, "Notch");
+        roster.set_skin(NOTCH, Some("cafe"));
+        roster.save(&path).unwrap();
+        items
+            .0
+            .lock()
+            .unwrap()
+            .insert(format!("microsoft-refresh-token.{NOTCH}"), b"R1".to_vec());
+        let accounts = Arc::new(Accounts::new(
+            Some(DEFAULT_CLIENT_ID.into()),
+            false,
+            Endpoints::local(&mock.base),
+            TokenStore::new(Box::new(items.clone())),
+            Some(cache),
+            Some(path.clone()),
+            None,
+        ));
+        (accounts, items, path)
+    }
+
+    #[test]
+    fn a_saved_account_is_shown_at_once_and_refreshed_in_the_background() {
+        let mock = mock(true);
+        let (accounts, _items, path) = saved_account(&mock, "instant");
+        let hold = accounts.verify.lock().unwrap();
+        accounts.restore();
+        match accounts.view().phase {
+            Phase::SignedIn { name, uuid, head } => {
+                assert_eq!((name.as_str(), uuid.as_str()), ("Notch", NOTCH));
+                assert_eq!(head_color(&head.unwrap()), [1, 1, 1, 255]);
+            }
+            other => panic!("the saved account was not shown: {other:?}"),
+        }
+        assert_eq!(mock.requests.load(Ordering::SeqCst), 0, "no refresh yet");
+        drop(hold);
+
+        let session = accounts.session_for_launch().unwrap();
+        assert_eq!(session.name, "Notch");
+        assert_eq!(session.access_token.expose(), "MC");
+        let after_launch = quiet(&mock);
+        assert_eq!(
+            mock.refreshes.load(Ordering::SeqCst),
+            1,
+            "Play and the background refresh share one refresh"
+        );
+        accounts.session_for_launch().unwrap();
+        assert_eq!(mock.requests.load(Ordering::SeqCst), after_launch);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_background_refresh_shows_the_sign_in_problem() {
+        let mock = mock(false);
+        let (accounts, _items, path) = saved_account(&mock, "instant-failed");
+        accounts.restore();
+        assert!(matches!(
+            wait_for(&accounts, |p| matches!(p, Phase::Failed { .. })),
+            Phase::Failed { .. }
+        ));
+        assert!(accounts.session_for_launch().is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
