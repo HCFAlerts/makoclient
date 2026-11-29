@@ -337,7 +337,7 @@
       const baseY = floorNear[Math.min(w - 1, Math.max(0, kx))] + 2;
       kelps.push({ x: kx, baseY, h: Math.round(24 + r() * 34), phase: r() * 6.283, speed: 1.1 + r() * 0.7 });
     }
-    // Anchor ledge kelp onto actual cliff shelves in #why and #waitlist depths
+    // Anchor ledge kelp onto actual cliff shelves in #why and #download depths
     for (let i = 0; i < 8; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const cliff = side < 0 ? nearLeftCliff : nearRightCliff;

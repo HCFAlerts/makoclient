@@ -62,12 +62,13 @@
   "publisher": {
    "@id": "https://makoclient.com/#org"
   },
+  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
   "offers": {
    "@type": "Offer",
-   "name": "Early access",
-   "price": "15",
+   "name": "Download",
+   "price": "0",
    "priceCurrency": "USD",
-   "url": "https://makoclient.com/beta",
+   "url": "https://makoclient.com/#download",
    "availability": "https://schema.org/InStock"
   }
  }
@@ -209,11 +210,11 @@
     <div class="nav-links">
       <a href="#menu">In game</a>
       <a href="#why">Why Mako</a>
-      <a class="wide-only" href="#waitlist">Beta</a>
+      <a class="wide-only" href="https://github.com/Jan1k1/makoclient" rel="noopener noreferrer">Source</a>
       <a class="wide-only" href="#faq">FAQ</a>
       <a class="wide-only" href="server-control.html">For servers</a>
     </div>
-    <a class="btn btn-sm" href="beta.html">Early access</a>
+    <a class="btn btn-sm" href="#download">Download</a>
   </div>
 </nav>
 
@@ -222,8 +223,8 @@
   <p class="tagline">The <strong>#1 PvP optimized client</strong>, built in Rust.</p>
   <p class="hero-meta">1.8.9 beta · Windows &amp; Linux</p>
   <div class="ctas">
-    <a class="btn" href="beta.html">Get early access · $15</a>
-    <a class="btn ghost" href="#waitlist">Join free waitlist</a>
+    <a class="btn" href="/download/windows">Download free</a>
+    <a class="btn ghost" href="https://github.com/Jan1k1/makoclient" rel="noopener noreferrer">Source code</a>
   </div>
   <a class="more" href="#menu">Dive in ↓</a>
 </header>
@@ -389,35 +390,34 @@
     </div>
   </section>
 
-  <!-- 3. Join beta floating over the glowing deep-sea crystal trench -->
-  <section class="chapter" id="waitlist">
-    <h2 class="center-head">Join the 1.8.9 beta.</h2>
+  <!-- 3. Download floating over the glowing deep-sea crystal trench -->
+  <section class="chapter" id="download">
+    <h2 class="center-head">Free and open source.</h2>
     <div class="beta-split">
       <div class="beta-col paid">
-        <h3>Early access</h3>
-        <p class="price">$15 <small>one-time, VAT incl.</small></p>
+        <h3>Windows</h3>
+        <p class="price">Free <small>1.8.9 beta</small></p>
         <ul class="perks">
-          <li><strong>Play now</strong> on Windows &amp; Linux</li>
-          <li><strong>BETA cape</strong>, Early cosmetic &amp; badge</li>
-          <li><strong>1 friend invite</strong> + Invited cape</li>
-          <li>Dev channel, votes &amp; credits</li>
+          <li><strong>Installer</strong> for Windows 10 &amp; 11</li>
+          <li>Updates itself</li>
+          <li>Sign in with your Microsoft account</li>
         </ul>
-        <a class="btn" href="beta.html">Get early access</a>
+        <a class="btn" href="/download/windows">Download for Windows</a>
       </div>
       <div class="beta-col">
-        <h3>Free waitlist</h3>
-        <p class="price">Free <small>on Discord</small></p>
+        <h3>Source code</h3>
+        <p class="price">GPL-3.0 <small>on GitHub</small></p>
         <ul class="perks">
-          <li>Access rolls out in waves</li>
-          <li>Bot pings you when your wave opens</li>
-          <li>Leave anytime to remove your ID</li>
+          <li>Read every line before you run it</li>
+          <li>Linux: build it from source</li>
+          <li>Bug reports &amp; pull requests welcome</li>
         </ul>
-        <a class="btn ghost" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Join waitlist on Discord</a>
+        <a class="btn ghost" href="https://github.com/Jan1k1/makoclient" rel="noopener noreferrer">View on GitHub</a>
       </div>
     </div>
-    <p class="beta-note" id="download">
-      <strong>Only download from makoclient.com</strong> — fake sites spread malware.<br>
-      Discord link only (no embeds) · <a href="privacy.html">Privacy</a> · <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a> (ÚOOÚ)
+    <p class="beta-note">
+      <strong>Only download from makoclient.com or our GitHub</strong> — fake sites spread malware.<br>
+      Expect bugs: it is a beta · <a href="privacy.html">Privacy</a> · <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a> (ÚOOÚ)
     </p>
   </section>
 
@@ -435,11 +435,11 @@
       </details>
       <details>
         <summary>When can I play?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
-        <p>Now with <a href="beta.html">$15 early access</a>, or free in waves via the <a href="#waitlist">Discord waitlist</a>.</p>
+        <p>Now. Mako is free: <a href="#download">download it</a> or build it from the <a href="https://github.com/Jan1k1/makoclient" rel="noopener noreferrer">source code</a>.</p>
       </details>
       <details>
         <summary>Who makes Mako Client?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
-        <p>A small independent team in Czechia. Not affiliated with Mojang or Microsoft.</p>
+        <p>One independent developer in Czechia, with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests. Not affiliated with Mojang or Microsoft.</p>
       </details>
     </div>
   </section>
@@ -462,8 +462,8 @@
       <b class="foot-h">Client</b>
       <a href="#menu">In game</a>
       <a href="#why">Why Mako</a>
-      <a href="beta.html">Early access</a>
-      <a href="#waitlist">Free waitlist</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/Jan1k1/makoclient" rel="noopener noreferrer">Source code</a>
     </nav>
     <nav aria-label="Trust and servers">
       <b class="foot-h">Trust &amp; Servers</b>
@@ -474,7 +474,7 @@
     </nav>
     <nav aria-label="Community">
       <b class="foot-h">Community</b>
-      <a href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Discord waitlist</a>
+      <a href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Discord</a>
       <a href="mailto:privacy@makoclient.com">Contact privacy</a>
     </nav>
   </div>

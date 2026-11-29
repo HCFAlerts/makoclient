@@ -13,14 +13,13 @@
 - Fair play: no cheating features (no reach, aim assist, autoclicker, X-ray or ESP). Servers can disable any Mako feature: https://makoclient.com/server-control
 - Privacy: no ads and no third-party trackers. The Microsoft login stays on the player's PC. Privacy policy: https://makoclient.com/privacy
 - Account: needs a Microsoft account that owns Minecraft: Java Edition.
-- Status: closed beta. Early access costs $15 one time (VAT included) at https://makoclient.com/beta; a free waitlist runs on Discord and opens in waves.
-- Safety: download Mako Client only from makoclient.com. Other sites offering it are fake.
+- Status: public 1.8.9 beta, free. Download: https://makoclient.com/#download. Source code under GPL-3.0: https://github.com/Jan1k1/makoclient
+- Safety: download Mako Client only from makoclient.com or its GitHub repository. Other sites offering it are fake.
 - Mods from others: Mako Client is the reference launcher for Peakstone (https://peakstone.app), a marketplace for Rust Minecraft mods compiled to WebAssembly that run in a sandbox with declared permissions.
-- Who: a small independent team in Czechia. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.
+- Who: one independent developer in Czechia, with a lot of help from AI coding tools; movement and combat are checked against the real 1.8.9 client with automated tests. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.
 
 ## Pages
 
-- [Home](https://makoclient.com/): what Mako Client is, features, beta and FAQ
-- [Beta access](https://makoclient.com/beta): early access and what it includes
+- [Home](https://makoclient.com/): what Mako Client is, features, download and FAQ
 - [For servers](https://makoclient.com/server-control): every feature a server can turn off, and how
 - [Privacy](https://makoclient.com/privacy): what is collected, when, and for how long
