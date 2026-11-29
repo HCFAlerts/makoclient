@@ -624,6 +624,7 @@ impl Renderer {
         refresh_millihertz: Option<u32>,
     ) -> Result<Self, RenderError> {
         check_atlas(atlas)?;
+        let begun = Instant::now();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -632,7 +633,9 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
+        let found = begun.elapsed();
         let (device, queue) = open_device(&adapter).await?;
+        let opened = begun.elapsed();
 
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
@@ -658,7 +661,14 @@ impl Renderer {
             adapter_info,
             multi_draw: multi_draw_supported(&adapter),
         };
+        let built = Instant::now();
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
+        log::info!(
+            "renderer: adapter {:.1} ms, device {:.1} ms, pipelines and buffers {:.1} ms",
+            found.as_secs_f64() * 1000.0,
+            (opened - found).as_secs_f64() * 1000.0,
+            built.elapsed().as_secs_f64() * 1000.0
+        );
         renderer.worker = Worker::spawn(
             renderer.device.clone(),
             renderer.queue.raw().clone(),

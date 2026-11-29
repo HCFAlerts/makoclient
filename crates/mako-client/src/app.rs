@@ -702,19 +702,25 @@ impl ClientAssets {
     fn load(packs: Vec<ResourcePack>, checker: bool, code: &str) -> mako_assets::Result<Self> {
         let mut jar = version(packs.clone())?;
         let unicode = crate::unicode_font::UnicodeFont::open(packs);
+        crate::startup::mark("assets: jar and fonts opened");
         let atlas = if checker {
             checker_atlas()
         } else {
             mako_render::block_models::install_from_jar(&mut jar);
             mako_render::biome_colors::install_from_jar(&mut jar);
+            crate::startup::mark("assets: block models read");
             jar.block_atlas()?
         };
+        crate::startup::mark("assets: block atlas packed");
         let (mut gui, icons) = gui_assets(&mut jar)?;
+        crate::startup::mark("assets: gui atlas and item models built");
         let skins = jar.default_skins()?;
         heads::paste(&mut gui, &skins.0, &skins.1);
         let sky = jar.sky_textures()?;
         let armour = jar.armour_textures();
+        crate::startup::mark("assets: skins, sky and armour read");
         let lang = localized(&mut jar, code)?;
+        crate::startup::mark("assets: translations read");
         let weather = jar
             .weather_textures()
             .map_err(|e| {
@@ -747,6 +753,7 @@ impl ClientAssets {
                 .map_err(|e| log::warn!("cannot load the 1.8.9 footprint texture: {e}"))
                 .ok()
         };
+        crate::startup::mark("assets: particles and animations read");
         Ok(Self {
             atlas,
             gui,
@@ -1054,7 +1061,9 @@ impl App {
         };
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
+        crate::startup::mark("settings loaded");
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
+        crate::startup::mark("sounds created");
         let (waypoints, waypoints_file) = load_waypoints_from(waypoints_path());
         let mut game_options = GameOptions::load(options_path().as_deref());
         if crate::safe_mode::active() {
@@ -1076,6 +1085,7 @@ impl App {
         } else {
             Mods::load(mods_path(uuid, &options.name))
         };
+        crate::startup::mark("options, waypoints and mods loaded");
         let mut mod_menu = ModMenu::new();
         let mut importer = Importer::new(
             config_dir(),
@@ -1089,6 +1099,7 @@ impl App {
         }
         importer.set_volumes(Arc::clone(sounds.volumes()));
         mod_menu.set_importer(importer);
+        crate::startup::mark("importer started");
         Self {
             options: options.clone(),
             gfx: None,
@@ -1309,6 +1320,7 @@ impl App {
         }
         let checker = self.options.checker;
         let code = self.game_options.lang.clone();
+        crate::startup::mark("graphics setup begins");
         let assets =
             ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
                 if self.local_packs.is_empty() {
@@ -1318,6 +1330,7 @@ impl App {
                 self.local_packs.clear();
                 ClientAssets::load(Vec::new(), checker, &code)
             });
+        crate::startup::mark("client assets loaded");
         let fallback;
         let atlas = match &assets {
             Ok(assets) => &assets.atlas,
@@ -1346,6 +1359,7 @@ impl App {
                 )
                 .context("cannot create window")?,
         );
+        crate::startup::mark("window created");
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
@@ -1367,6 +1381,7 @@ impl App {
                     continue;
                 }
             };
+            crate::startup::mark("graphics instance and surface created");
             match pollster::block_on(Renderer::new(
                 &instance,
                 surface,
@@ -1397,6 +1412,7 @@ impl App {
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
         };
+        crate::startup::mark("renderer ready");
         if self.frame_stats.is_some() {
             renderer.track_presents();
             renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
@@ -1445,6 +1461,7 @@ impl App {
                 }
             }
         }
+        crate::startup::mark("client assets uploaded");
         self.mobs_loaded = load_mobs(&renderer);
         load_shadow_texture(&mut renderer);
         self.options_menu.set_languages(
@@ -1457,6 +1474,7 @@ impl App {
                 .collect(),
         );
         self.panorama_loaded = load_panorama_textures(&mut renderer);
+        crate::startup::mark("extra textures loaded");
         if let Some(target) = self.options.connect.clone() {
             let address = format!("{}:{}", target.host, target.port);
             self.menu.set_connected_server(&address);
@@ -8190,6 +8208,9 @@ impl App {
             timer.frame(now, ready);
         }
         self.frames += 1;
+        if self.frames == 1 {
+            crate::startup::mark("first frame drawn");
+        }
         self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {

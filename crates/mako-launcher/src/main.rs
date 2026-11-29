@@ -494,8 +494,18 @@ async fn start_client(
         Ok((launcher.accounts.clone(), launcher.minecraft_dir.clone()))
     })?;
     let (accounts, own_dir) = accounts;
+    let pressed = std::time::Instant::now();
     let (session, files) = tauri::async_runtime::spawn_blocking(move || {
-        (accounts.launch_session(), resolve_game_files(&own_dir))
+        let begun = std::time::Instant::now();
+        let session = accounts.launch_session();
+        let signed = begun.elapsed();
+        let files = resolve_game_files(&own_dir);
+        eprintln!(
+            "launch: sign-in check {:.1} ms, game files {:.1} ms",
+            signed.as_secs_f64() * 1000.0,
+            (begun.elapsed() - signed).as_secs_f64() * 1000.0
+        );
+        (session, files)
     })
     .await
     .map_err(|_| "Could not check the sign-in.".to_string())?;
@@ -524,6 +534,10 @@ async fn start_client(
             minecraft_dir.as_deref(),
             provider,
         )?;
+        eprintln!(
+            "launch: client started {:.1} ms after Play",
+            pressed.elapsed().as_secs_f64() * 1000.0
+        );
         launcher.snapshot()
     })?;
     if !snapshot.preferences.keep_open {
