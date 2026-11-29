@@ -505,7 +505,8 @@ impl Particles {
         let mut kinds = 0;
         let kind = match entity.kind {
             EntityKind::Player { .. } => None,
-            EntityKind::Mob { kind } => Some(kind),
+            EntityKind::Mob { kind } if self.hit_style.always_show => Some(kind),
+            EntityKind::Mob { .. } => return,
             EntityKind::Object { .. } | EntityKind::Painting { .. } | EntityKind::XpOrb { .. } => {
                 return;
             }
@@ -940,8 +941,51 @@ mod tests {
         assert!(!particles.echo_of_own_hit(7, PLAIN_CRIT));
     }
 
-    const CRIT_CENTRE: [f64; 3] = [0.5, 4.9, 3.0];
-    const CRIT_SPREAD: [f64; 3] = [0.15, 0.45, 0.15];
+    #[derive(Clone, Copy)]
+    struct Geometry {
+        centre: [f64; 3],
+        spread: [f64; 3],
+        width: f32,
+        height: f32,
+    }
+
+    const PLAYER_GEOMETRY: Geometry = Geometry {
+        centre: [0.5, 4.9, 3.0],
+        spread: [0.15, 0.45, 0.15],
+        width: 0.6,
+        height: 1.8,
+    };
+
+    fn geometry_of(trace: &Value) -> anyhow::Result<Geometry> {
+        let target = trace["ticks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|tick| tick["entities"].get(0))
+            .ok_or_else(|| anyhow::anyhow!("no target box"))?;
+        let b: Vec<f64> = target["box"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(hex_f64)
+            .collect();
+        anyhow::ensure!(b.len() == 6, "box needs six values");
+        let (width, height) = ((b[3] - b[0]) as f32, (b[4] - b[1]) as f32);
+        Ok(Geometry {
+            centre: [
+                (b[0] + b[3]) / 2.0,
+                b[1] + f64::from(height) / 2.0,
+                (b[2] + b[5]) / 2.0,
+            ],
+            spread: [
+                f64::from(width) / 4.0,
+                f64::from(height) / 4.0,
+                f64::from(width) / 4.0,
+            ],
+            width,
+            height,
+        })
+    }
 
     fn hex_f64(value: &Value) -> f64 {
         f64::from_bits(
@@ -961,7 +1005,7 @@ mod tests {
         kind: usize,
     }
 
-    fn recorded_spark(spark: &Value) -> Recorded {
+    fn recorded_spark(spark: &Value, geometry: Geometry) -> Recorded {
         let vel = [
             hex_f64(&spark["vx"]),
             hex_f64(&spark["vy"]),
@@ -1011,17 +1055,17 @@ mod tests {
         let vel0 = [vel[0] / 0.7, (vel[1] + 0.02) / 0.7, vel[2] / 0.7];
         let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
         let off = [
-            pos[0] - vel0[0] - CRIT_CENTRE[0],
-            pos[1] - vel0[1] - CRIT_CENTRE[1],
-            pos[2] - vel0[2] - CRIT_CENTRE[2],
+            pos[0] - vel0[0] - geometry.centre[0],
+            pos[1] - vel0[1] - geometry.centre[1],
+            pos[2] - vel0[2] - geometry.centre[2],
         ];
         Recorded { d, off, kind }
     }
 
-    fn check_spread(d: [f64; 3], off: [f64; 3], norms: &mut Vec<f64>) {
+    fn check_spread(geometry: Geometry, d: [f64; 3], off: [f64; 3], norms: &mut Vec<f64>) {
         for (axis, tolerance) in [(0, 0.01), (1, 0.03), (2, 0.01)] {
             assert!(
-                (off[axis] - d[axis] * CRIT_SPREAD[axis]).abs() < tolerance,
+                (off[axis] - d[axis] * geometry.spread[axis]).abs() < tolerance,
                 "axis {axis}: offset {} vs d {}",
                 off[axis],
                 d[axis]
@@ -1032,7 +1076,7 @@ mod tests {
         norms.push(norm);
     }
 
-    fn own_sparks(particles: &Particles) -> Vec<Recorded> {
+    fn own_sparks(particles: &Particles, geometry: Geometry) -> Vec<Recorded> {
         particles
             .system
             .particles()
@@ -1048,9 +1092,9 @@ mod tests {
                 ];
                 let d = [vel0[0] / 0.4, (vel0[1] - 0.09) / 0.4, vel0[2] / 0.4];
                 let off = [
-                    spark.pos[0] - vel0[0] - CRIT_CENTRE[0],
-                    spark.pos[1] - vel0[1] - CRIT_CENTRE[1],
-                    spark.pos[2] - vel0[2] - CRIT_CENTRE[2],
+                    spark.pos[0] - vel0[0] - geometry.centre[0],
+                    spark.pos[1] - vel0[1] - geometry.centre[1],
+                    spark.pos[2] - vel0[2] - geometry.centre[2],
                 ];
                 let (kind, expect) = match spark.sprite {
                     Sprite::Sheet { cell: [1, 4] } => (0, (0.96, 0.9)),
@@ -1136,10 +1180,10 @@ mod tests {
                     if tick > 0 {
                         particles.tick(&world);
                     }
-                    let sparks = own_sparks(&particles);
+                    let sparks = own_sparks(&particles, PLAYER_GEOMETRY);
                     waves.push(sparks.len());
                     for spark in sparks {
-                        check_spread(spark.d, spark.off, &mut norms);
+                        check_spread(PLAYER_GEOMETRY, spark.d, spark.off, &mut norms);
                         born[spark.kind] += 1;
                     }
                 }
@@ -1160,7 +1204,7 @@ mod tests {
                     }
                     let wave = usize::from(tick["tick"].as_i64() == Some(start + 1));
                     for spark in tick["hit_particles"].as_array().into_iter().flatten() {
-                        let spark = recorded_spark(spark);
+                        let spark = recorded_spark(spark, PLAYER_GEOMETRY);
                         vanilla[spark.kind].push((spark.d, spark.off));
                         vanilla_waves[wave] += 1;
                     }
@@ -1180,7 +1224,7 @@ mod tests {
                 let mut vanilla_norms = Vec::new();
                 for sparks in &vanilla {
                     for (d, off) in sparks {
-                        check_spread(*d, *off, &mut vanilla_norms);
+                        check_spread(PLAYER_GEOMETRY, *d, *off, &mut vanilla_norms);
                     }
                 }
                 assert!(vanilla_norms.is_empty() || (0.55..=0.95).contains(&mean(&vanilla_norms)));
@@ -1188,6 +1232,340 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn target_of(kind: EntityKind) -> World {
+        let mut world = World::new();
+        world.entities.spawn(
+            90000,
+            mako_world::Entity::new(
+                kind,
+                FixedPos {
+                    x: 16,
+                    y: 128,
+                    z: 96,
+                },
+                0,
+                0,
+            ),
+        );
+        world
+    }
+
+    fn holding(world: &mut World, enchantment: Option<i16>) {
+        if let Some(id) = enchantment {
+            let mut sword = ItemStack::new(276, 1, 0);
+            sword.enchantments.push(Enchantment { id, level: 1 });
+            world.inventory.set_slot(HOTBAR_START, Some(sword));
+        }
+    }
+
+    fn recorded_births(
+        trace: &Value,
+        start: i64,
+        geometry: Geometry,
+    ) -> ([usize; 2], [usize; 2], Vec<f64>) {
+        let mut births = [0; 2];
+        let mut waves = [0; 2];
+        let mut norms = Vec::new();
+        for tick in trace["ticks"].as_array().into_iter().flatten() {
+            let Some(wave) = tick["tick"]
+                .as_i64()
+                .and_then(|at| usize::try_from(at - start).ok())
+                .filter(|wave| *wave < 2)
+            else {
+                continue;
+            };
+            for spark in tick["hit_particles"].as_array().into_iter().flatten() {
+                let spark = recorded_spark(spark, geometry);
+                check_spread(geometry, spark.d, spark.off, &mut norms);
+                births[spark.kind] += 1;
+                waves[wave] += 1;
+            }
+        }
+        (births, waves, norms)
+    }
+
+    fn our_births(
+        particles: &mut Particles,
+        world: &World,
+        geometry: Geometry,
+    ) -> ([usize; 2], [usize; 3], Vec<f64>) {
+        let mut births = [0; 2];
+        let mut waves = [0; 3];
+        let mut norms = Vec::new();
+        for (tick, wave) in waves.iter_mut().enumerate() {
+            if tick > 0 {
+                particles.tick(world);
+            }
+            let sparks = own_sparks(particles, geometry);
+            *wave = sparks.len();
+            for spark in sparks {
+                check_spread(geometry, spark.d, spark.off, &mut norms);
+                births[spark.kind] += 1;
+            }
+        }
+        (births, waves, norms)
+    }
+
+    fn same_sprites(ours: [usize; 2], vanilla: [usize; 2]) -> bool {
+        ours.map(|count| count > 0) == vanilla.map(|count| count > 0)
+    }
+
+    #[test]
+    fn hit_particles_on_every_target_match_the_vanilla_recordings() -> anyhow::Result<()> {
+        const PLAYER: EntityKind = EntityKind::Player { uuid: 0 };
+        let mob = |kind| EntityKind::Mob { kind };
+        let cases = [
+            (
+                include_str!("../tests/fixtures/critical_plain_zombie.json"),
+                mob(54),
+                None,
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_plain_pig.json"),
+                mob(90),
+                None,
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_sharpness_zombie.json"),
+                mob(54),
+                Some(SHARPNESS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_sharpness_spider.json"),
+                mob(52),
+                Some(SHARPNESS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_zombie.json"),
+                mob(54),
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_skeleton.json"),
+                mob(51),
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_pigzombie.json"),
+                mob(57),
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_spider.json"),
+                mob(52),
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_pig.json"),
+                mob(90),
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_smite_player.json"),
+                PLAYER,
+                Some(SMITE),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_zombie.json"),
+                mob(54),
+                Some(BANE_OF_ARTHROPODS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_spider.json"),
+                mob(52),
+                Some(BANE_OF_ARTHROPODS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_cavespider.json"),
+                mob(59),
+                Some(BANE_OF_ARTHROPODS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_silverfish.json"),
+                mob(60),
+                Some(BANE_OF_ARTHROPODS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_endermite.json"),
+                mob(67),
+                Some(BANE_OF_ARTHROPODS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_blindness_plain.json"),
+                PLAYER,
+                None,
+                true,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_blindness_sharpness.json"),
+                mob(54),
+                Some(SHARPNESS),
+                true,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_ladder_plain.json"),
+                mob(54),
+                None,
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_ladder_sharpness.json"),
+                mob(54),
+                Some(SHARPNESS),
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_water_plain.json"),
+                mob(54),
+                None,
+                false,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_water_sharpness.json"),
+                mob(54),
+                Some(SHARPNESS),
+                false,
+            ),
+        ];
+        for (trace, kind, enchantment, blind) in cases {
+            let trace: Value = serde_json::from_str(trace)?;
+            let name = trace["scenario"].as_str().unwrap_or_default().to_owned();
+            let geometry = geometry_of(&trace)?;
+            let (width, height) = entity_dimensions(kind);
+            assert_eq!((width, height), (geometry.width, geometry.height), "{name}");
+            let mut world = target_of(kind);
+            holding(&mut world, enchantment);
+            if blind {
+                world.effects.apply(mako_world::inventory::Effect {
+                    id: BLINDNESS,
+                    amplifier: 0,
+                    duration: 1000,
+                });
+            }
+            let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+            for start in [1, 7] {
+                player.on_ground = start == 1;
+                player.fall_distance = if player.on_ground { 0.0 } else { 2.0 };
+                let mut particles = Particles::new();
+                particles.attack(&world, &player, 90000);
+                let (born, waves, norms) = our_births(&mut particles, &world, geometry);
+                let (vanilla, vanilla_waves, vanilla_norms) =
+                    recorded_births(&trace, start, geometry);
+                assert!(
+                    same_sprites(born, vanilla),
+                    "{name} at tick {start}: ours {born:?}, vanilla {vanilla:?}"
+                );
+                assert_eq!(waves[2], 0, "{name}");
+                let emitters = born.iter().filter(|count| **count > 0).count();
+                if emitters == 0 {
+                    assert!(vanilla_waves == [0, 0], "{name}");
+                } else {
+                    assert!((2..=32).contains(&waves[0]), "{name}");
+                    assert!((1..=16).contains(&waves[1]), "{name}");
+                    assert!((2..=32).contains(&vanilla_waves[0]), "{name}");
+                    assert!((1..=16).contains(&vanilla_waves[1]), "{name}");
+                }
+                let mean = |norms: &[f64]| norms.iter().sum::<f64>() / norms.len().max(1) as f64;
+                assert!(
+                    norms.is_empty() || (0.55..=0.95).contains(&mean(&norms)),
+                    "{name}"
+                );
+                assert!(
+                    vanilla_norms.is_empty() || (0.55..=0.95).contains(&mean(&vanilla_norms)),
+                    "{name}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn animation_packets_on_a_mob_match_the_vanilla_recording() -> anyhow::Result<()> {
+        let trace: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/critical_animation_zombie.json"
+        ))?;
+        let geometry = geometry_of(&trace)?;
+        let kind = EntityKind::Mob { kind: 54 };
+        assert_eq!(entity_dimensions(kind), (geometry.width, geometry.height));
+        let world = target_of(kind);
+        for (start, animation, cell) in
+            [(1, ANIMATION_CRITICAL, 0), (5, ANIMATION_MAGIC_CRITICAL, 1)]
+        {
+            let mut particles = Particles::new();
+            particles.apply(
+                &[ParticleEvent::Animation {
+                    entity: 90000,
+                    kind: animation,
+                }],
+                [0.0; 3],
+                &world,
+            );
+            let (born, waves, _) = our_births(&mut particles, &world, geometry);
+            let (vanilla, vanilla_waves, _) = recorded_births(&trace, start, geometry);
+            let mut expected = [0; 2];
+            expected[cell] = 1;
+            assert!(same_sprites(born, expected));
+            assert!(same_sprites(vanilla, expected));
+            assert_eq!(waves[2], 0);
+            assert!((2..=32).contains(&waves[0]) && (1..=16).contains(&waves[1]));
+            assert!((2..=32).contains(&vanilla_waves[0]) && (1..=16).contains(&vanilla_waves[1]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn own_hits_on_mobs_show_only_when_always_show_is_on() {
+        let mut world = target_of(EntityKind::Mob { kind: 54 });
+        holding(&mut world, Some(SHARPNESS));
+        let player = falling_player();
+        let mut vanilla = Particles::new();
+        vanilla.attack(&world, &player, 90000);
+        assert!(vanilla.system.is_empty());
+        let mut shown = Particles::new();
+        shown.hit_style = crit_style(1, 1, true, 1.0);
+        shown.attack(&world, &player, 90000);
+        assert!(sparks(&shown, [1, 4]) > 0 && sparks(&shown, [2, 4]) > 0);
+    }
+
+    #[test]
+    fn plain_crit_on_a_player_needs_air_and_no_blindness() {
+        let mut world = target_world(true);
+        let mut player = falling_player();
+        let hit = |world: &World, player: &Player| {
+            let mut particles = Particles::new();
+            particles.attack(world, player, 90000);
+            (
+                sparks(&particles, [1, 4]) > 0,
+                sparks(&particles, [2, 4]) > 0,
+            )
+        };
+        assert_eq!(hit(&world, &player), (true, true));
+        player.in_water = true;
+        assert_eq!(hit(&world, &player), (false, true));
+        player.in_water = false;
+        world.effects.apply(mako_world::inventory::Effect {
+            id: BLINDNESS,
+            amplifier: 0,
+            duration: 100,
+        });
+        assert_eq!(hit(&world, &player), (false, true));
     }
 
     #[test]
