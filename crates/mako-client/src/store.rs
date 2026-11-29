@@ -7,9 +7,7 @@ pub const CAPE_H: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
-    Reward(&'static str),
     Code,
-    Soon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,9 +26,7 @@ impl Item {
 
     pub fn note(&self) -> &'static str {
         match self.offer {
-            Offer::Reward(note) => note,
             Offer::Code => "With a code",
-            Offer::Soon => "Soon",
         }
     }
 }
@@ -51,50 +47,13 @@ const fn cape(
     }
 }
 
-pub const ITEMS: [Item; 6] = [
-    cape(
-        "Mako Beta cape",
-        "For the first beta players.",
-        Offer::Reward("Beta players"),
-        CapeChoice::MakoBeta,
-        "mako_beta",
-    ),
-    cape(
-        "Invited cape",
-        "For players a friend invited.",
-        Offer::Code,
-        CapeChoice::Invited,
-        "mako_invited",
-    ),
-    cape(
-        "Abyss cape",
-        "A light in the deep.",
-        Offer::Soon,
-        CapeChoice::Abyss,
-        "mako_abyss",
-    ),
-    cape(
-        "Koi cape",
-        "Swims upstream.",
-        Offer::Soon,
-        CapeChoice::Koi,
-        "mako_koi",
-    ),
-    cape(
-        "Storm cape",
-        "Thunder over open water.",
-        Offer::Soon,
-        CapeChoice::Storm,
-        "mako_storm",
-    ),
-    cape(
-        "Sunset cape",
-        "The last light of the day.",
-        Offer::Soon,
-        CapeChoice::Sunset,
-        "mako_sunset",
-    ),
-];
+pub const ITEMS: [Item; 1] = [cape(
+    "Mako Beta cape",
+    "For players who report a bug.",
+    Offer::Code,
+    CapeChoice::MakoBeta,
+    "mako_beta",
+)];
 
 type Pixels = Vec<(u8, u8, u32)>;
 
