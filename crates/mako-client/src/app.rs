@@ -2257,6 +2257,7 @@ impl App {
             MenuEvent::Options => self.options_menu.open(false, None),
             MenuEvent::Themes => self.mod_menu.open_themes(),
             MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
+            MenuEvent::Locker => self.mod_menu.open_locker(),
             MenuEvent::Import => {
                 if let Some(source) = self.import_offer_source.take() {
                     self.mod_menu.set_options(&self.game_options);

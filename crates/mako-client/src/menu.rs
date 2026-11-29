@@ -256,6 +256,7 @@ pub enum MenuEvent {
     Options,
     Themes,
     Mods,
+    Locker,
     Import,
     ImportLater,
     Accounts,
@@ -396,6 +397,7 @@ enum Action {
     Options,
     Themes,
     Mods,
+    Locker,
     Quit,
     Join,
     Direct,
@@ -938,12 +940,27 @@ impl Menu {
                 items.push(item(
                     cx - 100.0,
                     top + 48.0,
-                    98.0,
+                    64.0,
                     "Themes",
                     true,
                     Action::Themes,
                 ));
-                items.push(item(cx + 2.0, top + 48.0, 98.0, "Mods", true, Action::Mods));
+                items.push(item(
+                    cx - 32.0,
+                    top + 48.0,
+                    64.0,
+                    "Mods",
+                    true,
+                    Action::Mods,
+                ));
+                items.push(item(
+                    cx + 36.0,
+                    top + 48.0,
+                    64.0,
+                    "Locker",
+                    true,
+                    Action::Locker,
+                ));
                 items.push(item(
                     cx - 100.0,
                     top + options_offset,
@@ -1418,6 +1435,7 @@ impl Menu {
             (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
             (Action::Mods, _) => return Some(MenuEvent::Mods),
+            (Action::Locker, _) => return Some(MenuEvent::Locker),
             (Action::ImportNow, _) => {
                 self.import_offer = None;
                 return Some(MenuEvent::Import);
@@ -3164,15 +3182,18 @@ mod tests {
                 "Multiplayer",
                 "Themes",
                 "Mods",
+                "Locker",
                 "Options...",
                 "Quit Game"
             ]
         );
         assert_eq!(all[2].rect.y - all[1].rect.y, 24.0);
         assert_eq!(all[2].rect.y, all[3].rect.y);
-        assert_eq!(all[4].rect.y, all[5].rect.y);
-        assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
-        assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
+        assert_eq!(all[3].rect.y, all[4].rect.y);
+        assert_eq!(all[4].rect.x + all[4].rect.w, all[1].rect.x + all[1].rect.w);
+        assert_eq!(all[5].rect.y, all[6].rect.y);
+        assert_eq!(all[5].rect.y - all[2].rect.y, 36.0);
+        assert!(all[6].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

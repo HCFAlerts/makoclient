@@ -18,6 +18,7 @@ pub(super) const DRAG_DEGREES: f32 = 0.8;
 const STAGE_SHARE: f32 = 0.46;
 const STAGE_MIN_W: f32 = 150.0;
 const STAGE_MAX_W: f32 = 270.0;
+const STAGE_MAX_W_SCREEN: f32 = 420.0;
 const COLUMN_GAP: f32 = 16.0;
 const TILE_GAP: f32 = 8.0;
 const TILE_RATIO: f32 = 1.3;
@@ -160,8 +161,13 @@ impl ModMenu {
             .max(STORE_BUTTON_H);
         let foot = Rect::new(body.x, body.y + body.h - foot_h, body.w, foot_h);
         let top_h = (foot.y - FOOT_GAP - body.y).max(0.0);
+        let max_w = if self.locker_only {
+            STAGE_MAX_W_SCREEN
+        } else {
+            STAGE_MAX_W
+        };
         let stage_w = (body.w * STAGE_SHARE)
-            .clamp(STAGE_MIN_W, STAGE_MAX_W)
+            .clamp(STAGE_MIN_W, max_w)
             .min(body.w)
             .floor();
         let stage = Rect::new(body.x, body.y, stage_w, top_h);
