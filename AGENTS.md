@@ -2,12 +2,14 @@
 
 Mako Client is a free, open-source (GPL-3.0) Minecraft: Java Edition PvP client written in Rust. Own engine. Multiplayer, plus singleplayer in an in-memory Rust world inside the client (no Java, no official server). First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
 
-Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md`. Decisions: `docs/decisions.md`.
+Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md`. Decisions: `docs/decisions.md`. Contributors: also read `CONTRIBUTING.md`.
+
+**Maintainer sections.** "Start of every session", "End of every task" steps 4 to 7 and "Updates to the founder" apply only when you work for the maintainer on their own machines, that is when `git config user.email` is `205965768+Jan1k1@users.noreply.github.com`. Everyone else skips them: work on a branch in your fork and open a pull request.
 
 ## Language
 
 - Write everything in the repo in **English**: code, docs, plans, issues, commit messages, PR descriptions.
-- Talk to the founder in the language they use (usually Czech).
+- Talk to the person you work for in the language they use (the maintainer usually uses Czech).
 
 ## Build environment
 
@@ -48,7 +50,7 @@ For launcher and client releases, update the Dev build first. Publish an officia
 
 The main session (not every subagent) posts a status update to the founder's Discord webhook at the end of every session and after every larger batch of work (merges, Dev builds, blockers).
 
-- The webhook URL is a secret. It lives only in `~/.config/mako/discord-webhook` on each machine (Windows: `%USERPROFILE%\.config\mako\discord-webhook`). Never commit, log, print or paste it anywhere. If the file is missing, ask the founder for the URL and save it there.
+- The webhook URL is a secret. It lives only in `~/.config/mako/discord-webhook` on each machine (Windows: `%USERPROFILE%\.config\mako\discord-webhook`). Never commit, log, print or paste it anywhere. If the file is missing, skip the update.
 - Post one message with one embed (`POST <url>?wait=true`, JSON, UTF-8). Write it in simple Czech, short lines, no secrets or tokens.
   - `username`: `Mako Dev`. `title`: one line, what happened. `color`: green `5763719` all good, yellow `16705372` waiting or partly done, red `15548997` blocked or broken. `timestamp`: now, ISO 8601. `footer.text`: machine and branch.
   - `fields` (each `inline: false`): **Hotovo** (merged or finished, with PR links), **Běží / rozdělané** (open PRs and their state), **Čeká na tebe** (founder decisions or tests, or "nic"), **Prompt na pokračování** (a code block with the exact prompt the founder pastes into the next session, for example ```pokračuj podle #313```).
@@ -57,9 +59,10 @@ The main session (not every subagent) posts a status update to the founder's Dis
 
 ## Authorship
 
-- Commits are authored by the founder only, using the git identity already configured on the machine. Never change `user.name` or `user.email`.
-- Never add `Co-authored-by`, `Generated with`, "made by AI" or any mention of Claude, ChatGPT, Codex, Copilot or other AI tools to commits, PR descriptions, code or comments.
-- The only mention of AI help is the one disclosure line in `README.md` and on the website. Do not add others.
+- Use the git identity already configured on the machine. Never change `user.name` or `user.email`.
+- AI tools are welcome. Every pull request says how AI was used, in its "AI use" section (see `.github/pull_request_template.md`): which tool and what it did, or "none".
+- Whoever opens the pull request has read every changed line and ran the checks it lists. Report real results, including failures and what was not run.
+- Commit messages, code and comments name no AI tool: no `Co-authored-by` or `Generated with` lines for AI tools. The disclosure lives in the pull request.
 - `.githooks/commit-msg` rejects such commit messages. Do not bypass it (`--no-verify` is forbidden).
 
 ## Hard rules (never break)

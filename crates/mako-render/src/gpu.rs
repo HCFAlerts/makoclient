@@ -620,6 +620,25 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+pub struct OpenedGpu {
+    surface: wgpu::Surface<'static>,
+    gpu: Gpu,
+    config: wgpu::SurfaceConfiguration,
+    pacing: Option<Pacing>,
+    present_modes: Vec<wgpu::PresentMode>,
+    size: (u32, u32),
+    vsync: bool,
+    refresh_millihertz: Option<u32>,
+    adapter_time: Duration,
+    device_time: Duration,
+}
+
+impl OpenedGpu {
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.gpu.adapter_info
+    }
+}
+
 impl Renderer {
     pub async fn new(
         instance: &wgpu::Instance,
@@ -630,6 +649,17 @@ impl Renderer {
         refresh_millihertz: Option<u32>,
     ) -> Result<Self, RenderError> {
         check_atlas(atlas)?;
+        let opened = Self::connect(instance, surface, size, vsync, refresh_millihertz).await?;
+        Self::from_opened(opened, atlas)
+    }
+
+    pub async fn connect(
+        instance: &wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: (u32, u32),
+        vsync: bool,
+        refresh_millihertz: Option<u32>,
+    ) -> Result<OpenedGpu, RenderError> {
         let begun = Instant::now();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -667,12 +697,40 @@ impl Renderer {
             adapter_info,
             multi_draw: multi_draw_supported(&adapter),
         };
+        Ok(OpenedGpu {
+            surface,
+            gpu,
+            config,
+            pacing,
+            present_modes: capabilities.present_modes,
+            size,
+            vsync,
+            refresh_millihertz,
+            adapter_time: found,
+            device_time: opened - found,
+        })
+    }
+
+    pub fn from_opened(opened: OpenedGpu, atlas: &BlockAtlas) -> Result<Self, RenderError> {
+        check_atlas(atlas)?;
+        let OpenedGpu {
+            surface,
+            gpu,
+            config,
+            pacing,
+            present_modes,
+            size,
+            vsync,
+            refresh_millihertz,
+            adapter_time,
+            device_time,
+        } = opened;
         let built = Instant::now();
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
         log::info!(
             "renderer: adapter {:.1} ms, device {:.1} ms, pipelines and buffers {:.1} ms",
-            found.as_secs_f64() * 1000.0,
-            (opened - found).as_secs_f64() * 1000.0,
+            adapter_time.as_secs_f64() * 1000.0,
+            device_time.as_secs_f64() * 1000.0,
             built.elapsed().as_secs_f64() * 1000.0
         );
         renderer.worker = Worker::spawn(
@@ -682,7 +740,7 @@ impl Renderer {
             renderer.latency.clone(),
         );
         renderer.queue.set_deferred(renderer.worker.is_some());
-        renderer.present_modes = capabilities.present_modes;
+        renderer.present_modes = present_modes;
         renderer.refresh_millihertz = refresh_millihertz;
         renderer.vsync = vsync;
         Ok(renderer)
