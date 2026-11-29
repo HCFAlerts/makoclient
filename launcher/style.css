@@ -1541,20 +1541,6 @@ img.client-logo {
 .btn.danger:hover:not(:disabled) {
   background: rgba(255, 107, 120, 0.26);
 }
-.mods-howto {
-  display: flex;
-  align-items: center;
-  gap: 1rem 1.25rem;
-  flex-wrap: wrap;
-  padding: 1rem 1.5rem;
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-lg);
-}
-.mods-howto p {
-  color: var(--soft);
-  font-size: 0.9375rem;
-}
 kbd {
   flex: none;
   padding: 0.25rem 0.625rem;
@@ -1566,42 +1552,6 @@ kbd {
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
-}
-.mods-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
-}
-.filter-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0;
-  color: var(--muted);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  transition: color 0.16s;
-}
-.filter-button span {
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 400;
-}
-.filter-button:hover {
-  color: var(--text);
-}
-.filter-button[aria-pressed="true"] {
-  color: var(--text);
-  text-shadow: 0 0 12px rgba(7, 114, 254, 0.55);
-}
-.filter-button[aria-pressed="true"] span {
-  color: var(--accent-bright);
-}
-.filter-button:focus-visible {
-  outline: 2px solid var(--accent-bright);
-  outline-offset: 4px;
-  border-radius: 4px;
 }
 .mod-grid {
   display: grid;
@@ -1631,12 +1581,164 @@ kbd {
   font-size: 0.8125rem;
   line-height: 1.45;
 }
-.mod-category {
-  color: var(--accent-bright);
-  font-size: 0.6875rem;
+.mods-page {
+  position: relative;
+}
+.mods-lede code,
+.mods-drop code {
+  font-size: 0.875em;
+  color: var(--soft);
+}
+.mods-lede kbd {
+  margin: 0 0.125rem;
+}
+.mods-search {
+  position: relative;
+  display: block;
+  max-width: 32rem;
+}
+.mods-search > span {
+  position: absolute;
+  top: 50%;
+  left: 0.875rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.mods-search svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#mod-search {
+  width: 100%;
+  padding-left: 2.625rem;
+}
+.mods-section {
+  display: grid;
+  gap: 0.875rem;
+}
+.mods-section[hidden] {
+  display: none;
+}
+.mods-section h2 {
+  font-size: 1.0625rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+}
+.mods-section h2 span {
+  margin-left: 0.25rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.mods-empty {
+  padding: 1.5rem;
+  background: var(--surface);
+  border: 1px dashed var(--edge);
+  border-radius: var(--radius-lg);
+  color: var(--muted);
+  font-size: 0.9375rem;
+  text-align: center;
+}
+.mods-empty[hidden] {
+  display: none;
+}
+.mod-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.mod-head {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-width: 0;
+}
+.mod-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  overflow: hidden;
+  background: var(--surface-3);
+  border-radius: var(--radius);
+  color: var(--accent-bright);
+  font-family: var(--brand-font);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.mod-icon.photo {
+  background: var(--photo) center / cover no-repeat;
+  image-rendering: pixelated;
+}
+.mod-names {
+  display: grid;
+  min-width: 0;
+}
+.mod-names h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mod-by {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.mod-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: auto;
+}
+.mod-tags {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.mod-tag {
+  padding: 0.125rem 0.5rem;
+  background: var(--surface-2);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  color: var(--soft);
+  font-size: 0.75rem;
+}
+.mod-action {
+  flex: none;
+  margin-left: auto;
+}
+.mods-busy .mod-action,
+.mods-busy #mod-add {
+  pointer-events: none;
+  opacity: 0.6;
+}
+.mods-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  background: rgba(var(--night), 0.82);
+  border: 2px dashed var(--accent-bright);
+  border-radius: var(--radius-lg);
+  pointer-events: none;
+}
+.mods-drop[hidden] {
+  display: none;
+}
+.mods-drop p {
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 600;
 }
 
 .settings-page {

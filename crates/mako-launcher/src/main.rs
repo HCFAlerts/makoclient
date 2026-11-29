@@ -12,6 +12,7 @@ mod import;
 mod keychain;
 mod link;
 mod mods;
+mod peakstone;
 mod preferences;
 mod process;
 mod quick_setup;
@@ -411,6 +412,50 @@ fn remove_server(
 async fn version_art(app: tauri::AppHandle, line: String) -> Option<String> {
     let cache = app.path().app_cache_dir().ok()?.join("version-art");
     tauri::async_runtime::spawn_blocking(move || version_art::load(&line, &cache))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+async fn mod_catalog(
+    game_version: String,
+) -> std::result::Result<mako_peakstone::mods::Catalog, String> {
+    tauri::async_runtime::spawn_blocking(move || peakstone::catalog(&game_version))
+        .await
+        .map_err(|_| "Could not load the mods.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn install_mod(id: String, game_version: String) -> std::result::Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || peakstone::install(&id, &game_version))
+        .await
+        .map_err(|_| "Could not install the mod.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn add_own_mod(request: tauri::ipc::Request<'_>) -> std::result::Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Send the mod file as bytes.".to_string());
+    };
+    let game_version = request
+        .headers()
+        .get("Mako-Game-Version")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| "No game version was given.".to_string())?;
+    peakstone::add_local(bytes.clone(), game_version).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn remove_mod(id: String, local: bool, game_version: String) -> std::result::Result<(), String> {
+    peakstone::remove(&id, local, &game_version).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn mod_icon(id: String, local: bool, game_version: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || peakstone::icon(&id, local, &game_version))
         .await
         .ok()
         .flatten()
@@ -1002,7 +1047,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

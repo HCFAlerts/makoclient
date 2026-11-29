@@ -110,3 +110,14 @@ pub fn installed(root: &Path, game_version: &str) -> io::Result<Vec<(String, Str
     out.sort();
     Ok(out)
 }
+
+/// Removes every stored version of `id` for a game version. Removing a mod that is not there is not an error.
+pub fn remove(root: &Path, game_version: &str, id: &str) -> io::Result<()> {
+    if !valid_game_version(game_version) || !valid_id(id) {
+        return Err(invalid("not a valid game version or id"));
+    }
+    match fs::remove_dir_all(root.join(game_version).join(id)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}

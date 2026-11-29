@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 use std::io::{Cursor, Write};
 
-use mako_peakstone::catalog::{FileRef, Project, Snapshot, Version};
+use mako_peakstone::catalog::{BASE_URL, FileRef, Project, Snapshot, Version};
 use mako_peakstone::link::parse_install_link;
-use mako_peakstone::package::{PackageError, TrustedKey, verify_package};
-use mako_peakstone::store::{install, installed, package_path};
+use mako_peakstone::package::{PackageError, TrustedKey, verify_local, verify_package};
+use mako_peakstone::store::{install, installed, package_path, remove};
 use mako_peakstone::sync::{Fetch, Reply, Synced, sync};
 use sha2::{Digest, Sha256};
 
@@ -286,7 +286,10 @@ impl Fake {
 
 impl Fetch for Fake {
     fn get(&self, url: &str, if_none_match: Option<&str>) -> Result<Reply, String> {
-        assert_eq!(url, "https://peakstone.app/api/mako/v1/snapshot.json");
+        assert!(
+            url == "https://peakstone.app/api/mako/v1/snapshot.json"
+                || url == "https://staging.example/snapshot.json"
+        );
         self.seen
             .borrow_mut()
             .push(if_none_match.map(str::to_owned));
@@ -307,9 +310,9 @@ fn sync_keeps_the_last_good_catalog() {
     let cache = tempfile::tempdir().unwrap();
     let dir = cache.path();
 
-    assert!(sync(&Fake::new(vec![Err("offline".to_owned())]), dir).is_err());
+    assert!(sync(&Fake::new(vec![Err("offline".to_owned())]), BASE_URL, dir).is_err());
 
-    let (s, how) = sync(&Fake::new(vec![ok("c_000005", "\"a\"")]), dir).unwrap();
+    let (s, how) = sync(&Fake::new(vec![ok("c_000005", "\"a\"")]), BASE_URL, dir).unwrap();
     assert_eq!((s.cursor.as_str(), how), ("c_000005", Synced::Fresh));
 
     let fake = Fake::new(vec![Ok(Reply {
@@ -317,7 +320,7 @@ fn sync_keeps_the_last_good_catalog() {
         etag: None,
         body: vec![],
     })]);
-    let (s, how) = sync(&fake, dir).unwrap();
+    let (s, how) = sync(&fake, BASE_URL, dir).unwrap();
     assert_eq!((s.cursor.as_str(), how), ("c_000005", Synced::Unchanged));
     assert_eq!(fake.seen.borrow()[0].as_deref(), Some("\"a\""));
 
@@ -335,12 +338,12 @@ fn sync_keeps_the_last_good_catalog() {
         }),
         ok("c_000004", "\"old\""),
     ] {
-        let (s, how) = sync(&Fake::new(vec![reply]), dir).unwrap();
+        let (s, how) = sync(&Fake::new(vec![reply]), BASE_URL, dir).unwrap();
         assert_eq!(s.cursor, "c_000005");
         assert!(matches!(how, Synced::Offline(_)), "{how:?}");
     }
 
-    let (s, how) = sync(&Fake::new(vec![ok("c_000009", "\"b\"")]), dir).unwrap();
+    let (s, how) = sync(&Fake::new(vec![ok("c_000009", "\"b\"")]), BASE_URL, dir).unwrap();
     assert_eq!((s.cursor.as_str(), how), ("c_000009", Synced::Fresh));
 }
 
@@ -475,4 +478,59 @@ fn every_trusted_key_decodes() {
             key.id
         );
     }
+}
+
+#[test]
+fn a_staging_base_is_used_as_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, how) = sync(
+        &Fake::new(vec![ok("c_000001", "\"s\"")]),
+        "https://staging.example/",
+        tmp.path(),
+    )
+    .unwrap();
+    assert_eq!(how, Synced::Fresh);
+}
+
+#[test]
+fn own_mods_install_without_a_signature_but_with_every_other_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = verify_local(package(&manifest("my-hud", "0.1.0", &["hud"]))).unwrap();
+    assert_eq!(good.manifest.id, "my-hud");
+    install(tmp.path(), "1.8.9", &good).unwrap();
+    assert_eq!(
+        installed(tmp.path(), "1.8.9").unwrap(),
+        vec![("my-hud".to_owned(), "0.1.0".to_owned())]
+    );
+    remove(tmp.path(), "1.8.9", "my-hud").unwrap();
+    remove(tmp.path(), "1.8.9", "my-hud").unwrap();
+    assert!(installed(tmp.path(), "1.8.9").unwrap().is_empty());
+
+    assert_eq!(
+        verify_local(package(&manifest("my-hud", "0.1.0", &["network"]))).unwrap_err(),
+        PackageError::Permission("network".to_owned())
+    );
+    assert!(matches!(
+        verify_local(package(&manifest("My HUD", "0.1.0", &["hud"]))).unwrap_err(),
+        PackageError::Manifest(_)
+    ));
+    assert!(matches!(
+        verify_local(package(&manifest_with(
+            "my-hud",
+            "0.1.0",
+            &["1.8.9"],
+            &["hud"],
+            "icon.png"
+        )))
+        .unwrap_err(),
+        PackageError::Manifest(_)
+    ));
+    assert_eq!(
+        verify_local(b"not a zip".to_vec()).unwrap_err(),
+        PackageError::Zip
+    );
+    assert_eq!(
+        verify_local(vec![0; 25 * 1024 * 1024 + 1]).unwrap_err(),
+        PackageError::TooLarge
+    );
 }
