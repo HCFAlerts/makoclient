@@ -2,8 +2,11 @@ use std::sync::OnceLock;
 
 use crate::cosmetics::CapeChoice;
 
-pub const CAPE_W: usize = 10;
-pub const CAPE_H: usize = 16;
+pub const CAPE_W: usize = 30;
+pub const CAPE_H: usize = 48;
+const BACK_W: usize = 10;
+const BACK_H: usize = 16;
+const PIXEL_SPAN: u8 = (CAPE_W / BACK_W) as u8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
@@ -55,9 +58,10 @@ pub const ITEMS: [Item; 1] = [cape(
     "mako_beta",
 )];
 
-type Pixels = Vec<(u8, u8, u32)>;
+pub type Pixel = (u8, u8, u8, u32);
+type Pixels = Vec<Pixel>;
 
-pub fn cape_back(choice: CapeChoice) -> &'static [(u8, u8, u32)] {
+pub fn cape_back(choice: CapeChoice) -> &'static [Pixel] {
     static PIXELS: OnceLock<Vec<(CapeChoice, Pixels)>> = OnceLock::new();
     PIXELS
         .get_or_init(|| {
@@ -72,17 +76,58 @@ pub fn cape_back(choice: CapeChoice) -> &'static [(u8, u8, u32)] {
 }
 
 fn back_pixels(choice: CapeChoice) -> Option<Pixels> {
+    if let Some(hd) = choice.hd() {
+        return hd_pixels(&mako_assets::decode_png(hd.frames).ok()?);
+    }
     let (_, bytes) = choice.texture()?;
     let image = mako_assets::player_cape(bytes).ok()?;
-    let mut pixels = Vec::with_capacity(CAPE_W * CAPE_H);
-    for y in 0..CAPE_H {
-        for x in 0..CAPE_W {
+    let mut pixels = Vec::with_capacity(BACK_W * BACK_H);
+    for y in 0..BACK_H {
+        for x in 0..BACK_W {
             let at = ((y + 1) * image.width as usize + x + 1) * 4;
             let texel = image.rgba.get(at..at + 4)?;
             if texel[3] >= 128 {
-                let color =
-                    u32::from(texel[0]) << 16 | u32::from(texel[1]) << 8 | u32::from(texel[2]);
-                pixels.push((x as u8, y as u8, color));
+                let span = usize::from(PIXEL_SPAN);
+                pixels.push((
+                    (x * span) as u8,
+                    (y * span) as u8,
+                    PIXEL_SPAN,
+                    rgb_of(texel),
+                ));
+            }
+        }
+    }
+    Some(pixels)
+}
+
+fn rgb_of(texel: &[u8]) -> u32 {
+    u32::from(texel[0]) << 16 | u32::from(texel[1]) << 8 | u32::from(texel[2])
+}
+
+fn hd_pixels(frames: &mako_assets::Image) -> Option<Pixels> {
+    let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
+    let (block_w, block_h) = (front_w as usize / CAPE_W, front_h as usize / CAPE_H);
+    let width = frames.width as usize;
+    if frames.width < front_w || frames.height < front_h || block_w == 0 || block_h == 0 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(CAPE_W * CAPE_H);
+    for y in 0..CAPE_H {
+        for x in 0..CAPE_W {
+            let mut sum = [0u32; 4];
+            for dy in 0..block_h {
+                for dx in 0..block_w {
+                    let at = ((y * block_h + dy) * width + x * block_w + dx) * 4;
+                    let texel = frames.rgba.get(at..at + 4)?;
+                    for (total, &value) in sum.iter_mut().zip(texel) {
+                        *total += u32::from(value);
+                    }
+                }
+            }
+            let count = (block_w * block_h) as u32;
+            let mean = sum.map(|total| (total / count) as u8);
+            if mean[3] >= 128 {
+                pixels.push((x as u8, y as u8, 1, rgb_of(&mean)));
             }
         }
     }

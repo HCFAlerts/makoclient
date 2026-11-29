@@ -51,7 +51,7 @@ fn cape_unit(ui: &Ui, height: f32) -> f32 {
 
 pub(super) fn cape_art(
     ui: &mut Ui,
-    pixels: &[(u8, u8, u32)],
+    pixels: &[crate::store::Pixel],
     center: (f32, f32),
     height: f32,
     opacity: f32,
@@ -61,12 +61,13 @@ pub(super) fn cape_art(
     let left = center.0 - unit * CAPE_W as f32 / 2.0;
     let top = center.1 - unit * CAPE_H as f32 / 2.0;
     let snap = |v: f32| (v * scale).round() / scale;
-    for &(px, py, color) in pixels {
+    for &(px, py, span, color) in pixels {
+        let size = unit * f32::from(span);
         ui.rect(
             snap(left + f32::from(px) * unit),
             snap(top + f32::from(py) * unit),
-            unit,
-            unit,
+            size,
+            size,
             rgba(color, opacity),
             0.0,
         );

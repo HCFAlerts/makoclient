@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,13 @@ struct CapeInfo {
     item: &'static str,
     key: &'static str,
     png: &'static [u8],
+    hd: Option<HdArt>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HdArt {
+    pub frames: &'static [u8],
+    pub frame: std::time::Duration,
 }
 
 static MAKO_BETA: CapeInfo = CapeInfo {
@@ -28,6 +35,10 @@ static MAKO_BETA: CapeInfo = CapeInfo {
     item: "mako_beta",
     key: "mako-beta",
     png: include_bytes!("../assets/capes/mako-beta.png"),
+    hd: Some(HdArt {
+        frames: include_bytes!("../assets/capes/mako-beta-hd.png"),
+        frame: std::time::Duration::from_millis(125),
+    }),
 };
 
 impl CapeChoice {
@@ -63,11 +74,15 @@ impl CapeChoice {
             .find(|choice| choice.item() == Some(item))
     }
 
+    pub fn hd(self) -> Option<HdArt> {
+        self.info().and_then(|info| info.hd)
+    }
+
     pub fn texture(self) -> Option<(&'static str, &'static [u8])> {
         self.info().map(|info| (info.key, info.png))
     }
 
-    pub fn thumbnail(self) -> &'static [(u8, u8, u32)] {
+    pub fn thumbnail(self) -> &'static [crate::store::Pixel] {
         crate::store::cape_back(self)
     }
 
@@ -93,6 +108,68 @@ impl CapeChoice {
 }
 
 static CHOICE: AtomicU8 = AtomicU8::new(CapeChoice::None as u8);
+static HD_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn hd_ready() -> bool {
+    HD_READY.load(Ordering::Relaxed)
+}
+
+pub fn install_hd(renderer: &mut mako_render::Renderer) -> bool {
+    let Some(choice) = CapeChoice::ALL.into_iter().find(|c| c.hd().is_some()) else {
+        return false;
+    };
+    let (Some(hd), Some((_, png))) = (choice.hd(), choice.texture()) else {
+        return false;
+    };
+    let images = mako_assets::decode_png(hd.frames)
+        .and_then(|frames| Ok((frames, mako_assets::player_cape(png)?)));
+    let ready = match images {
+        Ok((frames, small)) => renderer.set_hd_cape(&hd_base(&small, &frames), frames, hd.frame),
+        Err(error) => {
+            log::warn!("cannot read the HD cape {}: {error}", choice.label());
+            false
+        }
+    };
+    HD_READY.store(ready, Ordering::Relaxed);
+    ready
+}
+
+fn hd_base(small: &mako_assets::Image, frames: &mako_assets::Image) -> mako_assets::Image {
+    let scale = mako_render::HD_CAPE_SCALE as usize;
+    let (width, height) = (
+        mako_render::HD_CAPE_WIDTH as usize,
+        mako_render::HD_CAPE_HEIGHT as usize,
+    );
+    let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
+    let (front_w, front_h) = (front_w as usize, front_h as usize);
+    let framed = frames.width as usize >= front_w && frames.height as usize >= front_h;
+    let mut rgba = vec![0u8; width * height * 4];
+    for (i, target) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % width, i / width);
+        let in_front = framed
+            && (scale..scale + front_w).contains(&x)
+            && (scale..scale + front_h).contains(&y);
+        let (source, at) = if in_front {
+            (
+                &frames.rgba,
+                ((y - scale) * frames.width as usize + x - scale) * 4,
+            )
+        } else {
+            (
+                &small.rgba,
+                ((y / scale) * small.width as usize + x / scale) * 4,
+            )
+        };
+        if let Some(texel) = source.get(at..at + 4) {
+            target.copy_from_slice(texel);
+        }
+    }
+    mako_assets::Image {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    }
+}
 static OWNED: AtomicU32 = AtomicU32::new(0);
 
 const OWNED_KNOWN: u32 = 1;
@@ -232,6 +309,49 @@ mod tests {
             assert_eq!(CapeChoice::from_item(choice.item().unwrap()), Some(choice));
         }
         assert!(CapeChoice::None.texture().is_none());
+    }
+
+    #[test]
+    fn the_hd_base_keeps_the_small_cape_and_puts_the_first_frame_on_the_front() {
+        let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
+        let scale = mako_render::HD_CAPE_SCALE;
+        let small = mako_assets::Image {
+            width: 64,
+            height: 32,
+            rgba: [10, 20, 30, 255].repeat(64 * 32),
+        };
+        let frames = mako_assets::Image {
+            width: front_w,
+            height: front_h,
+            rgba: [200, 100, 50, 255].repeat((front_w * front_h) as usize),
+        };
+        let base = hd_base(&small, &frames);
+        assert_eq!(
+            (base.width, base.height),
+            (mako_render::HD_CAPE_WIDTH, mako_render::HD_CAPE_HEIGHT)
+        );
+        let at = |x: u32, y: u32| {
+            let i = ((y * base.width + x) * 4) as usize;
+            &base.rgba[i..i + 4]
+        };
+        assert_eq!(at(0, 0), [10, 20, 30, 255]);
+        assert_eq!(at(scale, scale), [200, 100, 50, 255]);
+        assert_eq!(
+            at(scale + front_w - 1, scale + front_h - 1),
+            [200, 100, 50, 255]
+        );
+        assert_eq!(at(scale + front_w, scale), [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn the_mako_beta_hd_frames_decode_into_whole_front_faces() {
+        let hd = CapeChoice::MakoBeta.hd().unwrap();
+        let frames = mako_assets::decode_png(hd.frames).unwrap();
+        let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
+        assert_eq!(frames.width % front_w, 0);
+        assert_eq!(frames.height % front_h, 0);
+        assert!((frames.width / front_w) * (frames.height / front_h) > 1);
+        assert!(!hd.frame.is_zero());
     }
 
     #[test]
