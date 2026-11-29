@@ -686,8 +686,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
-        | "mods-sidebar" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
+        | "mods-sakura" | "mods-sidebar" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -748,6 +748,11 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     if matches!(name, "mods-mixed" | "mods-sakura") {
         config.set_favorite(mako_mods::KEYSTROKES, true);
         config.set_favorite(mako_mods::FPS, true);
+    }
+    if name == "mods-menu-icons" {
+        for (id, _) in crate::mod_menu::PIXEL_ICONS {
+            config.set_favorite(id, true);
+        }
     }
     for info in mako_mods::BUILTIN {
         let wanted = if name == "mods-mixed" {
