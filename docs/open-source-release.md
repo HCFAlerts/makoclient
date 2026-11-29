@@ -1,6 +1,6 @@
 # Open-source release: audit and plan
 
-Status: audit done 2026-11-29. Nothing is public yet. Decision pending from the founder.
+Status: 2026-11-29. Founder decisions made: GPL-3.0, history kept, backend private, the public repo `Jan1k1/makoclient` becomes the main repo. Preparation is merged on the private `main` (#615, #618, #620). **No announcement yet:** the repo goes public and the website is deployed together on launch day, chosen by the founder.
 
 Goal: release Mako Client for free under GPL-3.0, with no waitlist and no payment.
 
@@ -48,6 +48,9 @@ A mirror clone of `Jan1k1/mako-client` was scanned: all 241 branches, 9 tags and
 
 ## Plan
 
+Done on 2026-11-29: edaontop agreed to GPL-3.0 (through the founder). "Gero Rabenfeld" was a cloud agent's random git identity (3 small commits on 2026-11-14) and is mapped to the founder. Internal business docs (vision and market, marketing, money, next steps, risks, cosmetics backend, competitor and store plans) moved to `docs/internal/` in `Jan1k1/mako-backend`.
+
+
 1. Get edaontop's written agreement to GPL-3.0, and settle Gero Rabenfeld's 3 commits.
 2. Do **not** flip `Jan1k1/mako-client` to public. Making it public would also publish every issue, PR description and comment, which contain infrastructure notes, plus all `refs/pull/*` and the `devin-cloud/*` branches.
 3. Create a new public repository with only `main`:
@@ -64,3 +67,17 @@ A mirror clone of `Jan1k1/mako-client` was scanned: all 241 branches, 9 tags and
    - add a donation link if wanted;
    - add an in-game showcase video;
    - stop saying "the only 1.8.9 client in Rust".
+
+## Launch day
+
+1. Build the public copy from `main` with `git filter-repo`:
+   - strip `services/`, the Feather files and the moved internal docs from all history;
+   - rewrite author emails with a mailmap;
+   - replace the LAN address.
+2. Create `Jan1k1/makoclient` (public) and push `main`. Then set the repository up:
+   - require approval for workflow runs from outside contributors;
+   - allow auto-merge;
+   - protect `main`.
+3. CI: GitHub-hosted runners are free for public repositories, so move CI off the self-hosted pve runner. A self-hosted runner on a public repository can run code from strangers' pull requests.
+4. Deploy `mako-site` from `main` (the free-download site, #618). Publish a GitHub release with the Windows installer.
+5. Archive `Jan1k1/mako-client` (it stays private), then announce on Discord.
