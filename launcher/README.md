@@ -33,7 +33,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 - Client log: the latest 16 KB of client output, reloaded every second while the log is open.
 - Instance Settings: checker textures in the Dev build.
 - The launcher window hides while the game runs and comes back when the game exits, also after a crash. After a crash it shows "The game crashed" with Open report and Copy report (browser preview: `?session=crashed`, add `&sharing` for the sent text).
-- Beta gate: when the account Worker says `beta_gate` is on and the account has no `beta`, Play is replaced by "Get beta access" and "Join the waitlist" (browser preview: `?account=signed-in&beta=locked`, also `beta=checking` and `&offline`). Off by default. See [docs/launcher.md](../docs/launcher.md#beta-gate-2026-11-19).
+- Beta gate: when the account Worker says `beta_gate` is on and the account has no `beta`, Play is replaced by a short note and Check again (browser preview: `?account=signed-in&beta=locked`, also `beta=checking` and `&offline`). Off by default. See [docs/launcher.md](../docs/launcher.md#beta-gate-2026-11-19).
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.

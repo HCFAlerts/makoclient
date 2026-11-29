@@ -4915,12 +4915,6 @@ impl App {
         if outcome.save_settings {
             self.save_settings();
         }
-        if let Some(page) = outcome.store {
-            let url = crate::store::checkout_url(page, &self.player_name);
-            if let Err(error) = crate::links::open(&url) {
-                log::warn!("cannot open the store page: {error}");
-            }
-        }
         if outcome.closed && self.in_game && self.game_focused() {
             self.set_grab(true);
         }

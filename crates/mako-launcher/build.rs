@@ -25,7 +25,6 @@ const COMMANDS: &[&str] = &[
     "switch_account",
     "remove_account",
     "recheck_beta",
-    "open_beta_page",
     "stop_client",
     "read_client_log",
     "read_crash_report",

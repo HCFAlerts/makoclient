@@ -398,7 +398,7 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 ## Beta gate: 2026-11-19
 
 - After sign-in the launcher logs in to our account Worker (`crates/mako-launcher/src/beta.rs`, `mako-auth/src/backend.rs`): `GET /v1/config`, then the session-server login (the launcher calls Mojang `join` itself, the Worker only learns the name and a random server id), then `GET /v1/me`. No Microsoft or Minecraft token is sent to us. Our token lives in memory only, is reused for up to 50 minutes and is never written to disk.
-- `beta_gate` off (default): nothing changes. `beta_gate` on and no `beta` entitlement: Play, Singleplayer and Launch Mako are replaced by "Get beta access" (opens `makoclient.com/beta.html` with the player name filled in), "Join the waitlist" and "I already have it. Check again." The launcher also re-checks when the window comes back to the front. Launch is refused in the Rust code too, not only hidden.
+- `beta_gate` off (default): nothing changes. `beta_gate` on and no `beta` entitlement: Play, Singleplayer and Launch Mako are replaced by a short note and "Check again" (since 2026-11-29 the client is free, so there is no purchase or waitlist button; the gate stays off). The launcher also re-checks when the window comes back to the front. Launch is refused in the Rust code too, not only hidden.
 - While the first answer is pending, Play shows "Checking beta access..." and is disabled.
 - Offline: the last result per account is cached in `entitlements.json` (config folder, no tokens, at most 32 accounts). A verified player is never locked out when the backend is down. A player the launcher has never verified is locked out only if the last known gate was on.
 - The Dev build ignores the gate.

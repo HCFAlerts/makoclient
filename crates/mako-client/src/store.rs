@@ -2,13 +2,12 @@ use std::sync::OnceLock;
 
 use crate::cosmetics::CapeChoice;
 
-pub const SHOP: &str = "https://makoclient.com";
 pub const CAPE_W: usize = 10;
 pub const CAPE_H: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
-    Buy(&'static str),
+    Reward(&'static str),
     Code,
     Soon,
 }
@@ -18,7 +17,6 @@ pub struct Item {
     pub name: &'static str,
     pub detail: &'static str,
     pub offer: Offer,
-    pub page: &'static str,
     pub cape: Option<CapeChoice>,
     pub grant: &'static str,
 }
@@ -28,13 +26,9 @@ impl Item {
         crate::cosmetics::owned().is_some_and(|owned| owned.has(self.grant))
     }
 
-    pub fn buyable(&self) -> Option<&'static str> {
-        (matches!(self.offer, Offer::Buy(_)) && !self.owned()).then_some(self.page)
-    }
-
     pub fn note(&self) -> &'static str {
         match self.offer {
-            Offer::Buy(price) => price,
+            Offer::Reward(note) => note,
             Offer::Code => "With a code",
             Offer::Soon => "Soon",
         }
@@ -45,7 +39,6 @@ const fn cape(
     name: &'static str,
     detail: &'static str,
     offer: Offer,
-    page: &'static str,
     cape: CapeChoice,
     grant: &'static str,
 ) -> Item {
@@ -53,26 +46,16 @@ const fn cape(
         name,
         detail,
         offer,
-        page,
         cape: Some(cape),
         grant,
     }
 }
 
-pub const ITEMS: [Item; 7] = [
-    Item {
-        name: "Beta access",
-        detail: "Play before the public release.",
-        offer: Offer::Buy("15 USD"),
-        page: "beta",
-        cape: None,
-        grant: crate::cosmetics::BETA,
-    },
+pub const ITEMS: [Item; 6] = [
     cape(
         "Mako Beta cape",
-        "Comes with beta access.",
-        Offer::Buy("With beta"),
-        "beta",
+        "For the first beta players.",
+        Offer::Reward("Beta players"),
         CapeChoice::MakoBeta,
         "mako_beta",
     ),
@@ -80,7 +63,6 @@ pub const ITEMS: [Item; 7] = [
         "Invited cape",
         "For players a friend invited.",
         Offer::Code,
-        "",
         CapeChoice::Invited,
         "mako_invited",
     ),
@@ -88,7 +70,6 @@ pub const ITEMS: [Item; 7] = [
         "Abyss cape",
         "A light in the deep.",
         Offer::Soon,
-        "",
         CapeChoice::Abyss,
         "mako_abyss",
     ),
@@ -96,7 +77,6 @@ pub const ITEMS: [Item; 7] = [
         "Koi cape",
         "Swims upstream.",
         Offer::Soon,
-        "",
         CapeChoice::Koi,
         "mako_koi",
     ),
@@ -104,7 +84,6 @@ pub const ITEMS: [Item; 7] = [
         "Storm cape",
         "Thunder over open water.",
         Offer::Soon,
-        "",
         CapeChoice::Storm,
         "mako_storm",
     ),
@@ -112,7 +91,6 @@ pub const ITEMS: [Item; 7] = [
         "Sunset cape",
         "The last light of the day.",
         Offer::Soon,
-        "",
         CapeChoice::Sunset,
         "mako_sunset",
     ),
@@ -152,42 +130,9 @@ fn back_pixels(choice: CapeChoice) -> Option<Pixels> {
     Some(pixels)
 }
 
-pub fn checkout_url(page: &str, player: &str) -> String {
-    let name: String = player
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .take(16)
-        .collect();
-    if name.is_empty() {
-        format!("{SHOP}/{page}.html")
-    } else {
-        format!("{SHOP}/{page}.html#name={name}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_checkout_link_carries_only_a_valid_player_name() {
-        assert_eq!(
-            checkout_url("beta", "Steve_01"),
-            "https://makoclient.com/beta.html#name=Steve_01"
-        );
-        assert_eq!(
-            checkout_url("beta", "a b&c=d#e"),
-            "https://makoclient.com/beta.html#name=abcde"
-        );
-        assert_eq!(
-            checkout_url("beta", "x".repeat(40).as_str()),
-            format!("https://makoclient.com/beta.html#name={}", "x".repeat(16))
-        );
-        assert_eq!(
-            checkout_url("beta", "&&"),
-            "https://makoclient.com/beta.html"
-        );
-    }
 
     #[test]
     fn the_cape_preview_has_pixels() {
@@ -204,10 +149,8 @@ mod tests {
     }
 
     #[test]
-    fn only_items_with_a_price_open_the_shop() {
+    fn every_item_has_a_note_and_a_matching_cape() {
         for item in ITEMS {
-            let sold = matches!(item.offer, Offer::Buy(_));
-            assert_eq!(!item.page.is_empty(), sold, "{}", item.name);
             assert!(!item.note().is_empty());
             if let Some(cape) = item.cape {
                 assert_eq!(cape.item(), Some(item.grant));

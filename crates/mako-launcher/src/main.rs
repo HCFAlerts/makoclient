@@ -637,15 +637,6 @@ fn recheck_beta(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 }
 
 #[tauri::command]
-fn open_beta_page(
-    state: State<'_, Mutex<Launcher>>,
-    page: String,
-) -> std::result::Result<(), String> {
-    let name = with_launcher(state, |launcher| Ok(launcher.accounts.active_name()))?;
-    account::open_site(&page, name.as_deref())
-}
-
-#[tauri::command]
 fn stop_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
         launcher.process.stop()?;
@@ -1047,7 +1038,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

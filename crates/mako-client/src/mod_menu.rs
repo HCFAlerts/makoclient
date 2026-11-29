@@ -670,7 +670,6 @@ enum Hit {
     LockerGet,
     Equip,
     Cape(CapeChoice),
-    StoreBuy(usize),
     StoreEquip(usize),
     ClaimField,
     ClaimSend,
@@ -788,7 +787,6 @@ impl Hit {
             Self::Toggle(_)
                 | Self::Gear(_)
                 | Self::Favorite(_)
-                | Self::StoreBuy(_)
                 | Self::StoreEquip(_)
                 | Self::ClaimSend
                 | Self::LockerTab(_)
@@ -872,7 +870,6 @@ impl Viewport {
 pub struct Outcome {
     pub click: bool,
     pub closed: bool,
-    pub store: Option<&'static str>,
     pub save_settings: bool,
 }
 
@@ -3525,12 +3522,10 @@ impl ModMenu {
                     self.pending_save = true;
                 }
             }
-            Hit::LockerGet => match self.locker_pick.offer() {
-                Some(Offer::Code) => self.show(Page::Store),
-                _ => outcome.store = self.locker_pick.store_page(),
-            },
-            Hit::StoreBuy(i) => {
-                outcome.store = crate::store::ITEMS.get(i).and_then(StoreItem::buyable);
+            Hit::LockerGet => {
+                if self.locker_pick.offer() == Some(Offer::Code) {
+                    self.show(Page::Store);
+                }
             }
             Hit::StoreEquip(i) => {
                 if let Some(cape) = crate::store::ITEMS
@@ -4676,7 +4671,6 @@ impl ModMenu {
         let action = match (owned, item.cape, item.offer) {
             (true, Some(_), _) if equipped => Some((Hit::StoreEquip(index), "Take off")),
             (true, Some(_), _) => Some((Hit::StoreEquip(index), "Equip")),
-            (false, _, Offer::Buy(_)) => Some((Hit::StoreBuy(index), "Buy")),
             _ => None,
         };
         let hovered = action.is_some_and(|(hit, _)| self.is_hovered(hit));
@@ -4729,7 +4723,6 @@ impl ModMenu {
         let (note, color) = match (equipped, owned, item.offer) {
             (true, ..) => ("Equipped", self.palette.accent),
             (_, true, _) => ("Owned", self.palette.accent),
-            (_, _, Offer::Buy(_)) => (item.note(), rgb(TEXT)),
             _ => (item.note(), self.palette.muted),
         };
         let note_w = if action.is_some() {
@@ -7933,20 +7926,18 @@ mod tests {
     }
 
     #[test]
-    fn locker_get_goes_to_the_shop_the_store_or_nowhere() {
+    fn locker_get_opens_the_store_only_for_code_capes() {
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open(Page::Locker);
         menu.locker_pick = CapeChoice::MakoBeta;
-        assert_eq!(
-            menu.activate(Hit::LockerGet, 1, &mut mods).store,
-            Some("beta")
-        );
+        menu.activate(Hit::LockerGet, 1, &mut mods);
+        assert_eq!(menu.page, Page::Locker);
         menu.locker_pick = CapeChoice::Abyss;
-        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        menu.activate(Hit::LockerGet, 1, &mut mods);
         assert_eq!(menu.page, Page::Locker);
         menu.locker_pick = CapeChoice::Invited;
-        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        menu.activate(Hit::LockerGet, 1, &mut mods);
         assert_eq!(menu.page, Page::Store);
     }
 
