@@ -648,7 +648,9 @@ impl Particles {
 mod tests {
     use super::*;
     use mako_particles::Sprite;
-    use mako_world::{Enchantment, FixedPos, ItemStack, inventory::HOTBAR_START};
+    use mako_world::{
+        Column, ColumnPos, Enchantment, FixedPos, ItemStack, inventory::HOTBAR_START,
+    };
     use serde_json::Value;
 
     fn tile(name: &str) -> [f32; 4] {
@@ -1312,6 +1314,13 @@ mod tests {
         ours.map(|count| count > 0) == vanilla.map(|count| count > 0)
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Around {
+        Air,
+        Water,
+        Ladder,
+    }
+
     #[test]
     fn hit_particles_on_every_target_match_the_vanilla_recordings() -> anyhow::Result<()> {
         const PLAYER: EntityKind = EntityKind::Player { uuid: 0 };
@@ -1322,129 +1331,192 @@ mod tests {
                 mob(54),
                 None,
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_plain_pig.json"),
                 mob(90),
                 None,
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_sharpness_zombie.json"),
                 mob(54),
                 Some(SHARPNESS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_sharpness_spider.json"),
                 mob(52),
                 Some(SHARPNESS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_zombie.json"),
                 mob(54),
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_skeleton.json"),
                 mob(51),
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_pigzombie.json"),
                 mob(57),
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_spider.json"),
                 mob(52),
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_pig.json"),
                 mob(90),
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_smite_player.json"),
                 PLAYER,
                 Some(SMITE),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_bane_zombie.json"),
                 mob(54),
                 Some(BANE_OF_ARTHROPODS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_bane_spider.json"),
                 mob(52),
                 Some(BANE_OF_ARTHROPODS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_bane_cavespider.json"),
                 mob(59),
                 Some(BANE_OF_ARTHROPODS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_bane_silverfish.json"),
                 mob(60),
                 Some(BANE_OF_ARTHROPODS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_bane_endermite.json"),
                 mob(67),
                 Some(BANE_OF_ARTHROPODS),
                 false,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_blindness_plain.json"),
                 PLAYER,
                 None,
                 true,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_blindness_sharpness.json"),
                 mob(54),
                 Some(SHARPNESS),
                 true,
+                Around::Air,
             ),
             (
                 include_str!("../tests/fixtures/critical_ladder_plain.json"),
                 mob(54),
                 None,
                 false,
+                Around::Ladder,
             ),
             (
                 include_str!("../tests/fixtures/critical_ladder_sharpness.json"),
                 mob(54),
                 Some(SHARPNESS),
                 false,
+                Around::Ladder,
             ),
             (
                 include_str!("../tests/fixtures/critical_water_plain.json"),
                 mob(54),
                 None,
                 false,
+                Around::Water,
             ),
             (
                 include_str!("../tests/fixtures/critical_water_sharpness.json"),
                 mob(54),
                 Some(SHARPNESS),
                 false,
+                Around::Water,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_bane_player.json"),
+                PLAYER,
+                Some(BANE_OF_ARTHROPODS),
+                false,
+                Around::Air,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_player_blindness_sharpness.json"),
+                PLAYER,
+                Some(SHARPNESS),
+                true,
+                Around::Air,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_player_ladder_plain.json"),
+                PLAYER,
+                None,
+                false,
+                Around::Ladder,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_player_ladder_sharpness.json"),
+                PLAYER,
+                Some(SHARPNESS),
+                false,
+                Around::Ladder,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_player_water_plain.json"),
+                PLAYER,
+                None,
+                false,
+                Around::Water,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_player_water_sharpness.json"),
+                PLAYER,
+                Some(SHARPNESS),
+                false,
+                Around::Water,
             ),
         ];
-        for (trace, kind, enchantment, blind) in cases {
+        for (trace, kind, enchantment, blind, around) in cases {
             let trace: Value = serde_json::from_str(trace)?;
             let name = trace["scenario"].as_str().unwrap_or_default().to_owned();
             let geometry = geometry_of(&trace)?;
@@ -1459,7 +1531,12 @@ mod tests {
                     duration: 1000,
                 });
             }
+            if around == Around::Ladder {
+                world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+                world.set_block(0, 4, 0, BlockState::new(65, 2));
+            }
             let mut player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+            player.in_water = around == Around::Water;
             for start in [1, 7] {
                 player.on_ground = start == 1;
                 player.fall_distance = if player.on_ground { 0.0 } else { 2.0 };
@@ -1497,35 +1574,72 @@ mod tests {
     }
 
     #[test]
-    fn animation_packets_on_a_mob_match_the_vanilla_recording() -> anyhow::Result<()> {
-        let trace: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/critical_animation_zombie.json"
-        ))?;
-        let geometry = geometry_of(&trace)?;
-        let kind = EntityKind::Mob { kind: 54 };
-        assert_eq!(entity_dimensions(kind), (geometry.width, geometry.height));
-        let world = target_of(kind);
-        for (start, animation, cell) in
-            [(1, ANIMATION_CRITICAL, 0), (5, ANIMATION_MAGIC_CRITICAL, 1)]
-        {
-            let mut particles = Particles::new();
-            particles.apply(
-                &[ParticleEvent::Animation {
-                    entity: 90000,
-                    kind: animation,
-                }],
-                [0.0; 3],
-                &world,
+    fn animation_packets_on_every_mob_match_the_vanilla_recordings() -> anyhow::Result<()> {
+        let cases = [
+            (
+                include_str!("../tests/fixtures/critical_animation_zombie.json"),
+                54,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_skeleton.json"),
+                51,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_spider.json"),
+                52,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_cavespider.json"),
+                59,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_silverfish.json"),
+                60,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_endermite.json"),
+                67,
+            ),
+            (
+                include_str!("../tests/fixtures/critical_animation_pig.json"),
+                90,
+            ),
+        ];
+        for (trace, mob) in cases {
+            let trace: Value = serde_json::from_str(trace)?;
+            let name = trace["scenario"].as_str().unwrap_or_default().to_owned();
+            let geometry = geometry_of(&trace)?;
+            let kind = EntityKind::Mob { kind: mob };
+            assert_eq!(
+                entity_dimensions(kind),
+                (geometry.width, geometry.height),
+                "{name}"
             );
-            let (born, waves, _) = our_births(&mut particles, &world, geometry);
-            let (vanilla, vanilla_waves, _) = recorded_births(&trace, start, geometry);
-            let mut expected = [0; 2];
-            expected[cell] = 1;
-            assert!(same_sprites(born, expected));
-            assert!(same_sprites(vanilla, expected));
-            assert_eq!(waves[2], 0);
-            assert!((2..=32).contains(&waves[0]) && (1..=16).contains(&waves[1]));
-            assert!((2..=32).contains(&vanilla_waves[0]) && (1..=16).contains(&vanilla_waves[1]));
+            let world = target_of(kind);
+            for (start, animation, cell) in
+                [(1, ANIMATION_CRITICAL, 0), (5, ANIMATION_MAGIC_CRITICAL, 1)]
+            {
+                let mut particles = Particles::new();
+                particles.apply(
+                    &[ParticleEvent::Animation {
+                        entity: 90000,
+                        kind: animation,
+                    }],
+                    [0.0; 3],
+                    &world,
+                );
+                let (born, waves, _) = our_births(&mut particles, &world, geometry);
+                let (vanilla, vanilla_waves, _) = recorded_births(&trace, start, geometry);
+                let mut expected = [0; 2];
+                expected[cell] = 1;
+                assert!(same_sprites(born, expected), "{name}");
+                assert!(same_sprites(vanilla, expected), "{name}");
+                assert_eq!(waves[2], 0, "{name}");
+                assert!((2..=32).contains(&waves[0]) && (1..=16).contains(&waves[1]));
+                assert!(
+                    (2..=32).contains(&vanilla_waves[0]) && (1..=16).contains(&vanilla_waves[1])
+                );
+            }
         }
         Ok(())
     }
