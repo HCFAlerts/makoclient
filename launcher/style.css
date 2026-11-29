@@ -281,6 +281,10 @@ body[data-frame="custom"] .topbar {
   width: 2.5rem;
   height: auto;
 }
+.wordmark em {
+  font-style: normal;
+  color: var(--accent-bright);
+}
 .wordmark {
   padding-top: 0.0625rem;
   font-family: var(--brand-font);
@@ -514,11 +518,6 @@ nav {
 .profile:hover,
 .profile[aria-expanded="true"] {
   color: var(--text);
-}
-.profile .ms-logo {
-  flex: none;
-  width: 1.125rem;
-  height: 1.125rem;
 }
 .account-head {
   flex: none;

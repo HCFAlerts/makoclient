@@ -979,7 +979,6 @@ function renderAccount() {
     "aria-haspopup",
     hasAccounts() ? "menu" : offlineOnly() ? "false" : "dialog",
   );
-  $("#account-logo").hidden = isSignedIn || offlineOnly();
   $("#account-chevron").hidden = !hasAccounts();
   setHead($("#account-head"), isSignedIn ? current.head : null);
   renderAccountList();

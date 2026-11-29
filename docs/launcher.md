@@ -326,7 +326,7 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 ## Several accounts and a plain top bar
 
 - The top bar has no pills: the tabs, the Dev badge and the account control are plain text on the background; hover only changes the text colour.
-- Signed out, the account control shows the Microsoft logo and "Sign in". Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
+- Signed out, the account control shows "Sign in" (no Microsoft logo in the top bar since 2026-11-29; the Sign in with Microsoft button in the panel keeps it). Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
 - With at least one account the control opens a menu: every account (click to make it active, the cross removes it) and "Add account". Adding opens the usual sign-in panel; cancelling it returns to the active account.
 - Each account has its own keychain item keyed by the Minecraft profile UUID. `accounts.json` next to `preferences.json` keeps only UUID, name and the active account. Launch uses the active account. Up to 8 accounts. The old single stored token is migrated on the next start, so an existing sign-in stays.
 
@@ -617,3 +617,7 @@ From the founder's UI review of PR #519.
 ## Minimal hero: 2026-11-25
 
 - **Hero background.** The founder disliked the pixel moon and shark pictures, so the Play hero card and the Servers and Mods strips are now drawn in CSS only: dark navy, a soft brand-blue glow and faint grain, no picture. `HEROES` in `launcher/heroes.js` has `glow` (default), `grid` and `plain`; `?hero=<id>` selects one in the browser preview. The old art files stay for the news cards and dialogs.
+
+## Top bar wordmark (2026-11-29)
+
+The top bar reads "MAKO CLIENT", with "Client" in `--accent-bright`, like the in-game logo. The account button no longer shows the Microsoft logo.
