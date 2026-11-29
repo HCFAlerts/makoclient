@@ -143,9 +143,22 @@ Isolated XWayland, 1280x720, 8 chunks, vsync and FPS caps off, game HUD and Mang
 
 Mako shows 16 % more frames per second than OneClient (median) and a 74 % higher 1 % low. OneClient's first run was the fastest single run; with separate series the averages can move with the laptop's temperature, the 1 % low gap is large either way.
 
+### All clients after the merge (founder's runs, 2026-11-29 evening)
+
+Same setup as the retest above (isolated XWayland, 1280x720, 8 chunks, vsync and caps off, each client's game HUD hidden with its own controls, one 12 s camera sweep per run, three runs per client). Each client ran in its own series on the same laptop. MangoHud logged Mako (Vulkan) and OneClient, Prism, Lunar and Dawn (OpenGL); Badlion used Mesa Gallium's per-frame frame-time log because MangoHud produced no log for it. Prism ran vanilla 1.8.9 with Temurin 8.
+
+| Client | Median FPS | Median 1 % low | FPS by run |
+|---|---:|---:|---|
+| **Mako `c5dbfcbd`** | **1162** | **619** | 1137, 1166, 1162 |
+| OneClient | 998 | 356 | 1206, 996, 998 |
+| Vanilla 1.8.9 (Prism) | 594 | 245 | 517, 611, 594 |
+| Dawn | 550 | 201 | 553, 549, 550 |
+| Badlion | 539 | 230 | 539, 470, 606 |
+| Lunar | 473 | 149 | 477, 473, 431 |
+
 ## Limits
 
-- OneClient was rerun by the founder after the merge (above), in a separate series after Mako; Lunar was not rerun.
+- All clients were rerun by the founder after the merge (above), each in its own series, not interleaved; Badlion's frame times come from a different tool (Mesa) than the others (MangoHud).
 - Sessions s2-s4 are discarded: MangoHud did not log (s2, s3), and in s4 a stray Mako test instance ran in the background.
 - One iGPU only. Discrete GPUs keep GPU culling; the Windows window minimum is unchanged.
 

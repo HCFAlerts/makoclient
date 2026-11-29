@@ -423,23 +423,31 @@
   </section>
 
   <section class="chapter" id="fps">
-    <h2 class="center-head">Steadier in game.</h2>
+    <h2 class="center-head">Faster and steadier in game.</h2>
     <div class="fps">
       <div class="bench-wrap">
         <table class="bench">
           <caption>Average FPS. Higher is better.</caption>
-          <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100%"></div></td><td class="val">1,162</td></tr>
+          <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">1,162</td></tr>
           <tr><th scope="row"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</th><td class="bar"><div class="fill" style="width: 85.9%"></div></td><td class="val">998</td></tr>
+          <tr><th scope="row"><img src="assets/bench/prism.png" alt="" width="28" height="28">Vanilla 1.8.9</th><td class="bar"><div class="fill" style="width: 51.1%"></div></td><td class="val">594</td></tr>
+          <tr><th scope="row"><img src="assets/bench/dawn.png" alt="" width="28" height="28">Dawn Client</th><td class="bar"><div class="fill" style="width: 47.3%"></div></td><td class="val">550</td></tr>
+          <tr><th scope="row"><img src="assets/bench/badlion.png" alt="" width="28" height="28">Badlion Client</th><td class="bar"><div class="fill" style="width: 46.4%"></div></td><td class="val">539</td></tr>
+          <tr><th scope="row"><img src="assets/bench/lunar.png" alt="" width="28" height="28">Lunar Client</th><td class="bar"><div class="fill" style="width: 40.7%"></div></td><td class="val">473</td></tr>
         </table>
       </div>
       <div class="bench-wrap">
         <table class="bench">
           <caption>1% low FPS, the slowest frames. Higher is better.</caption>
-          <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100%"></div></td><td class="val">619</td></tr>
+          <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">619</td></tr>
           <tr><th scope="row"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</th><td class="bar"><div class="fill" style="width: 57.5%"></div></td><td class="val">356</td></tr>
+          <tr><th scope="row"><img src="assets/bench/prism.png" alt="" width="28" height="28">Vanilla 1.8.9</th><td class="bar"><div class="fill" style="width: 39.6%"></div></td><td class="val">245</td></tr>
+          <tr><th scope="row"><img src="assets/bench/badlion.png" alt="" width="28" height="28">Badlion Client</th><td class="bar"><div class="fill" style="width: 37.1%"></div></td><td class="val">230</td></tr>
+          <tr><th scope="row"><img src="assets/bench/dawn.png" alt="" width="28" height="28">Dawn Client</th><td class="bar"><div class="fill" style="width: 32.5%"></div></td><td class="val">201</td></tr>
+          <tr><th scope="row"><img src="assets/bench/lunar.png" alt="" width="28" height="28">Lunar Client</th><td class="bar"><div class="fill" style="width: 24.1%"></div></td><td class="val">149</td></tr>
         </table>
       </div>
-      <p class="speed-note">Hills benchmark world, Minecraft 1.8.9, 1280×720, 8 chunks, VSync off. Median of three runs each, measured with MangoHud on the same laptop: Ryzen 5 PRO 5650U with built-in Radeon graphics, Fedora 44. <a href="https://github.com/Jan1k1/makoclient/blob/main/docs/perf/hills-oneclient-gap.md" rel="noopener noreferrer">Method and raw numbers</a>.</p>
+      <p class="speed-note">Hills benchmark world, Minecraft 1.8.9, 1280×720, 8 chunks, VSync off, game HUD hidden. Median of three runs per client, each client in its own series on the same laptop: Ryzen 5 PRO 5650U with built-in Radeon graphics, Fedora 44. Frame times from MangoHud; Badlion from Mesa's frame-time log, because MangoHud logged nothing for it. Vanilla ran in Prism Launcher. <a href="https://github.com/Jan1k1/makoclient/blob/main/docs/perf/hills-oneclient-gap.md" rel="noopener noreferrer">Method and raw numbers</a>.</p>
     </div>
   </section>
 
