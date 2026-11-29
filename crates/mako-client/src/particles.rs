@@ -1294,12 +1294,12 @@ mod tests {
         let mut births = [0; 2];
         let mut waves = [0; 3];
         let mut norms = Vec::new();
-        for tick in 0..3 {
+        for (tick, wave) in waves.iter_mut().enumerate() {
             if tick > 0 {
                 particles.tick(world);
             }
             let sparks = own_sparks(particles, geometry);
-            waves[tick] = sparks.len();
+            *wave = sparks.len();
             for spark in sparks {
                 check_spread(geometry, spark.d, spark.off, &mut norms);
                 births[spark.kind] += 1;
