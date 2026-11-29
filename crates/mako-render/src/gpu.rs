@@ -614,6 +614,31 @@ struct Gpu {
     multi_draw: bool,
 }
 
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+pub struct OpenedGpu {
+    surface: wgpu::Surface<'static>,
+    gpu: Gpu,
+    config: wgpu::SurfaceConfiguration,
+    pacing: Option<Pacing>,
+    present_modes: Vec<wgpu::PresentMode>,
+    size: (u32, u32),
+    vsync: bool,
+    refresh_millihertz: Option<u32>,
+    adapter_time: Duration,
+    device_time: Duration,
+}
+
+impl OpenedGpu {
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.gpu.adapter_info
+    }
+}
+
 impl Renderer {
     pub async fn new(
         instance: &wgpu::Instance,
@@ -624,6 +649,18 @@ impl Renderer {
         refresh_millihertz: Option<u32>,
     ) -> Result<Self, RenderError> {
         check_atlas(atlas)?;
+        let opened = Self::connect(instance, surface, size, vsync, refresh_millihertz).await?;
+        Self::from_opened(opened, atlas)
+    }
+
+    pub async fn connect(
+        instance: &wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: (u32, u32),
+        vsync: bool,
+        refresh_millihertz: Option<u32>,
+    ) -> Result<OpenedGpu, RenderError> {
+        let begun = Instant::now();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -632,7 +669,9 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
+        let found = begun.elapsed();
         let (device, queue) = open_device(&adapter).await?;
+        let opened = begun.elapsed();
 
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
@@ -658,7 +697,42 @@ impl Renderer {
             adapter_info,
             multi_draw: multi_draw_supported(&adapter),
         };
+        Ok(OpenedGpu {
+            surface,
+            gpu,
+            config,
+            pacing,
+            present_modes: capabilities.present_modes,
+            size,
+            vsync,
+            refresh_millihertz,
+            adapter_time: found,
+            device_time: opened - found,
+        })
+    }
+
+    pub fn from_opened(opened: OpenedGpu, atlas: &BlockAtlas) -> Result<Self, RenderError> {
+        check_atlas(atlas)?;
+        let OpenedGpu {
+            surface,
+            gpu,
+            config,
+            pacing,
+            present_modes,
+            size,
+            vsync,
+            refresh_millihertz,
+            adapter_time,
+            device_time,
+        } = opened;
+        let built = Instant::now();
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
+        log::info!(
+            "renderer: adapter {:.1} ms, device {:.1} ms, pipelines and buffers {:.1} ms",
+            adapter_time.as_secs_f64() * 1000.0,
+            device_time.as_secs_f64() * 1000.0,
+            built.elapsed().as_secs_f64() * 1000.0
+        );
         renderer.worker = Worker::spawn(
             renderer.device.clone(),
             renderer.queue.raw().clone(),
@@ -666,7 +740,7 @@ impl Renderer {
             renderer.latency.clone(),
         );
         renderer.queue.set_deferred(renderer.worker.is_some());
-        renderer.present_modes = capabilities.present_modes;
+        renderer.present_modes = present_modes;
         renderer.refresh_millihertz = refresh_millihertz;
         renderer.vsync = vsync;
         Ok(renderer)
@@ -726,67 +800,96 @@ impl Renderer {
         let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
         let frame_arena = FrameArena::new(&device);
-        let mut world = WorldRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            atlas,
-            config.format,
-            adapter_info.device_type,
-            multi_draw,
-        );
-        world.set_occlusion_refresh(OCCLUSION_REFRESH);
-        let ui_renderer = UiRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let box_renderer = BoxRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let entity_renderer =
-            EntityRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let outline = OutlineRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let sky = SkyRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let water_overlay = WaterOverlay::new(&device, config.format, DEPTH_FORMAT);
-        let screen_overlay = ScreenOverlay::new(&device, config.format, DEPTH_FORMAT);
-        let cracks = CrackRenderer::new(
-            &device,
-            &frame_uniforms,
-            &queue,
-            atlas,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let clouds = CloudRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let shadow_renderer = ShadowRenderer::new(
-            &device,
-            &queue,
-            &frame_uniforms,
-            config.format,
-            DEPTH_FORMAT,
-        );
-        let mut particles =
-            ParticleRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let format = config.format;
+        let device_type = adapter_info.device_type;
+        let (
+            mut world,
+            ui_renderer,
+            box_renderer,
+            entity_renderer,
+            outline,
+            sky,
+            water_overlay,
+            screen_overlay,
+            cracks,
+            weather_renderer,
+            clouds,
+            shadow_renderer,
+            particles,
+            tiles,
+            panorama,
+        ) = std::thread::scope(|scope| {
+            let world = scope.spawn(|| {
+                let mut world = WorldRenderer::new(
+                    &device,
+                    &queue,
+                    &frame_uniforms,
+                    atlas,
+                    format,
+                    device_type,
+                    multi_draw,
+                );
+                world.set_occlusion_refresh(OCCLUSION_REFRESH);
+                world
+            });
+            let ui_renderer = scope
+                .spawn(|| UiRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT));
+            let box_renderer =
+                scope.spawn(|| BoxRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let entity_renderer =
+                scope.spawn(|| EntityRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let outline = scope
+                .spawn(|| OutlineRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let sky = scope
+                .spawn(|| SkyRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT));
+            let water_overlay = scope.spawn(|| WaterOverlay::new(&device, format, DEPTH_FORMAT));
+            let screen_overlay = scope.spawn(|| ScreenOverlay::new(&device, format, DEPTH_FORMAT));
+            let cracks = scope.spawn(|| {
+                CrackRenderer::new(
+                    &device,
+                    &frame_uniforms,
+                    &queue,
+                    atlas,
+                    format,
+                    DEPTH_FORMAT,
+                )
+            });
+            let weather_renderer =
+                scope.spawn(|| WeatherRenderer::new(&device, &queue, format, DEPTH_FORMAT));
+            let clouds = scope.spawn(|| {
+                CloudRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT)
+            });
+            let shadow_renderer = scope.spawn(|| {
+                ShadowRenderer::new(&device, &queue, &frame_uniforms, format, DEPTH_FORMAT)
+            });
+            let particles = scope
+                .spawn(|| ParticleRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let tiles =
+                scope.spawn(|| TileRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let panorama = scope.spawn(|| PanoramaRenderer::new(&device, &queue, format));
+            (
+                joined(world),
+                joined(ui_renderer),
+                joined(box_renderer),
+                joined(entity_renderer),
+                joined(outline),
+                joined(sky),
+                joined(water_overlay),
+                joined(screen_overlay),
+                joined(cracks),
+                joined(weather_renderer),
+                joined(clouds),
+                joined(shadow_renderer),
+                joined(particles),
+                joined(tiles),
+                joined(panorama),
+            )
+        });
+        let mut particles = particles;
         particles.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
-        let tiles = TileRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
         let mut lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
         lod.set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
-        let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         world.set_depth(&depth_view, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);

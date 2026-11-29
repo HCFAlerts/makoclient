@@ -16,6 +16,8 @@ use crate::roster::Roster;
 
 pub const DEFAULT_CLIENT_ID: &str = "da60a994-91b6-429f-b875-ae0dbd7a5baa";
 const REFRESH_MARGIN: Duration = Duration::from_secs(60 * 60);
+const OWNER_FRESH: Duration = Duration::from_secs(15 * 60);
+const WARM_AFTER: Duration = Duration::from_secs(3 * 60);
 const MAX_SKIN_BYTES: u64 = 256 * 1024;
 const NO_SIGN_IN: &str =
     "This build of the launcher has no Microsoft sign-in, so it cannot start the game.";
@@ -89,6 +91,7 @@ pub struct View {
 struct Inner {
     phase: Phase,
     account: Option<Account>,
+    verified: Option<Instant>,
     attempt: u64,
     cancel: Arc<AtomicBool>,
     warning: Option<String>,
@@ -103,6 +106,7 @@ pub struct Accounts {
     skin_cache: Option<PathBuf>,
     roster_path: Option<PathBuf>,
     beta: Arc<Beta>,
+    verify: Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -224,9 +228,11 @@ impl Accounts {
             store,
             skin_cache,
             roster_path,
+            verify: Mutex::new(()),
             inner: Mutex::new(Inner {
                 phase: Phase::SignedOut,
                 account: None,
+                verified: None,
                 attempt: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
                 warning: None,
@@ -397,6 +403,7 @@ impl Accounts {
                     head,
                 };
                 inner.account = Some(account);
+                inner.verified = Some(Instant::now());
                 inner.warning = warning;
                 true
             })
@@ -659,7 +666,24 @@ impl Accounts {
     }
 
     fn session_for_launch(&self) -> Result<GameSession, String> {
+        self.verified_session(true, OWNER_FRESH)
+    }
+
+    pub fn warm_session(&self) {
+        let stale = self
+            .with(|inner| {
+                matches!(inner.phase, Phase::SignedIn { .. })
+                    && inner.verified.is_none_or(|at| at.elapsed() >= WARM_AFTER)
+            })
+            .unwrap_or(false);
+        if stale {
+            let _ = self.verified_session(false, WARM_AFTER);
+        }
+    }
+
+    fn verified_session(&self, report: bool, max_age: Duration) -> Result<GameSession, String> {
         let client_id = self.client_id.clone().ok_or(NO_SIGN_IN)?;
+        let _only_one = self.verify.lock().unwrap_or_else(|e| e.into_inner());
         let busy = self
             .with(|inner| {
                 matches!(
@@ -671,18 +695,24 @@ impl Accounts {
         if busy {
             return Err("Finish signing in first.".into());
         }
-        let (attempt, current) = self
-            .with(|inner| (inner.attempt, inner.account.clone()))
+        let (attempt, current, verified) = self
+            .with(|inner| (inner.attempt, inner.account.clone(), inner.verified))
             .ok_or("Sign-in state is unavailable.")?;
         let active = self.active_id();
-        let result = (|| -> Result<Account, AuthError> {
-            let auth = self.auth()?;
+        let result = (|| -> Result<(Account, bool), AuthError> {
             match current {
                 Some(account) if !account.expires_within(REFRESH_MARGIN) => {
-                    let profile = auth.check_owner(&account.minecraft_token)?;
-                    Ok(Account { profile, ..account })
+                    if verified.is_some_and(|at| at.elapsed() < max_age) {
+                        return Ok((account, false));
+                    }
+                    let profile = self.auth()?.check_owner(&account.minecraft_token)?;
+                    Ok((Account { profile, ..account }, true))
                 }
-                Some(account) => auth.refresh_account(&client_id, &account.refresh_token),
+                Some(account) => Ok((
+                    self.auth()?
+                        .refresh_account(&client_id, &account.refresh_token)?,
+                    true,
+                )),
                 None => {
                     let token = self
                         .store
@@ -690,12 +720,12 @@ impl Accounts {
                         .ok()
                         .flatten()
                         .ok_or(AuthError::NotConfigured)?;
-                    auth.refresh_account(&client_id, &token)
+                    Ok((self.auth()?.refresh_account(&client_id, &token)?, true))
                 }
             }
         })();
         match result {
-            Ok(account) => {
+            Ok((account, checked)) => {
                 let session = GameSession::from_account(&account);
                 let rotated = self
                     .with(|inner| inner.account.as_ref().map(|a| a.refresh_token.clone()))
@@ -707,6 +737,9 @@ impl Accounts {
                     self.with(|inner| {
                         if inner.attempt == attempt {
                             inner.account = Some(account);
+                            if checked {
+                                inner.verified = Some(Instant::now());
+                            }
                         }
                     });
                 }
@@ -715,7 +748,9 @@ impl Accounts {
             Err(AuthError::NotConfigured) => Err(SIGN_IN_TO_PLAY.into()),
             Err(AuthError::Offline) => Err(format!("{} {SIGN_IN_TO_PLAY}", AuthError::Offline)),
             Err(error) => {
-                self.failed(attempt, &error, active.as_deref());
+                if report {
+                    self.failed(attempt, &error, active.as_deref());
+                }
                 Err(error.to_string())
             }
         }
@@ -913,15 +948,19 @@ mod tests {
 
     struct Mock {
         base: String,
+        requests: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     fn mock(owns: bool) -> Mock {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = requests.clone();
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader, Read, Write};
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
+                counted.fetch_add(1, Ordering::SeqCst);
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -974,7 +1013,7 @@ mod tests {
                 let _ = stream.write_all(&body);
             }
         });
-        Mock { base }
+        Mock { base, requests }
     }
 
     fn accounts_with(
@@ -1053,6 +1092,67 @@ mod tests {
         assert_eq!(restored.view().phase, Phase::SignedOut);
         assert!(restored.session_for_launch().is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn quiet(mock: &Mock) -> usize {
+        let mut last = mock.requests.load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(Duration::from_millis(150));
+            let now = mock.requests.load(Ordering::SeqCst);
+            if now == last {
+                return now;
+            }
+            last = now;
+        }
+    }
+
+    #[test]
+    fn a_recent_ownership_check_is_not_repeated_at_launch() {
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
+        accounts.sign_in_with(true, |_| Ok(()), || {}).unwrap();
+        wait_for(&accounts, |p| matches!(p, Phase::SignedIn { .. }));
+        let requests = || mock.requests.load(Ordering::SeqCst);
+        let after_sign_in = quiet(&mock);
+
+        let session = accounts.session_for_launch().unwrap();
+        assert_eq!(session.name, "Notch");
+        assert_eq!(session.access_token.expose(), "MC");
+        accounts.warm_session();
+        assert_eq!(requests(), after_sign_in, "a fresh check needs no request");
+
+        accounts.with(|inner| {
+            inner.verified = Instant::now().checked_sub(OWNER_FRESH + Duration::from_secs(1));
+        });
+        let session = accounts.session_for_launch().unwrap();
+        assert_eq!(session.name, "Notch");
+        assert_eq!(
+            requests(),
+            after_sign_in + 2,
+            "an old check asks for the entitlements and the profile again"
+        );
+        accounts.session_for_launch().unwrap();
+        assert_eq!(requests(), after_sign_in + 2, "the new check is reused");
+    }
+
+    #[test]
+    fn warming_checks_again_only_when_the_last_check_is_a_few_minutes_old() {
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
+        accounts.warm_session();
+        assert_eq!(mock.requests.load(Ordering::SeqCst), 0, "signed out");
+        accounts.sign_in_with(true, |_| Ok(()), || {}).unwrap();
+        wait_for(&accounts, |p| matches!(p, Phase::SignedIn { .. }));
+        let after_sign_in = quiet(&mock);
+        accounts.warm_session();
+        assert_eq!(mock.requests.load(Ordering::SeqCst), after_sign_in);
+        accounts.with(|inner| {
+            inner.verified = Instant::now().checked_sub(WARM_AFTER + Duration::from_secs(1));
+        });
+        accounts.warm_session();
+        assert_eq!(mock.requests.load(Ordering::SeqCst), after_sign_in + 2);
     }
 
     #[test]

@@ -431,6 +431,7 @@ pub struct App {
     peakstone: crate::peakstone_mods::PeakstoneMods,
     peakstone_job: Option<std::sync::mpsc::Receiver<crate::peakstone_mods::Done>>,
     held_codes: Vec<i32>,
+    assets: Option<std::thread::JoinHandle<LoadedAssets>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -702,19 +703,25 @@ impl ClientAssets {
     fn load(packs: Vec<ResourcePack>, checker: bool, code: &str) -> mako_assets::Result<Self> {
         let mut jar = version(packs.clone())?;
         let unicode = crate::unicode_font::UnicodeFont::open(packs);
+        crate::startup::mark("assets: jar and fonts opened");
         let atlas = if checker {
             checker_atlas()
         } else {
             mako_render::block_models::install_from_jar(&mut jar);
             mako_render::biome_colors::install_from_jar(&mut jar);
+            crate::startup::mark("assets: block models read");
             jar.block_atlas()?
         };
+        crate::startup::mark("assets: block atlas packed");
         let (mut gui, icons) = gui_assets(&mut jar)?;
+        crate::startup::mark("assets: gui atlas and item models built");
         let skins = jar.default_skins()?;
         heads::paste(&mut gui, &skins.0, &skins.1);
         let sky = jar.sky_textures()?;
         let armour = jar.armour_textures();
+        crate::startup::mark("assets: skins, sky and armour read");
         let lang = localized(&mut jar, code)?;
+        crate::startup::mark("assets: translations read");
         let weather = jar
             .weather_textures()
             .map_err(|e| {
@@ -747,6 +754,7 @@ impl ClientAssets {
                 .map_err(|e| log::warn!("cannot load the 1.8.9 footprint texture: {e}"))
                 .ok()
         };
+        crate::startup::mark("assets: particles and animations read");
         Ok(Self {
             atlas,
             gui,
@@ -1038,6 +1046,34 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     }
 }
 
+struct LoadedAssets {
+    local_packs: Vec<ResourcePack>,
+    assets: mako_assets::Result<ClientAssets>,
+    fallback: Option<BlockAtlas>,
+}
+
+fn load_game_assets(names: &[String], checker: bool, code: &str) -> LoadedAssets {
+    let mut local_packs = if names.is_empty() {
+        Vec::new()
+    } else {
+        selected_packs(&pack_inventory(), names)
+    };
+    let assets = ClientAssets::load(local_packs.clone(), checker, code).or_else(|error| {
+        if local_packs.is_empty() {
+            return Err(error);
+        }
+        log::warn!("cannot load selected resource packs: {error}");
+        local_packs.clear();
+        ClientAssets::load(Vec::new(), checker, code)
+    });
+    let fallback = assets.is_err().then(|| load_atlas(checker));
+    LoadedAssets {
+        local_packs,
+        assets,
+        fallback,
+    }
+}
+
 impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
@@ -1054,7 +1090,9 @@ impl App {
         };
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
+        crate::startup::mark("settings loaded");
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
+        crate::startup::mark("sounds created");
         let (waypoints, waypoints_file) = load_waypoints_from(waypoints_path());
         let mut game_options = GameOptions::load(options_path().as_deref());
         if crate::safe_mode::active() {
@@ -1064,6 +1102,16 @@ impl App {
             benchmark.apply(&mut game_options);
         }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
+        let assets = {
+            let names = game_options.resource_packs.clone();
+            let code = game_options.lang.clone();
+            let checker = options.checker;
+            std::thread::Builder::new()
+                .name("mako-assets".into())
+                .spawn(move || load_game_assets(&names, checker, &code))
+                .map_err(|error| log::warn!("cannot load the assets in the background: {error}"))
+                .ok()
+        };
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
             -std::f32::consts::FRAC_PI_2,
@@ -1076,6 +1124,7 @@ impl App {
         } else {
             Mods::load(mods_path(uuid, &options.name))
         };
+        crate::startup::mark("options, waypoints and mods loaded");
         let mut mod_menu = ModMenu::new();
         let mut importer = Importer::new(
             config_dir(),
@@ -1089,6 +1138,7 @@ impl App {
         }
         importer.set_volumes(Arc::clone(sounds.volumes()));
         mod_menu.set_importer(importer);
+        crate::startup::mark("importer started");
         Self {
             options: options.clone(),
             gfx: None,
@@ -1277,6 +1327,7 @@ impl App {
             ),
             peakstone_job: None,
             held_codes: Vec::new(),
+            assets,
         }
     }
 
@@ -1303,32 +1354,7 @@ impl App {
     }
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
-        let names = &self.game_options.resource_packs;
-        if !names.is_empty() {
-            self.local_packs = selected_packs(&pack_inventory(), names);
-        }
-        let checker = self.options.checker;
-        let code = self.game_options.lang.clone();
-        let assets =
-            ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
-                if self.local_packs.is_empty() {
-                    return Err(error);
-                }
-                log::warn!("cannot load selected resource packs: {error}");
-                self.local_packs.clear();
-                ClientAssets::load(Vec::new(), checker, &code)
-            });
-        let fallback;
-        let atlas = match &assets {
-            Ok(assets) => &assets.atlas,
-            Err(error) => {
-                log::warn!("cannot load 1.8.9 resources: {error}");
-                fallback = load_atlas(checker);
-                &fallback
-            }
-        };
-        self.particles
-            .set_tiles(mako_render::BlockTiles::new(atlas));
+        crate::startup::mark("graphics setup begins");
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -1346,6 +1372,7 @@ impl App {
                 )
                 .context("cannot create window")?,
         );
+        crate::startup::mark("window created");
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
@@ -1367,23 +1394,23 @@ impl App {
                     continue;
                 }
             };
-            match pollster::block_on(Renderer::new(
+            crate::startup::mark("graphics instance and surface created");
+            match pollster::block_on(Renderer::connect(
                 &instance,
                 surface,
                 (size.width, size.height),
-                atlas,
                 self.options.vsync && self.game_options.vsync,
                 refresh_millihertz(&window),
             )) {
-                Ok(renderer) => {
+                Ok(gpu) => {
                     if attempt > 0 {
                         log::warn!(
                             "graphics fell back to {:?} because {:?} did not start",
-                            renderer.adapter_info().backend,
+                            gpu.adapter_info().backend,
                             candidates[0]
                         );
                     }
-                    opened = Some(renderer);
+                    opened = Some(gpu);
                     break;
                 }
                 Err(error) => {
@@ -1392,11 +1419,31 @@ impl App {
                 }
             }
         }
-        let mut renderer = match (opened, failure) {
-            (Some(renderer), _) => renderer,
+        let gpu = match (opened, failure) {
+            (Some(gpu), _) => gpu,
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
         };
+        crate::startup::mark("graphics device opened");
+        let LoadedAssets {
+            local_packs,
+            assets,
+            fallback,
+        } = self.loaded_assets();
+        crate::startup::mark("client assets ready");
+        self.local_packs = local_packs;
+        let atlas = match (&assets, &fallback) {
+            (Ok(assets), _) => &assets.atlas,
+            (Err(error), Some(fallback)) => {
+                log::warn!("cannot load 1.8.9 resources: {error}");
+                fallback
+            }
+            (Err(error), None) => bail!("cannot load 1.8.9 resources: {error}"),
+        };
+        self.particles
+            .set_tiles(mako_render::BlockTiles::new(atlas));
+        let mut renderer = Renderer::from_opened(gpu, atlas)?;
+        crate::startup::mark("renderer ready");
         if self.frame_stats.is_some() {
             renderer.track_presents();
             renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
@@ -1445,6 +1492,7 @@ impl App {
                 }
             }
         }
+        crate::startup::mark("client assets uploaded");
         self.mobs_loaded = load_mobs(&renderer);
         load_shadow_texture(&mut renderer);
         self.options_menu.set_languages(
@@ -1457,6 +1505,7 @@ impl App {
                 .collect(),
         );
         self.panorama_loaded = load_panorama_textures(&mut renderer);
+        crate::startup::mark("extra textures loaded");
         if let Some(target) = self.options.connect.clone() {
             let address = format!("{}:{}", target.host, target.port);
             self.menu.set_connected_server(&address);
@@ -1466,6 +1515,17 @@ impl App {
         let mut gfx = Gfx { window, renderer };
         self.apply_options_to(&mut gfx);
         Ok(gfx)
+    }
+
+    fn loaded_assets(&mut self) -> LoadedAssets {
+        match self.assets.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(loaded)) => loaded,
+            Some(Err(_)) | None => load_game_assets(
+                &self.game_options.resource_packs,
+                self.options.checker,
+                &self.game_options.lang,
+            ),
+        }
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
@@ -8184,6 +8244,9 @@ impl App {
             timer.frame(now, ready);
         }
         self.frames += 1;
+        if self.frames == 1 {
+            crate::startup::mark("first frame drawn");
+        }
         self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
