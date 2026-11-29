@@ -8770,11 +8770,12 @@ impl ApplicationHandler for App {
             },
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);
-                if self
-                    .gfx
-                    .as_mut()
-                    .and_then(|gfx| gfx.renderer.present_hold(now))
-                    .is_some()
+                if limit.is_none()
+                    && self
+                        .gfx
+                        .as_mut()
+                        .and_then(|gfx| gfx.renderer.present_hold(now))
+                        .is_some()
                 {
                     return;
                 }

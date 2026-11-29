@@ -34,7 +34,18 @@ The pacer now holds a frame instead of drawing it off screen when the frame woul
 
 Expected effect at 0.8 ms per frame: shown FPS from about 600 to about 1000 (the 1 ms window limit), drawn FPS from about 1250 to about 1000, less GPU work per second.
 
-Before/after numbers: to be measured by the founder on the laptop (`.local/hills-test/measure.sh before` and `fix`, not committed).
+The hold is used only without an FPS cap (with a cap the limiter has already reserved the slot) and only until the frame's preparation (game tick, HUD, draw building) would reach the present deadline, so the pacer measures that preparation time as well.
+
+### Before and after (2026-11-29, founder's run)
+
+Same laptop and method as above, MangoHud logging 30 s inside a 60 s Mako measurement window, MangoHud overlay hidden. Load average 1.7-2.4 (desktop apps open), CPU limit 4.29 GHz, CPU 74-85 °C. Medians of 3 runs. The first version of the hold (without the two refinements above) was measured.
+
+| Build | Shown FPS (MangoHud) | Shown 1 % low | Drawn FPS | GPU load | GPU clock |
+|---|---:|---:|---:|---:|---:|
+| main | 635 (636, 635, 623) | 330 | 803 | 94.3 % | 1088 MHz |
+| hold | 747 (742, 747, 760) | 426 | 761 | 92.9 % | 1077 MHz |
+
+Shown FPS +18 %, shown 1 % low +29 %. Drawn FPS -5 %: the frames that were thrown away are no longer drawn. Drawn FPS was lower than in the 14:45 runs (about 800 instead of about 1250) because the GPU ran at about 1080 MHz instead of higher clocks and the machine was busier; the comparison above is between runs of the same session. OneClient was not rerun in this session.
 
 ## Other GPU ideas (smaller, not done)
 
