@@ -50,12 +50,6 @@ jobs:
       - run: node --test
         working-directory: launcher
       - run: node --test tools/release-files.test.mjs
-      - run: node --test
-        working-directory: services/discord-worker
-      - run: node --test
-        working-directory: services/bench-worker
-      - run: node --test
-        working-directory: services/account-worker
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:

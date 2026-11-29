@@ -1,6 +1,8 @@
 # Mako Client
 
-PvP client for Minecraft: Java Edition. Written in Rust. Closed source.
+PvP client for Minecraft: Java Edition. Written in Rust. Free and open source under the [GPL-3.0](LICENSE).
+
+Built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated differential tests (`mako-difftest`).
 
 Status: engine base. Renders 1.8.9 chunks with the player's own textures and joins 1.8.9 servers: offline mode, and online mode with a Microsoft account (our Azure app is approved by Mojang).
 

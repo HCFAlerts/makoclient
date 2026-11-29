@@ -18,7 +18,7 @@ Crash reports are the only diagnostic data sent without a question: they are aut
 
 ## What goes to our own servers
 
-All hosts are under `makoclient.com`. Each Worker is documented in `services/<name>/README.md`.
+All hosts are under `makoclient.com`. Each Worker is documented in `services/<name>/README.md` in the private `Jan1k1/mako-backend` repo.
 
 | # | What | Host | What is sent | When | Your choice | Code |
 | --- | --- | --- | --- | --- | --- | --- |

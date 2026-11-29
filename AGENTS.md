@@ -1,6 +1,6 @@
 # Mako Client: rules for AI agents
 
-Mako Client is a closed-source Minecraft: Java Edition PvP client written in Rust. Own engine. Multiplayer, plus singleplayer in an in-memory Rust world inside the client (no Java, no official server). First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
+Mako Client is a free, open-source (GPL-3.0) Minecraft: Java Edition PvP client written in Rust. Own engine. Multiplayer, plus singleplayer in an in-memory Rust world inside the client (no Java, no official server). First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
 
 Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md`. Decisions: `docs/decisions.md`.
 
@@ -58,7 +58,8 @@ The main session (not every subagent) posts a status update to the founder's Dis
 ## Authorship
 
 - Commits are authored by the founder only, using the git identity already configured on the machine. Never change `user.name` or `user.email`.
-- Never add `Co-authored-by`, `Generated with`, "made by AI" or any mention of Claude, ChatGPT, Codex, Copilot or other AI tools to commits, PR descriptions, code, comments, docs, the website or the product.
+- Never add `Co-authored-by`, `Generated with`, "made by AI" or any mention of Claude, ChatGPT, Codex, Copilot or other AI tools to commits, PR descriptions, code or comments.
+- The only mention of AI help is the one disclosure line in `README.md` and on the website. Do not add others.
 - `.githooks/commit-msg` rejects such commit messages. Do not bypass it (`--no-verify` is forbidden).
 
 ## Hard rules (never break)
@@ -68,7 +69,7 @@ The main session (not every subagent) posts a status update to the founder's Dis
 3. **MIT/Apache code** (for example Azalea) may be reused only with its license notice kept. Record it in `THIRD_PARTY_NOTICES.md`.
 4. **No secrets in the repo or logs.** Never log, print, commit or send Microsoft, Xbox or Minecraft tokens. Tokens live only in the OS keychain (refresh token) or memory (access token). Our backend never receives Microsoft or Minecraft tokens.
 5. **No unfair-advantage features.** No reach, aim assist, autoclicker, X-ray, ESP or anything a server would call cheating. Every feature must be disableable by servers through the server API.
-6. **Dependencies must allow closed source** (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode). `cargo deny` enforces this.
+6. **Dependencies must be compatible with GPL-3.0** (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode, MPL-2.0). `cargo deny` enforces this.
 7. **No third-party trackers** on the website or in the client. Privacy is a core promise.
 
 ## Behaving exactly like vanilla
