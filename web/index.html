@@ -176,6 +176,8 @@
   .speed-note { margin: 12px 8px 4px; color: var(--dim); font-size: 13px; }
   .fps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; max-width: 960px; margin: 40px auto 0; }
   .fps .speed-note { grid-column: 1 / -1; margin-top: 0; text-align: center; }
+  .fps-lede { max-width: 640px; margin: 14px auto 0; text-align: center; color: var(--muted); font-size: 17px; line-height: 1.55; }
+  .fps-lede strong { color: var(--text); font-weight: 600; }
   @media (max-width: 820px) { .fps { grid-template-columns: 1fr; } }
   @media (max-width: 820px) {
     .speed { grid-template-columns: 1fr; }
@@ -423,11 +425,12 @@
   </section>
 
   <section class="chapter" id="fps">
-    <h2 class="center-head">Faster and steadier in game.</h2>
+    <h2 class="center-head">More FPS. Fewer drops.</h2>
+    <p class="fps-lede">In-game FPS on the same laptop: Mako Client is <strong>16% faster</strong> than OneClient, <strong>about twice as fast</strong> as vanilla 1.8.9 and <strong>2.5×</strong> Lunar. Its worst moments stay smooth too.</p>
     <div class="fps">
       <div class="bench-wrap">
         <table class="bench">
-          <caption>Average FPS. Higher is better.</caption>
+          <caption>Average FPS in game</caption>
           <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">1,162</td></tr>
           <tr><th scope="row"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</th><td class="bar"><div class="fill" style="width: 85.9%"></div></td><td class="val">998</td></tr>
           <tr><th scope="row"><img src="assets/bench/prism.png" alt="" width="28" height="28">Vanilla 1.8.9</th><td class="bar"><div class="fill" style="width: 51.1%"></div></td><td class="val">594</td></tr>
@@ -438,7 +441,7 @@
       </div>
       <div class="bench-wrap">
         <table class="bench">
-          <caption>1% low FPS, the slowest frames. Higher is better.</caption>
+          <caption>1% low FPS: the dips you feel in a fight</caption>
           <tr class="mako"><th scope="row"><img src="assets/mako-favicon.svg" alt="" width="28" height="28">Mako Client</th><td class="bar"><div class="fill" style="width: 100.0%"></div></td><td class="val">619</td></tr>
           <tr><th scope="row"><img src="assets/bench/oneclient.png" alt="" width="28" height="28">OneClient</th><td class="bar"><div class="fill" style="width: 57.5%"></div></td><td class="val">356</td></tr>
           <tr><th scope="row"><img src="assets/bench/prism.png" alt="" width="28" height="28">Vanilla 1.8.9</th><td class="bar"><div class="fill" style="width: 39.6%"></div></td><td class="val">245</td></tr>
@@ -447,7 +450,7 @@
           <tr><th scope="row"><img src="assets/bench/lunar.png" alt="" width="28" height="28">Lunar Client</th><td class="bar"><div class="fill" style="width: 24.1%"></div></td><td class="val">149</td></tr>
         </table>
       </div>
-      <p class="speed-note">Hills benchmark world, Minecraft 1.8.9, 1280×720, 8 chunks, VSync off, game HUD hidden. Median of three runs per client, each client in its own series on the same laptop: Ryzen 5 PRO 5650U with built-in Radeon graphics, Fedora 44. Frame times from MangoHud; Badlion from Mesa's frame-time log, because MangoHud logged nothing for it. Vanilla ran in Prism Launcher. <a href="https://github.com/Jan1k1/makoclient/blob/main/docs/perf/hills-oneclient-gap.md" rel="noopener noreferrer">Method and raw numbers</a>.</p>
+      <p class="speed-note">Same Minecraft 1.8.9 world, same settings (1280×720, 8 chunks, VSync off), same laptop with a Ryzen 5 PRO 5650U and built-in graphics. Three runs per client, the middle one counts. <a href="https://github.com/Jan1k1/makoclient/blob/main/docs/perf/hills-oneclient-gap.md" rel="noopener noreferrer">How we measured</a>.</p>
     </div>
   </section>
 
