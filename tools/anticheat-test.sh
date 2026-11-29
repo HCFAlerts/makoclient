@@ -41,7 +41,7 @@ server_running() {
   [[ -f "$pid_file" ]] || return 1
   local id
   id="$(cat "$pid_file")"
-  kill -0 "$id" 2>/dev/null && grep -qa java "/proc/$id/comm" 2>/dev/null
+  kill -0 "$id" 2>/dev/null && grep -qaxE 'java|nohup|setsid|nice' "/proc/$id/comm" 2>/dev/null
 }
 
 started_here=0
