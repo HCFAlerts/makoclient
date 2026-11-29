@@ -168,7 +168,7 @@ Mako matches vanilla here: velocity replaces motion before the tick, the web fla
 | fight-long | one minute of sprint hits, strafes, jump hits and back steps | follow |
 | fight-pool | fight while swimming | follow-pool |
 | fight-slabs | fight on the slab lane | follow-slab |
-| fight-stairs | fight on the stairs lane | follow-stairs |
+| fight-stairs | fight on the walled stairs lane (z=160) | follow-stairs |
 | fishing-cast | casts and reels in a rod standing, walking and sprinting | |
 | fishing-pull | pulls the Target with the rod between sword hits | follow |
 | hotbar-fast-fight | changes hotbar slot every tick or two while fighting | follow |
@@ -236,3 +236,9 @@ Custom runs (a non-empty `scenarios` input) now set `MAKO_TICK_TRACE`: the headl
 The trace of run 45397666288 showed the cause of the `tp-then-move` flag: the 19-block fall after `/tp ... 150 ...` killed the Bot. The bot sent the respawn request in the same poll as the death, still holding W and sprint, so the new player started to sprint in its first tick after the respawn and never sent Stop Sprinting while dead. Mako used the walking air speed (0.02) in that first tick, as a fresh vanilla player does; Grim still had the sprint state from before the death and expected 0.026, hence 0.00588 = 0.006 x 0.98. A vanilla player cannot do this: the death screen releases all keys, so the dead player stops sprinting, and the Respawn button is enabled only after 20 ticks. The bot now ticks the dead player with no input for 20 ticks before it asks to respawn. No physics change. Run 45542735044 flagged it once more: after the respawn the bot pressed W and sprint in its very first tick. The real client moves exactly the same way when the keys are held through a respawn (trace `respawn_sprint_hold`), but the death screen releases them, so a player has to press them again. The bot now keeps all keys released for 4 more ticks after a death.
 
 Run 45404161773 (tp-then-move x2, fight-edge x5, stap-jump-reset x3, death-respawn): all clean. `fight-edge` (#475) has not flagged since run 45206629480 (9 runs since, 6 of them traced); the `stap-jump-reset` flag had the same 0.00588 signature as the death case.
+
+### fight-stairs Target flags (2026-11-26)
+
+From 2026-11-25 `fight-stairs` flagged now and then: 3 of about 22 full runs (runs 45553460982, 45648468732, 45758049548) and 3 of 10 in the traced run 45569380542. Every flag was Simulation on the Target only, offsets 0.007 to 0.026, never on the Bot. In each trace both players had fallen off the one block wide, open sided stairs lane and stood on the ground (y=131) at z=1.3, pressed against the south face of the plateau and overlapping, the Target looking almost straight up. The flag came on the tick of the Bot's knockback. Mako's knockback tick and the tick after it match the 1.8.9 movement formulas for the yaw it sent. A real vanilla 1.8.9 client in the Target role (`test/java-vs-grim`, run 45584697455) flagged 1 of 10 runs the same way (Simulation 3, offsets up to 0.023), so this is Grim in that spot, not Mako.
+
+`fight-stairs` now runs on its own copy of the stairs lane at z=160 with glass walls at z=159 and z=161 (y=131 to 137), so neither player can fall off the sides. The open lane at z=0 stays as it was for `stairs` and `stair-sneak`, which need its exposed edges.
