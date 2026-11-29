@@ -1545,7 +1545,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_crit_on_a_player_needs_air_no_ladder_and_no_blindness() {
+    fn plain_crit_on_a_player_needs_air_and_no_blindness() {
         let mut world = target_world(true);
         let mut player = falling_player();
         let hit = |world: &World, player: &Player| {
