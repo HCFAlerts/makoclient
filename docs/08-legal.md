@@ -41,7 +41,7 @@ Features and ideas are not protected. Code is.
 | --- | --- | --- |
 | Feature / idea (no code) | Write from scratch | Built into the client |
 | MIT, Apache | Port + credit the author and license | Built in or in the store |
-| GPL, LGPL | Port as a **separate open-source mod** under the same license. The client stays closed. | Store only, optional install |
+| GPL, LGPL | Port as a **separate open-source mod** under the same license (the client is GPL-3.0 since 2026-11-29, but hard rule 1 in `AGENTS.md` still keeps foreign GPL code out of the client). | Store only, optional install |
 | ARR, PolyForm, no license | Only with **written permission** from the author | As agreed |
 
 - Machine-translated code (Java → Rust) is still the author's code. Crediting is not enough.
@@ -53,7 +53,7 @@ Features and ideas are not protected. Code is.
   - A "Mako steals mods" scandal destroys "we are trustworthy".
 
 **How to get permission from an author:**
-1. Message them on Discord, e-mail or GitHub: what we want to port, that it is a closed-source client that sells cosmetics, and what we offer (credit, link, revenue share).
+1. Message them on Discord, e-mail or GitHub: what we want to port, that it is a free GPL-3.0 client that may sell cosmetics, and what we offer (credit, link, revenue share).
 2. Consent must be **written**. Save a screenshot or the e-mail.
 3. Record it in `MODS_PERMISSIONS.md`: mod, author, date, terms.
 

@@ -54,8 +54,6 @@ In game, panels sit on a blurred, dimmed world.
 - Sizes scale with the window through `clamp()`; content is never held in a narrow centred column.
 - Cosmetics get a screen when they are implemented.
 
-The [Feather reference study](feather-ui-reference.md) records the launcher and mod-menu references (2023 to the 2025 launcher and its successor Dawn), the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.
-
 ### Title screen (in game)
 
 - Blurred world background, logo + "MAKO CLIENT" centered.

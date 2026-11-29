@@ -52,7 +52,7 @@ The fixture validates the launcher-to-client flow; it is not a vanilla different
 
 ## Original Feather-inspired visual refresh: 2026-11-10
 
-The [reference study](feather-ui-reference.md) records the first-party 2023 launcher and official mod-menu image displaying February 19, 2024. The launcher now uses a persistent icon rail, a full-window blurred version of our own ocean artwork, crisp dark panels, a prominent full-width Mako-blue launch action, saved-server shortcuts and a separate build-information panel. The existing game-launch, profile, server and log controls remain functional.
+The launcher now uses a persistent icon rail, a full-window blurred version of our own ocean artwork, crisp dark panels, a prominent full-width Mako-blue launch action, saved-server shortcuts and a separate build-information panel. The existing game-launch, profile, server and log controls remain functional.
 
 Validation: the combined workspace passes formatting, Clippy and all 226 tests. The installed application passes native Wayland and X11 tests; Wayland exercises the new quick-join shortcut and X11 exercises the server-list join path. Browser checks cover navigation, dialogs, safe server-name rendering, settings, narrow layouts, and no external requests or script errors. Native screenshots wait for short UI transitions to finish.
 
@@ -68,7 +68,7 @@ Validation: formatting, Clippy and all 251 workspace tests pass (two intentional
 
 ## Top-bar layout and frameless window: 2026-11-10
 
-The founder found the icon-rail version dated and the launch action too low. The launcher now follows the 2025 references in the [reference study](feather-ui-reference.md): a frameless window with our own top bar (brand, **Play · Servers · Settings** tabs, player chip, minimize/maximize/close), solid dark panels, and a Play page that opens with a banner card of our ocean artwork. “Launch” and the destination picker sit at the top-left of the banner, at about 28% of the window height instead of about 62%. Running and error states use a strip on the banner's bottom edge, so the launch controls never move. Servers is a card grid with a full-width “Join” per card; Settings uses panel rows with switches and a side card of real version facts. Toasts appear under the top bar and do not take clicks.
+The founder found the icon-rail version dated and the launch action too low. The launcher now has a frameless window with our own top bar (brand, **Play · Servers · Settings** tabs, player chip, minimize/maximize/close), solid dark panels, and a Play page that opens with a banner card of our ocean artwork. “Launch” and the destination picker sit at the top-left of the banner, at about 28% of the window height instead of about 62%. Running and error states use a strip on the banner's bottom edge, so the launch controls never move. Servers is a card grid with a full-width “Join” per card; Settings uses panel rows with switches and a side card of real version facts. Toasts appear under the top bar and do not take clicks.
 
 The window sets `decorations: false`. The top bar is the Tauri drag region and the capability file adds only the drag, minimize, maximize and close window permissions. The old full-window backdrop image was removed.
 
@@ -199,7 +199,7 @@ Validation:
 
 ## Feather-style panels: 2026-11-11
 
-The founder chose Feather's launcher screens as the model (see [feather-ui-reference.md](feather-ui-reference.md)). Play keeps the ocean art (now a banner, see below). Servers and Settings now sit on a solid near-black page with flat panels: an uppercase page title, a toolbar row with chips and one Mako-blue action, server cards in a grid (icon tile, name and address, square edit and red delete buttons, a blue "Join"), and settings as a two-column grid of cards (bold label left, short muted description right, the control below: rounded toggles with On/Off, round radio buttons for the channel, filled inputs).
+Play keeps the ocean art (now a banner, see below). Servers and Settings now sit on a solid near-black page with flat panels: an uppercase page title, a toolbar row with chips and one Mako-blue action, server cards in a grid (icon tile, name and address, square edit and red delete buttons, a blue "Join"), and settings as a two-column grid of cards (bold label left, short muted description right, the control below: rounded toggles with On/Off, round radio buttons for the channel, filled inputs).
 
 ## Banner, larger sizes, no underlines: 2026-11-11
 
