@@ -1073,6 +1073,10 @@ impl Renderer {
         self.world.set_ambient_light(ambient);
     }
 
+    pub fn present_hold(&mut self, now: Instant) -> Option<Instant> {
+        self.pacing.as_mut()?.pacer.hold(now)
+    }
+
     pub fn presented_frames(&self) -> u64 {
         self.presented
     }

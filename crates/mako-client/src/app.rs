@@ -8770,9 +8770,17 @@ impl ApplicationHandler for App {
             },
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);
+                if self
+                    .gfx
+                    .as_mut()
+                    .and_then(|gfx| gfx.renderer.present_hold(now))
+                    .is_some()
+                {
+                    return;
+                }
                 if DRAW_IN_ABOUT_TO_WAIT {
                     self.redraw(event_loop);
-                } else {
+                } else if let Some(gfx) = &self.gfx {
                     gfx.window.request_redraw();
                 }
             }

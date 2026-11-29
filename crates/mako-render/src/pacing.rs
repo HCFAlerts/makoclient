@@ -33,6 +33,8 @@ fn present_interval(refresh_millihertz: Option<u32>, fullscreen: bool) -> Durati
 pub struct PresentPacer {
     interval: Duration,
     last: Option<Instant>,
+    began: Option<Instant>,
+    work: Option<Duration>,
 }
 
 impl PresentPacer {
@@ -40,6 +42,8 @@ impl PresentPacer {
         Self {
             interval: present_interval(refresh_millihertz, fullscreen),
             last: None,
+            began: None,
+            work: None,
         }
     }
 
@@ -54,6 +58,22 @@ impl PresentPacer {
 
     pub fn presented(&mut self, now: Instant) {
         self.last = Some(now);
+    }
+
+    pub fn hold(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(began) = self.began.take() {
+            let sample = now.saturating_duration_since(began);
+            self.work = Some(self.work.map_or(sample, |work| (work * 7 + sample) / 8));
+        }
+        let due = self.last.map(|last| last + self.interval);
+        let wait = due.and_then(|due| due.checked_duration_since(now));
+        match (due, wait, self.work) {
+            (Some(due), Some(wait), Some(work)) if !wait.is_zero() && wait < work => Some(due),
+            _ => {
+                self.began = Some(now);
+                None
+            }
+        }
     }
 }
 
@@ -138,6 +158,45 @@ mod tests {
         let start = Instant::now() + Duration::from_secs(1);
         pacer.presented(start);
         assert!(!pacer.due(start - Duration::from_millis(500)));
+    }
+
+    fn us(micros: u64) -> Duration {
+        Duration::from_micros(micros)
+    }
+
+    #[test]
+    fn pacer_holds_a_frame_that_would_finish_after_the_present_is_due() {
+        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let start = Instant::now();
+        assert_eq!(pacer.hold(start), None);
+        pacer.presented(start);
+        assert_eq!(pacer.hold(start + us(800)), Some(start + us(1_000)));
+        assert_eq!(pacer.hold(start + us(900)), Some(start + us(1_000)));
+        assert_eq!(pacer.hold(start + us(1_000)), None);
+    }
+
+    #[test]
+    fn pacer_draws_hidden_frames_while_one_fits_before_the_present() {
+        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let start = Instant::now();
+        assert_eq!(pacer.hold(start), None);
+        pacer.presented(start);
+        assert_eq!(pacer.hold(start + us(200)), None);
+        assert_eq!(pacer.hold(start + us(400)), None);
+        assert_eq!(pacer.hold(start + us(600)), None);
+        assert_eq!(pacer.hold(start + us(800)), None);
+        assert_eq!(pacer.hold(start + us(900)), Some(start + us(1_000)));
+    }
+
+    #[test]
+    fn pacer_never_holds_slow_frames() {
+        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let start = Instant::now();
+        assert_eq!(pacer.hold(start), None);
+        pacer.presented(start);
+        assert_eq!(pacer.hold(start + us(1_600)), None);
+        pacer.presented(start + us(1_600));
+        assert_eq!(pacer.hold(start + us(3_200)), None);
     }
 
     #[test]
