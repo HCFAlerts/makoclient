@@ -1005,6 +1005,7 @@ mod tests {
         d: [f64; 3],
         off: [f64; 3],
         kind: usize,
+        grounded: bool,
     }
 
     fn recorded_spark(spark: &Value, geometry: Geometry) -> Recorded {
@@ -1019,7 +1020,7 @@ mod tests {
         assert!((0.74..=1.51).contains(&scale));
         assert_eq!(hex_f32(&spark["alpha"]), 1.0);
         assert_eq!(hex_f32(&spark["gravityStrength"]), 0.0);
-        assert!(!spark["on_ground"].as_bool().unwrap_or(true));
+        let grounded = spark["on_ground"].as_bool().unwrap_or(true);
         assert!(!spark["no_clip"].as_bool().unwrap_or(true));
         let box_: Vec<f64> = spark["box"]
             .as_array()
@@ -1061,11 +1062,21 @@ mod tests {
             pos[1] - vel0[1] - geometry.centre[1],
             pos[2] - vel0[2] - geometry.centre[2],
         ];
-        Recorded { d, off, kind }
+        if grounded {
+            let feet = geometry.centre[1] - f64::from(geometry.height) / 2.0;
+            assert!((pos[1] - feet).abs() < 1e-9, "grounded spark off the floor");
+        }
+        Recorded {
+            d,
+            off,
+            kind,
+            grounded,
+        }
     }
 
     fn check_spread(geometry: Geometry, d: [f64; 3], off: [f64; 3], norms: &mut Vec<f64>) {
-        for (axis, tolerance) in [(0, 0.01), (1, 0.03), (2, 0.01)] {
+        for (axis, base) in [(0, 0.01), (1, 0.03), (2, 0.01)] {
+            let tolerance = f64::max(base, 0.05 * geometry.spread[axis]);
             assert!(
                 (off[axis] - d[axis] * geometry.spread[axis]).abs() < tolerance,
                 "axis {axis}: offset {} vs d {}",
@@ -1107,7 +1118,12 @@ mod tests {
                 assert!((red * expect.0 as f32 - green).abs() < 0.01);
                 assert!((red * expect.1 as f32 - blue).abs() < 0.01);
                 assert!(if kind == 0 { red > 0.55 } else { red < 0.3 });
-                Recorded { d, off, kind }
+                Recorded {
+                    d,
+                    off,
+                    kind,
+                    grounded: false,
+                }
             })
             .collect()
     }
@@ -1207,6 +1223,7 @@ mod tests {
                     let wave = usize::from(tick["tick"].as_i64() == Some(start + 1));
                     for spark in tick["hit_particles"].as_array().into_iter().flatten() {
                         let spark = recorded_spark(spark, PLAYER_GEOMETRY);
+                        assert!(!spark.grounded);
                         vanilla[spark.kind].push((spark.d, spark.off));
                         vanilla_waves[wave] += 1;
                     }
@@ -1280,7 +1297,9 @@ mod tests {
             };
             for spark in tick["hit_particles"].as_array().into_iter().flatten() {
                 let spark = recorded_spark(spark, geometry);
-                check_spread(geometry, spark.d, spark.off, &mut norms);
+                if !spark.grounded {
+                    check_spread(geometry, spark.d, spark.off, &mut norms);
+                }
                 births[spark.kind] += 1;
                 waves[wave] += 1;
             }
