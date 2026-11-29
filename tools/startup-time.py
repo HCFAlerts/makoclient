@@ -77,16 +77,17 @@ def median(values):
 
 
 def summarize(label, results):
-    names = [name for name, _ in results[0]["stages"]]
+    at = {}
+    for result in results:
+        for name, ms in result["stages"]:
+            at.setdefault(name, []).append(ms)
+    ordered = sorted(at.items(), key=lambda item: median(item[1]))
     rows = []
-    for index, name in enumerate(names):
-        at = [r["stages"][index][1] for r in results if len(r["stages"]) > index and r["stages"][index][0] == name]
-        step = [
-            r["stages"][index][1] - (r["stages"][index - 1][1] if index else 0.0)
-            for r in results
-            if len(r["stages"]) > index and r["stages"][index][0] == name
-        ]
-        rows.append((name, median(step), median(at), min(at), max(at)))
+    previous = 0.0
+    for name, values in ordered:
+        here = median(values)
+        rows.append((name, here - previous, here, min(values), max(values)))
+        previous = here
     wall = [r["wall"] for r in results]
     renderers = [r["renderer"] for r in results if r["renderer"]]
     return {
@@ -105,7 +106,7 @@ def print_report(summaries):
         if s["adapter"]:
             print(f"Graphics: {s['adapter']}")
         print()
-        print("| stage | step (ms) | at (ms) | min at | max at |")
+        print("| stage (sorted by time) | since previous (ms) | at (ms) | min at | max at |")
         print("|---|---:|---:|---:|---:|")
         for name, step, at, low, high in s["rows"]:
             print(f"| {name} | {step:.1f} | {at:.1f} | {low:.1f} | {high:.1f} |")
