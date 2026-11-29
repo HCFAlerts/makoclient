@@ -38,13 +38,13 @@ test("the card button follows what is installed", () => {
 
 test("permissions and notes read as plain words", () => {
   assert.deepEqual(permissionNames(["hud", "input", "other"]), [
-    "Draws on screen",
-    "Reads your keys",
-    "other",
+    ["HUD", "Draws on screen"],
+    ["Keys", "Reads your keys"],
+    ["other", "other"],
   ]);
-  assert.match(catalogNote({ reach: "unavailable", catalog: [] }, 0), /opens soon/);
-  assert.match(catalogNote({ reach: "fresh", catalog: [] }, 0), /No mods in/);
-  assert.match(catalogNote({ reach: "fresh", catalog: [mod] }, 0), /search/);
+  assert.match(catalogNote({ reach: "unavailable", catalog: [] }, 0), /offline/);
+  assert.match(catalogNote({ reach: "fresh", catalog: [] }, 0), /No mods yet/);
+  assert.match(catalogNote({ reach: "fresh", catalog: [mod] }, 0), /No matches/);
   assert.equal(catalogNote({ reach: "offline", catalog: [mod] }, 1), null);
   assert.ok(isPackageName("My.MPK"));
   assert.ok(!isPackageName("mod.wasm"));

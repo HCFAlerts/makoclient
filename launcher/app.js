@@ -104,6 +104,7 @@ const ART = {
   isle: [240, 135],
   dusk: [240, 135],
   storm: [240, 135],
+  peaks: [240, 135],
 };
 function fitArt(element) {
   const size = ART[element.dataset.art];
@@ -1709,7 +1710,11 @@ function modCard(mod) {
   }
   const foot = span("mod-foot");
   const tags = span("mod-tags");
-  for (const name of permissionNames(mod.permissions)) tags.append(span("mod-tag", name));
+  for (const [name, meaning] of permissionNames(mod.permissions)) {
+    const tag = span("mod-tag", name);
+    tag.title = meaning;
+    tags.append(tag);
+  }
   const action = actionFor(mod);
   const button = document.createElement("button");
   button.type = "button";

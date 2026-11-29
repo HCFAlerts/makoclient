@@ -5,20 +5,21 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 
-use crate::catalog::{BASE_URL, MAX_SNAPSHOT_BYTES};
+use crate::catalog::MAX_SNAPSHOT_BYTES;
 use crate::mods::Net;
 use crate::sync::{Fetch, Reply};
 
-/// The staging catalog, used by Dev builds until peakstone.app serves the API.
+/// The staging catalog. Every build reads it until peakstone.app serves the API; then the default becomes
+/// [`crate::catalog::BASE_URL`].
 pub const STAGING_URL: &str = "https://pub-a8e779f70e9648dd8c48043975092c26.r2.dev";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `MAKO_PEAKSTONE_URL` when it is an https address, else staging for Dev builds and peakstone.app otherwise.
-pub fn base_url(dev: bool) -> String {
+/// `MAKO_PEAKSTONE_URL` when it is an https address, else the staging catalog.
+pub fn base_url() -> String {
     std::env::var("MAKO_PEAKSTONE_URL")
         .ok()
         .filter(|url| url.starts_with("https://"))
-        .unwrap_or_else(|| if dev { STAGING_URL } else { BASE_URL }.to_owned())
+        .unwrap_or_else(|| STAGING_URL.to_owned())
 }
 
 pub struct Http(Client);

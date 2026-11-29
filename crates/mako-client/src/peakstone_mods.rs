@@ -645,8 +645,7 @@ pub fn spawn(folders: Folders, install: Option<String>) -> Receiver<Done> {
                 mods::install(&folders, &h, &id, GAME_VERSION).map_err(|e| e.to_string())
             })),
             None => Done::Catalog(http.and_then(|h| {
-                mods::load(&folders, &h, &base_url(cfg!(feature = "dev")), GAME_VERSION)
-                    .map_err(|e| e.to_string())
+                mods::load(&folders, &h, &base_url(), GAME_VERSION).map_err(|e| e.to_string())
             })),
         };
         let _ = tx.send(done);
