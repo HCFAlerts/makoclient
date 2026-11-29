@@ -3357,6 +3357,12 @@ impl App {
                                 if let Some(stack) = &stack {
                                     if local && let Some(survival) = survival {
                                         survival.throw_potion(world, player, stack);
+                                        if let Some(survival::fishing::RodUse::Cast { pitch }) =
+                                            survival.use_rod(world, player, stack)
+                                        {
+                                            let at = [player.x, player.y, player.z];
+                                            sounds.named("random.bow", at, 0.5, pitch);
+                                        }
                                     }
                                     cooldowns.use_item(stack.item, Instant::now());
                                     if stack.item == crate::book::WRITABLE_BOOK
@@ -6046,6 +6052,29 @@ impl App {
         }
     }
 
+    fn own_id(&self) -> Option<i32> {
+        self.net
+            .as_ref()
+            .and_then(NetSession::own_entity_id)
+            .or_else(|| {
+                self.survival
+                    .is_some()
+                    .then_some(survival::fishing::LOCAL_PLAYER_ID)
+            })
+    }
+
+    fn casting(&self, angler: Option<i32>, worn: &Worn) -> bool {
+        worn.item == survival::fishing::ITEM_FISHING_ROD
+            && angler.is_some_and(|angler| {
+                self.world.entities.iter().any(|(_, entity)| {
+                    matches!(
+                        entity.kind,
+                        EntityKind::Object { kind: OBJECT_BOBBER, data } if data == angler
+                    )
+                })
+            })
+    }
+
     fn owner_hand(&self, owner: i32) -> Option<Vec3> {
         if self.world.entities.get(owner).is_some() {
             let sample = self.animator.get(owner)?.sample(self.animator.partial());
@@ -6054,7 +6083,7 @@ impl App {
                 sample.body_yaw,
             ));
         }
-        let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
+        let own = self.own_id()?;
         if own != owner || !self.sim.is_active() {
             return None;
         }
@@ -6263,6 +6292,9 @@ impl App {
                     Some(&drawn) if worn.item == ITEM_BOW => {
                         self.item_icons.held_named(hand::bow_model(drawn), worn)
                     }
+                    _ if self.casting(Some(*id), worn) => {
+                        self.item_icons.held_named(hand::ROD_CAST_MODEL, worn)
+                    }
                     _ => self.item_icons.held(worn),
                 });
                 let crown = gear::head_item(&self.item_icons, &entity.equipment);
@@ -6374,9 +6406,13 @@ impl App {
             && let Some(sample) = self.self_model.sample()
         {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD]
-                .as_ref()
-                .and_then(|worn| self.item_icons.held(worn));
+            let held = equipment[SLOT_HELD].as_ref().and_then(|worn| {
+                if self.casting(self.own_id(), worn) {
+                    self.item_icons.held_named(hand::ROD_CAST_MODEL, worn)
+                } else {
+                    self.item_icons.held(worn)
+                }
+            });
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
             let crown = gear::head_item(&self.item_icons, &equipment);
@@ -6668,6 +6704,9 @@ impl App {
         let held = match pose.using {
             HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
                 self.item_icons.held_named(hand::bow_model(drawn), worn)
+            }
+            _ if self.casting(self.own_id(), worn) => {
+                self.item_icons.held_named(hand::ROD_CAST_MODEL, worn)
             }
             _ => self.item_icons.held(worn),
         };
@@ -7371,11 +7410,7 @@ impl App {
         });
         let own_box = (self.sim.is_active() && self.gamemode != 3).then(|| {
             let p = &self.sim.player;
-            crate::projectiles::own_hit_box(
-                self.net.as_ref().and_then(|net| net.own_entity_id()),
-                [p.x, p.y, p.z],
-                self.gamemode == 1,
-            )
+            crate::projectiles::own_hit_box(self.own_id(), [p.x, p.y, p.z], self.gamemode == 1)
         });
         self.projectiles.advance(dt, &self.world, own_pull, own_box);
         self.flights.advance(dt);
