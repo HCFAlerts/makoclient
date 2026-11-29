@@ -70,10 +70,7 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## Contributors
 
-- [Jan1k1](https://github.com/Jan1k1): creator and maintainer
-- [edaontop](https://github.com/edaontop): launcher design and UI
-
-Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
+Everyone who helped is in the [contributors list](https://github.com/Jan1k1/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
 
 ## License
 
