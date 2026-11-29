@@ -105,6 +105,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Minecraft 1.8.9 client jar from Mojang (tests read its language file; never committed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$APPDATA/.minecraft/versions/1.8.9"
+          mkdir -p "$dir"
+          meta="$(curl -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r '.versions[] | select(.id == "1.8.9") | .url')"
+          curl -fsSL "$meta" -o "$dir/1.8.9.json"
+          read -r url sha < <(jq -r '.downloads.client | "\(.url) \(.sha1)"' "$dir/1.8.9.json" | tr -d '\r')
+          curl -fsSL "$url" -o "$dir/1.8.9.jar"
+          echo "$sha  $dir/1.8.9.jar" | sha1sum -c -
       - run: cargo build --workspace
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
