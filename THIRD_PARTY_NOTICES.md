@@ -30,4 +30,4 @@ The website's GitHub icon is the mark from Primer Octicons (copyright GitHub Inc
 
 The Linux distribution logos on the download page (`web/download.html`) come from Simple Icons 16.39.0 (https://simpleicons.org, CC0-1.0). The logos are trademarks of their owners and are shown only to say which systems Mako runs on. The Windows mark on that page is our own drawing of four squares.
 
-The Rust logo on the home page is from the same Simple Icons release (CC0-1.0); Rust and the Rust logo are trademarks of the Rust Foundation, shown only to say Mako is written in Rust.
+The Rust logo on the home page is from the same Simple Icons release (CC0-1.0); Rust and the Rust logo are trademarks of the Rust Foundation, shown only to say Mako is written in Rust. The Discord logo in the website's navigation is from the same release (CC0-1.0) and links to our Discord server; it is a trademark of Discord Inc.
