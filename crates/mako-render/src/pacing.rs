@@ -35,7 +35,6 @@ pub struct PresentPacer {
     last: Option<Instant>,
     began: Option<Instant>,
     work: Option<Duration>,
-    prep: Option<Duration>,
 }
 
 fn average(old: Option<Duration>, sample: Duration) -> Duration {
@@ -49,7 +48,6 @@ impl PresentPacer {
             last: None,
             began: None,
             work: None,
-            prep: None,
         }
     }
 
@@ -66,21 +64,14 @@ impl PresentPacer {
         self.last = Some(now);
     }
 
-    pub fn reached(&mut self, now: Instant) {
-        if let Some(began) = self.began {
-            self.prep = Some(average(self.prep, now.saturating_duration_since(began)));
-        }
-    }
-
     pub fn hold(&mut self, now: Instant) -> Option<Instant> {
         if let Some(began) = self.began.take() {
             self.work = Some(average(self.work, now.saturating_duration_since(began)));
         }
-        let prep = self.prep.unwrap_or_default();
         let due = self.last.map(|last| last + self.interval);
         let wait = due.and_then(|due| due.checked_duration_since(now));
         match (due, wait, self.work) {
-            (Some(due), Some(wait), Some(work)) if wait > prep && wait < work => Some(due - prep),
+            (Some(due), Some(wait), Some(work)) if !wait.is_zero() && wait < work => Some(due),
             _ => {
                 self.began = Some(now);
                 None
@@ -198,27 +189,6 @@ mod tests {
         assert_eq!(pacer.hold(start + us(600)), None);
         assert_eq!(pacer.hold(start + us(800)), None);
         assert_eq!(pacer.hold(start + us(900)), Some(start + us(1_000)));
-    }
-
-    #[test]
-    fn pacer_holds_only_until_the_preparation_reaches_the_present() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
-        let start = Instant::now();
-        assert_eq!(pacer.hold(start), None);
-        pacer.reached(start + us(300));
-        pacer.presented(start + us(300));
-        assert_eq!(pacer.hold(start + us(800)), Some(start + us(1_000)));
-        assert_eq!(pacer.hold(start + us(1_000)), None);
-    }
-
-    #[test]
-    fn pacer_draws_at_once_when_the_preparation_covers_the_wait() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
-        let start = Instant::now();
-        assert_eq!(pacer.hold(start), None);
-        pacer.reached(start + us(300));
-        pacer.presented(start + us(300));
-        assert_eq!(pacer.hold(start + us(1_100)), None);
     }
 
     #[test]
