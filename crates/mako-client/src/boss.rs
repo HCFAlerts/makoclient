@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+
+use mako_mods::Placement;
 use mako_render::{Ui, rgb};
 use mako_world::{Entities, Entity, EntityKind};
 use rustc_hash::FxHashMap;
@@ -5,8 +8,10 @@ use rustc_hash::FxHashMap;
 use crate::chat::{self, Span, Translations};
 use crate::font::BitmapFont;
 use crate::hud::icon;
+use crate::hud_mods::element_rect;
 use crate::text::{draw_spans, spans_width};
 use crate::ui_style::BossStyle;
+use crate::widgets::Rect;
 
 pub const MOB_ENDER_DRAGON: u8 = 63;
 pub const MOB_WITHER: u8 = 64;
@@ -63,6 +68,18 @@ pub struct BossBar {
 }
 
 impl BossBar {
+    pub fn preview() -> &'static Self {
+        static SAMPLE: LazyLock<BossBar> = LazyLock::new(|| BossBar {
+            shown: Some(Shown {
+                name: chat::legacy("Wither", rgb(WHITE)),
+                ratio: 0.65,
+            }),
+            frames: 1,
+            ..BossBar::default()
+        });
+        &SAMPLE
+    }
+
     pub fn apply(&mut self, id: i32, name: Option<String>, health: Option<f32>) {
         if self.tracked.len() >= MAX_TRACKED && !self.tracked.contains_key(&id) {
             return;
@@ -129,27 +146,102 @@ impl BossBar {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, style: BossStyle) {
-        let Some(shown) = self
-            .shown
+    fn visible(&self, style: BossStyle) -> Option<&Shown> {
+        self.shown
             .as_ref()
             .filter(|_| self.frames > 0 && !style.hidden)
-        else {
+    }
+
+    fn bounds(&self, font: &BitmapFont, style: BossStyle) -> Option<Rect> {
+        let shown = self.visible(style)?;
+        let half = BAR_WIDTH / 2.0;
+        if !style.name {
+            return Some(Rect::new(-half, 0.0, BAR_WIDTH, 5.0));
+        }
+        let text = spans_width(font, &shown.name);
+        let text_half = (text as i32 / 2) as f32;
+        let left = -half.max(text_half);
+        let right = half.max(text - text_half);
+        Some(Rect::new(left, -10.0, right - left, 15.0))
+    }
+
+    pub fn size(&self, font: &BitmapFont, style: BossStyle) -> Option<(f32, f32)> {
+        self.bounds(font, style).map(|rect| (rect.w, rect.h))
+    }
+
+    pub fn layout(
+        &self,
+        font: &BitmapFont,
+        screen: (f32, f32),
+        style: BossStyle,
+        placement: Option<Placement>,
+    ) -> Option<(Rect, f32)> {
+        let bounds = self.bounds(font, style)?;
+        let scale = placement.map_or(style.scale, |p| p.scale);
+        let rect = if let Some(placement) = placement {
+            element_rect(placement, (bounds.w, bounds.h), screen)
+        } else {
+            let center = ((screen.0 / scale).ceil() / 2.0).floor();
+            let top = BAR_TOP + style.offset;
+            Rect {
+                x: (center + bounds.x) * scale,
+                y: (top + bounds.y) * scale,
+                w: bounds.w * scale,
+                h: bounds.h * scale,
+            }
+        };
+        Some((rect, scale))
+    }
+
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BossStyle,
+        placement: Option<Placement>,
+    ) {
+        if let Some(placement) = placement {
+            if let Some((rect, scale)) = self.layout(font, ui.size(), style, Some(placement)) {
+                self.draw_positioned(ui, font, style, rect, scale);
+            }
+            return;
+        }
+        if let Some(shown) = self.visible(style) {
+            let base = ui.scale();
+            ui.set_scale(base * style.scale);
+            let center = (ui.size().0.ceil() / 2.0).floor();
+            Self::draw_at(shown, ui, font, style, (center, BAR_TOP + style.offset));
+            ui.set_scale(base);
+        }
+    }
+
+    pub fn draw_positioned(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BossStyle,
+        rect: Rect,
+        scale: f32,
+    ) {
+        let (Some(shown), Some(bounds)) = (self.shown.as_ref(), self.bounds(font, style)) else {
             return;
         };
         let base = ui.scale();
-        if style.scale != 1.0 {
-            ui.set_scale(base * style.scale);
-        }
-        Self::draw_at(shown, ui, font, style);
+        ui.set_scale(base * scale);
+        let center = rect.x / scale - bounds.x;
+        let top = rect.y / scale - bounds.y;
+        Self::draw_at(shown, ui, font, style, (center, top));
         ui.set_scale(base);
     }
 
-    fn draw_at(shown: &Shown, ui: &mut Ui, font: &BitmapFont, style: BossStyle) {
-        let top = BAR_TOP + style.offset;
-        let (w, _) = ui.size();
-        let w = w.ceil();
-        let x = (w / 2.0 - BAR_WIDTH / 2.0).floor();
+    fn draw_at(
+        shown: &Shown,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        style: BossStyle,
+        (center, top): (f32, f32),
+    ) {
+        let x = center - BAR_WIDTH / 2.0;
         let filled = (shown.ratio * (BAR_WIDTH + 1.0)).floor().min(BAR_WIDTH);
         ui.sprite(
             x,
@@ -176,7 +268,7 @@ impl BossBar {
         draw_spans(
             font,
             ui,
-            ((w / 2.0).floor() - half, top - 10.0),
+            (center - half, top - 10.0),
             &shown.name,
             1.0,
             true,
@@ -305,6 +397,7 @@ mod tests {
             &mut ui,
             &BitmapFont::from_atlas(&[]),
             crate::ui_style::UiStyle::default().boss,
+            None,
         );
     }
 }

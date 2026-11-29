@@ -52,6 +52,8 @@ pub struct ChatStyle {
 pub struct UiStyle {
     pub board: BoardStyle,
     pub boss: BossStyle,
+    pub board_editable: bool,
+    pub boss_editable: bool,
     pub titles: TitleStyle,
     pub tab: TabStyle,
     pub chat: ChatStyle,
@@ -90,6 +92,8 @@ impl Default for UiStyle {
                 scale: 1.0,
                 offset: 0.0,
             },
+            board_editable: false,
+            boss_editable: false,
             titles: TitleStyle {
                 titles: true,
                 action_bar: true,
@@ -120,6 +124,7 @@ impl UiStyle {
         let flag = |id: &str, key: &str| config.flag(id, key);
         let mut style = Self::default();
         if active(SCOREBOARD) {
+            style.board_editable = true;
             style.board = BoardStyle {
                 hidden: flag(SCOREBOARD, "hide"),
                 numbers: !flag(SCOREBOARD, "hide_numbers"),
@@ -131,6 +136,7 @@ impl UiStyle {
             };
         }
         if active(BOSS_BAR) {
+            style.boss_editable = true;
             style.boss = BossStyle {
                 hidden: flag(BOSS_BAR, "hide"),
                 name: flag(BOSS_BAR, "name"),

@@ -181,7 +181,7 @@ impl Bind {
     }
 }
 
-fn key_label(key: KeyCode) -> String {
+pub(crate) fn key_label(key: KeyCode) -> String {
     let fixed = match key {
         KeyCode::AltLeft => "Left Alt",
         KeyCode::AltRight => "Right Alt",

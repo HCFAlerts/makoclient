@@ -428,6 +428,8 @@ pub struct App {
     import_offer_source: Option<usize>,
     potions: Potions,
     hud_layout: Vec<(&'static str, Rect, f32)>,
+    peakstone: crate::peakstone_mods::PeakstoneMods,
+    peakstone_job: Option<std::sync::mpsc::Receiver<crate::peakstone_mods::Done>>,
     held_codes: Vec<i32>,
 }
 
@@ -1270,6 +1272,10 @@ impl App {
             import_offer_source: None,
             potions: Potions::default(),
             hud_layout: Vec::new(),
+            peakstone: crate::peakstone_mods::PeakstoneMods::new(
+                mako_mods::config_dir().map(|dir| dir.join("peakstone")),
+            ),
+            peakstone_job: None,
             held_codes: Vec::new(),
         }
     }
@@ -1670,6 +1676,8 @@ impl App {
 
     fn enter_game(&mut self) {
         self.in_game = true;
+        self.peakstone.reload(&self.font);
+        self.peakstone.world_joined();
         self.session_started_at = Instant::now();
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
@@ -2151,6 +2159,8 @@ impl App {
         self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
         self.in_game = false;
+        self.peakstone.world_left();
+        self.peakstone.save();
         self.mod_menu.close();
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
@@ -2809,6 +2819,119 @@ impl App {
         }
     }
 
+    fn peakstone_spawn(&mut self, install: Option<String>) {
+        if self.peakstone_job.is_some() {
+            return;
+        }
+        let Some(folders) = self.peakstone.folders().cloned() else {
+            return;
+        };
+        self.peakstone_job = Some(crate::peakstone_mods::spawn(folders, install));
+    }
+
+    fn peakstone_reload(&mut self) {
+        self.peakstone.reload(&self.font);
+        self.peakstone_messages();
+    }
+
+    /// Runs what the player asked for on the Peakstone page and collects finished downloads.
+    fn peakstone_page(&mut self) {
+        use crate::mod_menu::PeakstoneAction;
+        use crate::peakstone_mods::Done;
+        let done = self
+            .peakstone_job
+            .as_ref()
+            .and_then(|job| job.try_recv().ok());
+        if let Some(done) = done {
+            self.peakstone_job = None;
+            self.mod_menu.peakstone_view().busy = None;
+            match done {
+                Done::Catalog(Ok(catalog)) => {
+                    let view = self.mod_menu.peakstone_view();
+                    view.reach = Some(catalog.reach);
+                    view.catalog = catalog.catalog;
+                }
+                Done::Catalog(Err(_)) => {
+                    self.mod_menu.peakstone_view().reach =
+                        Some(mako_peakstone::mods::Reach::Unavailable);
+                }
+                Done::Installed(result) => {
+                    let message = match result {
+                        Ok(name) => format!("Installed {name}."),
+                        Err(error) => error,
+                    };
+                    self.peakstone.note(message);
+                    self.peakstone_reload();
+                    self.peakstone_spawn(None);
+                }
+            }
+        }
+        if let Some(action) = self.mod_menu.take_peakstone_action() {
+            match action {
+                PeakstoneAction::Refresh => self.peakstone_spawn(None),
+                PeakstoneAction::Reload => self.peakstone_reload(),
+                PeakstoneAction::OpenFolder => {
+                    if let Some(folders) = self.peakstone.folders() {
+                        let _ = std::fs::create_dir_all(&folders.drop);
+                        let _ = crate::packs::open_folder(&folders.drop);
+                    }
+                }
+                PeakstoneAction::Toggle(id, on) => self.peakstone.set_enabled(&id, on),
+                PeakstoneAction::Bind(id, name, button) => {
+                    self.peakstone.set_bind(&id, &name, button);
+                }
+                PeakstoneAction::Remove(id, local) => {
+                    if let Some(folders) = self.peakstone.folders() {
+                        let _ = mako_peakstone::mods::remove(
+                            folders,
+                            &id,
+                            local,
+                            crate::peakstone_mods::GAME_VERSION,
+                        );
+                    }
+                    self.peakstone_reload();
+                    self.peakstone_spawn(None);
+                }
+                PeakstoneAction::Install(id) => {
+                    let name = self
+                        .mod_menu
+                        .peakstone_view()
+                        .catalog
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map_or_else(|| id.clone(), |m| m.name.clone());
+                    self.mod_menu.peakstone_view().busy = Some(format!("Installing {name}..."));
+                    self.peakstone_spawn(Some(id));
+                }
+            }
+        }
+        if self.mod_menu.peakstone_visible() {
+            self.mod_menu.peakstone_view().installed = self.peakstone.statuses();
+        }
+    }
+
+    fn peakstone_messages(&mut self) {
+        let now = Instant::now();
+        for message in self.peakstone.take_messages() {
+            let line = format!(
+                "\u{a7}e[Peakstone] \u{a7}f{}",
+                message.replace('\u{a7}', "")
+            );
+            self.hud
+                .push_chat(chat::legacy(&line, mako_render::rgb(0xffffff)), 0, now);
+        }
+    }
+
+    fn peakstone_input(&mut self, event: &WindowEvent) {
+        let Some((button, pressed)) = crate::peakstone_mods::input(event) else {
+            return;
+        };
+        self.peakstone.frame_mut().typing = !self.game_focused();
+        let policy = &self.mods.policy;
+        self.peakstone
+            .button(button, pressed, &|id| policy.allows(id));
+    }
+
     fn game_focused(&self) -> bool {
         self.hud.screen == Screen::Playing
             && self.waiting_for_spawn.is_none()
@@ -2917,9 +3040,11 @@ impl App {
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
+        let mut peakstone_ticks = 0u32;
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Tick => {
+                    peakstone_ticks += 1;
                     if cinematic.buffers_motion() {
                         cinematic.tick(sensitivity);
                         *cinematic_sample_pending = true;
@@ -3289,6 +3414,12 @@ impl App {
                     }
                 }
             })?;
+        if peakstone_ticks > 0 {
+            let policy = &self.mods.policy;
+            self.peakstone
+                .tick(peakstone_ticks, &|id| policy.allows(id));
+            self.peakstone_messages();
+        }
         if std::mem::take(&mut self.book_use) {
             self.open_held_book();
         }
@@ -3898,7 +4029,7 @@ impl App {
         } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
             let hash = request.hash;
             let (sender, receiver) = channel();
-            let cache = cache_dir().map(|path| path.with_file_name("server-resource-packs"));
+            let cache = cache_dir().map(|dir| packs::cache_folder(&dir));
             let cancelled = Arc::new(AtomicBool::new(false));
             let (worker_hash, worker_cancelled) = (hash.clone(), cancelled.clone());
             match std::thread::Builder::new()
@@ -4667,6 +4798,7 @@ impl App {
             items: &self.item_icons,
             inventory: &self.world.inventory,
             lang: &self.lang,
+            server_ui: Some(&self.hud.server_ui),
             fps: info.fps,
             ping,
             item_count: self.hud_item_count(),
@@ -4699,6 +4831,14 @@ impl App {
             sample: false,
         };
         let outcome = match event {
+            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
+                if self.mod_menu.peakstone_capturing() =>
+            {
+                let Some((button, pressed)) = crate::peakstone_mods::input(event) else {
+                    return true;
+                };
+                self.mod_menu.peakstone_capture(button, pressed)
+            }
             WindowEvent::MouseInput { state, button, .. } if self.mod_menu.capturing() => {
                 let code = crate::keybinds::input_code(None, Some(*button));
                 self.mod_menu
@@ -4772,6 +4912,9 @@ impl App {
             self.sounds.ui_click();
         }
         self.apply_mod_menu_options();
+        if outcome.save_settings {
+            self.save_settings();
+        }
         if let Some(page) = outcome.store {
             let url = crate::store::checkout_url(page, &self.player_name);
             if let Err(error) = crate::links::open(&url) {
@@ -7318,6 +7461,7 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
+        self.peakstone_page();
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
@@ -7554,6 +7698,7 @@ impl App {
         let hud_doll = self.hud_doll();
         let physics_active = self.physics_active();
         let third_person = self.view_perspective() != Perspective::First;
+        let peakstone_typing = !self.game_focused();
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7612,6 +7757,25 @@ impl App {
         let draw_hud = draw_hud
             && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
             && self.icon_leave.is_none();
+        if !self.peakstone.is_empty() {
+            let mut shared = self.peakstone.frame_mut();
+            shared.fps = info.fps;
+            shared.cps = peakstone_host::Clicks {
+                left: u32::try_from(cps.0).unwrap_or(u32::MAX),
+                right: u32::try_from(cps.1).unwrap_or(u32::MAX),
+            };
+            shared.armor = crate::peakstone_mods::armor(&self.world.inventory);
+            shared.effects = crate::peakstone_mods::effects(&self.world.effects);
+            shared.position = info
+                .position
+                .filter(|_| !self.server_reduced_debug)
+                .map(|(x, y, z)| peakstone_host::Vec3 { x, y, z });
+            shared.facing = Some(peakstone_host::Rotation {
+                yaw: info.yaw.rem_euclid(360.0),
+                pitch: self.sim.player.pitch,
+            });
+            shared.typing = peakstone_typing;
+        }
         let doll_shown = draw_hud && hud_doll && !self.hud.hidden;
         let mut preview = None;
         let frame = HudFrame {
@@ -7619,6 +7783,7 @@ impl App {
             items: &self.item_icons,
             inventory: &self.world.inventory,
             lang: &self.lang,
+            server_ui: Some(&self.hud.server_ui),
             fps: info.fps,
             ping,
             item_count,
@@ -7691,9 +7856,15 @@ impl App {
                         style,
                     );
                 }
-                self.hud
-                    .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
                 let editor = self.mod_menu.is_open() && !self.mod_menu.shows_hud();
+                self.hud.draw(
+                    ui,
+                    &info,
+                    &self.world.inventory,
+                    now,
+                    self.mods.crosshair,
+                    Some((&self.mods.config, editor)),
+                );
                 if !self.hud.hidden && !self.hud.debug && !editor {
                     let shown = HudFrame {
                         sample: self.mod_menu.shows_hud(),
@@ -7706,6 +7877,19 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden && !self.hud.debug {
+                    let policy = &self.mods.policy;
+                    self.peakstone.draw(
+                        ui,
+                        &self.font,
+                        &self.item_icons,
+                        &|id| policy.allows(id),
+                        &self.mods.config,
+                    );
+                    self.mod_menu.set_peakstone_areas(self.peakstone.areas());
+                } else {
+                    self.mod_menu.set_peakstone_areas(&[]);
                 }
                 if !self.hud.hidden
                     && self.hud.debug
@@ -8118,6 +8302,9 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
         ) {
             self.mark_input(Instant::now());
+        }
+        if self.in_game {
+            self.peakstone_input(&event);
         }
         if self.global_key(&event) {
             return;

@@ -20,7 +20,9 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
-pub use backend::{BackendConfig, Equipped, MAX_LOOKUP, Me, PlayerCosmetics};
+pub use backend::{
+    BackendConfig, Equipped, MAX_CODE_CHARS, MAX_LOOKUP, Me, PlayerCosmetics, Redeem,
+};
 pub use browser::BrowserSignIn;
 pub use certificates::PlayerCertificates;
 pub use error::{AuthError, XboxProblem};
