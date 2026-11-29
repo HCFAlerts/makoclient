@@ -36,7 +36,7 @@ Each part brings players to the other two: players find mods on Peakstone, play 
 
 - Minecraft's EULA and usage guidelines apply. Cosmetics may be sold; gameplay advantages may not.
 - No Mojang code or assets inside mods (AGENTS.md hard rule 2).
-- Creator payouts and paid mods are decided later, together with the payment provider (see [07-money.md](07-money.md)).
+- Creator payouts and paid mods are decided later, together with the payment provider.
 
 ## Order
 

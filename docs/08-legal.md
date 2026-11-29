@@ -70,7 +70,7 @@ An "official port" with the author's blessing is also good marketing.
 
 ## Consumers (EU)
 
-- Clear withdrawal-waiver checkbox. See [07-money.md](07-money.md#refunds).
+- Clear withdrawal-waiver checkbox. See 07-money.md (internal doc).
 - No fake scarcity or fake numbers in marketing.
 
 ## Brand

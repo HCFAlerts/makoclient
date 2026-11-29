@@ -6,15 +6,12 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 
 | File | Topic |
 | --- | --- |
-| [01-vision-and-market.md](01-vision-and-market.md) | What we build, why, and the competition |
 | [02-product.md](02-product.md) | Versions, platforms, PvP features, mods |
 | [03-architecture.md](03-architecture.md) | Engine design, crates, libraries |
 | [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
 | [anticheat-testing.md](anticheat-testing.md) | Grim test run results and missing bot scenarios |
 | [packet-recorder.md](packet-recorder.md) | Record what a server sends and replay it locally (founder guide) |
 | [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
-| [06-marketing.md](06-marketing.md) | TikTok, Discord, viral scenario |
-| [07-money.md](07-money.md) | Early access, prices, payments, refunds |
 | [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
 | [open-source-release.md](open-source-release.md) | Audit and plan for releasing the client under GPL-3.0 |
 | [09-roadmap.md](09-roadmap.md) | Phases, dates, decision points |
@@ -26,14 +23,10 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [15-in-game-ui.md](15-in-game-ui.md) | In-game mod menu, HUD editor, profiles and themes |
 | [16-server-mod-control.md](16-server-mod-control.md) | `mako:control`: how servers turn Mako mods off |
 | [server-control-features.md](server-control-features.md) | Public list of every feature a server can turn off, generated from the mod registry |
-| [17-cosmetics-backend.md](17-cosmetics-backend.md) | Plan: how cosmetics sync between Mako players, accounts, shop |
 | [17-minecraft-1-21-11.md](17-minecraft-1-21-11.md) | Minecraft 1.21.11: what it needs, how versions are separated, slices |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
-| [plans/2026-11-18-competitor-ideas.md](plans/2026-11-18-competitor-ideas.md) | Ideas from Horizon, Lunar and other clients (November 2026) |
-| [plans/2026-11-18-store-and-beta-access.md](plans/2026-11-18-store-and-beta-access.md) | Plan: waitlist, beta access purchase, how the launcher learns about it, in-game Store |
 | [plans/2026-11-20-client-importer.md](plans/2026-11-20-client-importer.md) | Plan: import settings, sounds, servers, resource packs, mods and HUD positions from Lunar, Feather, Dawn, Badlion, LabyMod and vanilla |
 | [decisions.md](decisions.md) | Every decision, with date |
-| [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 
 ## Now (phase 0)
 
