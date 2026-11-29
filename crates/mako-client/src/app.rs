@@ -8129,6 +8129,16 @@ impl App {
         };
         #[cfg(feature = "frame-log")]
         let presented_before = gfx.renderer.presented_frames();
+        let eye = render_camera.eye();
+        gfx.renderer.set_eye_in_solid(mako_physics::is_opaque_cube(
+            self.world
+                .block(
+                    mako_physics::floor_double(eye.x),
+                    mako_physics::floor_double(eye.y),
+                    mako_physics::floor_double(eye.z),
+                )
+                .id(),
+        ));
         let rendered = gfx.renderer.render(&render_camera);
         let sent = timed.then(Instant::now);
         #[cfg(feature = "frame-log")]

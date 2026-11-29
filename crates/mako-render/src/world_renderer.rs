@@ -73,6 +73,19 @@ fn page_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
     })
 }
 
+const CPU_CULL_MAX_CHUNKS_ON_INTEGRATED: u32 = 12;
+
+fn forced_gpu_culling(value: Option<std::ffi::OsString>) -> Option<bool> {
+    value.map(|value| value != "0")
+}
+
+fn gpu_culling_for(forced: Option<bool>, integrated: bool, render_distance: Option<u32>) -> bool {
+    forced.unwrap_or_else(|| {
+        !integrated
+            || render_distance.is_none_or(|chunks| chunks > CPU_CULL_MAX_CHUNKS_ON_INTEGRATED)
+    })
+}
+
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
         wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu => PAGE_VERTICES_INTEGRATED,
@@ -241,6 +254,7 @@ pub struct WorldRenderer {
     by_page: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
+    eye_in_solid: bool,
     render_distance: Option<u32>,
     sun_brightness: f32,
     gamma: f32,
@@ -266,7 +280,8 @@ pub struct WorldRenderer {
     ranked_forward: Vec3,
     view_turns: u64,
     cull: Option<GpuCull>,
-    gpu_culling: bool,
+    gpu_culling: Option<bool>,
+    integrated: bool,
     relative: Option<RelativeView>,
     culling_now: bool,
     translucent: Vec<u32>,
@@ -712,6 +727,7 @@ impl WorldRenderer {
             by_page: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
+            eye_in_solid: false,
             render_distance: None,
             sun_brightness: 1.0,
             gamma: 0.0,
@@ -737,7 +753,8 @@ impl WorldRenderer {
             ranked_forward: Vec3::ZERO,
             view_turns: 0,
             cull,
-            gpu_culling: std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"),
+            gpu_culling: forced_gpu_culling(std::env::var_os("MAKO_GPU_CULL")),
+            integrated: device_type == wgpu::DeviceType::IntegratedGpu,
             relative: None,
             culling_now: false,
             translucent: Vec::new(),
@@ -901,6 +918,13 @@ impl WorldRenderer {
         self.atlas = atlas.clone();
         self.rebuild_atlas();
         self.update_tiles();
+    }
+
+    pub fn set_eye_in_solid(&mut self, solid: bool) {
+        if self.eye_in_solid != solid {
+            self.eye_in_solid = solid;
+            self.generation += 1;
+        }
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
@@ -1121,9 +1145,17 @@ impl WorldRenderer {
         }
     }
 
+    pub fn reset_gpu_culling(&mut self) {
+        self.force_gpu_culling(forced_gpu_culling(std::env::var_os("MAKO_GPU_CULL")));
+    }
+
     pub fn set_gpu_culling(&mut self, enabled: bool) {
-        if self.gpu_culling != enabled {
-            self.gpu_culling = enabled;
+        self.force_gpu_culling(Some(enabled));
+    }
+
+    fn force_gpu_culling(&mut self, forced: Option<bool>) {
+        if self.gpu_culling != forced {
+            self.gpu_culling = forced;
             self.prepared = None;
         }
     }
@@ -1278,7 +1310,8 @@ impl WorldRenderer {
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
-        self.culling_now = self.gpu_culling && self.cull.as_ref().is_some_and(GpuCull::has_depth);
+        self.culling_now = gpu_culling_for(self.gpu_culling, self.integrated, self.render_distance)
+            && self.cull.as_ref().is_some_and(GpuCull::has_depth);
         if let (true, Some(cull)) = (self.culling_now, &mut self.cull) {
             cull.prepare(
                 &self.queue,
@@ -1306,7 +1339,7 @@ impl WorldRenderer {
             self.view_turns += 1;
         }
         self.visible.clear();
-        let reached = if self.occlusion_enabled {
+        let reached = if self.occlusion_enabled && !self.eye_in_solid {
             self.occlusion.flood(eye)
         } else {
             None
@@ -1738,6 +1771,20 @@ mod tests {
 
     fn reaches(r: &mut WorldRenderer, from: i32, target: i32) -> bool {
         r.occlusion.flood(eye(from)).unwrap().contains(pos(target))
+    }
+
+    #[test]
+    fn integrated_gpus_cull_on_the_cpu_up_to_twelve_chunks_unless_forced() {
+        assert!(!gpu_culling_for(None, true, Some(8)));
+        assert!(!gpu_culling_for(None, true, Some(12)));
+        assert!(gpu_culling_for(None, true, Some(13)));
+        assert!(gpu_culling_for(None, true, None));
+        assert!(gpu_culling_for(None, false, Some(8)));
+        assert!(gpu_culling_for(Some(true), true, Some(8)));
+        assert!(!gpu_culling_for(Some(false), false, Some(32)));
+        assert_eq!(forced_gpu_culling(Some("0".into())), Some(false));
+        assert_eq!(forced_gpu_culling(Some("1".into())), Some(true));
+        assert_eq!(forced_gpu_culling(None), None);
     }
 
     #[test]
