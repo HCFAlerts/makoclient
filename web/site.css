@@ -50,6 +50,8 @@ main, footer.foot { position: relative; z-index: 2; }
   display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px;
   color: var(--muted); white-space: nowrap; transition: color 140ms ease, background-color 140ms ease;
 }
+.ico { width: 16px; height: 16px; flex: none; }
+.nav-links a .ico { width: 15px; height: 15px; margin-right: 7px; }
 .nav-links a:hover { color: var(--text); background: rgba(238, 244, 250, 0.08); text-decoration: none; }
 .nav-links a[aria-current="page"] { color: var(--text); background: rgba(7, 114, 254, 0.18); }
 
