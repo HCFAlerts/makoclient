@@ -7,7 +7,7 @@ use mako_render::tile_mesh::spawner_transform;
 use mako_render::{
     EntityMesh, MobInstance, MobLook, Renderer, StaticMesh, TileBuilder, TileVertex, mob_kind,
 };
-use mako_world::{TileData, World};
+use mako_world::{SkullOwner, TileData, World};
 
 use crate::banner_tex::{BannerSlots, BannerSpec, WorldBanners};
 use crate::table_books::{READ_RANGE, TableBooks};
@@ -178,7 +178,7 @@ impl TileView {
         world: &World,
         eye: [f32; 3],
         mobs: bool,
-        skin: impl Fn(&str) -> Option<u16>,
+        skin: impl Fn(&SkullOwner) -> Option<u16>,
         lamp: impl Fn(Vec3) -> [f32; 3],
     ) {
         if self.builder.is_none() {
@@ -208,8 +208,8 @@ impl TileView {
         for (at, matrix) in self.mesh.heads.iter().filter(|(at, _)| near(*at, eye)) {
             let texture = match world.tiles.get(*at).map(|tile| &tile.data) {
                 Some(TileData::Skull {
-                    texture: Some(url), ..
-                }) => skin(url),
+                    owner: Some(owner), ..
+                }) => skin(owner),
                 _ => None,
             };
             let centre = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 0.5);

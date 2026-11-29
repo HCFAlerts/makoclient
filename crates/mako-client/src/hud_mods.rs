@@ -11,12 +11,14 @@ use mako_world::item_data::max_damage;
 use mako_world::{Inventory, ItemStack};
 
 use crate::boss::BossBar;
-use crate::chat::Translations;
+use crate::chat::{Span, Translations};
 use crate::debug_screen::MEGABYTE;
-use crate::font::BitmapFont;
+use crate::font::{BitmapFont, Format};
 use crate::items::ItemIcons;
 use crate::scoreboard_ui::Sidebar;
 use crate::server_ui::ServerUi;
+use crate::text::{draw_spans, spans_width};
+use crate::titles::ActionLine;
 use crate::ui_style::{BoardStyle, BossStyle, UiStyle};
 use crate::widgets::Rect;
 
@@ -99,6 +101,7 @@ pub struct HudFrame<'a> {
     pub server_pack: Option<&'a str>,
     pub speed: Option<(f32, f32)>,
     pub saturation: Option<f32>,
+    pub action_bar: Option<ActionLine<'a>>,
     pub doll: bool,
     pub sample: bool,
 }
@@ -291,6 +294,13 @@ impl Painter<'_, '_> {
                 text,
                 rgba(color, alpha),
             );
+        }
+    }
+
+    fn spans(&mut self, spans: &[Span], alpha: f32, shadow: bool) {
+        self.grow(spans_width(self.font, spans), TEXT_H);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            draw_spans(self.font, ui, self.origin, spans, alpha, shadow);
         }
     }
 
@@ -780,6 +790,25 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                     p.rect(Rect::new(x, y, w, h), rgba(p.ink, 0.35), 1.0);
                 }
             }
+        }
+        mako_mods::ACTION_BAR => {
+            let sample;
+            let (spans, alpha) = match frame.action_bar {
+                Some(line) => (line.spans, line.alpha),
+                None if frame.sample => {
+                    sample = [Span {
+                        text: "Action bar".to_string(),
+                        color: [1.0; 4],
+                        format: Format::default(),
+                    }];
+                    (&sample[..], 1.0)
+                }
+                None => return None,
+            };
+            if spans.is_empty() {
+                return None;
+            }
+            p.spans(spans, alpha, config.flag(id, "shadow"));
         }
         mako_mods::COMPASS => compass(config, frame, p)?,
         mako_mods::INVENTORY_HUD => inventory_grid(config, frame, p)?,
@@ -1467,6 +1496,16 @@ pub fn layout(
     shift_conflicting_defaults(config, screen, out);
 }
 
+pub fn draw_one(ui: &mut Ui, id: &str, config: &ModConfig, frame: &HudFrame) {
+    let (Some(size), Some(placement)) = (element_size(id, config, frame), config.placement(id))
+    else {
+        return;
+    };
+    let scale = snapped_scale(placement.scale, ui.scale());
+    let rect = element_rect(Placement { scale, ..placement }, size, ui.size());
+    draw_scaled(ui, id, config, frame, rect, scale);
+}
+
 pub fn draw_all(
     ui: &mut Ui,
     config: &ModConfig,
@@ -1522,6 +1561,7 @@ mod tests {
             server_pack: None,
             speed: None,
             saturation: None,
+            action_bar: None,
             doll: false,
             sample,
         }
@@ -1606,9 +1646,12 @@ mod tests {
         }
         let sample = frame(&font, &items, &inventory, &lang, true);
         for screen in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
+            config.gui_height = mako_mods::GuiHeight(screen.1);
             let mut rects = Vec::new();
             layout(&config, |_| true, &sample, (screen, 2.0), &mut rects);
             assert_eq!(rects.len(), hud_ids().count());
+            let bar = rects.iter().find(|(id, ..)| *id == mako_mods::ACTION_BAR);
+            assert_eq!(bar.map(|(_, rect, _)| rect.y), Some(screen.1 - 72.0));
             for (i, (a_id, a, _)) in rects.iter().enumerate() {
                 for (b_id, b, _) in &rects[i + 1..] {
                     let apart = a.x + a.w <= b.x
@@ -1910,6 +1953,37 @@ mod tests {
             assert!(w > 0.0 && h > 0.0, "{id}");
         }
         assert_eq!(element_size(mako_mods::FREELOOK, &config, &sample), None);
+    }
+
+    #[test]
+    fn action_bar_shows_only_with_server_text_or_in_the_editor() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let id = mako_mods::ACTION_BAR;
+        let text = [Span {
+            text: "+5 coins".to_string(),
+            color: [1.0; 4],
+            format: Format::default(),
+        }];
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert!(hud_ids().any(|hud| hud == id));
+        assert_eq!(element_size(id, &config, &live), None);
+        live.action_bar = Some(ActionLine {
+            spans: &text,
+            alpha: 1.0,
+        });
+        assert!(element_size(id, &config, &live).is_some());
+        live.action_bar = Some(ActionLine {
+            spans: &[],
+            alpha: 1.0,
+        });
+        assert_eq!(element_size(id, &config, &live), None);
+        live.action_bar = None;
+        live.sample = true;
+        assert!(element_size(id, &config, &live).is_some());
     }
 
     #[test]

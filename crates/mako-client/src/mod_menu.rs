@@ -13,7 +13,7 @@ use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
 use crate::brand;
-use crate::cosmetics::CapeChoice;
+use crate::cosmetics::{CapeChoice, Claim};
 use crate::crosshair::Crosshair;
 use crate::game_options::{GameOptions, PerformancePreset, Slider};
 use crate::hud_mods::{self, HudFrame};
@@ -22,14 +22,21 @@ use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
 use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
+use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
+use crate::store::{Item as StoreItem, Offer};
 use crate::widgets::{Field, Rect};
 
 mod locker;
+mod peakstone;
 mod profiles;
+mod settings_search;
+
+pub use peakstone::PeakstoneAction;
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
+const PRESS_A_KEY: &str = "Press a key...";
 const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
 const CARD_H: f32 = 92.0;
@@ -66,10 +73,11 @@ const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const STORE_CARD_H: f32 = 68.0;
-const STORE_CARD_MIN_W: f32 = 150.0;
+const STORE_CARD_MIN_W: f32 = 100.0;
 const STORE_CARD_MAX_H: f32 = 200.0;
-const STORE_BUTTON_W: f32 = 56.0;
-const STORE_BUTTON_H: f32 = 20.0;
+const STORE_BUTTON_W: f32 = 42.0;
+const STORE_BUTTON_H: f32 = 17.0;
+const CLAIM_ERROR: u32 = 0xf0_7a_7a;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
 const ROW_H: f32 = 26.0;
@@ -96,6 +104,7 @@ pub enum Page {
     HudEditor,
     Store,
     Locker,
+    Peakstone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -624,6 +633,13 @@ enum Hit {
     Close,
     TabMods,
     TabSettings,
+    TabPeakstone,
+    PeakstoneReload,
+    PeakstoneFolder,
+    PeakstoneToggle(usize),
+    PeakstoneRemove(usize),
+    PeakstoneInstall(usize),
+    PeakstoneBind(usize, usize),
     Theme(MenuTheme),
     WallpaperMode(Wallpaper),
     Preset(ColorTarget, usize),
@@ -634,6 +650,8 @@ enum Hit {
     EditHud,
     Filter(usize),
     Search,
+    SearchClear,
+    SearchResult(settings_search::Target),
     Toggle(usize),
     Gear(usize),
     Favorite(usize),
@@ -653,6 +671,9 @@ enum Hit {
     Equip,
     Cape(CapeChoice),
     StoreBuy(usize),
+    StoreEquip(usize),
+    ClaimField,
+    ClaimSend,
     EditorBlur,
     EditorGuides,
     EditorSnap,
@@ -768,6 +789,8 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::StoreBuy(_)
+                | Self::StoreEquip(_)
+                | Self::ClaimSend
                 | Self::LockerTab(_)
                 | Self::LockerGet
                 | Self::Equip
@@ -795,6 +818,8 @@ impl Hit {
                 | Self::Flag(_)
                 | Self::Cycle(..)
                 | Self::Section(_)
+                | Self::SearchClear
+                | Self::SearchResult(_)
                 | Self::ImportQuick(_)
                 | Self::ImportChoose(_)
                 | Self::ImportItem(_)
@@ -848,6 +873,7 @@ pub struct Outcome {
     pub click: bool,
     pub closed: bool,
     pub store: Option<&'static str>,
+    pub save_settings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,8 +1005,13 @@ pub struct ModMenu {
     filter: usize,
     section: usize,
     search: TextEdit,
+    claim: TextEdit,
+    claim_text: String,
     search_text: String,
     query: String,
+    settings_search: settings_search::Search,
+    search_target: Option<settings_search::Target>,
+    from_settings_search: bool,
     grid_scroll: SmoothScroll,
     grid_view: f32,
     list_scroll: SmoothScroll,
@@ -989,6 +1020,8 @@ pub struct ModMenu {
     drawer: f32,
     tab_anim: f32,
     locker_anim: f32,
+    peakstone_anim: f32,
+    peakstone: peakstone::PeakstoneView,
     locker_yaw: f32,
     locker_drag: Option<(f32, f32)>,
     locker_pick: CapeChoice,
@@ -1021,6 +1054,7 @@ pub struct ModMenu {
     crosshair_editor: bool,
     stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
+    peakstone_areas: Vec<Area>,
     editor_screen: (f32, f32),
     editor_hover: Option<&'static str>,
     undo: Vec<(&'static str, Option<Placement>)>,
@@ -1073,12 +1107,16 @@ fn search_query(text: &str) -> String {
 }
 
 fn contains_query(text: &str, query: &str) -> bool {
-    let query = query.as_bytes();
-    query.is_empty()
-        || text
-            .as_bytes()
-            .windows(query.len())
-            .any(|window| window.eq_ignore_ascii_case(query))
+    query_offset(text, query).is_some()
+}
+
+fn query_offset(text: &str, query: &str) -> Option<usize> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    text.as_bytes()
+        .windows(query.len())
+        .position(|window| window.eq_ignore_ascii_case(query.as_bytes()))
 }
 
 fn matches(info: &ModInfo, filter: Filter, query: &str, mods: &Mods) -> bool {
@@ -1371,6 +1409,49 @@ fn ring(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, width: f32, from: f32, to: f3
     }
 }
 
+struct TextBox<'a> {
+    edit: &'a TextEdit,
+    text: &'a str,
+    hint: &'static str,
+    hovered: bool,
+    left: f32,
+}
+
+impl TextBox<'_> {
+    fn draw(&self, ui: &mut Ui, rect: Rect, palette: &Palette) {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, palette.well, 5.0);
+        let edge = if self.edit.is_empty() && !self.hovered {
+            palette.divider
+        } else {
+            palette.accent
+        };
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 5.0, 0.6);
+        let size = 6.0;
+        let line = ui.line_height(size);
+        let ty = rect.y + (rect.h - line) / 2.0;
+        let x = rect.x + self.left;
+        if self.edit.is_empty() {
+            ui.text(x + 3.0, ty, self.hint, size, Weight::Regular, palette.muted);
+        }
+        let prefix = |ui: &mut Ui, text: &str, count: usize| {
+            let mut buf = [0u8; 4];
+            text.chars()
+                .take(count)
+                .map(|c| ui.text_width(c.encode_utf8(&mut buf), size, Weight::Regular))
+                .sum::<f32>()
+        };
+        if let Some((from, to)) = self.edit.selection() {
+            let start = prefix(ui, self.text, from);
+            let end = prefix(ui, self.text, to);
+            let fill = alpha(palette.accent, 0.4);
+            ui.rect(x + start, ty, end - start, line, fill, 1.0);
+        }
+        ui.text(x, ty, self.text, size, Weight::Regular, rgb(TEXT));
+        let caret = x + prefix(ui, self.text, self.edit.cursor());
+        ui.rect(caret, ty, 0.8, line, palette.accent, 0.0);
+    }
+}
+
 fn search_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     ring(ui, (cx, cy), r, 1.1, 0.0, TAU, color);
     let d = r * 0.72;
@@ -1529,7 +1610,49 @@ fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
     }
 }
 
+pub(crate) const PIXEL_ICONS: [(&str, &[u8]); 5] = [
+    (
+        mako_mods::ITEMS_2D,
+        include_bytes!("../../../brand/icons/items-2d-16.png"),
+    ),
+    (
+        mako_mods::ITEM_PHYSICS,
+        include_bytes!("../../../brand/icons/item-physics-16.png"),
+    ),
+    (
+        mako_mods::KILL_SOUNDS,
+        include_bytes!("../../../brand/icons/kill-sounds-16.png"),
+    ),
+    (
+        mako_mods::NAMETAG,
+        include_bytes!("../../../brand/icons/nametag-16.png"),
+    ),
+    (
+        "action_bar",
+        include_bytes!("../../../brand/icons/action-bar-16.png"),
+    ),
+];
+
 fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
+    if let Some((slot, (_, png))) = PIXEL_ICONS
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _))| *key == id)
+    {
+        let edge = mako_assets::GLYPH_CELL;
+        // Unicode glyphs start their font IDs at one in the high 32 bits.
+        if let Some([u, v]) = ui.glyph_cell(slot as u64, || {
+            let image = mako_assets::decode_png(png).ok()?;
+            if (image.width, image.height) != (edge, edge) {
+                return None;
+            }
+            image.rgba.try_into().ok()
+        }) {
+            let edge = edge as f32;
+            ui.sprite(cx - r, cy - r, r * 2.0, r * 2.0, [u, v, edge, edge], color);
+            return;
+        }
+    }
     let w = (r * 0.14).max(0.9);
     let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
     let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
@@ -1858,16 +1981,6 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.stroke(x, y, 0.84 * r, 1.72 * r, color, 0.08 * r, w);
             ui.line(p(-0.42, -0.2), p(0.42, -0.2), w, color);
         }
-        mako_mods::ITEMS_2D => {
-            let (x, y) = p(-0.62, -0.62);
-            ui.stroke(x, y, 1.24 * r, 1.24 * r, color, 0.12 * r, w);
-            ui.line(p(-0.3, 0.3), p(0.3, -0.3), w, color);
-        }
-        mako_mods::ITEM_PHYSICS => {
-            ui.line(p(-0.86, 0.62), p(0.86, 0.62), w, color);
-            let (x, y) = p(-0.56, 0.2);
-            ui.stroke(x, y, 1.12 * r, 0.3 * r, color, 0.08 * r, w);
-        }
         mako_mods::MEMORY => {
             let (x, y) = p(-0.6, -0.6);
             ui.stroke(x, y, 1.2 * r, 1.2 * r, color, 0.12 * r, w);
@@ -1994,8 +2107,13 @@ impl ModMenu {
             filter: 0,
             section: 0,
             search: TextEdit::new(MAX_SEARCH_CHARS),
+            claim: TextEdit::new(mako_auth::MAX_CODE_CHARS),
+            claim_text: String::new(),
             search_text: String::new(),
             query: String::new(),
+            settings_search: settings_search::Search::new(),
+            search_target: None,
+            from_settings_search: false,
             grid_scroll: SmoothScroll::default(),
             grid_view: 0.0,
             list_scroll: SmoothScroll::default(),
@@ -2004,6 +2122,8 @@ impl ModMenu {
             drawer: 0.0,
             tab_anim: 0.0,
             locker_anim: 0.0,
+            peakstone_anim: 0.0,
+            peakstone: peakstone::PeakstoneView::default(),
             locker_yaw: locker::START_YAW,
             locker_drag: None,
             locker_pick: CapeChoice::None,
@@ -2036,6 +2156,7 @@ impl ModMenu {
             crosshair_editor: false,
             stroke: None,
             elements: Vec::new(),
+            peakstone_areas: Vec::new(),
             editor_screen: (0.0, 0.0),
             editor_hover: None,
             undo: Vec::new(),
@@ -2087,10 +2208,41 @@ impl ModMenu {
         Some(center)
     }
 
-    fn refresh_search(&mut self) {
+    fn refresh_mod_search(&mut self) {
         self.search_text = self.search.text();
         self.query = search_query(&self.search_text);
         self.grid_scroll.reset();
+        self.focus = None;
+    }
+
+    fn search_editor(&mut self) -> Option<&mut TextEdit> {
+        match self.page {
+            Page::Mods => Some(&mut self.search),
+            Page::Settings if !self.themes_only => Some(&mut self.settings_search.edit),
+            _ => None,
+        }
+    }
+
+    fn refresh_search(&mut self) {
+        if self.page == Page::Settings {
+            self.settings_search.refresh();
+            self.list_scroll.reset();
+            self.picker = None;
+            self.focus = None;
+        } else {
+            self.refresh_mod_search();
+        }
+    }
+
+    pub fn set_settings_query(&mut self, query: &str) {
+        self.settings_search.edit.set(query);
+        self.refresh_search();
+    }
+
+    fn clear_settings_search(&mut self) {
+        self.settings_search.clear();
+        self.search_target = None;
+        self.list_scroll.reset();
         self.focus = None;
     }
 
@@ -2253,6 +2405,7 @@ impl ModMenu {
 
     pub fn cancel_capture(&mut self) {
         self.capture = None;
+        self.peakstone.cancel_capture();
     }
 
     pub fn capture(&mut self, code: Option<i32>, pressed: bool, mods: &mut Mods) -> Outcome {
@@ -2444,7 +2597,8 @@ impl ModMenu {
         self.open = true;
         self.themes_only = false;
         self.search.clear();
-        self.refresh_search();
+        self.refresh_mod_search();
+        self.settings_search.clear();
         self.filter = 0;
         self.section = 0;
         self.drawer = 0.0;
@@ -2505,6 +2659,11 @@ impl ModMenu {
             0.0
         };
         let locker = if self.page == Page::Locker { 1.0 } else { 0.0 };
+        let peakstone = if self.page == Page::Peakstone {
+            1.0
+        } else {
+            0.0
+        };
         match dt {
             Some(dt) => {
                 self.grid_scroll.step(dt);
@@ -2512,6 +2671,7 @@ impl ModMenu {
                 self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
                 self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
                 self.locker_anim = approach(self.locker_anim, locker, dt / TAB_SECONDS);
+                self.peakstone_anim = approach(self.peakstone_anim, peakstone, dt / TAB_SECONDS);
                 if locker > 0.0 && self.locker_drag.is_none() {
                     self.locker_yaw = (self.locker_yaw + dt * locker::SPIN_DEGREES) % 360.0;
                 }
@@ -2522,6 +2682,7 @@ impl ModMenu {
                 self.drawer = target;
                 self.tab_anim = tab;
                 self.locker_anim = locker;
+                self.peakstone_anim = peakstone;
             }
         }
     }
@@ -2554,19 +2715,42 @@ impl ModMenu {
         self.hub_opacity
     }
 
+    fn claim_code(&mut self) {
+        if crate::cosmetics::request_claim(&self.claim_text) {
+            self.claim.clear();
+            self.claim_text.clear();
+        }
+    }
+
+    fn clear_claim(&mut self) {
+        self.claim.clear();
+        self.claim_text.clear();
+        if matches!(crate::cosmetics::claim(), Claim::Done(_) | Claim::Failed(_)) {
+            crate::cosmetics::set_claim(Claim::Idle);
+        }
+    }
+
     pub fn set_crosshair_editor(&mut self, editor: bool) {
         self.crosshair_editor = editor;
     }
 
     pub fn show(&mut self, page: Page) {
         self.crosshair_editor = false;
+        if page == Page::Store {
+            self.clear_claim();
+        }
         if !matches!(page, Page::Mod(_)) {
             self.from_editor = false;
         }
         self.page = page;
+        self.search_target = None;
+        self.from_settings_search = false;
         self.focus = None;
         self.drag = None;
         self.locker_drag = None;
+        if page == Page::Peakstone {
+            self.open_peakstone();
+        }
         if page == Page::Locker {
             self.locker_pick = crate::cosmetics::effective();
             self.locker_yaw = locker::START_YAW;
@@ -2578,7 +2762,7 @@ impl ModMenu {
         self.stroke = None;
         self.picker = None;
         self.slider = None;
-        self.capture = None;
+        self.cancel_capture();
         self.profiles.reset();
         self.list_scroll.reset();
         self.hits.clear();
@@ -2593,7 +2777,7 @@ impl ModMenu {
         self.stroke = None;
         self.picker = None;
         self.slider = None;
-        self.capture = None;
+        self.cancel_capture();
         self.nick_edit = None;
         self.profiles.reset();
         self.from_editor = false;
@@ -2769,6 +2953,59 @@ impl ModMenu {
             (self.editor_screen, view.gui()),
             &mut self.elements,
         );
+        peakstone_mods::layout(
+            &mods.config,
+            &self.peakstone_areas,
+            (self.editor_screen, view.gui()),
+            &mut self.elements,
+        );
+    }
+
+    /// The Peakstone mods' HUD areas from the last frame, so the HUD editor can place them.
+    pub fn set_peakstone_areas(&mut self, areas: &[Area]) {
+        self.peakstone_areas.clear();
+        self.peakstone_areas.extend_from_slice(areas);
+    }
+
+    fn element_name(&self, id: &str) -> Option<&'static str> {
+        mako_mods::find(id).map(|info| info.name).or_else(|| {
+            self.peakstone_areas
+                .iter()
+                .find(|area| area.id == id)
+                .map(|area| area.name)
+        })
+    }
+
+    fn hub_blocks(&self, view: Viewport) -> bool {
+        let menu = view.menu_scale();
+        let size = (view.width as f32 / menu, view.height as f32 / menu);
+        let Some(&(button, _)) = editor_hub_buttons(size)
+            .iter()
+            .find(|(rect, _)| rect.contains(self.menu_point(view)))
+        else {
+            return false;
+        };
+        let point = self.gui_point(view);
+        let Some(&(_, rect, _)) = self
+            .elements
+            .iter()
+            .rev()
+            .find(|(_, r, _)| r.contains(point))
+        else {
+            return true;
+        };
+        let k = view.gui() / menu;
+        let (x0, y0, x1, y1) = (
+            rect.x * k,
+            rect.y * k,
+            (rect.x + rect.w) * k,
+            (rect.y + rect.h) * k,
+        );
+        let inside = x0 >= button.x
+            && y0 >= button.y
+            && x1 <= button.x + button.w
+            && y1 <= button.y + button.h;
+        !inside
     }
 
     fn element_at(
@@ -2815,16 +3052,24 @@ impl ModMenu {
             return Outcome::default();
         }
         let hit = self.hit_at(self.menu_point(view));
-        if button == MouseButton::Left {
-            self.pressed = hit.filter(|hit| hit.pressable());
-        }
-        if self.page == Page::HudEditor && button == MouseButton::Left {
+        let editor_first = self.page == Page::HudEditor && {
             self.editor_layout(view, mods, frame);
-            if let Some(index) = self
-                .gear_at(self.gui_point(view))
-                .and_then(|id| BUILTIN.iter().position(|info| info.id == id))
-            {
-                self.show(Page::Mod(index));
+            hit.is_none() || !self.hub_blocks(view)
+        };
+        if button == MouseButton::Left {
+            self.pressed = hit.filter(|hit| hit.pressable() && !editor_first);
+        }
+        if editor_first && button == MouseButton::Left {
+            self.editor_layout(view, mods, frame);
+            let gear = self.gear_at(self.gui_point(view));
+            let page = gear.and_then(|id| {
+                if id.starts_with(mako_mods::PEAKSTONE_PREFIX) {
+                    return Some(Page::Peakstone);
+                }
+                BUILTIN.iter().position(|info| info.id == id).map(Page::Mod)
+            });
+            if let Some(page) = page {
+                self.show(page);
                 self.from_editor = true;
                 return Outcome {
                     click: true,
@@ -2865,11 +3110,7 @@ impl ModMenu {
                 ..Outcome::default()
             };
         }
-        let on_mod = self.page == Page::HudEditor && {
-            let point = self.gui_point(view);
-            self.handle_at(point).is_some() || self.element_at(view, mods, frame).is_some()
-        };
-        if self.page == Page::HudEditor && (hit.is_none() || on_mod) {
+        if editor_first {
             let point = self.gui_point(view);
             if button == MouseButton::Left
                 && let Some((id, rect, corner)) = self.handle_at(point)
@@ -3010,7 +3251,7 @@ impl ModMenu {
                     self.wheeled = Some(id);
                 }
                 let placement = before.unwrap_or_else(|| {
-                    hud_mods::placement_at((rect.x, rect.y), rect, self.editor_screen, scale)
+                    hud_mods::placement_at((rect.x, rect.y), rect, view.gui_size(), scale)
                 });
                 mods.config.set_placement(
                     id,
@@ -3025,7 +3266,7 @@ impl ModMenu {
                 wheel(&mut self.list_scroll);
                 self.picker = None;
             }
-            Page::Locker => wheel(&mut self.list_scroll),
+            Page::Locker | Page::Peakstone => wheel(&mut self.list_scroll),
             Page::Store => {}
         }
     }
@@ -3046,6 +3287,7 @@ impl ModMenu {
                 self.search.clear();
                 self.refresh_search();
             }
+            Page::Settings if !self.settings_search.edit.is_empty() => self.clear_settings_search(),
             Page::HudEditor | Page::Mods => {
                 self.close();
                 return Outcome {
@@ -3054,8 +3296,9 @@ impl ModMenu {
                 };
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
+            Page::Mod(_) if self.from_settings_search => self.show(Page::Settings),
             Page::Store => self.show(Page::HudEditor),
-            Page::Mod(_) | Page::Settings | Page::Locker => self.show(Page::Mods),
+            Page::Mod(_) | Page::Settings | Page::Locker | Page::Peakstone => self.show(Page::Mods),
         }
         Outcome::default()
     }
@@ -3133,6 +3376,12 @@ impl ModMenu {
             KeyCode::ArrowLeft => self.focus = step(self.focus, -1),
             KeyCode::ArrowDown => self.focus = step(self.focus, wide),
             KeyCode::ArrowUp => self.focus = step(self.focus, -wide),
+            KeyCode::Enter | KeyCode::NumpadEnter
+                if self.page == Page::Store
+                    && (self.focus.is_none() || !self.claim_text.is_empty()) =>
+            {
+                self.claim_code();
+            }
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 let Some(hit) = self.focus.and_then(|f| focusable.get(f).copied()) else {
                     return Outcome::default();
@@ -3149,17 +3398,32 @@ impl ModMenu {
                 }
                 return outcome;
             }
-            KeyCode::Backspace if self.page == Page::Mods => {
-                if self.search.backspace(false) {
+            KeyCode::Backspace if matches!(self.page, Page::Mods | Page::Settings) => {
+                if self
+                    .search_editor()
+                    .is_some_and(|edit| edit.backspace(false))
+                {
                     self.refresh_search();
+                }
+                self.focus = None;
+            }
+            KeyCode::Backspace if self.page == Page::Store => {
+                if self.claim.backspace(false) {
+                    self.claim_text = self.claim.text();
                 }
                 self.focus = None;
             }
             KeyCode::Backspace if matches!(self.page, Page::Mod(_)) => return self.back(),
             _ => {
-                if self.page == Page::Mods
+                if self.page == Page::Store
                     && let Some(text) = text
-                    && self.search.insert(text)
+                    && self.claim.insert(text)
+                {
+                    self.claim_text = self.claim.text();
+                    self.focus = None;
+                }
+                if let Some(text) = text
+                    && self.search_editor().is_some_and(|edit| edit.insert(text))
                 {
                     self.refresh_search();
                 }
@@ -3182,7 +3446,7 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if self.page != Page::Mods
+        if !matches!(self.page, Page::Mods | Page::Store | Page::Settings)
             || self.nick_edit.is_some()
             || self.profiles.editing()
             || self.capture.is_some()
@@ -3192,8 +3456,17 @@ impl ModMenu {
         if matches!(key, EditKey::Left | EditKey::Right) && !word && !select {
             return false;
         }
-        if self.search.apply(key, word, select, clipboard) {
-            self.refresh_search();
+        if self.page == Page::Store {
+            if self.claim.apply(key, word, select, clipboard) {
+                self.claim_text = self.claim.text();
+            }
+        } else {
+            let Some(edit) = self.search_editor() else {
+                return false;
+            };
+            if edit.apply(key, word, select, clipboard) {
+                self.refresh_search();
+            }
         }
         true
     }
@@ -3206,14 +3479,37 @@ impl ModMenu {
         match hit {
             Hit::Backdrop
             | Hit::Search
+            | Hit::ClaimField
             | Hit::Card(usize::MAX)
             | Hit::Picker
             | Hit::Drawer
             | Hit::Help(_)
             | Hit::Slider(_) => outcome.click = false,
+            Hit::SearchClear => self.clear_settings_search(),
+            Hit::SearchResult(target) => match target {
+                settings_search::Target::Section(section)
+                | settings_search::Target::Row(section, _) => {
+                    self.clear_settings_search();
+                    self.select_section(section);
+                    self.search_target = Some(target);
+                }
+                settings_search::Target::Mod(index, _) => {
+                    self.show(Page::Mod(index));
+                    self.crosshair_editor = false;
+                    self.from_settings_search = true;
+                    self.search_target = Some(target);
+                }
+            },
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Shop => self.show(Page::Store),
             Hit::Locker | Hit::TabLocker => self.show(Page::Locker),
+            Hit::TabPeakstone => self.show(Page::Peakstone),
+            Hit::PeakstoneReload
+            | Hit::PeakstoneFolder
+            | Hit::PeakstoneToggle(_)
+            | Hit::PeakstoneRemove(_)
+            | Hit::PeakstoneInstall(_)
+            | Hit::PeakstoneBind(..) => self.peakstone_hit(hit),
             Hit::LockerTab(n) => {
                 self.locker_tab = n;
                 self.list_scroll.reset();
@@ -3229,17 +3525,34 @@ impl ModMenu {
                     self.pending_save = true;
                 }
             }
-            Hit::LockerGet => outcome.store = self.locker_pick.store_page(),
+            Hit::LockerGet => match self.locker_pick.offer() {
+                Some(Offer::Code) => self.show(Page::Store),
+                _ => outcome.store = self.locker_pick.store_page(),
+            },
             Hit::StoreBuy(i) => {
-                outcome.store = crate::store::ITEMS
-                    .get(i)
-                    .filter(|item| !item.owned())
-                    .map(|item| item.page)
+                outcome.store = crate::store::ITEMS.get(i).and_then(StoreItem::buyable);
             }
+            Hit::StoreEquip(i) => {
+                if let Some(cape) = crate::store::ITEMS
+                    .get(i)
+                    .filter(|item| item.owned())
+                    .and_then(|item| item.cape)
+                {
+                    let next = if crate::cosmetics::current() == cape {
+                        CapeChoice::None
+                    } else {
+                        cape
+                    };
+                    crate::cosmetics::set(next);
+                    outcome.save_settings = true;
+                }
+            }
+            Hit::ClaimSend => self.claim_code(),
             Hit::Section(n) => {
                 if self.page != Page::Settings {
                     self.show(Page::Settings);
                 }
+                self.clear_settings_search();
                 self.select_section(n);
             }
             Hit::PerfPreset(preset) => {
@@ -3368,6 +3681,7 @@ impl ModMenu {
                 for id in hud_mods::hud_ids() {
                     mods.config.set_placement(id, None);
                 }
+                mods.config.clear_peakstone_placements();
                 mods.changed();
             }
             Hit::ClearCrosshair => {
@@ -3505,16 +3819,23 @@ impl ModMenu {
         let size = ui.size();
         let preview = match self.page {
             Page::HudEditor => {
+                self.editor_layout(view, mods, frame);
+                let over_hub = self.hub_blocks(view);
+                ui.set_scale(view.gui());
+                self.draw_editor(ui, view, mods, frame, over_hub);
+                ui.set_scale(menu);
                 let opacity = self.hub_fade();
                 let start = ui.vertex_count();
-                self.editor_layout(view, mods, frame);
                 self.draw_editor_hub(ui, size);
                 ui.fade_since(start, opacity);
-                ui.set_scale(view.gui());
-                self.draw_editor(ui, view, mods, frame);
                 None
             }
-            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store | Page::Locker => {
+            Page::Mods
+            | Page::Settings
+            | Page::Mod(_)
+            | Page::Store
+            | Page::Locker
+            | Page::Peakstone => {
                 self.animate();
                 let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
@@ -3613,13 +3934,21 @@ impl ModMenu {
         }
         let settings = smoothstep(self.tab_anim);
         let locker = smoothstep(self.locker_anim);
+        let peakstone = smoothstep(self.peakstone_anim);
         for (hit, label, glyph, active, open) in [
             (
                 Hit::TabMods,
                 "Mods",
                 Glyph::All,
                 matches!(self.page, Page::Mods | Page::Mod(_)),
-                (1.0 - settings - locker).max(0.0),
+                (1.0 - settings - locker - peakstone).max(0.0),
+            ),
+            (
+                Hit::TabPeakstone,
+                "Peakstone",
+                Glyph::Import,
+                self.page == Page::Peakstone,
+                peakstone,
             ),
             (
                 Hit::TabLocker,
@@ -3723,6 +4052,7 @@ impl ModMenu {
             Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
             Page::Store => self.draw_store(ui, body),
             Page::Locker => self.draw_locker(ui, body, mods, gui_scale),
+            Page::Peakstone => self.draw_peakstone(ui, body),
             Page::HudEditor => {}
         }
         self.set_clip(ui, None);
@@ -4116,57 +4446,48 @@ impl ModMenu {
     }
 
     fn draw_search(&mut self, ui: &mut Ui, search: Rect) {
-        ui.rect(
-            search.x,
-            search.y,
-            search.w,
-            search.h,
-            self.palette.well,
-            5.0,
-        );
-        let edge = if self.search.is_empty() && !self.is_hovered(Hit::Search) {
-            self.palette.divider
+        let settings = self.page == Page::Settings;
+        let (edit, text, hint) = if settings {
+            (
+                &self.settings_search.edit,
+                &self.settings_search.text,
+                "Search settings",
+            )
         } else {
-            self.palette.accent
+            (&self.search, &self.search_text, "Search mods")
         };
-        ui.stroke(search.x, search.y, search.w, search.h, edge, 5.0, 0.6);
+        let clear = settings && !edit.is_empty();
+        TextBox {
+            edit,
+            text,
+            hint,
+            hovered: self.is_hovered(Hit::Search),
+            left: 22.0,
+        }
+        .draw(ui, search, &self.palette);
         search_icon(
             ui,
             (search.x + 11.0, search.y + search.h / 2.0 - 0.5),
             3.0,
             self.palette.muted,
         );
-        let size = 6.0;
-        let line = ui.line_height(size);
-        let ty = search.y + (search.h - line) / 2.0;
-        let x = search.x + 22.0;
-        if self.search.is_empty() {
-            ui.text(
-                x + 3.0,
-                ty,
-                "Search mods",
-                size,
-                Weight::Regular,
-                self.palette.muted,
-            );
-        }
-        let prefix = |ui: &mut Ui, text: &str, count: usize| {
-            let mut buf = [0u8; 4];
-            text.chars()
-                .take(count)
-                .map(|c| ui.text_width(c.encode_utf8(&mut buf), size, Weight::Regular))
-                .sum::<f32>()
-        };
-        if let Some((from, to)) = self.search.selection() {
-            let start = prefix(ui, &self.search_text, from);
-            let end = prefix(ui, &self.search_text, to);
-            let fill = alpha(self.palette.accent, 0.4);
-            ui.rect(x + start, ty, end - start, line, fill, 1.0);
-        }
-        ui.text(x, ty, &self.search_text, size, Weight::Regular, rgb(TEXT));
-        let caret = x + prefix(ui, &self.search_text, self.search.cursor());
-        ui.rect(caret, ty, 0.8, line, self.palette.accent, 0.0);
         self.push(search, Hit::Search);
+        if clear {
+            let button = Rect::new(search.x + search.w - search.h, search.y, search.h, search.h);
+            let hit = Hit::SearchClear;
+            let color = if self.is_hovered(hit) || self.is_focused(hit) {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            close_icon(
+                ui,
+                (button.x + button.w / 2.0, button.y + button.h / 2.0),
+                2.7,
+                color,
+            );
+            self.push(button, hit);
+        }
     }
 
     fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
@@ -4256,6 +4577,8 @@ impl ModMenu {
 
     fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
         let items = &crate::store::ITEMS;
+        let claim_w = (body.w * 0.46).clamp(150.0, 250.0);
+        let title_w = body.w - claim_w - GAP;
         ui.text(
             body.x + 1.0,
             body.y,
@@ -4265,15 +4588,24 @@ impl ModMenu {
             rgb(TEXT),
         );
         let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
+        let subtitle = fit(
+            ui,
+            "Beta access and capes for Mako Client.",
+            5.2,
+            Weight::Regular,
+            title_w,
+        );
         ui.text(
             body.x + 1.0,
             subtitle_y,
-            "Beta access and extras for Mako Client.",
+            &subtitle,
             5.2,
             Weight::Regular,
             self.palette.muted,
         );
-        let top = subtitle_y + ui.line_height(5.2) + GAP + 2.0;
+        let claim = Rect::new(body.x + body.w - claim_w, body.y, claim_w, STORE_BUTTON_H);
+        let status_y = self.draw_claim(ui, claim);
+        let top = (subtitle_y + ui.line_height(5.2)).max(status_y) + GAP;
         let note_h = ui.line_height(5.0);
         let available = (body.y + body.h - note_h - GAP - top).max(STORE_CARD_H);
         let columns =
@@ -4283,102 +4615,16 @@ impl ModMenu {
         let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
             .min(STORE_CARD_MAX_H)
             .floor();
-        for (i, item) in items.iter().enumerate() {
+        for i in 0..items.len() {
             let card = Rect::new(
                 body.x + (i % columns) as f32 * (card_w + GAP),
                 top + (i / columns) as f32 * (card_h + GAP),
                 card_w,
                 card_h,
             );
-            let hovered = self.is_hovered(Hit::StoreBuy(i));
-            let Rect { x, y, w, h } = card;
-            ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
-            if hovered {
-                ui.stroke(
-                    x,
-                    y,
-                    w,
-                    h,
-                    alpha(self.palette.accent, 0.9),
-                    CARD_RADIUS,
-                    0.8,
-                );
-            } else {
-                ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
-            }
-            let pad = 8.0;
-            let name_size = 6.8;
-            let detail_size = 5.2;
-            let info_h = ui.line_height(name_size)
-                + 2.0
-                + ui.line_height(detail_size)
-                + 8.0
-                + STORE_BUTTON_H;
-            let well = Rect::new(
-                x + pad,
-                y + pad,
-                w - 2.0 * pad,
-                (h - 3.0 * pad - info_h).max(24.0),
-            );
-            ui.rect(
-                well.x,
-                well.y,
-                well.w,
-                well.h,
-                self.palette.well,
-                CARD_RADIUS - 2.0,
-            );
-            self.draw_store_preview(ui, well, item.preview);
-            let text_y = well.y + well.h + pad;
-            let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
-            ui.text(
-                x + pad,
-                text_y,
-                &name,
-                name_size,
-                Weight::SemiBold,
-                rgb(TEXT),
-            );
-            let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
-            ui.text(
-                x + pad,
-                text_y + ui.line_height(name_size) + 2.0,
-                &detail,
-                detail_size,
-                Weight::Regular,
-                self.palette.muted,
-            );
-            let row_y = y + h - pad - STORE_BUTTON_H;
-            let price_y = row_y + (STORE_BUTTON_H - ui.line_height(7.0)) / 2.0;
-            let owned = item.owned();
-            ui.text(
-                x + pad,
-                price_y,
-                if owned { "Owned" } else { item.price },
-                7.0,
-                Weight::SemiBold,
-                if owned {
-                    self.palette.accent
-                } else {
-                    rgb(TEXT)
-                },
-            );
-            let buy = Rect::new(
-                x + w - pad - STORE_BUTTON_W,
-                row_y,
-                STORE_BUTTON_W,
-                STORE_BUTTON_H,
-            );
-            if !owned {
-                self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
-            }
+            self.draw_store_card(ui, card, i);
         }
-        let note = Rect::new(
-            body.x,
-            body.y + body.h - ui.line_height(5.0),
-            body.w,
-            ui.line_height(5.0),
-        );
+        let note = Rect::new(body.x, body.y + body.h - note_h, body.w, note_h);
         centered_text(
             ui,
             note,
@@ -4389,41 +4635,156 @@ impl ModMenu {
         );
     }
 
-    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, preview: crate::store::Preview) {
+    fn draw_claim(&mut self, ui: &mut Ui, row: Rect) -> f32 {
+        let state = crate::cosmetics::claim();
+        let busy = matches!(state, Claim::Requested(_) | Claim::Sending);
+        let button_w = 44.0;
+        let field = Rect::new(row.x, row.y, row.w - button_w - 4.0, row.h);
+        self.set_clip(ui, Some(field));
+        TextBox {
+            edit: &self.claim,
+            text: &self.claim_text,
+            hint: "Have a code? Type it here",
+            hovered: self.is_hovered(Hit::ClaimField),
+            left: 6.0,
+        }
+        .draw(ui, field, &self.palette);
+        self.set_clip(ui, None);
+        self.push(field, Hit::ClaimField);
+        let button = Rect::new(field.x + field.w + 4.0, row.y, button_w, row.h);
+        if busy {
+            LABEL.centered(ui, button, "Wait", self.palette.muted);
+        } else {
+            self.button(ui, button, Hit::ClaimSend, "Claim", true);
+        }
+        let (text, color) = match &state {
+            Claim::Idle => ("", self.palette.muted),
+            Claim::Requested(_) | Claim::Sending => ("Checking the code...", self.palette.muted),
+            Claim::Done(text) => (text.as_str(), self.palette.accent),
+            Claim::Failed(text) => (*text, rgb(CLAIM_ERROR)),
+        };
+        let y = row.y + row.h + 2.0;
+        let text = fit(ui, text, 5.0, Weight::Regular, row.w);
+        ui.text(row.x, y, &text, 5.0, Weight::Regular, color);
+        y + ui.line_height(5.0)
+    }
+
+    fn draw_store_card(&mut self, ui: &mut Ui, card: Rect, index: usize) {
+        let item = &crate::store::ITEMS[index];
+        let owned = item.owned();
+        let equipped = owned && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
+        let action = match (owned, item.cape, item.offer) {
+            (true, Some(_), _) if equipped => Some((Hit::StoreEquip(index), "Take off")),
+            (true, Some(_), _) => Some((Hit::StoreEquip(index), "Equip")),
+            (false, _, Offer::Buy(_)) => Some((Hit::StoreBuy(index), "Buy")),
+            _ => None,
+        };
+        let hovered = action.is_some_and(|(hit, _)| self.is_hovered(hit));
+        let Rect { x, y, w, h } = card;
+        ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
+        if hovered || equipped {
+            let edge = alpha(self.palette.accent, 0.9);
+            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
+        } else {
+            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        }
+        let pad = 6.0;
+        let (name_size, detail_size) = (6.2, 4.8);
+        let info_h = ui.line_height(name_size) + ui.line_height(detail_size) + 5.0 + STORE_BUTTON_H;
+        let well = Rect::new(
+            x + pad,
+            y + pad,
+            w - 2.0 * pad,
+            (h - 3.0 * pad - info_h).max(20.0),
+        );
+        ui.rect(
+            well.x,
+            well.y,
+            well.w,
+            well.h,
+            self.palette.well,
+            CARD_RADIUS - 2.0,
+        );
+        self.draw_store_preview(ui, well, item);
+        let text_y = well.y + well.h + pad - 1.0;
+        let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
+        ui.text(
+            x + pad,
+            text_y,
+            &name,
+            name_size,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
+        let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
+        ui.text(
+            x + pad,
+            text_y + ui.line_height(name_size) + 1.0,
+            &detail,
+            detail_size,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        let row_y = y + h - pad - STORE_BUTTON_H;
+        let (note, color) = match (equipped, owned, item.offer) {
+            (true, ..) => ("Equipped", self.palette.accent),
+            (_, true, _) => ("Owned", self.palette.accent),
+            (_, _, Offer::Buy(_)) => (item.note(), rgb(TEXT)),
+            _ => (item.note(), self.palette.muted),
+        };
+        let note_w = if action.is_some() {
+            w - 2.0 * pad - STORE_BUTTON_W - 3.0
+        } else {
+            w - 2.0 * pad
+        };
+        let note = fit(ui, note, 6.0, Weight::SemiBold, note_w);
+        ui.text(
+            x + pad,
+            row_y + (STORE_BUTTON_H - ui.line_height(6.0)) / 2.0,
+            &note,
+            6.0,
+            Weight::SemiBold,
+            color,
+        );
+        if let Some((hit, label)) = action {
+            let button = Rect::new(
+                x + w - pad - STORE_BUTTON_W,
+                row_y,
+                STORE_BUTTON_W,
+                STORE_BUTTON_H,
+            );
+            self.button(ui, button, hit, label, !equipped);
+        }
+    }
+
+    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, item: &StoreItem) {
         let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
-        match preview {
-            crate::store::Preview::Beta => {
-                let height = (well.h * 0.5).min(44.0);
-                let width = height * brand::MARK_ASPECT;
-                brand::mark(
-                    ui,
-                    (center.0 - width / 2.0, center.1 - height / 2.0),
-                    height,
-                    self.palette.brand,
-                );
-                let chip = "BETA";
-                let chip_w = ui.text_width(chip, 4.6, Weight::SemiBold) + 8.0;
-                let chip_h = ui.line_height(4.6) + 3.0;
-                ui.rect(
-                    well.x + 6.0,
-                    well.y + 6.0,
-                    chip_w,
-                    chip_h,
-                    self.palette.accent_soft,
-                    chip_h / 2.0,
-                );
-                ui.text(
-                    well.x + 10.0,
-                    well.y + 7.5,
-                    chip,
-                    4.6,
-                    Weight::SemiBold,
-                    self.palette.accent_text,
-                );
-            }
-            crate::store::Preview::Cape => {
-                locker::cape_art(ui, crate::store::cape_back(), center, well.h - 14.0, 1.0);
-            }
+        let Some(cape) = item.cape else {
+            let height = (well.h * 0.5).min(44.0);
+            let width = height * brand::MARK_ASPECT;
+            brand::mark(
+                ui,
+                (center.0 - width / 2.0, center.1 - height / 2.0),
+                height,
+                self.palette.brand,
+            );
+            return;
+        };
+        let scale = ui.scale().max(1.0);
+        let unit = (((well.h - 8.0) * scale / crate::store::CAPE_H as f32).floor() / scale)
+            .max(1.0 / scale);
+        let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
+        let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
+        let snap = |v: f32| (v * scale).round() / scale;
+        for &(px, py, color) in crate::store::cape_back(cape) {
+            ui.rect(
+                snap(left + f32::from(px) * unit),
+                snap(top + f32::from(py) * unit),
+                unit,
+                unit,
+                rgb(color),
+                0.0,
+            );
         }
     }
 
@@ -4454,25 +4815,28 @@ impl ModMenu {
 
         let pad = 7.0;
         let name_size = 6.6;
+        let name_h = ui.line_height(name_size);
+        let row_y = card.y + card.h - pad - GEAR_BUTTON;
+        let name_y = row_y - 4.0 - name_h;
         let name = fit(
             ui,
             info.name,
             name_size,
             Weight::SemiBold,
-            card.w - 2.0 * pad - GEAR_BUTTON - 2.0,
+            card.w - 2.0 * pad,
         );
         let name_color = if enabled { rgb(TEXT) } else { rgba(TEXT, 0.82) };
-        ui.text(
-            card.x + pad + 1.0,
-            card.y + pad + 1.0,
+        centered_text(
+            ui,
+            Rect::new(card.x + pad, name_y, card.w - 2.0 * pad, name_h),
             &name,
             name_size,
             Weight::SemiBold,
             name_color,
         );
 
-        let row_y = card.y + card.h - pad - GEAR_BUTTON;
-        let top = card.y + pad + ui.line_height(name_size);
+        let top = card.y + pad;
+        let bottom = name_y - 2.0;
         let icon_color = if enabled {
             rgb(TEXT)
         } else {
@@ -4481,8 +4845,8 @@ impl ModMenu {
         mod_icon(
             ui,
             info.id,
-            (card.x + card.w / 2.0, (top + row_y) / 2.0),
-            ((row_y - top) * 0.3).clamp(5.0, 14.0),
+            (card.x + card.w / 2.0, (top + bottom) / 2.0),
+            ((bottom - top) * 0.3).clamp(5.0, 14.0),
             icon_color,
         );
 
@@ -4741,21 +5105,24 @@ impl ModMenu {
             .capture
             .filter(|(i, s, _)| *i == index && *s == slot)
             .map(|(.., keys)| keys);
-        let Rect { x, y, w, h } = rect;
-        let (label, color) = match capture {
+        let label = match capture {
             Some(keys) => match keys.pending() {
-                Some(code) => (
-                    format!("{} + ...", code_label(code)),
-                    self.palette.accent_text,
-                ),
-                None => ("Press a key...".to_string(), self.palette.accent_text),
+                Some(code) => format!("{} + ...", code_label(code)),
+                None => PRESS_A_KEY.to_string(),
             },
-            None => (
-                bind_label(mods.config.key(info.id, info.settings[slot].key)),
-                rgb(TEXT),
-            ),
+            None => bind_label(mods.config.key(info.id, info.settings[slot].key)),
         };
-        let fill = if capture.is_some() {
+        self.chip_face(ui, rect, hit, &label, capture.is_some());
+    }
+
+    fn chip_face(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, label: &str, capturing: bool) {
+        let Rect { x, y, w, h } = rect;
+        let color = if capturing {
+            self.palette.accent_text
+        } else {
+            rgb(TEXT)
+        };
+        let fill = if capturing {
             self.palette.accent_soft
         } else if self.is_hovered(hit) {
             self.palette.control_hover
@@ -4763,7 +5130,7 @@ impl ModMenu {
             self.palette.control
         };
         ui.rect(x, y, w, h, fill, 3.0);
-        let edge = if capture.is_some() {
+        let edge = if capturing {
             self.palette.accent
         } else {
             self.palette.divider
@@ -4772,7 +5139,7 @@ impl ModMenu {
         if self.is_focused(hit) {
             outline(ui, rect, self.palette.accent, 3.0);
         }
-        let label = fit(ui, &label, 5.0, Weight::SemiBold, w - 6.0);
+        let label = fit(ui, label, 5.0, Weight::SemiBold, w - 6.0);
         centered_text(ui, rect, &label, 5.0, Weight::SemiBold, color);
         self.push(rect, hit);
     }
@@ -4830,7 +5197,19 @@ impl ModMenu {
         }
     }
 
-    fn draw_settings(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
+    fn draw_settings(&mut self, ui: &mut Ui, mut body: Rect, mods: &Mods) {
+        if !self.themes_only {
+            let search = Rect::new(body.x, body.y, body.w, SEARCH_H);
+            self.set_clip(ui, Some(search));
+            self.draw_search(ui, search);
+            self.set_clip(ui, None);
+            body.y += SEARCH_H + GAP;
+            body.h -= SEARCH_H + GAP;
+            if self.settings_search.active() {
+                self.draw_settings_results(ui, body);
+                return;
+            }
+        }
         let index = self.section.min(SECTIONS.len() - 1);
         let (section, title, _, _) = SECTIONS[index];
         let (rows, column) = if self.themes_only {
@@ -4853,7 +5232,7 @@ impl ModMenu {
         );
         let center = (
             column.x + title_w + 4.0 + INFO_R,
-            column.y - 1.0 + ui.line_height(8.4) / 2.0,
+            ui.cap_middle(column.y - 1.0, 8.4, Weight::SemiBold),
         );
         self.info_button(ui, center, Help::Section(index));
         let top = column.y + ui.line_height(8.4) + 8.0;
@@ -4861,6 +5240,10 @@ impl ModMenu {
         let step = ROW_H + ROW_GAP;
         let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
         self.list_scroll.set_max(content - list.h);
+        if let Some(settings_search::Target::Row(_, slot)) = self.search_target.take() {
+            self.list_scroll.by(slot as f32 * step);
+            self.list_scroll.finish();
+        }
         let offset = self.list_scroll.offset();
         if section == Section::Import && !self.themes_only {
             self.draw_import(ui, list);
@@ -5491,6 +5874,16 @@ impl ModMenu {
             .sum::<f32>()
             - ROW_GAP;
         self.list_scroll.set_max(content - list.h);
+        if let Some(settings_search::Target::Mod(_, Some(target))) = self.search_target.take() {
+            let top = items
+                .iter()
+                .copied()
+                .take_while(|&item| item != target)
+                .map(Self::item_height)
+                .sum::<f32>();
+            self.list_scroll.by(top);
+            self.list_scroll.finish();
+        }
         let offset = self.list_scroll.offset();
         let mut row_y = list.y - offset;
         self.set_clip(ui, Some(list));
@@ -5777,7 +6170,14 @@ impl ModMenu {
         }
     }
 
-    fn draw_editor(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
+    fn draw_editor(
+        &mut self,
+        ui: &mut Ui,
+        view: Viewport,
+        mods: &Mods,
+        frame: &HudFrame,
+        over_hub: bool,
+    ) {
         let thin = 1.0 / view.gui();
         let editing = HudFrame {
             sample: true,
@@ -5791,6 +6191,9 @@ impl ModMenu {
         }
         let point = self.gui_point(view);
         let hovered = self.drag.map(|d| d.id).or_else(|| {
+            if over_hub {
+                return None;
+            }
             self.handle_at(point).map(|(id, ..)| id).or_else(|| {
                 self.elements
                     .iter()
@@ -5835,8 +6238,8 @@ impl ModMenu {
                 let center = (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0);
                 gear_icon(ui, center, gear.w * 0.42, rgb(TEXT));
             }
-            if active && let Some(info) = mako_mods::find(id) {
-                let label = format!("{}  {}%", info.name, (scale * 100.0).round());
+            if active && let Some(name) = self.element_name(id) {
+                let label = format!("{name}  {}%", (scale * 100.0).round());
                 let width = ui.text_width(&label, 5.0, Weight::SemiBold) + 8.0;
                 let above = if rect.y > 12.0 {
                     rect.y - 11.0
@@ -5892,11 +6295,11 @@ impl ModMenu {
         );
         self.push(main, Hit::EditorMods);
         let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
-        for (hit, x, draw) in [
-            (Hit::Shop, main.x - HUB_BUTTON - 5.0, draw_shop),
-            (Hit::Locker, main.x + main.w + 5.0, cosmetics_icon),
+        let [_, (shop, _), (locker, _)] = editor_hub_buttons((w, h));
+        for (hit, side, draw) in [
+            (Hit::Shop, shop, draw_shop),
+            (Hit::Locker, locker, cosmetics_icon),
         ] {
-            let side = Rect::new(x, row, HUB_BUTTON, HUB_BUTTON);
             let hovered = self.is_hovered(hit);
             if hovered {
                 ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
@@ -6062,6 +6465,16 @@ fn fitted<R>(
     painted
 }
 
+fn editor_hub_buttons(size: (f32, f32)) -> [(Rect, Hit); 3] {
+    let main = editor_hub_mods_button(size);
+    let side = |x: f32| Rect::new(x, main.y, HUB_BUTTON, HUB_BUTTON);
+    [
+        (main, Hit::EditorMods),
+        (side(main.x - HUB_BUTTON - 5.0), Hit::Shop),
+        (side(main.x + main.w + 5.0), Hit::Locker),
+    ]
+}
+
 fn editor_hub_mods_button((w, h): (f32, f32)) -> Rect {
     let brand_h = brand::mark_lockup_height(EDITOR_BRAND);
     let total = brand_h + 12.0 + HUB_BUTTON + 9.0 + 8.0;
@@ -6083,6 +6496,22 @@ mod tests {
     use crate::items::ItemIcons;
     use mako_mods::ModConfig;
     use mako_world::Inventory;
+
+    #[test]
+    fn november_mod_icons_draw_as_sprites() {
+        let mut ui = Ui::new();
+        for id in [
+            mako_mods::ITEMS_2D,
+            mako_mods::ITEM_PHYSICS,
+            mako_mods::KILL_SOUNDS,
+            mako_mods::NAMETAG,
+            "action_bar",
+        ] {
+            ui.begin(320, 180, 1.0);
+            mod_icon(&mut ui, id, (16.0, 16.0), 8.0, rgb(TEXT));
+            assert_eq!(ui.vertex_count(), 4, "{id}");
+        }
+    }
 
     struct Fixture {
         font: BitmapFont,
@@ -6131,6 +6560,7 @@ mod tests {
                 server_pack: None,
                 speed: None,
                 saturation: None,
+                action_bar: None,
                 doll: false,
                 sample: false,
             }
@@ -6959,6 +7389,253 @@ mod tests {
     }
 
     #[test]
+    fn hub_buttons_stay_on_top_of_hud_elements() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::FPS);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let g = VIEW.gui();
+        let (_, rect, _) = menu.elements[0];
+        let grab = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
+        let hub = center_of(&menu, Hit::EditorMods);
+        menu.cursor(grab.0, grab.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(hub.0, hub.1, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let point = (hub.0 / g, hub.1 / g);
+        assert!(
+            menu.elements.iter().any(|(_, r, _)| r.contains(point)),
+            "the FPS element covers the Mods button"
+        );
+        assert_eq!(menu.editor_hover, None);
+        let before = mods.config.placement(mako_mods::FPS);
+        click(&mut menu, &mut mods, &fixture, Hit::EditorMods);
+        assert_eq!(menu.page, Page::Mods);
+        assert_eq!(mods.config.placement(mako_mods::FPS), before);
+    }
+
+    #[test]
+    fn a_widget_inside_a_hub_button_stays_reachable() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let button = menu
+            .hits
+            .iter()
+            .find(|(_, h)| *h == Hit::EditorMods)
+            .map(|(r, _)| *r)
+            .unwrap();
+        let k = VIEW.gui() / VIEW.menu_scale();
+        let middle = (
+            (button.x + button.w / 2.0) / k,
+            (button.y + button.h / 2.0) / k,
+        );
+        let s = VIEW.menu_scale();
+        menu.cursor(
+            (button.x + button.w / 2.0) * s,
+            (button.y + button.h / 2.0) * s,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        assert!(menu.hub_blocks(VIEW), "no widget: the button wins");
+        let small = Rect::new(middle.0 - 1.0, middle.1 - 1.0, 2.0, 2.0);
+        menu.elements = vec![(mako_mods::FPS, small, 1.0)];
+        assert!(!menu.hub_blocks(VIEW), "a widget inside the button wins");
+        let big = Rect::new(middle.0 - 200.0, middle.1 - 50.0, 400.0, 100.0);
+        menu.elements = vec![(mako_mods::FPS, big, 1.0)];
+        assert!(
+            menu.hub_blocks(VIEW),
+            "a widget reaching outside: the button wins"
+        );
+    }
+
+    #[test]
+    fn peakstone_binds_show_under_their_mod_and_take_a_new_key() {
+        use crate::peakstone_mods::{BindStatus, Status};
+        use peakstone_host::Button;
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Peakstone);
+        let bind = |name: &str, button| BindStatus {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            button,
+        };
+        menu.peakstone_view().installed = vec![Status {
+            id: "bind-mod".to_owned(),
+            name: "Bind mod".to_owned(),
+            version: "1.0.0".to_owned(),
+            local: true,
+            enabled: true,
+            permissions: vec!["input".to_owned()],
+            problem: None,
+            binds: vec![bind("toggle", Some(Button::Key(11))), bind("zoom", None)],
+        }];
+        assert_eq!(menu.take_peakstone_action(), Some(PeakstoneAction::Refresh));
+        assert!(reveal(&mut menu, &mods, &fixture, Hit::PeakstoneBind(0, 1)));
+        let (row, chip) = (
+            center_of(&menu, Hit::PeakstoneToggle(0)),
+            center_of(&menu, Hit::PeakstoneBind(0, 0)),
+        );
+        assert!(chip.1 > row.1);
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 1));
+        assert!(menu.peakstone_capturing());
+        assert_eq!(
+            menu.peakstone_capture(Button::Key(229), true),
+            Outcome::default()
+        );
+        assert_eq!(
+            menu.peakstone_capture(Button::Key(10), false),
+            Outcome::default()
+        );
+        assert!(menu.peakstone_capture(Button::Key(10), true).click);
+        assert!(!menu.peakstone_capturing());
+        assert_eq!(
+            menu.take_peakstone_action(),
+            Some(PeakstoneAction::Bind(
+                "bind-mod".to_owned(),
+                "zoom".to_owned(),
+                Some(Button::Key(10))
+            ))
+        );
+        assert_eq!(
+            menu.peakstone_view().installed[0].binds[1].button,
+            Some(Button::Key(10))
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.peakstone_capture(Button::Key(41), true);
+        assert!(!menu.peakstone_capturing());
+        assert_eq!(menu.take_peakstone_action(), None);
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.peakstone_capture(Button::Key(42), true);
+        assert_eq!(
+            menu.take_peakstone_action(),
+            Some(PeakstoneAction::Bind(
+                "bind-mod".to_owned(),
+                "toggle".to_owned(),
+                None
+            ))
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::PeakstoneBind(0, 0));
+        menu.close();
+        assert!(!menu.peakstone_capturing());
+    }
+
+    #[test]
+    fn hud_editor_places_peakstone_mods() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let id = "peakstone:nether-coords";
+        menu.set_peakstone_areas(&[Area {
+            id,
+            name: "Nether Coords",
+            size: (100.0, 20.0),
+        }]);
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let g = VIEW.gui();
+        let screen = VIEW.gui_size();
+        let (found, rect, scale) = menu.elements[0];
+        assert_eq!(found, id);
+        assert_eq!(scale, 1.0);
+        assert_eq!(
+            rect,
+            Rect::new((screen.0 - 102.0).round(), 2.0, 100.0, 20.0)
+        );
+        assert_eq!(menu.element_name(id), Some("Nether Coords"));
+
+        let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
+        menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(start.0 - 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let moved = mods.config.placement(id).expect("placed");
+        assert!(moved.x < 0.9 && moved.y > 0.2, "{moved:?}");
+        menu.scroll(lines(1.0), true, VIEW, &mut mods, &frame);
+        let bigger = mods.config.placement(id).map(|p| p.scale);
+        assert!(bigger.is_some_and(|s| s > 1.0), "{bigger:?}");
+        menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+        assert_eq!(mods.config.placement(id), None);
+        assert!(menu.undo(&mut mods));
+        assert!(mods.config.placement(id).is_some());
+
+        draw(&mut menu, &mods, &fixture);
+        let (_, rect, _) = menu.elements[0];
+        let gear = ModMenu::gear_rect(rect);
+        menu.cursor(
+            (gear.x + gear.w / 2.0) * g,
+            (gear.y + gear.h / 2.0) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        assert!(menu.press(MouseButton::Left, VIEW, &mut mods, &frame).click);
+        assert_eq!(menu.page, Page::Peakstone);
+
+        menu.set_peakstone_areas(&[]);
+        menu.show(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.elements.is_empty());
+    }
+
+    #[test]
+    fn hud_editor_moves_server_widgets_next_to_peakstone_mods() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::BOSS_BAR);
+        mods.toggle(mako_mods::SCOREBOARD);
+        let mut menu = ModMenu::new();
+        let id = "peakstone:nether-coords";
+        menu.set_peakstone_areas(&[Area {
+            id,
+            name: "Nether Coords",
+            size: (60.0, 20.0),
+        }]);
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let ids: Vec<_> = menu.elements.iter().map(|(id, ..)| *id).collect();
+        for expected in [mako_mods::BOSS_BAR, mako_mods::SCOREBOARD, id] {
+            assert!(ids.contains(&expected), "{expected} missing from {ids:?}");
+        }
+        assert_eq!(menu.element_name(mako_mods::BOSS_BAR), Some("Boss bar"));
+
+        let (_, rect, _) = *menu
+            .elements
+            .iter()
+            .find(|(found, ..)| *found == mako_mods::BOSS_BAR)
+            .expect("boss bar");
+        let g = VIEW.gui();
+        let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
+        menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(start.0, start.1 + 120.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let moved = mods.config.saved_placement(mako_mods::BOSS_BAR);
+        assert!(moved.is_some_and(|p| p.y > 0.1), "{moved:?}");
+        assert_eq!(mods.config.saved_placement(id), None);
+        assert_eq!(mods.config.saved_placement(mako_mods::SCOREBOARD), None);
+
+        assert!(menu.undo(&mut mods));
+        assert_eq!(mods.config.saved_placement(mako_mods::BOSS_BAR), None);
+    }
+
+    #[test]
     fn hud_editor_gear_opens_the_mod_and_back_returns() {
         let fixture = Fixture::new();
         let frame = fixture.frame();
@@ -7113,6 +7790,120 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_filters_the_open_section() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let has_theme = |menu: &ModMenu| {
+            menu.hits
+                .iter()
+                .any(|&(_, hit)| hit == Hit::Theme(MenuTheme::Default))
+        };
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        assert!(has_theme(&menu));
+
+        menu.key(KeyCode::KeyT, Some("  TEARING  "), false, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        assert!(!has_theme(&menu));
+
+        menu.key(KeyCode::Escape, None, false, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.page, Page::Settings);
+        assert!(has_theme(&menu));
+    }
+
+    #[test]
+    fn settings_search_opens_a_matching_option_in_another_section() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        let section = SECTIONS
+            .iter()
+            .position(|(s, ..)| *s == Section::Performance)
+            .unwrap();
+        let row = section_rows(Section::Performance)
+            .iter()
+            .position(|&row| row == Row::Cycle(Cycle::MeshThreads))
+            .unwrap();
+
+        menu.set_settings_query("cpu threads");
+        draw(&mut menu, &mods, &fixture);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::SearchResult(settings_search::Target::Row(section, row)),
+        );
+        assert_eq!(menu.section, section);
+        assert!(menu.settings_search.edit.is_empty());
+        assert!(
+            menu.hits
+                .iter()
+                .any(|&(_, hit)| hit == Hit::Cycle(Cycle::MeshThreads, 1))
+        );
+    }
+
+    #[test]
+    fn back_from_a_mod_option_restores_settings_search() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        let index = BUILTIN
+            .iter()
+            .position(|info| info.id == mako_mods::NAMETAG)
+            .unwrap();
+        let (slot, _) = BUILTIN[index].setting("shadow").unwrap();
+
+        menu.set_settings_query("name tag text");
+        draw(&mut menu, &mods, &fixture);
+        let result = Hit::SearchResult(settings_search::Target::Mod(
+            index,
+            Some(Item::Setting(slot)),
+        ));
+        click(&mut menu, &mut mods, &fixture, result);
+        assert_eq!(menu.page, Page::Mod(index));
+        assert!(
+            menu.hits
+                .iter()
+                .any(|&(_, hit)| hit == Hit::Setting(index, slot, 1))
+        );
+
+        menu.key(KeyCode::Escape, None, false, &mut mods);
+        assert_eq!(menu.page, Page::Settings);
+        assert_eq!(menu.settings_search.text, "name tag text");
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::SearchClear);
+        assert!(menu.settings_search.edit.is_empty());
+    }
+
+    #[test]
+    fn settings_search_finds_sections_by_description() {
+        let fixture = Fixture::new();
+        let mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        menu.set_settings_query("finding bugs");
+        draw(&mut menu, &mods, &fixture);
+
+        let developer = SECTIONS
+            .iter()
+            .position(|(s, ..)| *s == Section::Developer)
+            .unwrap();
+        let results: Vec<_> = menu
+            .hits
+            .iter()
+            .filter_map(|&(_, hit)| match hit {
+                Hit::SearchResult(target) => Some(target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [settings_search::Target::Section(developer)]);
+    }
+
+    #[test]
     fn search_supports_select_all_copy_cut_paste_and_word_delete() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
@@ -7137,8 +7928,62 @@ mod tests {
         menu.edit_search(EditKey::Backspace, true, false, &mut clip);
         assert_eq!(menu.search_text, "free ");
         assert!(!menu.edit_search(EditKey::Left, false, false, &mut clip));
-        menu.show(Page::Settings);
+        menu.open_themes();
         assert!(!menu.edit_search(EditKey::SelectAll, true, false, &mut clip));
+    }
+
+    #[test]
+    fn locker_get_goes_to_the_shop_the_store_or_nowhere() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Locker);
+        menu.locker_pick = CapeChoice::MakoBeta;
+        assert_eq!(
+            menu.activate(Hit::LockerGet, 1, &mut mods).store,
+            Some("beta")
+        );
+        menu.locker_pick = CapeChoice::Abyss;
+        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        assert_eq!(menu.page, Page::Locker);
+        menu.locker_pick = CapeChoice::Invited;
+        assert_eq!(menu.activate(Hit::LockerGet, 1, &mut mods).store, None);
+        assert_eq!(menu.page, Page::Store);
+    }
+
+    #[test]
+    fn store_claims_a_typed_or_pasted_code_once() {
+        use crate::cosmetics::{claim, request_claim, set_claim, take_claim};
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Store);
+        draw(&mut menu, &mods, &fixture);
+        assert!(!request_claim("   "));
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert_eq!(claim(), Claim::Idle);
+
+        menu.key(KeyCode::KeyM, Some("MAKO-12"), false, &mut mods);
+        menu.key(KeyCode::Backspace, None, false, &mut mods);
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert_eq!(claim(), Claim::Requested("MAKO-1".into()));
+        assert!(menu.claim_text.is_empty());
+        assert!(!request_claim("MAKO-2"));
+        assert_eq!(take_claim().as_deref(), Some("MAKO-1"));
+        assert_eq!(take_claim(), None);
+        assert_eq!(claim(), Claim::Sending);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::ClaimSend));
+
+        set_claim(Claim::Failed("no"));
+        let mut clip = Clip(Some("MAKO-3".into()));
+        assert!(menu.edit_search(EditKey::Paste, true, false, &mut clip));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::ClaimSend);
+        assert_eq!(take_claim().as_deref(), Some("MAKO-3"));
+        set_claim(Claim::Done("ok".into()));
+        menu.show(Page::Store);
+        assert_eq!(claim(), Claim::Idle);
     }
 
     #[test]
@@ -7394,22 +8239,30 @@ mod tests {
                 .unwrap()
         };
         let check_hits = |menu: &ModMenu| {
-            for hit in [Hit::TabMods, Hit::TabLocker, Hit::TabSettings] {
+            for hit in [
+                Hit::TabMods,
+                Hit::TabPeakstone,
+                Hit::TabLocker,
+                Hit::TabSettings,
+            ] {
                 let r = rect(menu, hit);
                 for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
                     assert_eq!(menu.hit_at(point), Some(hit));
                 }
             }
         };
-        let (mods_tab, locker_tab, settings_tab) = (
+        let (mods_tab, peakstone_tab, locker_tab, settings_tab) = (
             rect(&menu, Hit::TabMods),
+            rect(&menu, Hit::TabPeakstone),
             rect(&menu, Hit::TabLocker),
             rect(&menu, Hit::TabSettings),
         );
         assert_eq!(settings_tab.w, TAB_H);
         assert_eq!(locker_tab.w, TAB_H);
+        assert_eq!(peakstone_tab.w, TAB_H);
         assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
-        assert!((locker_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((peakstone_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        assert!((locker_tab.x - (peakstone_tab.x + peakstone_tab.w + 8.0)).abs() < 1.0);
         assert!((settings_tab.x - (locker_tab.x + locker_tab.w + 8.0)).abs() < 1.0);
         check_hits(&menu);
 
@@ -7419,13 +8272,15 @@ mod tests {
         for _ in 0..12 {
             menu.advance(Some(TAB_SECONDS / 10.0));
             draw(&mut menu, &mods, &fixture);
-            let (m, l, s) = (
+            let (m, p, l, s) = (
                 rect(&menu, Hit::TabMods),
+                rect(&menu, Hit::TabPeakstone),
                 rect(&menu, Hit::TabLocker),
                 rect(&menu, Hit::TabSettings),
             );
             assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
-            assert!((l.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((p.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            assert!((l.x - (p.x + p.w + 8.0)).abs() < 1.0);
             assert!((s.x - (l.x + l.w + 8.0)).abs() < 1.0);
             check_hits(&menu);
             (settings_w, mods_w) = (s.w, m.w);

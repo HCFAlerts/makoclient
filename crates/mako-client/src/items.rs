@@ -5,13 +5,14 @@ use mako_assets::{
     BANNER_TEXTURE_AT, GuiAtlas, ICON, ItemModel, ItemModels, banner_slot_origin, frame_key,
 };
 use mako_render::tile_mesh::dye_color;
-use mako_render::{Color, HeldItem, Ui, rgb};
+use mako_render::{Color, HeldItem, Ui, rgb, skull_gui_uv_shift};
 use mako_world::item_data::{durability, item_model};
 use mako_world::{ItemStack, Worn};
 
 use crate::banner_tex::{BannerSlots, BannerSpec};
 use crate::font::BitmapFont;
 use crate::needles;
+use crate::skins::Skins;
 
 const WHITE: u32 = 0xffffff;
 const COUNT_RED: u32 = 0xff5555;
@@ -90,6 +91,7 @@ pub struct ItemIcons {
     clock: Vec<[f32; 2]>,
     turns: Turns,
     banners: Arc<Mutex<BannerSlots>>,
+    skins: Arc<Skins>,
 }
 
 const ITEM_BANNER: u16 = 425;
@@ -154,7 +156,13 @@ impl ItemIcons {
             clock: frames(atlas, "clock"),
             turns: Turns::default(),
             banners: Arc::default(),
+            skins: Arc::default(),
         }
+    }
+
+    pub fn with_skins(mut self, skins: Arc<Skins>) -> Self {
+        self.skins = skins;
+        self
     }
 
     pub fn set_needles(&self, compass: f32, clock: f32) {
@@ -213,6 +221,10 @@ impl ItemIcons {
             model,
             enchanted: worn.enchanted || self.shiny(worn.item),
             uv_shift,
+            skull_skin: worn
+                .skull_owner
+                .as_deref()
+                .and_then(|owner| self.skins.skull(owner)),
             tints,
         })
     }
@@ -289,7 +301,12 @@ impl ItemIcons {
                 }
             }
             ItemModel::Block(quads) => {
-                let shift = self.banner_shift(stack);
+                let shift = stack
+                    .skull_owner
+                    .as_deref()
+                    .and_then(|owner| self.skins.skull(owner))
+                    .map(skull_gui_uv_shift)
+                    .or_else(|| self.banner_shift(stack));
                 for quad in quads {
                     let tint = if quad.tinted && shift.is_none() {
                         self.tint(stack, 0)

@@ -87,7 +87,7 @@ impl Flights {
                 Some(match &flight.pickup {
                     Pickup::Item { at, worn, count } => Frame {
                         at: flight_position(*at, target, age),
-                        item: Some((*worn, *count)),
+                        item: Some((worn.clone(), *count)),
                         orb: None,
                         age,
                     },
@@ -149,7 +149,7 @@ mod tests {
         ]);
         flights.advance(0.1);
         let frames = flights.frames([0.0, 64.0, 0.0], |_| None);
-        assert_eq!(frames[0].item.map(|(_, count)| count), Some(3));
+        assert_eq!(frames[0].item.as_ref().map(|(_, count)| *count), Some(3));
         assert_eq!(frames[1].orb, Some(7));
         assert!(frames[1].at[1] > 64.0 && frames[1].at[0] < 2.0);
     }

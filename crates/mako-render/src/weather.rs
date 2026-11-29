@@ -265,6 +265,7 @@ struct WeatherUniform {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     params: [f32; 4],
+    origin: [f32; 4],
 }
 
 pub struct WeatherRenderer {
@@ -504,7 +505,7 @@ impl WeatherRenderer {
     pub fn prepare(
         &mut self,
         view_proj: &Mat4,
-        eye: Vec3,
+        (eye, origin): (Vec3, Vec3),
         weather: WeatherView,
         sun: f32,
         active: bool,
@@ -520,6 +521,7 @@ impl WeatherRenderer {
             view_proj: view_proj.to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, weather.time],
             params: [weather.rain, self.radius, sun, bolt_alpha],
+            origin: origin.extend(0.0).to_array(),
         };
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

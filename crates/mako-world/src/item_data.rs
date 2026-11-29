@@ -1,3 +1,6 @@
+pub const ITEM_SKULL: u16 = 397;
+pub const PLAYER_SKULL: u8 = 3;
+
 const COLORS: [&str; 16] = [
     "white",
     "orange",

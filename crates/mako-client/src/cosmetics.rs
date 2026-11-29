@@ -1,47 +1,120 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
-
-const BETA_CAPE_PNG: &[u8] = include_bytes!("../assets/capes/mako-beta.png");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapeChoice {
     MakoBeta,
+    Invited,
+    Abyss,
+    Koi,
+    Storm,
+    Sunset,
     #[default]
     #[serde(other)]
     None,
 }
 
+struct CapeInfo {
+    label: &'static str,
+    hint: &'static str,
+    locked: &'static str,
+    item: &'static str,
+    key: &'static str,
+    png: &'static [u8],
+}
+
+const SOON: &str = "Not available yet";
+
+static MAKO_BETA: CapeInfo = CapeInfo {
+    label: "Mako Beta",
+    hint: "Comes with the beta",
+    locked: "Get beta access to unlock it",
+    item: "mako_beta",
+    key: "mako-beta",
+    png: include_bytes!("../assets/capes/mako-beta.png"),
+};
+static INVITED: CapeInfo = CapeInfo {
+    label: "Invited",
+    hint: "For players a friend invited",
+    locked: "Claim it with an invite code",
+    item: "mako_invited",
+    key: "invited",
+    png: include_bytes!("../assets/capes/invited.png"),
+};
+static ABYSS: CapeInfo = CapeInfo {
+    label: "Abyss",
+    hint: "A light in the deep",
+    locked: SOON,
+    item: "mako_abyss",
+    key: "abyss",
+    png: include_bytes!("../assets/capes/abyss.png"),
+};
+static KOI: CapeInfo = CapeInfo {
+    label: "Koi",
+    hint: "Swims upstream",
+    locked: SOON,
+    item: "mako_koi",
+    key: "koi",
+    png: include_bytes!("../assets/capes/koi.png"),
+};
+static STORM: CapeInfo = CapeInfo {
+    label: "Storm",
+    hint: "Thunder over open water",
+    locked: SOON,
+    item: "mako_storm",
+    key: "storm",
+    png: include_bytes!("../assets/capes/storm.png"),
+};
+static SUNSET: CapeInfo = CapeInfo {
+    label: "Sunset",
+    hint: "The last light of the day",
+    locked: SOON,
+    item: "mako_sunset",
+    key: "sunset",
+    png: include_bytes!("../assets/capes/sunset.png"),
+};
+
 impl CapeChoice {
-    pub const ALL: [Self; 2] = [Self::None, Self::MakoBeta];
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::MakoBeta,
+        Self::Invited,
+        Self::Abyss,
+        Self::Koi,
+        Self::Storm,
+        Self::Sunset,
+    ];
+
+    fn info(self) -> Option<&'static CapeInfo> {
+        match self {
+            Self::None => None,
+            Self::MakoBeta => Some(&MAKO_BETA),
+            Self::Invited => Some(&INVITED),
+            Self::Abyss => Some(&ABYSS),
+            Self::Koi => Some(&KOI),
+            Self::Storm => Some(&STORM),
+            Self::Sunset => Some(&SUNSET),
+        }
+    }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "Profile cape",
-            Self::MakoBeta => "Mako Beta",
-        }
+        self.info().map_or("Profile cape", |info| info.label)
     }
 
     pub fn hint(self) -> &'static str {
-        match self {
-            Self::None => "Use the cape from your Minecraft profile",
-            Self::MakoBeta => "Comes with the beta",
-        }
+        self.info()
+            .map_or("Use the cape from your Minecraft profile", |info| info.hint)
     }
 
     pub fn locked_hint(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::MakoBeta => "Get beta access to unlock it",
-        }
+        self.info().map_or("", |info| info.locked)
     }
 
     pub fn item(self) -> Option<&'static str> {
-        match self {
-            Self::None => None,
-            Self::MakoBeta => Some("mako_beta"),
-        }
+        self.info().map(|info| info.item)
     }
 
     pub fn from_item(item: &str) -> Option<Self> {
@@ -51,50 +124,99 @@ impl CapeChoice {
     }
 
     pub fn texture(self) -> Option<(&'static str, &'static [u8])> {
-        match self {
-            Self::None => None,
-            Self::MakoBeta => Some(("mako-beta", BETA_CAPE_PNG)),
-        }
+        self.info().map(|info| (info.key, info.png))
     }
 
     pub fn thumbnail(self) -> &'static [(u8, u8, u32)] {
-        match self {
-            Self::None => &[],
-            Self::MakoBeta => crate::store::cape_back(),
-        }
+        crate::store::cape_back(self)
+    }
+
+    fn store_item(self) -> Option<&'static crate::store::Item> {
+        let item = self.item()?;
+        crate::store::ITEMS.iter().find(|entry| entry.grant == item)
     }
 
     pub fn store_page(self) -> Option<&'static str> {
-        let item = self.item()?;
-        crate::store::ITEMS
-            .iter()
-            .find(|entry| entry.grant == item)
+        self.store_item()
             .map(|entry| entry.page)
+            .filter(|page| !page.is_empty())
+    }
+
+    pub fn offer(self) -> Option<crate::store::Offer> {
+        self.store_item().map(|entry| entry.offer)
     }
 
     fn index(self) -> u8 {
-        match self {
-            Self::None => 0,
-            Self::MakoBeta => 1,
-        }
+        self as u8
     }
 
     fn from_index(index: u8) -> Self {
-        match index {
-            1 => Self::MakoBeta,
-            _ => Self::None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.index() == index)
+            .unwrap_or(Self::None)
     }
 }
 
-static CHOICE: AtomicU8 = AtomicU8::new(0);
-static OWNED: AtomicU8 = AtomicU8::new(0);
+static CHOICE: AtomicU8 = AtomicU8::new(CapeChoice::None as u8);
+static OWNED: AtomicU32 = AtomicU32::new(0);
 
-const OWNED_KNOWN: u8 = 1;
-const OWNED_BETA: u8 = 2;
-const OWNED_MAKO_BETA: u8 = 4;
+const OWNED_KNOWN: u32 = 1;
+const OWNED_BETA: u32 = 2;
+const OWNED_CAPES: u32 = 2;
 
 pub const BETA: &str = "beta";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    Idle,
+    Requested(String),
+    Sending,
+    Done(String),
+    Failed(&'static str),
+}
+
+static CLAIM: Mutex<Claim> = Mutex::new(Claim::Idle);
+
+fn claim_slot() -> MutexGuard<'static, Claim> {
+    CLAIM.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn claim() -> Claim {
+    claim_slot().clone()
+}
+
+pub fn set_claim(claim: Claim) {
+    *claim_slot() = claim;
+}
+
+pub fn request_claim(code: &str) -> bool {
+    let code = code.trim();
+    let mut slot = claim_slot();
+    if code.is_empty() || matches!(*slot, Claim::Requested(_) | Claim::Sending) {
+        return false;
+    }
+    *slot = Claim::Requested(code.to_string());
+    true
+}
+
+pub fn take_claim() -> Option<String> {
+    let mut slot = claim_slot();
+    if !matches!(*slot, Claim::Requested(_)) {
+        return None;
+    }
+    match std::mem::replace(&mut *slot, Claim::Sending) {
+        Claim::Requested(code) => Some(code),
+        _ => None,
+    }
+}
+
+pub fn item_label(item: &str) -> Option<&'static str> {
+    if item == BETA {
+        return Some("Beta access");
+    }
+    CapeChoice::from_item(item).map(CapeChoice::label)
+}
 
 pub fn current() -> CapeChoice {
     CapeChoice::from_index(CHOICE.load(Ordering::Relaxed))
@@ -114,28 +236,27 @@ pub fn effective() -> CapeChoice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Owned(u8);
+pub struct Owned(u32);
 
 impl Owned {
-    pub fn from_items<'a>(items: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut bits = OWNED_KNOWN;
-        for item in items {
-            bits |= match item {
-                BETA => OWNED_BETA,
-                "mako_beta" => OWNED_MAKO_BETA,
-                _ => 0,
-            };
+    fn bit(item: &str) -> u32 {
+        if item == BETA {
+            return OWNED_BETA;
         }
-        Self(bits)
+        CapeChoice::from_item(item)
+            .map_or(0, |choice| 1 << (OWNED_CAPES + u32::from(choice.index())))
+    }
+
+    pub fn from_items<'a>(items: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(
+            items
+                .into_iter()
+                .fold(OWNED_KNOWN, |bits, item| bits | Self::bit(item)),
+        )
     }
 
     pub fn has(self, item: &str) -> bool {
-        let bit = match item {
-            BETA => OWNED_BETA,
-            "mako_beta" => OWNED_MAKO_BETA,
-            _ => return false,
-        };
-        self.0 & bit != 0
+        self.0 & Self::bit(item) != 0
     }
 }
 
@@ -165,10 +286,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_beta_cape_texture_is_a_valid_cape() {
-        let (_, bytes) = CapeChoice::MakoBeta.texture().unwrap();
-        let image = mako_assets::player_cape(bytes).unwrap();
-        assert_eq!((image.width, image.height), (64, 32));
+    fn every_cape_texture_is_a_valid_cape_with_its_own_key_and_item() {
+        let mut keys = std::collections::HashSet::new();
+        let mut items = std::collections::HashSet::new();
+        for choice in CapeChoice::ALL.into_iter().skip(1) {
+            let (key, bytes) = choice.texture().unwrap();
+            let image = mako_assets::player_cape(bytes).unwrap();
+            assert_eq!((image.width, image.height), (64, 32), "{key}");
+            assert!(keys.insert(key));
+            assert!(items.insert(choice.item().unwrap()));
+            assert_eq!(CapeChoice::from_item(choice.item().unwrap()), Some(choice));
+        }
+        assert!(CapeChoice::None.texture().is_none());
+    }
+
+    #[test]
+    fn each_owned_item_sets_only_its_own_bit() {
+        let items: Vec<&str> = CapeChoice::ALL
+            .into_iter()
+            .filter_map(CapeChoice::item)
+            .chain([BETA])
+            .collect();
+        for &item in &items {
+            let owned = Owned::from_items([item]);
+            for &other in &items {
+                assert_eq!(owned.has(other), other == item, "{item} {other}");
+            }
+        }
+        assert!(item_label(BETA).is_some() && item_label("future").is_none());
     }
 
     #[test]

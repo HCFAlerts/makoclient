@@ -1,4 +1,6 @@
-use mako_mods::{BOSS_BAR, CHAT, ModConfig, SCOREBOARD, SettingValue, TAB_LIST, TITLES};
+use mako_mods::{
+    ACTION_BAR, BOSS_BAR, CHAT, ModConfig, SCOREBOARD, SettingValue, TAB_LIST, TITLES,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoardStyle {
@@ -55,6 +57,7 @@ pub struct UiStyle {
     pub titles: TitleStyle,
     pub tab: TabStyle,
     pub chat: ChatStyle,
+    pub action_bar_moved: bool,
 }
 
 pub const VANILLA_CHAT_KEEP: usize = 100;
@@ -106,6 +109,7 @@ impl Default for UiStyle {
                 scale: 1.0,
             },
             chat: ChatStyle::default(),
+            action_bar_moved: false,
         }
     }
 }
@@ -149,6 +153,7 @@ impl UiStyle {
                 offset: percent(TITLES, "offset", 0.0),
             };
         }
+        style.action_bar_moved = active(ACTION_BAR);
         if active(TAB_LIST) {
             style.tab = TabStyle {
                 header: flag(TAB_LIST, "header"),
@@ -179,6 +184,20 @@ mod tests {
     fn mods_that_are_off_keep_the_vanilla_look() {
         let config = ModConfig::default();
         assert_eq!(UiStyle::from_config(&config, |_| false), UiStyle::default());
+    }
+
+    #[test]
+    fn the_action_bar_mod_only_takes_over_the_action_bar() {
+        let config = ModConfig::default();
+        let style = UiStyle::from_config(&config, |id| id == ACTION_BAR);
+        assert!(style.action_bar_moved);
+        assert_eq!(
+            UiStyle {
+                action_bar_moved: false,
+                ..style
+            },
+            UiStyle::default()
+        );
     }
 
     #[test]

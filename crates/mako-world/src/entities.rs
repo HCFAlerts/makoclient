@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use crate::banner_look::BannerLook;
 use crate::dragon::{DragonTrail, MOB_ENDER_DRAGON, wrap_degrees_f32};
 use crate::inventory::ItemStack;
+use crate::players::SkullOwner;
 use crate::smoothing::Smoothed;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
@@ -73,13 +76,14 @@ impl FixedPos {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worn {
     pub item: u16,
     pub damage: i16,
     pub dye: Option<u32>,
     pub enchanted: bool,
     pub banner: Option<BannerLook>,
+    pub skull_owner: Option<Arc<SkullOwner>>,
 }
 
 impl Worn {
@@ -90,6 +94,7 @@ impl Worn {
             dye: stack.dye,
             enchanted: stack.glints(),
             banner: BannerLook::from_item(stack.item, stack.damage, stack.raw_tag.as_deref()),
+            skull_owner: stack.skull_owner.clone(),
         }
     }
 
@@ -100,11 +105,12 @@ impl Worn {
             dye: None,
             enchanted: false,
             banner: None,
+            skull_owner: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
     pub kind: EntityKind,
     pub pos: FixedPos,
@@ -144,7 +150,7 @@ impl Entity {
             on_ground: false,
             flags: 0,
             skin_parts: 0,
-            equipment: [None; EQUIPMENT_SLOTS],
+            equipment: [const { None }; EQUIPMENT_SLOTS],
             count: 1,
             leash: None,
             vehicle: None,
@@ -637,8 +643,11 @@ mod tests {
         assert!(entities.set_equipment(3, SLOT_HELMET as i16, Some(Worn::from_stack(&stack))));
         assert!(entities.set_equipment(3, SLOT_HELD as i16, Some(Worn::plain(276))));
         let e = entities.get(3).unwrap();
-        assert_eq!(e.equipment[SLOT_HELMET].unwrap().dye, Some(0x112233));
-        assert_eq!(e.equipment[SLOT_HELD].unwrap().item, 276);
+        assert_eq!(
+            e.equipment[SLOT_HELMET].as_ref().unwrap().dye,
+            Some(0x112233)
+        );
+        assert_eq!(e.equipment[SLOT_HELD].as_ref().unwrap().item, 276);
         assert!(e.equipment[SLOT_BOOTS].is_none());
         assert!(entities.set_equipment(3, SLOT_HELD as i16, None));
         assert!(entities.get(3).unwrap().equipment[SLOT_HELD].is_none());
@@ -719,7 +728,7 @@ mod meta_tests {
             0,
             0,
         );
-        assert!(entities.spawn(1, player));
+        assert!(entities.spawn(1, player.clone()));
         assert!(entities.spawn(2, player));
         entities.set_health_effect(1, 19, 2);
         entities.set_health_effect(1, 20, 40);
@@ -819,7 +828,10 @@ mod meta_tests {
         entities.apply_meta(1, 10, MetaValue::Slot(Some(ItemStack::new(276, 1, 0))));
         entities.apply_meta(2, 10, MetaValue::Slot(Some(ItemStack::new(276, 1, 0))));
         assert_eq!(
-            entities.get(1).unwrap().equipment[SLOT_HELD].unwrap().item,
+            entities.get(1).unwrap().equipment[SLOT_HELD]
+                .as_ref()
+                .unwrap()
+                .item,
             276
         );
         assert!(entities.get(2).unwrap().equipment[SLOT_HELD].is_none());

@@ -7,6 +7,7 @@ struct Frame {
     fog_eye_start: vec4<f32>,
     fog_hit: vec4<f32>,
     extra: vec4<f32>,
+    origin: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -60,16 +61,16 @@ fn vs_main(
     let flat = light.w > 0.5;
     let across = select(frame.right.xyz, vec3<f32>(1.0, 0.0, 0.0), flat);
     let along = select(frame.up.xyz, vec3<f32>(0.0, 0.0, 1.0), flat);
-    let world = position + (across * cx + along * cy) * half_size;
+    let local = position - frame.origin.xyz + (across * cx + along * cy) * half_size;
     var out: VertexOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.clip = frame.view_proj * vec4<f32>(local, 1.0);
     out.uv = vec2<f32>(
         select(uv_rect.x, uv_rect.z, cx > 0.0),
         select(uv_rect.w, uv_rect.y, cy > 0.0),
     );
     let lit = select(lightmap(light.x * 15.0, light.y * 15.0), vec3<f32>(1.0), light.z > 0.5);
     out.color = vec4<f32>(color.rgb * lit, color.a);
-    out.rel = world - frame.fog_eye_start.xyz;
+    out.rel = local - (frame.fog_eye_start.xyz - frame.origin.xyz);
     return out;
 }
 

@@ -9,7 +9,7 @@ use crate::chat::{self, Span, Styled, Translations};
 use crate::font::BitmapFont;
 use crate::net::UiEvent;
 use crate::scoreboard_ui::{Sidebar, TabList, formatted_name};
-use crate::titles::{ActionBar, TitleState};
+use crate::titles::{ActionBar, ActionLine, TitleState};
 use crate::ui_style::UiStyle;
 
 const WHITE: u32 = 0xffffff;
@@ -191,6 +191,13 @@ impl ServerUi {
         self.style = style;
     }
 
+    pub fn moved_action_line(&self) -> Option<ActionLine<'_>> {
+        if !self.style.action_bar_moved || !self.style.titles.action_bar {
+            return None;
+        }
+        self.action_bar.line()
+    }
+
     pub fn set_tab_down(&mut self, down: bool) {
         self.tab_down = down;
     }
@@ -269,7 +276,7 @@ impl ServerUi {
             self.boss.draw(ui, font, self.style.boss, placement);
         }
         if !covered {
-            if self.style.titles.action_bar {
+            if self.style.titles.action_bar && !self.style.action_bar_moved {
                 self.action_bar.draw(ui, font);
             }
             self.titles.draw(ui, font, self.style.titles);
@@ -425,6 +432,23 @@ mod tests {
         assert_eq!(ui.local_name(), "Me");
         ui.set_local_name("You");
         assert_eq!(ui.local_name(), "You");
+    }
+
+    #[test]
+    fn a_moved_action_bar_is_drawn_by_the_hud_not_here() {
+        let lang = Translations::default();
+        let mut ui = ServerUi::default();
+        ui.handle(UiEvent::ActionBar("{\"text\":\"A\"}".into()), &lang);
+        assert!(ui.moved_action_line().is_none());
+        let mut style = UiStyle {
+            action_bar_moved: true,
+            ..UiStyle::default()
+        };
+        ui.set_style(style);
+        assert!(ui.moved_action_line().is_some());
+        style.titles.action_bar = false;
+        ui.set_style(style);
+        assert!(ui.moved_action_line().is_none());
     }
 
     #[test]
