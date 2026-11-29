@@ -524,7 +524,6 @@ impl ModMenu {
             muted,
         ));
         let offer = match choice.offer() {
-            Some(Offer::Buy(_)) => Some(("Get it", "Buying opens makoclient.com in your browser.")),
             Some(Offer::Code) => Some(("Use a code", "Type your code on the Store page.")),
             _ => None,
         };

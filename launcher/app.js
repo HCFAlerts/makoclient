@@ -304,7 +304,7 @@ function renderBetaGate() {
   $("#servers-launch").hidden = locked;
   $("#beta-gate-text").textContent = account().beta?.offline
     ? "Could not reach the beta server. Check your connection."
-    : "Beta access is needed to play right now.";
+    : "Mako is not open for your account right now. Check again later.";
 }
 
 function gameFiles() {
@@ -1476,20 +1476,6 @@ $("#files-cancel").addEventListener("click", () => {
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
 
-async function openBetaPage(target) {
-  if (preview) {
-    notify("The browser preview cannot open pages.");
-    return;
-  }
-  try {
-    await invoke("open_beta_page", { page: target });
-  } catch (error) {
-    notice(errorText(error), true);
-  }
-}
-
-$("#beta-buy").addEventListener("click", () => openBetaPage("beta"));
-$("#beta-waitlist").addEventListener("click", () => openBetaPage("waitlist"));
 $("#beta-recheck").addEventListener("click", (event) => {
   if (preview) {
     notify("The browser preview has no beta server.");

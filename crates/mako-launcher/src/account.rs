@@ -21,8 +21,7 @@ const WARM_AFTER: Duration = Duration::from_secs(3 * 60);
 const MAX_SKIN_BYTES: u64 = 256 * 1024;
 const NO_SIGN_IN: &str =
     "This build of the launcher has no Microsoft sign-in, so it cannot start the game.";
-const BETA_REQUIRED: &str =
-    "Beta access is needed to play right now. Choose Get beta access, or join the waitlist.";
+const BETA_REQUIRED: &str = "Mako is not open for your account right now. Check again later.";
 const BETA_CHECKING: &str = "Checking your beta access. Try again in a moment.";
 const KEYCHAIN_REMOVE: &str = "The saved sign-in could not be removed from the system keychain.";
 const NOT_LISTED: &str = "That account is not in the list.";
@@ -185,25 +184,6 @@ fn open_microsoft(url: &str) -> Result<(), AuthError> {
         return Err(AuthError::BrowserUnavailable);
     }
     spawn_browser(url.as_str())
-}
-
-pub const BETA_PAGE: &str = "https://makoclient.com/beta.html";
-pub const WAITLIST_PAGE: &str = "https://makoclient.com/#waitlist";
-
-fn valid_player_name(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-}
-
-pub fn open_site(page: &str, name: Option<&str>) -> Result<(), String> {
-    let url = match (page, name) {
-        ("beta", Some(name)) if valid_player_name(name) => {
-            format!("{BETA_PAGE}#name={name}")
-        }
-        ("beta", _) => BETA_PAGE.to_string(),
-        ("waitlist", _) => WAITLIST_PAGE.to_string(),
-        _ => return Err("That page is not known.".into()),
-    };
-    spawn_browser(&url).map_err(|error| error.to_string())
 }
 
 fn spawn_browser(url: &str) -> Result<(), AuthError> {
@@ -553,14 +533,6 @@ impl Accounts {
         if let Some(session) = session {
             self.beta.start(session, true);
         }
-    }
-
-    pub fn active_name(&self) -> Option<String> {
-        self.with(|inner| match &inner.phase {
-            Phase::SignedIn { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .flatten()
     }
 
     pub fn active_player(&self) -> Option<(String, String)> {

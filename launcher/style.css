@@ -707,16 +707,6 @@ main {
   font-weight: 600;
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.85);
 }
-.beta-recheck {
-  padding: 0.25rem;
-  color: var(--soft);
-  font-size: 0.8125rem;
-  text-decoration: underline;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
-}
-.beta-recheck:hover:not(:disabled) {
-  color: var(--text);
-}
 .quick-servers[hidden] {
   display: none;
 }

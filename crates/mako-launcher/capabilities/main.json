@@ -30,7 +30,6 @@
     "allow-switch-account",
     "allow-remove-account",
     "allow-recheck-beta",
-    "allow-open-beta-page",
     "allow-stop-client",
     "allow-read-client-log",
     "allow-read-crash-report",

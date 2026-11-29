@@ -136,12 +136,6 @@ impl CapeChoice {
         crate::store::ITEMS.iter().find(|entry| entry.grant == item)
     }
 
-    pub fn store_page(self) -> Option<&'static str> {
-        self.store_item()
-            .map(|entry| entry.page)
-            .filter(|page| !page.is_empty())
-    }
-
     pub fn offer(self) -> Option<crate::store::Offer> {
         self.store_item().map(|entry| entry.offer)
     }
@@ -340,9 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_capes_point_to_a_store_page() {
-        assert_eq!(CapeChoice::MakoBeta.store_page(), Some("beta"));
-        assert_eq!(CapeChoice::None.store_page(), None);
+    fn capes_have_thumbnails() {
         assert!(!CapeChoice::MakoBeta.thumbnail().is_empty());
         assert!(CapeChoice::None.thumbnail().is_empty());
     }
