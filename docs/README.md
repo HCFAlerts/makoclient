@@ -16,6 +16,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [06-marketing.md](06-marketing.md) | TikTok, Discord, viral scenario |
 | [07-money.md](07-money.md) | Early access, prices, payments, refunds |
 | [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
+| [open-source-release.md](open-source-release.md) | Audit and plan for releasing the client under GPL-3.0 |
 | [09-roadmap.md](09-roadmap.md) | Phases, dates, decision points |
 | [10-organization.md](10-organization.md) | How we work, roles, tools, code quality |
 | [11-ui-design.md](11-ui-design.md) | UI style (Feather-like, Mako blue), screens |
