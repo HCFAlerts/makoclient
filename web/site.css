@@ -52,6 +52,8 @@ main, footer.foot { position: relative; z-index: 2; }
 }
 .ico { width: 16px; height: 16px; flex: none; }
 .nav-links a .ico { width: 15px; height: 15px; margin-right: 7px; }
+.nav-links a.nav-icon { padding: 0 10px; }
+.nav-links a.nav-icon .ico { width: 18px; height: 18px; margin-right: 0; }
 .nav-links a:hover { color: var(--text); background: rgba(238, 244, 250, 0.08); text-decoration: none; }
 .nav-links a[aria-current="page"] { color: var(--text); background: rgba(7, 114, 254, 0.18); }
 
