@@ -2346,7 +2346,7 @@ impl ModMenu {
         let Some(drag) = self.drag.take() else {
             return false;
         };
-        if mods.config.placement(drag.id) != drag.before {
+        if mods.config.saved_placement(drag.id) != drag.before {
             self.remember(drag.id, drag.before);
         }
         true
@@ -2359,7 +2359,7 @@ impl ModMenu {
         let Some(&(_, rect, scale)) = self.elements.iter().find(|(e, ..)| *e == id) else {
             return false;
         };
-        let before = mods.config.placement(id);
+        let before = mods.config.saved_placement(id);
         let screen = self.editor_screen;
         let placement = Placement {
             scale: before.map_or(scale, |p| p.scale),
@@ -3124,7 +3124,7 @@ impl ModMenu {
                         unit: (rect.w / scale, rect.h / scale),
                     },
                     guides: (None, None),
-                    before: mods.config.placement(id),
+                    before: mods.config.saved_placement(id),
                 });
                 return Outcome::default();
             }
@@ -3139,13 +3139,13 @@ impl ModMenu {
                             grab: (point.0 - rect.x, point.1 - rect.y),
                         },
                         guides: (None, None),
-                        before: mods.config.placement(id),
+                        before: mods.config.saved_placement(id),
                     });
                 }
                 MouseButton::Right => {
-                    let before = mods.config.placement(id);
+                    let before = mods.config.saved_placement(id);
                     mods.config.set_placement(id, None);
-                    if mods.config.placement(id) != before {
+                    if before.is_some() {
                         self.remember(id, before);
                     }
                     mods.save();
@@ -3245,14 +3245,14 @@ impl ModMenu {
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
-                let saved = mods.config.placement(id);
-                let placement = saved.unwrap_or_else(|| {
-                    hud_mods::placement_at((rect.x, rect.y), rect, view.gui_size(), scale)
-                });
+                let before = mods.config.saved_placement(id);
                 if self.wheeled != Some(id) {
-                    self.remember(id, saved);
+                    self.remember(id, before);
                     self.wheeled = Some(id);
                 }
+                let placement = before.unwrap_or_else(|| {
+                    hud_mods::placement_at((rect.x, rect.y), rect, view.gui_size(), scale)
+                });
                 mods.config.set_placement(
                     id,
                     Some(Placement {
@@ -4090,13 +4090,13 @@ impl ModMenu {
             Help::Mod(i) => {
                 let info = &BUILTIN[i];
                 let text = mods.reason(info.id).unwrap_or(info.description);
-                let preview = info.hud.is_some().then_some(info.id);
+                let preview = info.movable_hud().then_some(info.id);
                 (info.name, text, preview)
             }
             Help::Setting(i, slot) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
-                let looks = info.hud.is_some() && !matches!(def.kind, SettingKind::Key { .. });
+                let looks = info.movable_hud() && !matches!(def.kind, SettingKind::Key { .. });
                 (def.label, def.help, looks.then_some(info.id))
             }
             Help::Row(row) => (row.text().0, row.help(), None),
@@ -5937,13 +5937,13 @@ impl ModMenu {
         );
         let buttons_y = well.y + well.h + 6.0;
         let half = ((right.w - 6.0) / 2.0).floor();
-        let reset = if info.hud.is_some() {
+        let reset = if info.movable_hud() {
             Rect::new(right.x, buttons_y, half, 18.0)
         } else {
             Rect::new(right.x, buttons_y, right.w, 18.0)
         };
         self.button(ui, reset, Hit::ResetMod(index), "Reset", false);
-        if info.hud.is_some() {
+        if info.movable_hud() {
             let edit = Rect::new(right.x + half + 6.0, buttons_y, half, 18.0);
             self.button(ui, edit, Hit::EditHud, "Edit position", false);
         }
@@ -6536,6 +6536,7 @@ mod tests {
                 items: &self.items,
                 inventory: &self.inventory,
                 lang: &self.lang,
+                server_ui: None,
                 fps: 120,
                 ping: None,
                 item_count: None,
@@ -7590,6 +7591,48 @@ mod tests {
         menu.show(Page::HudEditor);
         draw(&mut menu, &mods, &fixture);
         assert!(menu.elements.is_empty());
+    }
+
+    #[test]
+    fn hud_editor_moves_server_widgets_next_to_peakstone_mods() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::BOSS_BAR);
+        mods.toggle(mako_mods::SCOREBOARD);
+        let mut menu = ModMenu::new();
+        let id = "peakstone:nether-coords";
+        menu.set_peakstone_areas(&[Area {
+            id,
+            name: "Nether Coords",
+            size: (60.0, 20.0),
+        }]);
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let ids: Vec<_> = menu.elements.iter().map(|(id, ..)| *id).collect();
+        for expected in [mako_mods::BOSS_BAR, mako_mods::SCOREBOARD, id] {
+            assert!(ids.contains(&expected), "{expected} missing from {ids:?}");
+        }
+        assert_eq!(menu.element_name(mako_mods::BOSS_BAR), Some("Boss bar"));
+
+        let (_, rect, _) = *menu
+            .elements
+            .iter()
+            .find(|(found, ..)| *found == mako_mods::BOSS_BAR)
+            .expect("boss bar");
+        let g = VIEW.gui();
+        let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
+        menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(start.0, start.1 + 120.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let moved = mods.config.saved_placement(mako_mods::BOSS_BAR);
+        assert!(moved.is_some_and(|p| p.y > 0.1), "{moved:?}");
+        assert_eq!(mods.config.saved_placement(id), None);
+        assert_eq!(mods.config.saved_placement(mako_mods::SCOREBOARD), None);
+
+        assert!(menu.undo(&mut mods));
+        assert_eq!(mods.config.saved_placement(mako_mods::BOSS_BAR), None);
     }
 
     #[test]

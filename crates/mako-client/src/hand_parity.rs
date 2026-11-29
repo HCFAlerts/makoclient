@@ -477,7 +477,7 @@ impl Rig {
             ..HudInfo::default()
         };
         self.hud
-            .draw(ui, &info, &self.world.inventory, Instant::now(), None);
+            .draw(ui, &info, &self.world.inventory, Instant::now(), None, None);
 
         let image = self.renderer.capture(&camera)?;
         let png = mako_assets::encode_png(&image)?;

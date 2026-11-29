@@ -497,7 +497,7 @@ impl ModConfig {
                     })
                     .and_then(CrosshairPixels::from_rows);
             }
-            if info.hud.is_some()
+            if info.movable_hud()
                 && let Some(placement) = entry
                     .get("hud")
                     .and_then(Value::as_object)
@@ -658,17 +658,15 @@ impl ModConfig {
             return self.peakstone_placements.get(mod_id).copied();
         }
         let i = Self::index(id)?;
-        let (x, y) = BUILTIN[i].hud?;
-        let scale = DEFAULT_SCALE
-            .iter()
-            .find(|(known, _)| *known == id)
-            .map_or(1.0, |(_, scale)| *scale);
-        let y = self.bottom_anchor(id).unwrap_or(y);
-        Some(
-            self.states[i]
-                .placement
-                .unwrap_or(Placement { x, y, scale }),
-        )
+        let default = BUILTIN[i].hud.map(|(x, y)| {
+            let scale = DEFAULT_SCALE
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map_or(1.0, |(_, scale)| *scale);
+            let y = self.bottom_anchor(id).unwrap_or(y);
+            Placement { x, y, scale }
+        });
+        self.states[i].placement.or(default)
     }
 
     fn bottom_anchor(&self, id: &str) -> Option<f32> {
@@ -700,10 +698,17 @@ impl ModConfig {
             return;
         }
         if let Some(i) = Self::index(id)
-            && BUILTIN[i].hud.is_some()
+            && BUILTIN[i].movable_hud()
         {
             self.states[i].placement = placement.map(Placement::clamped);
         }
+    }
+
+    pub fn saved_placement(&self, id: &str) -> Option<Placement> {
+        if let Some(mod_id) = id.strip_prefix(PEAKSTONE_PREFIX) {
+            return self.peakstone_placements.get(mod_id).copied();
+        }
+        self.states[Self::index(id)?].placement
     }
 
     pub fn clear_peakstone_placements(&mut self) {
@@ -748,6 +753,41 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_hud_mods_save_editor_placements() {
+        let mut config = ModConfig::default();
+        let placed = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.25,
+        };
+        for id in [crate::BOSS_BAR, crate::SCOREBOARD] {
+            assert!(!config.enabled(id));
+            config.set_placement(id, Some(placed));
+            assert_eq!(config.placement(id), Some(placed));
+            assert_eq!(config.saved_placement(id), Some(placed));
+        }
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+    }
+
+    #[test]
+    fn saved_placement_covers_peakstone_ids_and_ignores_defaults() {
+        let mut config = ModConfig::default();
+        assert_eq!(config.saved_placement(crate::BOSS_BAR), None);
+        assert_eq!(config.saved_placement(crate::ACTION_BAR), None);
+        assert!(config.placement(crate::ACTION_BAR).is_some());
+        let placed = Placement {
+            x: 0.5,
+            y: 0.5,
+            scale: 1.0,
+        };
+        config.set_placement("peakstone:nether-coords", Some(placed));
+        assert_eq!(
+            config.saved_placement("peakstone:nether-coords"),
+            Some(placed)
+        );
+    }
 
     #[test]
     fn peakstone_placements_round_trip_and_reject_bad_entries() {

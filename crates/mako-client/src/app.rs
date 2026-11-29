@@ -4792,6 +4792,7 @@ impl App {
             items: &self.item_icons,
             inventory: &self.world.inventory,
             lang: &self.lang,
+            server_ui: Some(&self.hud.server_ui),
             fps: info.fps,
             ping,
             item_count: self.hud_item_count(),
@@ -7747,6 +7748,7 @@ impl App {
             items: &self.item_icons,
             inventory: &self.world.inventory,
             lang: &self.lang,
+            server_ui: Some(&self.hud.server_ui),
             fps: info.fps,
             ping,
             item_count,
@@ -7819,9 +7821,15 @@ impl App {
                         style,
                     );
                 }
-                self.hud
-                    .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
                 let editor = self.mod_menu.is_open() && !self.mod_menu.shows_hud();
+                self.hud.draw(
+                    ui,
+                    &info,
+                    &self.world.inventory,
+                    now,
+                    self.mods.crosshair,
+                    Some((&self.mods.config, editor)),
+                );
                 if !self.hud.hidden && !self.hud.debug && !editor {
                     let shown = HudFrame {
                         sample: self.mod_menu.shows_hud(),
