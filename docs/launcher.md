@@ -621,3 +621,8 @@ From the founder's UI review of PR #519.
 ## Top bar wordmark (2026-11-29)
 
 The top bar reads "MAKO CLIENT", with "Client" in `--accent-bright`, like the in-game logo. The account button no longer shows the Microsoft logo.
+
+## Linux release from CI (2026-11-29)
+
+The `Linux release` workflow (`.github/workflows/release-linux.yml`) builds an AppImage on a GitHub-hosted `ubuntu-22.04` runner (glibc 2.35, so it runs on older distros) with `tools/package-launcher-linux.sh --unsigned` and attaches `MakoClient-<version>-linux-x86_64.AppImage` and `SHA256SUMS-linux` to the release. It runs when a release is published, or by hand: `gh workflow run release-linux.yml -f tag=v0.1.14` (builds the branch it runs on). The build is not signed for the updater, because the signing key never leaves the founder's machine, so it does not update itself. Players install and update with `curl -fsSL https://makoclient.com/install.sh | sh` (`web/install.sh`), which picks the newest release with a Linux AppImage, checks the SHA-256, unpacks it to `~/.local/share/mako-client` (no FUSE needed) and adds the menu entry. `https://makoclient.com/download/linux` redirects to the newest AppImage.
+
