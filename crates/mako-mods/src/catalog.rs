@@ -66,6 +66,10 @@ impl ModInfo {
     pub fn setting(&self, key: &str) -> Option<(usize, &'static SettingDef)> {
         self.settings.iter().enumerate().find(|(_, s)| s.key == key)
     }
+
+    pub fn movable_hud(&self) -> bool {
+        self.hud.is_some() || matches!(self.id, crate::BOSS_BAR | crate::SCOREBOARD)
+    }
 }
 
 const fn toggle(
@@ -1520,14 +1524,14 @@ pub const BUILTIN: &[ModInfo] = &[
             ),
             choice(
                 "side",
-                "Side",
-                "Which side of the screen the scoreboard is on.",
+                "Default side",
+                "Which side of the screen the scoreboard starts on before you move it.",
                 &["Right", "Left"],
             ),
             range(
                 "scale",
-                "Size",
-                "Size of the scoreboard. 100 % is vanilla.",
+                "Default size",
+                "Size of the scoreboard before you move it. 100 % is vanilla.",
                 (50.0, 150.0, 5.0),
                 100.0,
             ),
@@ -1540,8 +1544,8 @@ pub const BUILTIN: &[ModInfo] = &[
             ),
             range(
                 "offset",
-                "Up and down",
-                "Moves the scoreboard in % of the screen. Negative is up.",
+                "Default vertical offset",
+                "Moves the default scoreboard in % of the screen. Negative is up.",
                 (-45.0, 45.0, 1.0),
                 0.0,
             ),
@@ -1681,15 +1685,15 @@ pub const BUILTIN: &[ModInfo] = &[
             toggle("name", "Show name", "Shows the name above the bar.", true),
             range(
                 "scale",
-                "Size",
-                "Size of the bar. 100 % is vanilla.",
+                "Default size",
+                "Size of the bar before you move it. 100 % is vanilla.",
                 (50.0, 150.0, 5.0),
                 100.0,
             ),
             range(
                 "offset",
-                "Down",
-                "Moves the bar down.",
+                "Default vertical offset",
+                "Moves the default bar down.",
                 (0.0, 100.0, 2.0),
                 0.0,
             ),

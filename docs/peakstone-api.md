@@ -71,6 +71,7 @@ Limits: 60 requests per minute per address on API endpoints (not on CDN files), 
 ```
 
 - `id`: lowercase slug, `[a-z0-9-]{2,40}`, never reused.
+- Built-in mods keep their Mako ids, which use underscores (`toggle_sprint`) and are what servers send on `mako:control`. In the catalog the same id is written with hyphens (`toggle-sprint`); the launcher maps between the two by swapping `_` and `-`. Peakstone reserves the catalog form of every built-in id, so no other project can take it.
 - `built_in: true` marks content that ships inside Mako; it has no `file` until it moves to the mod API.
 - `categories`: `hud`, `pvp`, `performance`, `visual`, `utility` (more may be added).
 - Unknown fields must be ignored by the launcher.

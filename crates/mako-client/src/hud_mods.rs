@@ -10,12 +10,16 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, MAIN_START};
 use mako_world::item_data::max_damage;
 use mako_world::{Inventory, ItemStack};
 
+use crate::boss::BossBar;
 use crate::chat::{Span, Translations};
 use crate::debug_screen::MEGABYTE;
 use crate::font::{BitmapFont, Format};
 use crate::items::ItemIcons;
+use crate::scoreboard_ui::Sidebar;
+use crate::server_ui::ServerUi;
 use crate::text::{draw_spans, spans_width};
 use crate::titles::ActionLine;
+use crate::ui_style::{BoardStyle, BossStyle, UiStyle};
 use crate::widgets::Rect;
 
 pub const MARGIN: f32 = 2.0;
@@ -73,6 +77,7 @@ pub struct HudFrame<'a> {
     pub items: &'a ItemIcons,
     pub inventory: &'a Inventory,
     pub lang: &'a Translations,
+    pub server_ui: Option<&'a ServerUi>,
     pub fps: u32,
     pub ping: Option<i32>,
     pub item_count: Option<u16>,
@@ -1099,10 +1104,78 @@ pub fn pack_lines<'a>(
 }
 
 pub fn hud_ids() -> impl Iterator<Item = &'static str> {
-    BUILTIN.iter().filter(|m| m.hud.is_some()).map(|m| m.id)
+    BUILTIN.iter().filter(|m| m.movable_hud()).map(|m| m.id)
+}
+
+pub fn is_server_widget(id: &str) -> bool {
+    matches!(id, mako_mods::BOSS_BAR | mako_mods::SCOREBOARD)
+}
+
+enum ServerWidget<'a> {
+    Boss(&'a BossBar, BossStyle),
+    Board(&'a Sidebar, BoardStyle),
+}
+
+impl<'a> ServerWidget<'a> {
+    fn new(id: &str, config: &ModConfig, frame: &HudFrame<'a>) -> Option<Self> {
+        if !is_server_widget(id) {
+            return None;
+        }
+        let mut style = UiStyle::from_config(config, |candidate| id == candidate);
+        match id {
+            mako_mods::BOSS_BAR => {
+                style.boss.hidden &= !frame.sample;
+                let boss = frame
+                    .server_ui
+                    .map(|server| &server.boss)
+                    .filter(|boss| boss.is_showing())
+                    .or_else(|| frame.sample.then(BossBar::preview))?;
+                Some(Self::Boss(boss, style.boss))
+            }
+            mako_mods::SCOREBOARD => {
+                style.board.hidden &= !frame.sample;
+                let board = frame
+                    .server_ui
+                    .map(|server| &server.sidebar)
+                    .filter(|board| !board.is_empty())
+                    .or_else(|| frame.sample.then(|| Sidebar::preview(frame.font)))?;
+                Some(Self::Board(board, style.board))
+            }
+            _ => None,
+        }
+    }
+
+    fn size(&self, font: &BitmapFont) -> Option<(f32, f32)> {
+        match *self {
+            Self::Boss(boss, style) => boss.size(font, style),
+            Self::Board(board, style) => board.size(style),
+        }
+    }
+
+    fn layout(
+        &self,
+        font: &BitmapFont,
+        screen: (f32, f32),
+        placement: Option<Placement>,
+    ) -> Option<(Rect, f32)> {
+        match *self {
+            Self::Boss(boss, style) => boss.layout(font, screen, style, placement),
+            Self::Board(board, style) => board.layout(screen, style, placement),
+        }
+    }
+
+    fn paint(&self, ui: &mut Ui, font: &BitmapFont, rect: Rect) {
+        match *self {
+            Self::Boss(boss, style) => boss.draw_positioned(ui, font, style, rect, 1.0),
+            Self::Board(board, style) => board.draw_positioned(ui, font, style, rect, 1.0),
+        }
+    }
 }
 
 pub fn element_size(id: &str, config: &ModConfig, frame: &HudFrame) -> Option<(f32, f32)> {
+    if is_server_widget(id) {
+        return ServerWidget::new(id, config, frame)?.size(frame.font);
+    }
     let mut painter = Painter {
         ui: None,
         font: frame.font,
@@ -1128,6 +1201,19 @@ pub fn paint(
     (x, y): (f32, f32),
     size: (f32, f32),
 ) {
+    if let Some(widget) = ServerWidget::new(id, config, frame) {
+        widget.paint(
+            ui,
+            frame.font,
+            Rect {
+                x,
+                y,
+                w: size.0,
+                h: size.1,
+            },
+        );
+        return;
+    }
     let look = style(id, config);
     let keystrokes = id == mako_mods::KEYSTROKES;
     let pad = match look.background {
@@ -1224,6 +1310,160 @@ pub fn snapped_scale(scale: f32, _base: f32) -> f32 {
     (scale * 100.0).round() / 100.0
 }
 
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+fn nearest_clear_rect(
+    rect: Rect,
+    screen: (f32, f32),
+    others: impl Iterator<Item = Rect> + Clone,
+) -> Option<Rect> {
+    let max_x = screen.0 - rect.w - MARGIN;
+    let max_y = screen.1 - rect.h - MARGIN;
+    let xs = [rect.x, MARGIN, max_x].into_iter().chain(
+        others
+            .clone()
+            .flat_map(|edge| [edge.x - rect.w, (edge.x + edge.w).ceil()]),
+    );
+    let ys = [rect.y, MARGIN, max_y].into_iter().chain(
+        others
+            .clone()
+            .flat_map(|edge| [edge.y - rect.h, (edge.y + edge.h).ceil()]),
+    );
+    let mut closest = None;
+    let mut best = f32::INFINITY;
+    for x in xs.map(f32::floor).filter(|&x| x >= MARGIN && x <= max_x) {
+        let dx = (x - rect.x).powi(2);
+        if dx >= best {
+            continue;
+        }
+        for y in ys
+            .clone()
+            .map(f32::floor)
+            .filter(|&y| y >= MARGIN && y <= max_y)
+        {
+            let distance = dx + (y - rect.y).powi(2);
+            let candidate = Rect { x, y, ..rect };
+            if distance < best && others.clone().all(|other| !overlaps(candidate, other)) {
+                closest = Some(candidate);
+                best = distance;
+            }
+        }
+    }
+    closest
+}
+
+fn make_room_at_edge(
+    config: &ModConfig,
+    screen: (f32, f32),
+    entries: &[(&str, Rect, f32)],
+    pending: &[bool],
+    index: usize,
+    reserved: [Option<Rect>; 2],
+) -> Option<(Rect, usize, Rect)> {
+    let rect = entries[index].1;
+    let mut nearest: Option<(f32, Rect, usize, Rect)> = None;
+    for block in reserved
+        .into_iter()
+        .flatten()
+        .filter(|&block| overlaps(rect, block))
+    {
+        for (x, y) in [
+            ((block.x - rect.w).floor(), rect.y),
+            ((block.x + block.w).ceil(), rect.y),
+            (rect.x, (block.y - rect.h).floor()),
+            (rect.x, (block.y + block.h).ceil()),
+        ] {
+            let candidate = Rect { x, y, ..rect };
+            if x < MARGIN
+                || y < MARGIN
+                || x + rect.w > screen.0 - MARGIN
+                || y + rect.h > screen.1 - MARGIN
+            {
+                continue;
+            }
+            let occupants = entries
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index && !pending[*other]);
+            let mut colliding = occupants
+                .clone()
+                .filter(|(_, entry)| overlaps(candidate, entry.1));
+            let Some((neighbor, &(id, neighbor_rect, _))) = colliding.next() else {
+                continue;
+            };
+            if is_server_widget(id)
+                || config.saved_placement(id).is_some()
+                || colliding.next().is_some()
+            {
+                continue;
+            }
+            let obstacles = occupants
+                .filter(|(other, _)| *other != neighbor)
+                .map(|(_, entry)| entry.1)
+                .chain(std::iter::once(candidate));
+            if let Some(moved) = nearest_clear_rect(neighbor_rect, screen, obstacles) {
+                let distance = (x - rect.x).abs()
+                    + (y - rect.y).abs()
+                    + (moved.x - neighbor_rect.x).abs()
+                    + (moved.y - neighbor_rect.y).abs();
+                if nearest.is_none_or(|(best, ..)| distance < best) {
+                    nearest = Some((distance, candidate, neighbor, moved));
+                }
+            }
+        }
+    }
+    nearest.map(|(_, candidate, neighbor, moved)| (candidate, neighbor, moved))
+}
+
+fn shift_conflicting_defaults(
+    config: &ModConfig,
+    screen: (f32, f32),
+    entries: &mut [(&str, Rect, f32)],
+) {
+    let reserved = [mako_mods::BOSS_BAR, mako_mods::SCOREBOARD].map(|id| {
+        entries
+            .iter()
+            .find(|(entry, ..)| *entry == id)
+            .map(|entry| entry.1)
+    });
+    if reserved.iter().all(Option::is_none) {
+        return;
+    }
+    let mut pending = [false; BUILTIN.len()];
+    for (index, &(id, rect, _)) in entries.iter().enumerate() {
+        pending[index] = !is_server_widget(id)
+            && reserved
+                .iter()
+                .flatten()
+                .any(|&blocked| overlaps(rect, blocked))
+            && config.saved_placement(id).is_none();
+    }
+    let area = |rect: Rect| rect.w * rect.h;
+    while let Some((index, &(_, rect, _))) = entries
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| pending[*index])
+        .max_by(|(_, a), (_, b)| area(a.1).total_cmp(&area(b.1)))
+    {
+        pending[index] = false;
+        let others = entries
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index && !pending[*other])
+            .map(|(_, &(_, rect, _))| rect);
+        if let Some(candidate) = nearest_clear_rect(rect, screen, others) {
+            entries[index].1 = candidate;
+        } else if let Some((candidate, neighbor, moved)) =
+            make_room_at_edge(config, screen, entries, &pending, index, reserved)
+        {
+            entries[index].1 = candidate;
+            entries[neighbor].1 = moved;
+        }
+    }
+}
+
 pub fn layout(
     config: &ModConfig,
     active: impl Fn(&str) -> bool,
@@ -1236,6 +1476,15 @@ pub fn layout(
         if !active(id) {
             continue;
         }
+        if is_server_widget(id) {
+            if let Some(widget) = ServerWidget::new(id, config, frame)
+                && let Some((rect, scale)) =
+                    widget.layout(frame.font, screen, config.saved_placement(id))
+            {
+                out.push((id, rect, scale));
+            }
+            continue;
+        }
         let (Some(size), Some(placement)) = (element_size(id, config, frame), config.placement(id))
         else {
             continue;
@@ -1244,6 +1493,7 @@ pub fn layout(
         let placement = Placement { scale, ..placement };
         out.push((id, element_rect(placement, size, screen), scale));
     }
+    shift_conflicting_defaults(config, screen, out);
 }
 
 pub fn draw_one(ui: &mut Ui, id: &str, config: &ModConfig, frame: &HudFrame) {
@@ -1265,7 +1515,9 @@ pub fn draw_all(
 ) {
     layout(config, active, frame, (ui.size(), ui.scale()), scratch);
     for &(id, rect, scale) in scratch.iter() {
-        draw_scaled(ui, id, config, frame, rect, scale);
+        if !is_server_widget(id) {
+            draw_scaled(ui, id, config, frame, rect, scale);
+        }
     }
 }
 
@@ -1285,6 +1537,7 @@ mod tests {
             items,
             inventory,
             lang,
+            server_ui: None,
             fps: 0,
             ping: None,
             item_count: None,
@@ -1409,6 +1662,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn server_hud_defaults_use_vanilla_edges_at_each_gui_scale() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        for scale in [1.0, 2.0, 3.0, 4.0] {
+            let screen = (1281.0_f32 / scale, 721.0_f32 / scale);
+            let mut rects = Vec::new();
+            layout(
+                &config,
+                is_server_widget,
+                &sample,
+                (screen, scale),
+                &mut rects,
+            );
+            let boss = rects
+                .iter()
+                .find(|(id, ..)| *id == mako_mods::BOSS_BAR)
+                .unwrap()
+                .1;
+            let board = rects
+                .iter()
+                .find(|(id, ..)| *id == mako_mods::SCOREBOARD)
+                .unwrap()
+                .1;
+            assert_eq!(
+                boss,
+                Rect::new((screen.0.ceil() / 2.0).floor() - 91.0, 2.0, 182.0, 15.0)
+            );
+            assert_eq!(board.x + board.w, screen.0.ceil() - 1.0);
+            assert_eq!(board.y + board.h, (screen.1.ceil() / 2.0).floor() + 9.0);
+        }
+    }
+
+    #[test]
+    fn server_hud_shifts_default_compass_but_respects_a_saved_position() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let id = mako_mods::COMPASS;
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        let viewport = ((427.0, 240.0), 3.0);
+        let mut rects = Vec::new();
+        layout(&config, |key| key == id, &sample, viewport, &mut rects);
+        let original = rects[0].1;
+        let active = |key: &str| key == id || key == mako_mods::BOSS_BAR;
+        layout(&config, active, &sample, viewport, &mut rects);
+        assert_ne!(rects[0].1, original);
+        assert!(config.saved_placement(id).is_none());
+        assert!(!overlaps(rects[0].1, rects[1].1));
+        config.set_placement(id, config.placement(id));
+        layout(&config, active, &sample, viewport, &mut rects);
+        assert_eq!(rects[0].1, original);
     }
 
     #[test]

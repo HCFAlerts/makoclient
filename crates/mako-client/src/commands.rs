@@ -473,6 +473,10 @@ fn kill(args: &[&str], ctx: &Context) -> Step<(Vec<Change>, Reply)> {
     ))
 }
 
+pub(crate) fn effect_registry_name(id: u8) -> Option<&'static str> {
+    EFFECTS.get(usize::from(id).checked_sub(1)?).copied()
+}
+
 fn effect_id(word: &str) -> Step<u8> {
     let name = word.strip_prefix(NAMESPACE).unwrap_or(word);
     if let Some(index) = EFFECTS.iter().position(|known| *known == name) {

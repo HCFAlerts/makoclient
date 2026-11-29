@@ -686,8 +686,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
-        | "mods-sidebar" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
+        | "mods-sakura" | "mods-sidebar" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -709,15 +709,32 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "hud-editor"
         | "hud-editor-empty"
         | "hud-editor-resize"
+        | "hud-editor-server"
+        | "hud-editor-server-moved"
         | "inventory-hud-editor"
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" => Some(ModPage::Store),
+        "store-owned" => {
+            use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
+            set_owned(Owned::from_items(["beta", "mako_beta", "mako_invited"]));
+            set(CapeChoice::Invited);
+            set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
+            Some(ModPage::Store)
+        }
         "locker" => Some(ModPage::Locker),
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
+            let wanted = name.strip_prefix("mod-")?;
             Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
-                |info| name.strip_prefix("mod-") == Some(info.id),
+                |info| {
+                    info.id.len() == wanted.len()
+                        && info
+                            .id
+                            .bytes()
+                            .zip(wanted.bytes())
+                            .all(|(id, scene)| id == scene || (id == b'_' && scene == b'-'))
+                },
             )?))
         }
     };
@@ -742,11 +759,24 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         config.set_favorite(mako_mods::KEYSTROKES, true);
         config.set_favorite(mako_mods::FPS, true);
     }
+    if name == "mods-menu-icons" {
+        for (id, _) in crate::mod_menu::PIXEL_ICONS {
+            config.set_favorite(id, true);
+        }
+    }
     for info in mako_mods::BUILTIN {
         let wanted = if name == "mods-mixed" {
             matches!(
                 info.id,
                 mako_mods::KEYSTROKES | mako_mods::FPS | mako_mods::COORDINATES
+            )
+        } else if matches!(name, "hud-editor-server" | "hud-editor-server-moved") {
+            matches!(
+                info.id,
+                mako_mods::BOSS_BAR
+                    | mako_mods::SCOREBOARD
+                    | mako_mods::COMPASS
+                    | mako_mods::PLAYTIME
             )
         } else {
             info.hud.is_some()
@@ -791,6 +821,14 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             }),
         );
     }
+    if name == "hud-editor-server-moved" {
+        for (id, x, y, scale) in [
+            (mako_mods::BOSS_BAR, 0.1, 0.50, 0.75),
+            (mako_mods::SCOREBOARD, 0.85, 0.25, 1.25),
+        ] {
+            config.set_placement(id, Some(mako_mods::Placement { x, y, scale }));
+        }
+    }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();
     if name == "mods-server" {
@@ -810,6 +848,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         }
         if let Some(section) = name.strip_prefix("settings-") {
             menu.show_section(section);
+        }
+        if name == "settings-search" {
+            menu.set_settings_query("shadow");
         }
         if name.starts_with("import") {
             menu.show_section("Import");
@@ -1666,6 +1707,7 @@ fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option
     };
     let (at, yaw, pitch) = match name {
         "horizon-seam" => (eye(sx, sz, 24.0), 0.0, -0.16),
+        "horizon-high" => (eye(sx, sz, 90.0), 0.0, -0.9),
         "horizon-ground" => (eye(sx, sz, 2.0), 0.0, -0.02),
         "horizon-forest" => {
             let (x, z) = find(&|x, z| {
@@ -3159,6 +3201,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         items: &icons,
         inventory: &inventory,
         lang: &lang,
+        server_ui: None,
         fps: 240,
         ping: Some(42),
         item_count: mod_scene
@@ -3358,7 +3401,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
-        hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
+        hud.draw(ui, &info, &inventory, Instant::now(), crosshair, None);
     }
     let mut health_preview = None;
     let mut locker_preview = None;
