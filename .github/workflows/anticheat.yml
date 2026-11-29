@@ -82,6 +82,7 @@ jobs:
         id: run
         env:
           GRIM_CHANNEL: ${{ inputs.grim_channel || 'release' }}
+          MAKO_ACCEPT_EULA: '1'
           MAKO_TICK_TRACE: ${{ inputs.scenarios != '' && '1' || '' }}
         run: |
           set +e

@@ -60,7 +60,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny,cargo-machete
-      - run: cargo nextest run --workspace --no-tests=pass
+      - name: Minecraft 1.8.9 client jar from Mojang (tests read its language file; never committed)
+        run: |
+          set -euo pipefail
+          dir="$HOME/.minecraft/versions/1.8.9"
+          mkdir -p "$dir"
+          meta="$(curl -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r '.versions[] | select(.id == "1.8.9") | .url')"
+          curl -fsSL "$meta" -o "$dir/1.8.9.json"
+          read -r url sha < <(jq -r '.downloads.client | "\(.url) \(.sha1)"' "$dir/1.8.9.json")
+          curl -fsSL "$url" -o "$dir/1.8.9.jar"
+          echo "$sha  $dir/1.8.9.jar" | sha1sum -c -
+      - run: cargo nextest run --workspace --no-tests=pass --no-fail-fast
       - run: cargo test --workspace --doc
       - run: cargo deny check
       - run: cargo machete
@@ -100,4 +110,4 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --no-tests=pass
+      - run: cargo nextest run --workspace --no-tests=pass --no-fail-fast
