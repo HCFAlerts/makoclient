@@ -12,12 +12,11 @@ on:
         required: false
         default: '9'
   pull_request:
-    paths:
-      - '.github/workflows/startup-time.yml'
-      - 'tools/startup-time.py'
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: startup-time-${{ github.ref }}
@@ -30,6 +29,7 @@ env:
 
 jobs:
   startup:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'startup-time')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -37,9 +37,9 @@ jobs:
         with:
           path: head
       - uses: actions/checkout@v4
-        if: inputs.base != ''
+        if: inputs.base != '' || github.base_ref != ''
         with:
-          ref: ${{ inputs.base }}
+          ref: ${{ inputs.base || github.base_ref }}
           path: base
       - name: System libraries
         run: |
@@ -48,14 +48,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            head
-            base
+          workspaces: head
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.base != '' || github.base_ref != ''
+        with:
+          workspaces: base
+          prefix-key: v0-rust-base
       - name: Build the selected ref
         working-directory: head
         run: cargo build --release -p mako-client --features mako-client/dev
       - name: Build the base ref
-        if: inputs.base != ''
+        if: inputs.base != '' || github.base_ref != ''
         working-directory: base
         run: cargo build --release -p mako-client --features mako-client/dev
       - name: Minecraft files (from Mojang, never committed)
@@ -78,7 +81,7 @@ jobs:
       - name: Measure
         env:
           RUNS: ${{ inputs.runs || '9' }}
-          BASE: ${{ inputs.base }}
+          BASE: ${{ inputs.base || github.base_ref }}
         run: |
           set -eu
           args=(--runs "$RUNS" --exe "head=head/target/release/mako-client")
@@ -93,3 +96,16 @@ jobs:
             echo
             cat startup.md
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '## Startup time'
+            echo
+            echo 'Software Vulkan (lavapipe) on a shared GitHub runner: the graphics stages are not those of a real GPU. `base` is the pull request base, `head` is this pull request.'
+            echo
+            cat startup.md
+          } > comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --edit-last --create-if-none --body-file comment.md
