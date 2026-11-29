@@ -62,7 +62,7 @@ The main session (not every subagent) posts a status update to the founder's Dis
 - Use the git identity already configured on the machine. Never change `user.name` or `user.email`.
 - AI tools are welcome. Every pull request says how AI was used, in its "AI use" section (see `.github/pull_request_template.md`): which tool and what it did, or "none".
 - Whoever opens the pull request has read every changed line and ran the checks it lists. Report real results, including failures and what was not run.
-- Commit messages, code and comments name no AI tool: no `Co-authored-by` or `Generated with` lines for AI tools. The disclosure lives in the pull request.
+- A commit message may name the AI tool in its text, but never add `Co-authored-by` or `Generated with` lines for AI tools. The full disclosure lives in the pull request.
 - `.githooks/commit-msg` rejects such commit messages. Do not bypass it (`--no-verify` is forbidden).
 
 ## Hard rules (never break)

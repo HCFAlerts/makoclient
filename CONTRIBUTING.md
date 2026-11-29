@@ -40,7 +40,7 @@ Using AI tools is fine. Mako itself is built with a lot of AI help. We ask three
 - **Review it.** You have read and understood every changed line. "The AI wrote it" is not a reason to merge.
 - **Run it.** You ran the checks above yourself and report the real results, including what failed or was not run.
 
-Keep AI tool names out of commit messages (no `Co-authored-by` lines for AI tools); the pull request is the place for that.
+You may name the AI tool in a commit message's text, but do not add `Co-authored-by` or `Generated with` lines for AI tools. The pull request is where the details go.
 
 ## License
 

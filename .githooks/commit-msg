@@ -1,5 +1,6 @@
 #!/bin/sh
-if grep -qiE 'co-authored-by|generated (with|by)|made (with|by) (ai|claude|chatgpt)|claude|chatgpt|openai|anthropic|copilot|codex|noreply@anthropic' "$1"; then
-  echo "commit-msg: AI attribution or AI tool name found in the commit message. Remove it." >&2
+if grep -qiE '^co-authored-by:.*(claude|chatgpt|openai|anthropic|copilot|codex|devin|gemini|cursor|\[bot\])' "$1" \
+  || grep -qiE '^[^a-z0-9]*generated (with|by) ' "$1"; then
+  echo "commit-msg: Co-authored-by or Generated-with line for an AI tool found. Name the tool in the message text or in the pull request instead." >&2
   exit 1
 fi
