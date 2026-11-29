@@ -59,7 +59,7 @@ fn fallback(
     }
 }
 
-/// Fetches `<base>/snapshot.json` ([`crate::catalog::BASE_URL`] in release builds) with the saved ETag. A new snapshot is saved only when it parses and is not older than the
+/// Fetches `<base>/snapshot.json` (the staging catalog until peakstone.app serves the API) with the saved ETag. A new snapshot is saved only when it parses and is not older than the
 /// saved one (a stale CDN copy never rolls the catalog back); otherwise the last good snapshot is kept.
 pub fn sync(fetch: &dyn Fetch, base: &str, cache: &Path) -> Result<(Snapshot, Synced), SyncError> {
     let last = saved(cache);

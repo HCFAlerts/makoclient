@@ -21,7 +21,7 @@ pub fn catalog(game_version: &str) -> Result<Catalog> {
     Ok(mods::load(
         &folders()?,
         &http()?,
-        &base_url(cfg!(feature = "dev")),
+        &base_url(),
         game_version,
     )?)
 }

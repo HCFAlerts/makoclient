@@ -204,6 +204,9 @@ svg {
 [data-art="storm"] {
   background-image: url("assets/storm.png");
 }
+[data-art="peaks"] {
+  background-image: url("assets/peaks.png");
+}
 .banner,
 .page-strip {
   position: relative;
@@ -1584,17 +1587,27 @@ kbd {
 .mods-page {
   position: relative;
 }
-.mods-lede code,
 .mods-drop code {
   font-size: 0.875em;
   color: var(--soft);
 }
-.mods-lede kbd {
+.mods-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+.mods-hint {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.mods-hint kbd {
   margin: 0 0.125rem;
 }
 .mods-search {
   position: relative;
   display: block;
+  flex: 1 1 18rem;
   max-width: 32rem;
 }
 .mods-search > span {

@@ -1,15 +1,16 @@
 // The Mods page lists only third-party mods: the Peakstone catalog and mods the player adds from disk. Built-in mods
 // live in the game (Right Shift).
 
+// A short tag for each permission, and the plain sentence shown when the player points at it.
 export const PERMISSION_NAMES = {
-  hud: "Draws on screen",
-  input: "Reads your keys",
-  player_state: "Reads your position",
-  config: "Saves its settings",
+  hud: ["HUD", "Draws on screen"],
+  input: ["Keys", "Reads your keys"],
+  player_state: ["Position", "Reads your position"],
+  config: ["Settings", "Saves its settings"],
 };
 
 export function permissionNames(permissions = []) {
-  return permissions.map((p) => PERMISSION_NAMES[p] ?? p);
+  return permissions.map((p) => PERMISSION_NAMES[p] ?? [p, p]);
 }
 
 export function matches(mod, query) {
@@ -39,9 +40,9 @@ export function actionLabel(action, gameVersion) {
 }
 
 export function catalogNote(result, shown) {
-  if (result.reach === "unavailable") return "The Peakstone catalog opens soon. You can already add your own mods.";
-  if (!result.catalog.length) return "No mods in the Peakstone catalog yet. Check back soon.";
-  if (!shown) return "No mods match your search.";
+  if (result.reach === "unavailable") return "Peakstone is offline. Your own mods still work.";
+  if (!result.catalog.length) return "No mods yet.";
+  if (!shown) return "No matches.";
   return null;
 }
 
