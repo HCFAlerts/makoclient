@@ -9,6 +9,8 @@ pub const MAX_LISTED_ACCOUNTS: usize = 8;
 pub const LINK_ENV: &str = "MAKO_ACCOUNT_LINK";
 pub const READY_LINE: &[u8] = b"mako-account-link/1 ready\n";
 const MAX_MESSAGE_CHARS: usize = 256;
+const MAX_CODE_CHARS: usize = 32;
+const MAX_URI_CHARS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,19 +31,31 @@ impl AccountInfo {
 pub enum Request {
     Accounts { id: u32 },
     Switch { id: u32, uuid: String },
+    AddAccount { id: u32, code: bool },
+    AddStatus { id: u32 },
+    CancelAdd { id: u32 },
+    RemoveAccount { id: u32, uuid: String },
 }
 
 impl Request {
     pub fn id(&self) -> u32 {
         match self {
-            Self::Accounts { id } | Self::Switch { id, .. } => *id,
+            Self::Accounts { id }
+            | Self::Switch { id, .. }
+            | Self::AddAccount { id, .. }
+            | Self::AddStatus { id }
+            | Self::CancelAdd { id }
+            | Self::RemoveAccount { id, .. } => *id,
         }
     }
 
     fn is_valid(&self) -> bool {
         match self {
-            Self::Accounts { .. } => true,
-            Self::Switch { uuid, .. } => valid_uuid(uuid),
+            Self::Accounts { .. }
+            | Self::AddAccount { .. }
+            | Self::AddStatus { .. }
+            | Self::CancelAdd { .. } => true,
+            Self::Switch { uuid, .. } | Self::RemoveAccount { uuid, .. } => valid_uuid(uuid),
         }
     }
 
@@ -57,17 +71,56 @@ impl Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AddProgress {
+    Starting,
+    Browser,
+    Code {
+        user_code: String,
+        verification_uri: String,
+    },
+    Checking,
+    Done,
+}
+
+impl AddProgress {
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Code {
+                user_code,
+                verification_uri,
+            } => {
+                (1..=MAX_CODE_CHARS).contains(&user_code.chars().count())
+                    && user_code
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && verification_uri.chars().count() <= MAX_URI_CHARS
+                    && verification_uri.starts_with("https://")
+                    && !verification_uri
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace())
+            }
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Accounts { id: u32, accounts: Vec<AccountInfo> },
     Session { id: u32, session: GameSession },
+    Adding { id: u32, progress: AddProgress },
     Failed { id: u32, message: String },
 }
 
 impl Reply {
     pub fn id(&self) -> u32 {
         match self {
-            Self::Accounts { id, .. } | Self::Session { id, .. } | Self::Failed { id, .. } => *id,
+            Self::Accounts { id, .. }
+            | Self::Session { id, .. }
+            | Self::Adding { id, .. }
+            | Self::Failed { id, .. } => *id,
         }
     }
 
@@ -84,6 +137,7 @@ impl Reply {
                 accounts.len() <= MAX_LISTED_ACCOUNTS && accounts.iter().all(AccountInfo::is_valid)
             }
             Self::Session { session, .. } => session.is_valid(),
+            Self::Adding { progress, .. } => progress.is_valid(),
             Self::Failed { message, .. } => {
                 message.chars().count() <= MAX_MESSAGE_CHARS
                     && !message.chars().any(char::is_control)
@@ -277,6 +331,108 @@ mod tests {
         assert_eq!(message.len(), MAX_MESSAGE_CHARS);
     }
 
+    #[test]
+    fn account_management_requests_round_trip_and_bad_ones_are_ignored() {
+        let requests = [
+            (
+                Request::AddAccount { id: 4, code: false },
+                r#"{"request":"add_account","id":4,"code":false}"#.to_string(),
+            ),
+            (
+                Request::AddAccount { id: 5, code: true },
+                r#"{"request":"add_account","id":5,"code":true}"#.to_string(),
+            ),
+            (
+                Request::AddStatus { id: 6 },
+                r#"{"request":"add_status","id":6}"#.to_string(),
+            ),
+            (
+                Request::CancelAdd { id: 7 },
+                r#"{"request":"cancel_add","id":7}"#.to_string(),
+            ),
+            (
+                Request::RemoveAccount {
+                    id: 8,
+                    uuid: UUID.into(),
+                },
+                format!(r#"{{"request":"remove_account","id":8,"uuid":"{UUID}"}}"#),
+            ),
+        ];
+        for (request, json) in requests {
+            let mut line = Vec::new();
+            request.write_to(&mut line).unwrap();
+            assert_eq!(
+                String::from_utf8(line.clone()).unwrap(),
+                format!("{json}\n")
+            );
+            assert_eq!(Request::parse(&line), Some(request.clone()));
+            assert_eq!(request.id(), Request::parse(&line).unwrap().id());
+        }
+        for line in [
+            r#"{"request":"remove_account","id":1,"uuid":"../x"}"#,
+            r#"{"request":"remove_account","id":1}"#,
+            r#"{"request":"add_account","id":1}"#,
+            r#"{"request":"add_account","id":1,"code":"yes"}"#,
+            r#"{"request":"add_status","id":1,"extra":1}"#,
+        ] {
+            assert_eq!(Request::parse(line.as_bytes()), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn sign_in_progress_replies_round_trip_and_bad_codes_are_refused() {
+        let replies = [
+            Reply::Adding {
+                id: 1,
+                progress: AddProgress::Starting,
+            },
+            Reply::Adding {
+                id: 2,
+                progress: AddProgress::Browser,
+            },
+            Reply::Adding {
+                id: 3,
+                progress: AddProgress::Code {
+                    user_code: "AB12-CD34".into(),
+                    verification_uri: "https://www.microsoft.com/link".into(),
+                },
+            },
+            Reply::Adding {
+                id: 4,
+                progress: AddProgress::Checking,
+            },
+            Reply::Adding {
+                id: 5,
+                progress: AddProgress::Done,
+            },
+        ];
+        let mut pipe = Vec::new();
+        for reply in &replies {
+            reply.write_to(&mut pipe).unwrap();
+        }
+        assert!(String::from_utf8(pipe.clone()).unwrap().starts_with(
+            "{\"reply\":\"adding\",\"id\":1,\"progress\":{\"stage\":\"starting\"}}\n"
+        ));
+        let mut input = BufReader::new(&pipe[..]);
+        for reply in replies {
+            assert_eq!(Reply::read_from(&mut input).unwrap(), Some(reply));
+        }
+        for text in [
+            r#"{"reply":"adding","id":1,"progress":{"stage":"code","user_code":"","verification_uri":"https://www.microsoft.com/link"}}"#,
+            r#"{"reply":"adding","id":1,"progress":{"stage":"code","user_code":"A B","verification_uri":"https://www.microsoft.com/link"}}"#,
+            r#"{"reply":"adding","id":1,"progress":{"stage":"code","user_code":"ABCD","verification_uri":"http://evil.example/"}}"#,
+            r#"{"reply":"adding","id":1,"progress":{"stage":"code","user_code":"ABCD","verification_uri":"https://a.example/ b"}}"#,
+            r#"{"reply":"adding","id":1,"progress":{"stage":"token"}}"#,
+        ] {
+            assert!(
+                matches!(
+                    Reply::read_from(&mut text.as_bytes()),
+                    Err(HandoffError::Invalid)
+                ),
+                "{text}"
+            );
+        }
+    }
     #[test]
     fn debug_output_of_channel_types_hides_the_token() {
         let reply = Reply::Session {

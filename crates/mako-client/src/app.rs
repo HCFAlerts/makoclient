@@ -25,10 +25,9 @@ use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
-use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    FrameContent, Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
+    FrameContent, Frustum, HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
     MapCardIcon, MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer,
     Shadows, SkyState, StandInstance, TerrainSettings, WeatherState, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -59,6 +58,7 @@ use crate::block_ticks::{self, BlockTicks};
 use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
+use crate::chat_badge;
 use crate::chat_history::ChatHistory;
 use crate::chat_view::ChatSettings;
 use crate::commands::{self, Change};
@@ -342,7 +342,7 @@ pub struct App {
     map_slots: MapSlots,
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
-    skins: Skins,
+    skins: Arc<Skins>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -428,6 +428,8 @@ pub struct App {
     import_offer_source: Option<usize>,
     potions: Potions,
     hud_layout: Vec<(&'static str, Rect, f32)>,
+    peakstone: crate::peakstone_mods::PeakstoneMods,
+    peakstone_job: Option<std::sync::mpsc::Receiver<crate::peakstone_mods::Done>>,
     held_codes: Vec<i32>,
 }
 
@@ -766,6 +768,7 @@ impl ClientAssets {
     fn apply(
         self,
         renderer: &mut Renderer,
+        skin_cache: Arc<Skins>,
     ) -> (BitmapFont, Arc<ItemIcons>, Arc<Translations>, bool) {
         renderer.set_gui_atlas(&self.gui);
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
@@ -796,7 +799,7 @@ impl ClientAssets {
         set_footprint(renderer, self.footprint.as_ref());
         (
             BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
-            Arc::new(self.icons),
+            Arc::new(self.icons.with_skins(skin_cache)),
             Arc::new(self.lang),
             skins,
         )
@@ -1168,7 +1171,7 @@ impl App {
             map_slots: MapSlots::default(),
             needles: Needles::default(),
             spawn_point: None,
-            skins: Skins::new(cache_dir()),
+            skins: Arc::new(Skins::new(cache_dir())),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -1269,6 +1272,10 @@ impl App {
             import_offer_source: None,
             potions: Potions::default(),
             hud_layout: Vec::new(),
+            peakstone: crate::peakstone_mods::PeakstoneMods::new(
+                mako_mods::config_dir().map(|dir| dir.join("peakstone")),
+            ),
+            peakstone_job: None,
             held_codes: Vec::new(),
         }
     }
@@ -1422,7 +1429,7 @@ impl App {
                     renderer.set_gui_atlas(&gui);
                     self.font = BitmapFont::from_atlas(&gui)
                         .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
-                    self.item_icons = Arc::new(icons);
+                    self.item_icons = Arc::new(icons.with_skins(self.skins.clone()));
                     self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
                 }
@@ -1462,7 +1469,8 @@ impl App {
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
-        (self.font, self.item_icons, self.lang, self.skins_loaded) = assets.apply(renderer);
+        (self.font, self.item_icons, self.lang, self.skins_loaded) =
+            assets.apply(renderer, self.skins.clone());
         self.particles.set_items(self.item_icons.clone());
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
@@ -1668,6 +1676,8 @@ impl App {
 
     fn enter_game(&mut self) {
         self.in_game = true;
+        self.peakstone.reload(&self.font);
+        self.peakstone.world_joined();
         self.session_started_at = Instant::now();
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
@@ -2149,6 +2159,8 @@ impl App {
         self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
         self.in_game = false;
+        self.peakstone.world_left();
+        self.peakstone.save();
         self.mod_menu.close();
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
@@ -2196,6 +2208,33 @@ impl App {
             MenuEvent::SwitchAccount(account) => {
                 let sent = match &mut self.launcher {
                     Some(link) => link.switch(&account),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::AddAccount { code } => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.add_account(code),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::CancelAdd => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.cancel_add(),
+                    None => Err(crate::launcher_link::CLOSED.into()),
+                };
+                if let Err(message) = sent {
+                    self.menu.account_failed(message);
+                }
+            }
+            MenuEvent::RemoveAccount(account) => {
+                let sent = match &mut self.launcher {
+                    Some(link) => link.remove(&account),
                     None => Err(crate::launcher_link::CLOSED.into()),
                 };
                 if let Err(message) = sent {
@@ -2443,6 +2482,16 @@ impl App {
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
             self.hud.server_ui.mask_chat(&mut pieces);
+            if *position != 2 {
+                let ui = &self.hud.server_ui;
+                let names = self
+                    .world
+                    .players
+                    .iter()
+                    .filter(|info| ui.has_badge(info.uuid))
+                    .map(|info| info.name.as_str());
+                chat_badge::insert(&mut pieces, names, self.font.char_advance(' '));
+            }
             self.hud.push_chat_styled(&pieces, *position, now);
         }
         if let Some(matches) = changes.tab_complete {
@@ -2770,6 +2819,142 @@ impl App {
         }
     }
 
+    fn peakstone_spawn(&mut self, install: Option<String>) {
+        if self.peakstone_job.is_some() {
+            return;
+        }
+        let Some(folders) = self.peakstone.folders().cloned() else {
+            return;
+        };
+        self.peakstone_job = Some(crate::peakstone_mods::spawn(folders, install));
+    }
+
+    fn peakstone_reload(&mut self) {
+        self.peakstone.reload(&self.font);
+        self.peakstone_messages();
+    }
+
+    /// Runs what the player asked for on the Peakstone page and collects finished downloads.
+    fn peakstone_page(&mut self) {
+        use crate::mod_menu::PeakstoneAction;
+        use crate::peakstone_mods::Done;
+        let done = self
+            .peakstone_job
+            .as_ref()
+            .and_then(|job| job.try_recv().ok());
+        if let Some(done) = done {
+            self.peakstone_job = None;
+            self.mod_menu.peakstone_view().busy = None;
+            match done {
+                Done::Catalog(Ok(catalog)) => {
+                    let view = self.mod_menu.peakstone_view();
+                    view.reach = Some(catalog.reach);
+                    view.catalog = catalog.catalog;
+                }
+                Done::Catalog(Err(_)) => {
+                    self.mod_menu.peakstone_view().reach =
+                        Some(mako_peakstone::mods::Reach::Unavailable);
+                }
+                Done::Installed(result) => {
+                    let message = match result {
+                        Ok(name) => format!("Installed {name}."),
+                        Err(error) => error,
+                    };
+                    self.peakstone.note(message);
+                    self.peakstone_reload();
+                    self.peakstone_spawn(None);
+                }
+            }
+        }
+        if let Some(action) = self.mod_menu.take_peakstone_action() {
+            match action {
+                PeakstoneAction::Refresh => self.peakstone_spawn(None),
+                PeakstoneAction::Reload => self.peakstone_reload(),
+                PeakstoneAction::OpenFolder => {
+                    if let Some(folders) = self.peakstone.folders() {
+                        let _ = std::fs::create_dir_all(&folders.drop);
+                        let _ = crate::packs::open_folder(&folders.drop);
+                    }
+                }
+                PeakstoneAction::Toggle(id, on) => self.peakstone.set_enabled(&id, on),
+                PeakstoneAction::Remove(id, local) => {
+                    if let Some(folders) = self.peakstone.folders() {
+                        let _ = mako_peakstone::mods::remove(
+                            folders,
+                            &id,
+                            local,
+                            crate::peakstone_mods::GAME_VERSION,
+                        );
+                    }
+                    self.peakstone_reload();
+                    self.peakstone_spawn(None);
+                }
+                PeakstoneAction::Install(id) => {
+                    let name = self
+                        .mod_menu
+                        .peakstone_view()
+                        .catalog
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map_or_else(|| id.clone(), |m| m.name.clone());
+                    self.mod_menu.peakstone_view().busy = Some(format!("Installing {name}..."));
+                    self.peakstone_spawn(Some(id));
+                }
+            }
+        }
+        if self.mod_menu.peakstone_visible() {
+            self.mod_menu.peakstone_view().installed = self.peakstone.statuses();
+        }
+    }
+
+    fn peakstone_messages(&mut self) {
+        let now = Instant::now();
+        for message in self.peakstone.take_messages() {
+            let line = format!(
+                "\u{a7}e[Peakstone] \u{a7}f{}",
+                message.replace('\u{a7}', "")
+            );
+            self.hud
+                .push_chat(chat::legacy(&line, mako_render::rgb(0xffffff)), 0, now);
+        }
+    }
+
+    fn peakstone_input(&mut self, event: &WindowEvent) {
+        let (button, pressed) = match event {
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let Some(key) = crate::peakstone_mods::hid(code) else {
+                    return;
+                };
+                (
+                    peakstone_host::Button::Key(key),
+                    event.state == ElementState::Pressed,
+                )
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Right => 1,
+                    MouseButton::Middle => 2,
+                    MouseButton::Back => 3,
+                    MouseButton::Forward => 4,
+                    MouseButton::Other(_) => return,
+                };
+                (
+                    peakstone_host::Button::Mouse(index),
+                    *state == ElementState::Pressed,
+                )
+            }
+            _ => return,
+        };
+        self.peakstone.frame_mut().typing = !self.game_focused();
+        let policy = &self.mods.policy;
+        self.peakstone
+            .button(button, pressed, &|id| policy.allows(id));
+    }
+
     fn game_focused(&self) -> bool {
         self.hud.screen == Screen::Playing
             && self.waiting_for_spawn.is_none()
@@ -2878,9 +3063,11 @@ impl App {
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
+        let mut peakstone_ticks = 0u32;
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Tick => {
+                    peakstone_ticks += 1;
                     if cinematic.buffers_motion() {
                         cinematic.tick(sensitivity);
                         *cinematic_sample_pending = true;
@@ -2985,7 +3172,7 @@ impl App {
                         survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
@@ -3082,7 +3269,7 @@ impl App {
                             );
                         }
                         for [x, y, z] in changed {
-                            sections_affected_by(x, y, z, broken);
+                            world.relight_block(x, y, z, broken);
                         }
                     }
                     let own = [player.x, player.y, player.z];
@@ -3157,7 +3344,7 @@ impl App {
                                 }
                             }
                             ClickAction::Changed { block: [x, y, z] } => {
-                                sections_affected_by(x, y, z, broken);
+                                world.relight_block(x, y, z, broken);
                             }
                             ClickAction::InteractAt { id, hit } => {
                                 if let Some(net) = net {
@@ -3244,6 +3431,12 @@ impl App {
                     }
                 }
             })?;
+        if peakstone_ticks > 0 {
+            let policy = &self.mods.policy;
+            self.peakstone
+                .tick(peakstone_ticks, &|id| policy.allows(id));
+            self.peakstone_messages();
+        }
         if std::mem::take(&mut self.book_use) {
             self.open_held_book();
         }
@@ -3311,7 +3504,7 @@ impl App {
         }
         self.settle_local_sleep();
         for [x, y, z] in self.sim.cleared.drain(..) {
-            sections_affected_by(x, y, z, &mut self.broken);
+            self.world.relight_block(x, y, z, &mut self.broken);
         }
         if self.survival.is_some() {
             for (id, event) in self.mobs.drain_events() {
@@ -3853,7 +4046,7 @@ impl App {
         } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
             let hash = request.hash;
             let (sender, receiver) = channel();
-            let cache = cache_dir().map(|path| path.with_file_name("server-resource-packs"));
+            let cache = cache_dir().map(|dir| packs::cache_folder(&dir));
             let cancelled = Arc::new(AtomicBool::new(false));
             let (worker_hash, worker_cancelled) = (hash.clone(), cancelled.clone());
             match std::thread::Builder::new()
@@ -4311,6 +4504,11 @@ impl App {
                 log::warn!("ignored a new session for {} while in game", session.name);
             }
             LinkEvent::Session(session) => self.apply_session(session),
+            LinkEvent::Adding(progress) => {
+                if self.menu.add_progress(progress) {
+                    self.request_accounts();
+                }
+            }
             LinkEvent::Failed(message) => self.menu.account_failed(message),
             LinkEvent::Closed => {
                 self.hud.account_switch = false;
@@ -4405,13 +4603,13 @@ impl App {
             first.pitch = camera_pitch(pitch);
         }
         if let Some((position, yaw, pitch)) = self.spectated_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
         }
         if let Some((position, yaw, pitch)) = self.sleeping_view() {
-            first.position = position;
+            first.set_eye(position.as_dvec3());
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
             return first;
@@ -4644,6 +4842,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: None,
             doll: hud_doll,
             sample: false,
         };
@@ -4721,6 +4920,9 @@ impl App {
             self.sounds.ui_click();
         }
         self.apply_mod_menu_options();
+        if outcome.save_settings {
+            self.save_settings();
+        }
         if let Some(page) = outcome.store {
             let url = crate::store::checkout_url(page, &self.player_name);
             if let Err(error) = crate::links::open(&url) {
@@ -5414,8 +5616,8 @@ impl App {
             if !entity.is_invisible() {
                 mesh.mob(&instance);
             }
-            if let Some(worn) = entity.equipment[SLOT_HELD]
-                && let Some(held) = self.item_icons.held(&worn)
+            if let Some(worn) = entity.equipment[SLOT_HELD].as_ref()
+                && let Some(held) = self.item_icons.held(worn)
             {
                 mesh.mob_held(&instance, &held);
             }
@@ -5633,7 +5835,9 @@ impl App {
                 continue;
             }
             let lamp_at = |at: Vec3| lighting.at(&self.world, at);
-            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = entity.equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -5786,6 +5990,7 @@ impl App {
                                     icons: &map.icons,
                                 });
                         let framed_map = entity.equipment[SLOT_HELD]
+                            .as_ref()
                             .is_some_and(|worn| worn.item == ITEM_FILLED_MAP);
                         let content = if framed_map {
                             FrameContent::Map(card.as_ref())
@@ -5808,7 +6013,7 @@ impl App {
                             armour: gear::armour_from(&entity.equipment),
                             hurt,
                         };
-                        let crown = self.head_item(&entity.equipment);
+                        let crown = gear::head_item(&self.item_icons, &entity.equipment);
                         mesh.armor_stand(
                             &stand,
                             held.as_ref(),
@@ -5929,7 +6134,7 @@ impl App {
             &self.world,
             camera.position.to_array(),
             self.mobs_loaded,
-            |url| skins.texture(Kind::Skin, url),
+            |owner| skins.skull(owner),
             |at| lighting.at(&self.world, at),
         );
     }
@@ -6067,14 +6272,14 @@ impl App {
                             sneaking,
                         ),
                     });
-                let held_item = entity.equipment[SLOT_HELD];
+                let held_item = entity.equipment[SLOT_HELD].as_ref();
                 let held = held_item.and_then(|worn| match self.use_draw.get(id) {
                     Some(&drawn) if worn.item == ITEM_BOW => {
-                        self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                        self.item_icons.held_named(hand::bow_model(drawn), worn)
                     }
-                    _ => self.item_icons.held(&worn),
+                    _ => self.item_icons.held(worn),
                 });
-                let crown = self.head_item(&entity.equipment);
+                let crown = gear::head_item(&self.item_icons, &entity.equipment);
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
@@ -6089,7 +6294,7 @@ impl App {
                         age: sample.age,
                         swing: sample.swing,
                         sneaking,
-                        arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
+                        arm: gear::arm_pose(held_item, entity.is_using_item()),
                     },
                     model: look.model,
                     textured: self.skins_loaded,
@@ -6183,10 +6388,12 @@ impl App {
             && let Some(sample) = self.self_model.sample()
         {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
-            let crown = self.head_item(&equipment);
+            let crown = gear::head_item(&self.item_icons, &equipment);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -6365,15 +6572,6 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
-    fn head_item(&self, equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<HeadItem<'_>> {
-        let (worn, skull) = gear::head_item(equipment)?;
-        let held = self
-            .item_icons
-            .held(&worn)
-            .filter(|held| held.model.block)?;
-        Some(HeadItem { held, skull })
-    }
-
     fn own_instance(
         &self,
         sample: &Sample,
@@ -6450,7 +6648,7 @@ impl App {
         );
         let light = pose.light(self.sim.player.yaw);
         let invisible = self.particles.own_potion.invisible;
-        let Some(worn) = self.hand.shown().copied() else {
+        let Some(worn) = self.hand.shown() else {
             if !invisible {
                 let look = self.own_look();
                 mesh.hand_arm(
@@ -6483,9 +6681,9 @@ impl App {
         }
         let held = match pose.using {
             HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
-                self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                self.item_icons.held_named(hand::bow_model(drawn), worn)
             }
-            _ => self.item_icons.held(&worn),
+            _ => self.item_icons.held(worn),
         };
         if let Some(held) = held {
             let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
@@ -6543,7 +6741,7 @@ impl App {
                 let EntityKind::Object { kind, .. } = entity.kind else {
                     return None;
                 };
-                let worn = entity.equipment[SLOT_HELD]?;
+                let worn = entity.equipment[SLOT_HELD].as_ref()?;
                 if kind != OBJECT_ITEM_FRAME || worn.item != ITEM_FILLED_MAP {
                     return None;
                 }
@@ -6609,13 +6807,17 @@ impl App {
         }
         if let Some(sample) = self.self_model.sample_at(1.0) {
             let equipment = gear::own_equipment(&self.world.inventory);
-            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
-            mesh.inventory_player_held(
+            let held = equipment[SLOT_HELD]
+                .as_ref()
+                .and_then(|worn| self.item_icons.held(worn));
+            let crown = gear::head_item(&self.item_icons, &equipment);
+            mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
                 preview.scale,
                 held.as_ref(),
+                crown.as_ref(),
             );
         }
     }
@@ -7238,6 +7440,7 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
+        self.peakstone_page();
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
@@ -7474,6 +7677,7 @@ impl App {
         let hud_doll = self.hud_doll();
         let physics_active = self.physics_active();
         let third_person = self.view_perspective() != Perspective::First;
+        let peakstone_typing = !self.game_focused();
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7512,6 +7716,7 @@ impl App {
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
+        self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
         if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
@@ -7531,6 +7736,25 @@ impl App {
         let draw_hud = draw_hud
             && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud)
             && self.icon_leave.is_none();
+        if !self.peakstone.is_empty() {
+            let mut shared = self.peakstone.frame_mut();
+            shared.fps = info.fps;
+            shared.cps = peakstone_host::Clicks {
+                left: u32::try_from(cps.0).unwrap_or(u32::MAX),
+                right: u32::try_from(cps.1).unwrap_or(u32::MAX),
+            };
+            shared.armor = crate::peakstone_mods::armor(&self.world.inventory);
+            shared.effects = crate::peakstone_mods::effects(&self.world.effects);
+            shared.position = info
+                .position
+                .filter(|_| !self.server_reduced_debug)
+                .map(|(x, y, z)| peakstone_host::Vec3 { x, y, z });
+            shared.facing = Some(peakstone_host::Rotation {
+                yaw: info.yaw.rem_euclid(360.0),
+                pitch: self.sim.player.pitch,
+            });
+            shared.typing = peakstone_typing;
+        }
         let doll_shown = draw_hud && hud_doll && !self.hud.hidden;
         let mut preview = None;
         let frame = HudFrame {
@@ -7567,6 +7791,7 @@ impl App {
             server_pack: self.server_pack.as_ref().map(|_| "Server pack"),
             speed: hud_speed,
             saturation: hud_saturation,
+            action_bar: self.hud.server_ui.moved_action_line(),
             doll: hud_doll,
             sample: false,
         };
@@ -7624,6 +7849,26 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden && !self.hud.debug {
+                    let policy = &self.mods.policy;
+                    self.peakstone.draw(
+                        ui,
+                        &self.font,
+                        &self.item_icons,
+                        &|id| policy.allows(id),
+                        &self.mods.config,
+                    );
+                    self.mod_menu.set_peakstone_areas(self.peakstone.areas());
+                } else {
+                    self.mod_menu.set_peakstone_areas(&[]);
+                }
+                if !self.hud.hidden
+                    && self.hud.debug
+                    && !editor
+                    && self.mods.active(mako_mods::ACTION_BAR)
+                {
+                    hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
                 preview = self.containers.draw(
@@ -7743,6 +7988,20 @@ impl App {
                 .profile
                 .set(&self.player_name, look.skin, look.model);
             self.menu.set_face(look.skin, look.model);
+        }
+        let uuids = self.menu.account_uuids();
+        if !uuids.is_empty() {
+            let faces = uuids
+                .iter()
+                .map(|uuid| {
+                    let textures = self.skins.profile_of(uuid);
+                    let look = self
+                        .skins
+                        .look(parse_uuid(uuid).unwrap_or(0), textures.as_ref());
+                    (look.skin, look.model)
+                })
+                .collect();
+            self.menu.set_account_faces(faces);
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
@@ -8015,6 +8274,9 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
         ) {
             self.mark_input(Instant::now());
+        }
+        if self.in_game {
+            self.peakstone_input(&event);
         }
         if self.global_key(&event) {
             return;
@@ -8389,7 +8651,8 @@ impl ApplicationHandler for App {
             Some(stats) => stats.fps_limit.or(limit),
             None => limit,
         };
-        let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
+        let menu = (!self.in_game || self.mod_menu.is_open()) && self.frame_stats.is_none();
+        let limit = effective_limit(limit, menu, self.window_activity.state().unfocused);
         let now = Instant::now();
         if self.background_pacing_allowed() && self.window_activity.minimized_check_due(now) {
             self.window_activity
@@ -8854,7 +9117,7 @@ mod tests {
         for (index, value) in mako_protocol::play::players::metadata_entries(metadata).unwrap() {
             entities.apply_meta(1, index, value);
         }
-        let entity = *entities.get(1).unwrap();
+        let entity = entities.get(1).unwrap().clone();
         (entities, entity)
     }
 
@@ -10089,7 +10352,7 @@ mod tests {
             worn: Worn::plain(ITEM_FILLED_MAP),
         };
         for _ in 0..6 {
-            app.hand.tick(Some(map));
+            app.hand.tick(Some(map.clone()));
         }
         let mut visible_map = EntityMesh::default();
         app.self_model.update(0.0, &app.sim.player);

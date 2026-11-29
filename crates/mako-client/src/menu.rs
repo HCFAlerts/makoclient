@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
-use mako_auth::channel::AccountInfo;
+use mako_auth::channel::{AccountInfo, AddProgress, MAX_LISTED_ACCOUNTS};
 use mako_integrated_server::Saves;
 use mako_render::{Renderer, Ui, rgb};
 use mako_world::SkinModel;
@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::chat::{self, Span, Translations};
+use crate::chat_view::draw_tooltip;
 use crate::favicon;
 use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
 use crate::profile_chip::{self, Profile};
+use crate::text::{draw_spans, wrap_spans};
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
 use mako_inventory::text_edit::Clipboard;
@@ -39,6 +41,13 @@ const UNKNOWN_SERVER: &str = "assets/minecraft/textures/misc/unknown_server.png"
 const GRAY: u32 = 0xa0a0a0;
 const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
+const DARK_RED: u32 = 0xaa0000;
+const MOTD_Y: f32 = 12.0;
+const MOTD_LINES: usize = 2;
+const COUNT_GAP: f32 = 17.0;
+const PING_ICON_FROM_RIGHT: f32 = 15.0;
+const PING_ICON_W: f32 = 10.0;
+const PING_ICON_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
 const OFFER_BANNER_H: f32 = BUTTON_H + 4.0;
 const OFFER_IMPORT_W: f32 = 90.0;
@@ -52,6 +61,10 @@ const ACCOUNT_ROWS_Y: f32 = 48.0;
 const ACCOUNT_ROW_STEP: f32 = BUTTON_H + 4.0;
 const ACCOUNT_FOOTER: f32 = 28.0;
 const ACCOUNT_STATUS_LINES: usize = 3;
+const ACCOUNT_REMOVE_W: f32 = BUTTON_H;
+const ACCOUNT_HEAD: f32 = 16.0;
+const CROSS: i32 = 7;
+const YES_NO_W: f32 = 150.0;
 const YELLOW: u32 = 0xffff55;
 const PROFILE_GAP: f32 = 6.0;
 
@@ -212,11 +225,25 @@ pub enum Page {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddStage {
+    Starting,
+    Browser,
+    Code {
+        user_code: String,
+        verification_uri: String,
+    },
+    Checking,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountStatus {
     Loading,
     Ready,
     Switching(String),
     Failed(String),
+    Adding(AddStage),
+    ConfirmRemove(AccountInfo),
+    Removing(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +260,9 @@ pub enum MenuEvent {
     ImportLater,
     Accounts,
     SwitchAccount(AccountInfo),
+    AddAccount { code: bool },
+    CancelAdd,
+    RemoveAccount(AccountInfo),
 }
 
 pub struct Menu {
@@ -249,6 +279,7 @@ pub struct Menu {
     path: Option<PathBuf>,
     username: String,
     profile: Profile,
+    account_faces: Vec<(Option<u16>, SkinModel)>,
     cursor: (f32, f32),
     last_click: Option<(usize, Instant)>,
     direct_address: String,
@@ -384,6 +415,12 @@ enum Action {
     Accounts,
     PickAccount(usize),
     AccountPage(usize),
+    AddAccount,
+    AddWithCode,
+    CancelAdd,
+    AskRemove(usize),
+    ConfirmRemove,
+    KeepAccount,
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -434,6 +471,7 @@ impl Menu {
             path,
             username: username.to_string(),
             profile: Profile::default(),
+            account_faces: Vec::new(),
             cursor: (-1.0, -1.0),
             last_click: None,
             direct_address: String::new(),
@@ -764,7 +802,7 @@ impl Menu {
             bottom: area.y + area.h,
             slot: ROW_H,
             rows: self.slot_count(),
-            bar_x: area.x + area.w + 4.0,
+            bar_x: area.x + area.w + 1.5,
         }
     }
 
@@ -1094,37 +1132,91 @@ impl Menu {
                 page,
             } => {
                 let idle = matches!(status, AccountStatus::Ready | AccountStatus::Failed(_));
-                let rows = ((Self::account_status_y(h) - ACCOUNT_ROWS_Y) / ACCOUNT_ROW_STEP).floor()
-                    as usize;
-                let per_page = rows.max(1);
-                let pages = accounts.len().div_ceil(per_page).max(1);
+                if let AccountStatus::Adding(stage) = status {
+                    let mut y = h / 2.0 + 30.0;
+                    let mut items = Vec::new();
+                    if matches!(stage, AddStage::Starting | AddStage::Browser) {
+                        items.push(item(
+                            cx - 100.0,
+                            y,
+                            200.0,
+                            "Use a code instead",
+                            true,
+                            Action::AddWithCode,
+                        ));
+                        y += BUTTON_H + 4.0;
+                    }
+                    items.push(item(
+                        cx - 100.0,
+                        y,
+                        200.0,
+                        "Cancel",
+                        true,
+                        Action::CancelAdd,
+                    ));
+                    return items;
+                }
+                if let AccountStatus::ConfirmRemove(_) = status {
+                    let x = cx.floor() - 155.0;
+                    let y = (h / 6.0).floor() + 96.0;
+                    return vec![
+                        item(x, y, YES_NO_W, "Remove", true, Action::ConfirmRemove),
+                        item(x + 160.0, y, YES_NO_W, "Cancel", true, Action::KeepAccount),
+                    ];
+                }
+                let slots = ((Self::account_status_y(h) - ACCOUNT_ROWS_Y) / ACCOUNT_ROW_STEP)
+                    .floor() as usize;
+                let rows = slots.saturating_sub(1).max(1);
+                let pages = accounts.len().div_ceil(rows).max(1);
                 let page = (*page).min(pages - 1);
                 let width = (w - 8.0).clamp(0.0, 200.0);
                 let left = cx - width / 2.0;
-                let mut items: Vec<Item> = accounts
+                let name_width = (width - ACCOUNT_REMOVE_W - 4.0).max(0.0);
+                let shown: Vec<(usize, &AccountInfo)> = accounts
                     .iter()
                     .enumerate()
-                    .skip(page * per_page)
+                    .skip(page * rows)
                     .take(rows)
-                    .enumerate()
-                    .map(|(row, (i, account))| Item {
-                        rect: Rect::new(
-                            left,
-                            ACCOUNT_ROWS_Y + row as f32 * ACCOUNT_ROW_STEP,
-                            width,
-                            BUTTON_H,
-                        ),
+                    .collect();
+                let mut items: Vec<Item> = Vec::new();
+                for (row, (i, account)) in shown.iter().enumerate() {
+                    let y = ACCOUNT_ROWS_Y + row as f32 * ACCOUNT_ROW_STEP;
+                    items.push(Item {
+                        rect: Rect::new(left, y, name_width, BUTTON_H),
                         label: if account.active {
                             Cow::Owned(format!("{} (playing)", account.name))
                         } else {
                             Cow::Owned(account.name.clone())
                         },
                         enabled: idle && !account.active,
-                        id: Action::PickAccount(i),
-                    })
-                    .collect();
+                        id: Action::PickAccount(*i),
+                    });
+                    items.push(Item {
+                        rect: Rect::new(
+                            left + width - ACCOUNT_REMOVE_W,
+                            y,
+                            ACCOUNT_REMOVE_W,
+                            BUTTON_H,
+                        ),
+                        label: Cow::Borrowed(""),
+                        enabled: idle && !account.active,
+                        id: Action::AskRemove(*i),
+                    });
+                }
+                let add_y = ACCOUNT_ROWS_Y + shown.len() as f32 * ACCOUNT_ROW_STEP + 4.0;
+                items.push(item(
+                    left,
+                    add_y,
+                    width,
+                    "Add account",
+                    idle && accounts.len() < MAX_LISTED_ACCOUNTS,
+                    Action::AddAccount,
+                ));
                 let footer_y = h - ACCOUNT_FOOTER;
-                let can_go_back = !matches!(status, AccountStatus::Switching(_));
+                let can_go_back = !matches!(
+                    status,
+                    AccountStatus::Switching(_) | AccountStatus::Removing(_)
+                );
                 let mut back_width = width;
                 if rows > 0 && pages > 1 {
                     back_width = (width - 8.0).max(0.0) / 3.0;
@@ -1230,8 +1322,51 @@ impl Menu {
         } = &mut self.page
         {
             *accounts = list;
-            *status = AccountStatus::Ready;
+            if !matches!(status, AccountStatus::Failed(_)) {
+                *status = AccountStatus::Ready;
+            }
         }
+    }
+
+    pub fn add_progress(&mut self, progress: AddProgress) -> bool {
+        let Page::Accounts { status, .. } = &mut self.page else {
+            return false;
+        };
+        if !matches!(status, AccountStatus::Adding(_)) {
+            return false;
+        }
+        let stage = match progress {
+            AddProgress::Done => {
+                *status = AccountStatus::Loading;
+                return true;
+            }
+            AddProgress::Starting => AddStage::Starting,
+            AddProgress::Browser => AddStage::Browser,
+            AddProgress::Code {
+                user_code,
+                verification_uri,
+            } => AddStage::Code {
+                user_code,
+                verification_uri,
+            },
+            AddProgress::Checking => AddStage::Checking,
+        };
+        *status = AccountStatus::Adding(stage);
+        false
+    }
+
+    pub fn account_uuids(&self) -> Vec<String> {
+        match &self.page {
+            Page::Accounts { accounts, .. } => accounts
+                .iter()
+                .map(|account| account.uuid.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn set_account_faces(&mut self, faces: Vec<(Option<u16>, SkinModel)>) {
+        self.account_faces = faces;
     }
 
     pub fn account_failed(&mut self, message: String) {
@@ -1318,6 +1453,79 @@ impl Menu {
                     ..
                 },
             ) => {}
+            (
+                Action::AskRemove(i),
+                Page::Accounts {
+                    accounts,
+                    status: AccountStatus::Ready | AccountStatus::Failed(_),
+                    ..
+                },
+            ) => {
+                let account = accounts.get(i).filter(|account| !account.active)?.clone();
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::ConfirmRemove(account);
+                }
+            }
+            (
+                Action::ConfirmRemove,
+                Page::Accounts {
+                    status: AccountStatus::ConfirmRemove(account),
+                    ..
+                },
+            ) => {
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Removing(account.name.clone());
+                }
+                return Some(MenuEvent::RemoveAccount(account));
+            }
+            (
+                Action::KeepAccount,
+                Page::Accounts {
+                    status: AccountStatus::ConfirmRemove(_),
+                    ..
+                },
+            ) => {
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Ready;
+                }
+            }
+            (
+                Action::AddAccount,
+                Page::Accounts {
+                    status: AccountStatus::Ready | AccountStatus::Failed(_),
+                    accounts,
+                    ..
+                },
+            ) if accounts.len() < MAX_LISTED_ACCOUNTS => {
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Adding(AddStage::Starting);
+                }
+                return Some(MenuEvent::AddAccount { code: false });
+            }
+            (
+                Action::AddWithCode,
+                Page::Accounts {
+                    status: AccountStatus::Adding(AddStage::Starting | AddStage::Browser),
+                    ..
+                },
+            ) => {
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Adding(AddStage::Starting);
+                }
+                return Some(MenuEvent::AddAccount { code: true });
+            }
+            (
+                Action::CancelAdd,
+                Page::Accounts {
+                    status: AccountStatus::Adding(_),
+                    ..
+                },
+            ) => {
+                if let Page::Accounts { status, .. } = &mut self.page {
+                    *status = AccountStatus::Loading;
+                }
+                return Some(MenuEvent::CancelAdd);
+            }
             (Action::Back, Page::Accounts { .. }) => self.page = Page::Title,
             (Action::ImportLater, _) => {
                 self.import_offer = None;
@@ -1819,6 +2027,7 @@ impl Menu {
                     self.draw_saved(ui, font, drag.row, row);
                 }
                 list.draw_front(ui, self.scroll);
+                self.ping_tooltip(ui, font, size);
                 let title = self
                     .lang
                     .get("multiplayer.title")
@@ -1886,28 +2095,103 @@ impl Menu {
                 font.draw_centered(ui, w / 2.0, 90.0, &warning, rgb(WHITE));
             }
             Page::Accounts { status, .. } => {
-                font.draw_centered(ui, w / 2.0, 20.0, "Switch Account", rgb(WHITE));
-                let mut y = Self::account_status_y(h);
-                let (text, color) = match status {
-                    AccountStatus::Loading => (
-                        Cow::Borrowed("Asking Mako Launcher for your accounts..."),
-                        GRAY,
-                    ),
-                    AccountStatus::Ready => (
-                        Cow::Borrowed("Add or remove accounts in Mako Launcher."),
-                        GRAY,
-                    ),
-                    AccountStatus::Switching(name) => {
-                        (Cow::Owned(format!("Signing in as {name}...")), WHITE)
-                    }
-                    AccountStatus::Failed(message) => (Cow::Borrowed(message.as_str()), RED),
+                let adding = matches!(status, AccountStatus::Adding(_));
+                let heading = if adding {
+                    "Add Account"
+                } else {
+                    "Switch Account"
                 };
-                for line in wrap(ui, font, &text, w - 16.0)
-                    .into_iter()
-                    .take(ACCOUNT_STATUS_LINES)
-                {
-                    font.draw_centered(ui, w / 2.0, y, &line, rgb(color));
-                    y += LINE;
+                font.draw_centered(ui, w / 2.0, 20.0, heading, rgb(WHITE));
+                match status {
+                    AccountStatus::Adding(stage) => {
+                        let mut y = h / 2.0 - 50.0;
+                        let mut line = |ui: &mut Ui, text: &str, color: u32| {
+                            for part in wrap(ui, font, text, w - 16.0) {
+                                font.draw_centered(ui, w / 2.0, y, &part, rgb(color));
+                                y += LINE;
+                            }
+                        };
+                        match stage {
+                            AddStage::Starting => {
+                                line(ui, "Starting Microsoft sign-in...", WHITE);
+                            }
+                            AddStage::Browser => {
+                                line(ui, "Finish sign-in in your browser...", WHITE);
+                                line(ui, "Mako Launcher opened the Microsoft page.", GRAY);
+                            }
+                            AddStage::Code {
+                                user_code,
+                                verification_uri,
+                            } => {
+                                line(ui, "Open this page on any device:", WHITE);
+                                line(ui, verification_uri, YELLOW);
+                                line(ui, "Then enter this code:", WHITE);
+                                let x = 2.0
+                                    * ((w / 4.0).floor() - (font.width(user_code) / 2.0).floor());
+                                font.draw_scaled(
+                                    ui,
+                                    (x, y + 4.0),
+                                    user_code,
+                                    rgb(YELLOW),
+                                    2.0,
+                                    true,
+                                );
+                            }
+                            AddStage::Checking => {
+                                line(ui, "Checking your Minecraft license...", WHITE);
+                            }
+                        }
+                    }
+                    AccountStatus::ConfirmRemove(account) => {
+                        dim(ui);
+                        let question = format!("Remove account {}?", account.name);
+                        font.draw_centered(ui, w / 2.0, 70.0, &question, rgb(WHITE));
+                        font.draw_centered(
+                            ui,
+                            w / 2.0,
+                            90.0,
+                            "You will need to sign in again to use it.",
+                            rgb(GRAY),
+                        );
+                    }
+                    _ => {
+                        let mut y = Self::account_status_y(h);
+                        let hint = self.items(size).into_iter().any(|item| {
+                            matches!(item.id, Action::AskRemove(_))
+                                && !item.enabled
+                                && item.rect.contains(self.cursor)
+                        });
+                        let (text, color) = match status {
+                            AccountStatus::Loading => (
+                                Cow::Borrowed("Asking Mako Launcher for your accounts..."),
+                                GRAY,
+                            ),
+                            AccountStatus::Ready if hint => (
+                                Cow::Borrowed("Switch to another account to remove this one."),
+                                GRAY,
+                            ),
+                            AccountStatus::Ready => (Cow::Borrowed(""), GRAY),
+                            AccountStatus::Switching(name) => {
+                                (Cow::Owned(format!("Signing in as {name}...")), WHITE)
+                            }
+                            AccountStatus::Removing(name) => {
+                                (Cow::Owned(format!("Removing {name}...")), WHITE)
+                            }
+                            AccountStatus::Failed(message) => {
+                                (Cow::Borrowed(message.as_str()), RED)
+                            }
+                            AccountStatus::Adding(_) | AccountStatus::ConfirmRemove(_) => {
+                                (Cow::Borrowed(""), GRAY)
+                            }
+                        };
+                        for line in wrap(ui, font, &text, w - 16.0)
+                            .into_iter()
+                            .take(ACCOUNT_STATUS_LINES)
+                        {
+                            font.draw_centered(ui, w / 2.0, y, &line, rgb(color));
+                            y += LINE;
+                        }
+                    }
                 }
             }
             Page::Connecting { target } | Page::LoadingTerrain { target } => {
@@ -1960,6 +2244,47 @@ impl Menu {
                 );
             } else {
                 widgets::button(ui, font, item.rect, &item.label, item.enabled, self.cursor);
+                match item.id {
+                    Action::PickAccount(i) => self.draw_account_head(ui, i, item.rect),
+                    Action::AskRemove(_) => {
+                        Self::draw_cross(ui, item.rect, item.enabled, self.cursor)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn draw_account_head(&self, ui: &mut Ui, index: usize, row: Rect) {
+        let Page::Accounts { accounts, .. } = &self.page else {
+            return;
+        };
+        let Some(account) = accounts.get(index) else {
+            return;
+        };
+        let (face, model) = self.account_faces.get(index).copied().unwrap_or_else(|| {
+            let uuid = crate::net::parse_uuid(&account.uuid).unwrap_or(0);
+            (None, SkinModel::default_for(uuid))
+        });
+        let size = ACCOUNT_HEAD;
+        let y = row.y + ((row.h - size) / 2.0).floor();
+        crate::heads::draw_sized(ui, row.x + 3.0, y, size, model, face);
+    }
+
+    fn draw_cross(ui: &mut Ui, rect: Rect, enabled: bool, cursor: (f32, f32)) {
+        let color = match (enabled, rect.contains(cursor)) {
+            (false, _) => 0xa0a0a0,
+            (true, true) => 0xffffa0,
+            (true, false) => 0xe0e0e0,
+        };
+        let (cx, cy) = (
+            rect.x + (rect.w / 2.0).floor(),
+            rect.y + (rect.h / 2.0).floor(),
+        );
+        for k in 0..CROSS {
+            let d = k as f32 - (CROSS as f32 - 1.0) / 2.0;
+            for x in [cx + d, cx - d] {
+                ui.rect(x, cy + d, 1.0, 1.0, rgb(color), 0.0);
             }
         }
     }
@@ -2049,7 +2374,6 @@ impl Menu {
     fn draw_ping(&self, ui: &mut Ui, font: &BitmapFont, i: usize, row: Rect) {
         let x = row.x + TEXT_X;
         let y = row.y;
-        let right = row.x + row.w - 4.0;
         match self.pings.get(i).map(|slot| &slot.ping) {
             Some(Ping::Online {
                 motd,
@@ -2060,51 +2384,131 @@ impl Menu {
                 protocol,
                 favicon: _,
             }) => {
-                let mut pen = x;
-                for span in motd {
-                    if pen > right - 10.0 {
-                        break;
-                    }
-                    pen += font.draw(ui, pen, y + 12.0, &span.text, span.color);
-                }
-                let players = format!("{online}/{max}");
-                let width = font.rendered_width(ui, &players);
-                font.draw(ui, right - width - 14.0, y + 1.0, &players, rgb(GRAY));
-                let (bars, color) = match millis {
-                    m if *m < 150 => (5, 0x55ff55),
-                    m if *m < 300 => (4, 0x55ff55),
-                    m if *m < 600 => (3, 0xffff55),
-                    m if *m < 1000 => (2, 0xffaa00),
-                    _ => (1, RED),
-                };
-                for b in 0..5 {
-                    let bh = 2.0 + b as f32 * 1.5;
-                    let col = if b < bars { color } else { 0x404040 };
-                    ui.rect(
-                        right - 10.0 + b as f32 * 2.0,
-                        y + 9.0 - bh,
-                        1.5,
-                        bh,
-                        rgb(col),
-                        0.0,
+                for (number, line) in motd_lines(font, motd, motd_width(row)).iter().enumerate() {
+                    draw_spans(
+                        font,
+                        ui,
+                        (x, y + MOTD_Y + number as f32 * LINE),
+                        line,
+                        1.0,
+                        true,
                     );
                 }
-                if *protocol != mako_protocol::PROTOCOL_VERSION {
-                    font.draw(ui, x, y + 23.0, &format!("Version: {version}"), rgb(RED));
+                let mismatch = *protocol != mako_protocol::PROTOCOL_VERSION;
+                if mismatch {
+                    let width = font.rendered_width(ui, version);
+                    font.draw(
+                        ui,
+                        row.x + row.w - width - COUNT_GAP,
+                        y + 1.0,
+                        version,
+                        rgb(DARK_RED),
+                    );
                 } else {
-                    font.draw(ui, x, y + 23.0, &format!("{millis} ms"), rgb(DARK_GRAY));
+                    let (online, max) = (online.to_string(), max.to_string());
+                    let width = font.rendered_width(ui, &online)
+                        + font.rendered_width(ui, "/")
+                        + font.rendered_width(ui, &max);
+                    let mut pen = row.x + row.w - width - COUNT_GAP;
+                    for (text, color) in [(&online[..], GRAY), ("/", DARK_GRAY), (&max[..], GRAY)] {
+                        pen += font.draw(ui, pen, y + 1.0, text, rgb(color));
+                    }
                 }
+                let (bars, color) = if mismatch {
+                    (0, RED)
+                } else {
+                    match millis {
+                        m if *m < 150 => (5, 0x55ff55),
+                        m if *m < 300 => (4, 0x55ff55),
+                        m if *m < 600 => (3, 0xffff55),
+                        m if *m < 1000 => (2, 0xffaa00),
+                        _ => (1, RED),
+                    }
+                };
+                self.draw_bars(ui, row, bars, color);
             }
             Some(Ping::Failed(reason)) => {
-                font.draw(ui, x, y + 12.0, "Can't connect to server", rgb(RED));
+                font.draw(ui, x, y + MOTD_Y, "Can't connect to server", rgb(DARK_RED));
                 let short: String = reason.chars().take(48).collect();
-                font.draw(ui, x, y + 23.0, &short, rgb(DARK_GRAY));
+                font.draw(ui, x, y + MOTD_Y + LINE, &short, rgb(DARK_GRAY));
+                self.draw_bars(ui, row, 0, RED);
             }
             _ => {
-                font.draw(ui, x, y + 12.0, "Pinging...", rgb(DARK_GRAY));
+                font.draw(ui, x, y + MOTD_Y, "Pinging...", rgb(GRAY));
             }
         }
     }
+
+    fn draw_bars(&self, ui: &mut Ui, row: Rect, lit: usize, color: u32) {
+        let left = row.x + row.w - PING_ICON_FROM_RIGHT;
+        for b in 0..5 {
+            let bh = 2.0 + b as f32 * 1.5;
+            let col = if b < lit { color } else { 0x404040 };
+            ui.rect(
+                left + b as f32 * 2.0,
+                row.y + PING_ICON_H - bh,
+                1.5,
+                bh,
+                rgb(col),
+                0.0,
+            );
+        }
+    }
+
+    fn ping_tooltip(&self, ui: &mut Ui, font: &BitmapFont, size: (f32, f32)) {
+        let area = self.rows_area(size);
+        let list = self.list(size);
+        if !list.holds(self.cursor.1) || self.drag.is_some_and(|d| d.active) {
+            return;
+        }
+        let slot = ((self.cursor.1 - area.y) / ROW_H).floor();
+        if slot < 0.0 || slot as usize >= self.servers.len() {
+            return;
+        }
+        let row = Self::row_rect(area, slot as usize);
+        let icon = Rect::new(
+            row.x + row.w - PING_ICON_FROM_RIGHT,
+            row.y,
+            PING_ICON_W,
+            PING_ICON_H,
+        );
+        if !icon.contains(self.cursor) {
+            return;
+        }
+        let Some(text) = self.pings.get(slot as usize).map(|s| ping_hover(&s.ping)) else {
+            return;
+        };
+        let spans = [Span {
+            text,
+            color: rgb(WHITE),
+            format: Default::default(),
+        }];
+        draw_tooltip(ui, font, &spans, self.cursor);
+    }
+}
+
+fn ping_hover(ping: &Ping) -> String {
+    match ping {
+        Ping::Pending => "Pinging...".into(),
+        Ping::Failed(_) => "No connection".into(),
+        Ping::Online {
+            protocol, millis, ..
+        } => match protocol.cmp(&mako_protocol::PROTOCOL_VERSION) {
+            std::cmp::Ordering::Greater => "Client out of date!".into(),
+            std::cmp::Ordering::Less => "Server out of date!".into(),
+            std::cmp::Ordering::Equal => format!("{millis}ms"),
+        },
+    }
+}
+
+fn motd_width(row: Rect) -> f32 {
+    row.w - TEXT_X - 1.0
+}
+
+fn motd_lines(font: &BitmapFont, motd: &[Span], width: f32) -> Vec<Vec<Span>> {
+    let mut lines = wrap_spans(font, motd, width);
+    lines.truncate(MOTD_LINES);
+    lines
 }
 
 fn arrow(ui: &mut Ui, cx: f32, top: f32, up: bool) {
@@ -2457,6 +2861,136 @@ mod tests {
         );
     }
 
+    fn click_id(m: &mut Menu, size: (f32, f32), id: Action) -> Option<MenuEvent> {
+        let item = m
+            .items(size)
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap_or_else(|| panic!("{id:?}"));
+        m.set_cursor(item.rect.x + 2.0, item.rect.y + 2.0);
+        m.click(size, &Arc::new(Translations::default()))
+    }
+
+    fn enabled(m: &Menu, size: (f32, f32), id: Action) -> bool {
+        m.items(size)
+            .into_iter()
+            .find(|i| i.id == id)
+            .is_some_and(|i| i.enabled)
+    }
+
+    fn status(m: &Menu) -> AccountStatus {
+        let Page::Accounts { status, .. } = &m.page else {
+            panic!("not on the account page");
+        };
+        status.clone()
+    }
+
+    fn account_page() -> Menu {
+        let mut m = menu();
+        m.set_accounts_available(true);
+        m.open_accounts();
+        m.show_accounts(accounts());
+        m
+    }
+
+    #[test]
+    fn removing_an_account_asks_first_and_the_playing_one_cannot_be_removed() {
+        let size = (427.0, 240.0);
+        let mut m = account_page();
+        assert!(!enabled(&m, size, Action::AskRemove(0)));
+        assert!(enabled(&m, size, Action::AskRemove(1)));
+        assert_eq!(click_id(&mut m, size, Action::AskRemove(0)), None);
+        assert_eq!(status(&m), AccountStatus::Ready);
+
+        assert_eq!(click_id(&mut m, size, Action::AskRemove(1)), None);
+        assert_eq!(
+            status(&m),
+            AccountStatus::ConfirmRemove(accounts()[1].clone())
+        );
+        assert!(has_label(&m, size, "Remove"));
+        assert!(!has_label(&m, size, "Back"));
+        assert_eq!(click_label(&mut m, size, "Cancel"), None);
+        assert_eq!(status(&m), AccountStatus::Ready);
+
+        click_id(&mut m, size, Action::AskRemove(1));
+        assert_eq!(
+            click_label(&mut m, size, "Remove"),
+            Some(MenuEvent::RemoveAccount(accounts()[1].clone()))
+        );
+        assert_eq!(status(&m), AccountStatus::Removing("jeb_".into()));
+        assert!(!enabled(&m, size, Action::PickAccount(1)));
+        assert!(!enabled(&m, size, Action::Back));
+        m.show_accounts(accounts()[..1].to_vec());
+        assert_eq!(status(&m), AccountStatus::Ready);
+        assert!(!has_label(&m, size, "jeb_"));
+    }
+
+    #[test]
+    fn adding_an_account_shows_the_launcher_progress_and_can_be_cancelled() {
+        let size = (427.0, 240.0);
+        let mut m = account_page();
+        assert_eq!(
+            click_label(&mut m, size, "Add account"),
+            Some(MenuEvent::AddAccount { code: false })
+        );
+        assert_eq!(status(&m), AccountStatus::Adding(AddStage::Starting));
+        assert!(has_label(&m, size, "Use a code instead"));
+        assert!(!has_label(&m, size, "Back"));
+        assert!(!m.add_progress(AddProgress::Browser));
+        assert_eq!(status(&m), AccountStatus::Adding(AddStage::Browser));
+        assert_eq!(
+            click_label(&mut m, size, "Use a code instead"),
+            Some(MenuEvent::AddAccount { code: true })
+        );
+        assert!(!m.add_progress(AddProgress::Code {
+            user_code: "AB12".into(),
+            verification_uri: "https://www.microsoft.com/link".into(),
+        }));
+        assert!(matches!(
+            status(&m),
+            AccountStatus::Adding(AddStage::Code { .. })
+        ));
+        assert!(!has_label(&m, size, "Use a code instead"));
+        assert_eq!(
+            click_label(&mut m, size, "Cancel"),
+            Some(MenuEvent::CancelAdd)
+        );
+        assert_eq!(status(&m), AccountStatus::Loading);
+        assert!(!m.add_progress(AddProgress::Checking));
+        m.show_accounts(accounts());
+        assert_eq!(status(&m), AccountStatus::Ready);
+
+        click_label(&mut m, size, "Add account");
+        assert!(m.add_progress(AddProgress::Done));
+        assert_eq!(status(&m), AccountStatus::Loading);
+        m.show_accounts(eight_accounts());
+        assert_eq!(status(&m), AccountStatus::Ready);
+        assert!(!enabled(&m, size, Action::AddAccount));
+    }
+
+    #[test]
+    fn a_failed_request_keeps_its_message_when_the_list_refreshes() {
+        let size = (427.0, 240.0);
+        let mut m = account_page();
+        click_label(&mut m, size, "Add account");
+        m.account_failed("Sign-in was cancelled.".into());
+        m.show_accounts(accounts());
+        assert_eq!(
+            status(&m),
+            AccountStatus::Failed("Sign-in was cancelled.".into())
+        );
+        assert!(enabled(&m, size, Action::AddAccount));
+        assert!(!m.add_progress(AddProgress::Browser));
+    }
+
+    #[test]
+    fn listed_accounts_report_their_uuids_for_the_head_lookup() {
+        let mut m = account_page();
+        assert_eq!(m.account_uuids().len(), 2);
+        m.set_account_faces(vec![(Some(3), SkinModel::Slim), (None, SkinModel::Classic)]);
+        m.page = Page::Title;
+        assert!(m.account_uuids().is_empty());
+    }
     #[test]
     fn title_account_button_does_not_open_options_at_a_narrow_gui_size() {
         let scale = crate::hud::gui_scale(1024, 768);
@@ -2941,6 +3475,78 @@ mod tests {
         m.poll(Instant::now());
         assert!(m.lan.is_none());
         assert!(m.lan_games().is_empty());
+    }
+
+    fn motd_span(text: &str) -> Span {
+        Span {
+            text: text.into(),
+            color: rgb(WHITE),
+            format: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_short_motd_stays_on_one_line() {
+        let font = BitmapFont::from_atlas(&[]);
+        let lines = motd_lines(&font, &[motd_span("Hello there")], 271.0);
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn a_long_motd_wraps_inside_the_entry_and_keeps_two_lines() {
+        let font = BitmapFont::from_atlas(&[]);
+        let text = "word ".repeat(80);
+        let lines = motd_lines(&font, &[motd_span(&text)], 271.0);
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(crate::text::spans_width(&font, line) <= 271.0);
+        }
+    }
+
+    #[test]
+    fn a_motd_line_break_starts_the_second_line_and_a_third_is_cut() {
+        let font = BitmapFont::from_atlas(&[]);
+        let spans = [motd_span("first\nsecond\nthird")];
+        let lines = motd_lines(&font, &spans, 271.0);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, ["first", "second"]);
+    }
+
+    #[test]
+    fn motd_styles_survive_wrapping() {
+        let font = BitmapFont::from_atlas(&[]);
+        let mut green = motd_span(&"green ".repeat(60));
+        green.color = rgb(0x55ff55);
+        let lines = motd_lines(&font, &[motd_span("plain "), green], 271.0);
+        assert_eq!(lines[1][0].color, rgb(0x55ff55));
+    }
+
+    #[test]
+    fn the_motd_width_leaves_room_for_the_icon_inside_the_entry() {
+        let row = Rect::new(0.0, 0.0, LIST_W, ROW_H);
+        assert_eq!(motd_width(row), 266.0);
+    }
+
+    #[test]
+    fn the_ping_icon_tooltip_names_the_out_of_date_side() {
+        let online = |protocol| Ping::Online {
+            motd: Vec::new(),
+            online: 1,
+            max: 2,
+            millis: 23,
+            version: "x".into(),
+            protocol,
+            favicon: None,
+        };
+        let ours = mako_protocol::PROTOCOL_VERSION;
+        assert_eq!(ping_hover(&online(ours + 1)), "Client out of date!");
+        assert_eq!(ping_hover(&online(ours - 1)), "Server out of date!");
+        assert_eq!(ping_hover(&online(ours)), "23ms");
+        assert_eq!(ping_hover(&Ping::Pending), "Pinging...");
+        assert_eq!(ping_hover(&Ping::Failed("x".into())), "No connection");
     }
 
     #[test]

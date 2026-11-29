@@ -145,6 +145,7 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             (!name.is_empty()).then(|| display_name_tag(name))
         },
         dye: None,
+        skull_owner: None,
     })
 }
 
@@ -1374,6 +1375,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                             tag_hash: 0,
                             raw_tag: None,
                             dye: None,
+                            skull_owner: None,
                         })
                     });
                     world

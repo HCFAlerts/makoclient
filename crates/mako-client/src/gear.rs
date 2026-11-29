@@ -1,13 +1,15 @@
-use mako_render::{ARMOUR_SLOTS, ArmPose, Armour};
-use mako_world::item_data::{ITEM_BOW, armour_material, is_sword};
+use mako_render::{ARMOUR_SLOTS, ArmPose, Armour, HeadItem};
+use mako_world::item_data::{ITEM_BOW, ITEM_SKULL, armour_material, is_sword};
 use mako_world::{EQUIPMENT_SLOTS, Inventory, SLOT_HELD, Worn};
+
+use crate::items::ItemIcons;
 
 const PLAYER_ARMOUR_FIRST_SLOT: usize = 5;
 const PLAYER_ARMOUR_LAST_SLOT: usize = 8;
 
 pub fn armour_from(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> [Option<Armour>; ARMOUR_SLOTS] {
     std::array::from_fn(|index| {
-        let worn = equipment.get(index + 1).copied().flatten()?;
+        let worn = equipment.get(index + 1)?.as_ref()?;
         let material = armour_material(worn.item, index + 1)?;
         Some(Armour {
             material,
@@ -18,15 +20,18 @@ pub fn armour_from(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> [Option<Armou
 }
 
 const HEAD_SLOT: usize = 4;
-const ITEM_SKULL: u16 = 397;
-
-pub fn head_item(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<(Worn, bool)> {
-    let worn = equipment[HEAD_SLOT]?;
-    if worn.item == ITEM_SKULL {
-        return Some((worn, true));
-    }
+pub fn head_item<'a>(
+    icons: &'a ItemIcons,
+    equipment: &[Option<Worn>; EQUIPMENT_SLOTS],
+) -> Option<HeadItem<'a>> {
+    let worn = equipment[HEAD_SLOT].as_ref()?;
+    let skull = worn.item == ITEM_SKULL;
     let block = (1..256).contains(&worn.item) && armour_material(worn.item, HEAD_SLOT).is_none();
-    block.then_some((worn, false))
+    let held = (skull || block)
+        .then(|| icons.held(worn))
+        .flatten()
+        .filter(|held| held.model.block)?;
+    Some(HeadItem { held, skull })
 }
 
 pub fn arm_pose(held: Option<&Worn>, using: bool) -> ArmPose {
@@ -39,7 +44,7 @@ pub fn arm_pose(held: Option<&Worn>, using: bool) -> ArmPose {
 }
 
 pub fn own_equipment(inventory: &Inventory) -> [Option<Worn>; EQUIPMENT_SLOTS] {
-    let mut equipment = [None; EQUIPMENT_SLOTS];
+    let mut equipment = [const { None }; EQUIPMENT_SLOTS];
     equipment[SLOT_HELD] = inventory.held().map(Worn::from_stack);
     for slot in PLAYER_ARMOUR_FIRST_SLOT..=PLAYER_ARMOUR_LAST_SLOT {
         let worn = inventory.slot(slot).map(Worn::from_stack);
@@ -55,7 +60,7 @@ mod tests {
 
     #[test]
     fn armour_needs_the_right_item_in_the_right_slot() {
-        let mut equipment = [None; EQUIPMENT_SLOTS];
+        let mut equipment = [const { None }; EQUIPMENT_SLOTS];
         equipment[4] = Some(Worn::plain(310));
         equipment[3] = Some(Worn::plain(311));
         equipment[2] = Some(Worn::plain(311));
@@ -70,7 +75,7 @@ mod tests {
 
     #[test]
     fn dye_reaches_leather_armour() {
-        let mut equipment = [None; EQUIPMENT_SLOTS];
+        let mut equipment = [const { None }; EQUIPMENT_SLOTS];
         let mut cap = ItemStack::new(298, 1, 0);
         cap.dye = Some(0x3366cc);
         equipment[4] = Some(Worn::from_stack(&cap));
@@ -100,16 +105,16 @@ mod tests {
         inventory.set_slot(8, Some(ItemStack::new(313, 1, 0)));
         inventory.select(0);
         let equipment = own_equipment(&inventory);
-        assert_eq!(equipment[SLOT_HELD].map(|w| w.item), Some(276));
-        assert_eq!(equipment[4].map(|w| w.item), Some(310));
-        assert_eq!(equipment[3].map(|w| w.item), Some(311));
-        assert_eq!(equipment[2].map(|w| w.item), Some(312));
-        assert_eq!(equipment[1].map(|w| w.item), Some(313));
+        assert_eq!(equipment[SLOT_HELD].as_ref().map(|w| w.item), Some(276));
+        assert_eq!(equipment[4].as_ref().map(|w| w.item), Some(310));
+        assert_eq!(equipment[3].as_ref().map(|w| w.item), Some(311));
+        assert_eq!(equipment[2].as_ref().map(|w| w.item), Some(312));
+        assert_eq!(equipment[1].as_ref().map(|w| w.item), Some(313));
         let armour = armour_from(&equipment);
         assert!(armour.iter().all(|a| a.map(|a| a.material) == Some(3)));
         assert_eq!(
             own_equipment(&Inventory::default()),
-            [None; EQUIPMENT_SLOTS]
+            [const { None }; EQUIPMENT_SLOTS]
         );
     }
 }

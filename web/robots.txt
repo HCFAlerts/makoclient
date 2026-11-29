@@ -1,0 +1,6 @@
+# makoclient.com welcomes search engines and AI assistants, including for answers and training.
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+
+Sitemap: https://makoclient.com/sitemap.xml

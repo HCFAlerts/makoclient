@@ -1421,6 +1421,92 @@ function storm() {
   return art;
 }
 
+function peaks() {
+  const art = canvas(240, 135, 4242);
+  const { W, H, ink, inks, put } = art;
+  const SKY = inks([
+    "#02060f",
+    "#040b18",
+    "#061021",
+    "#08172d",
+    "#0b1f3d",
+    "#0e274b",
+  ]);
+  const C = {
+    star: ink("#eef4fa"),
+    starDim: ink("#5aa2ff"),
+    starFaint: ink("#1d4f8f"),
+    far: ink("#0a1830"),
+    farLit: ink("#0f2242"),
+    mid: ink("#121f37"),
+    midLit: ink("#1b2d4d"),
+    stone: ink("#4a5670"),
+    stoneDark: ink("#323c52"),
+    stoneDeep: ink("#232b3d"),
+    snow: ink("#dfe6f0"),
+    snowShade: ink("#8a9ab3"),
+    flag: ink("#3b6cf0"),
+    flagDark: ink("#2447b8"),
+    pole: ink("#dfe3ea"),
+  };
+  const SUMMIT = { x: 172, y: 30 };
+
+  gradient(art, 0, H, SKY, (x, y) => {
+    const glow = Math.max(0, 1 - distance(x, y * 1.4, SUMMIT.x, 60) / 120);
+    return (y / H) * 0.7 + glow * glow * 0.45;
+  });
+  stars(art, 150, 90, [C.star, C.starDim, C.starFaint], (x, y) => distance(x, y, 46, 26) < 14);
+  orb(art, 46, 26, 6, {
+    core: ink("#eef4fa"),
+    shade: ink("#9fb7d6"),
+    deep: ink("#5a7aa6"),
+    halo: ink("#0e274b"),
+    haloOuter: ink("#0b1f3d"),
+  });
+
+  const range = (base, height, freq, seed, body, lit) => {
+    for (let x = 0; x < W; x++) {
+      const n = noise(x * freq, 0, seed) * 0.7 + noise(x * freq * 2.7, 1, seed + 1) * 0.3;
+      const top = Math.round(base - n * height);
+      for (let y = top; y < H; y++) put(x, y, y - top < 2 && (x + y) % 2 === 0 ? lit : body);
+    }
+  };
+  range(104, 44, 0.035, 21, C.far, C.farLit);
+  range(122, 34, 0.05, 57, C.mid, C.midLit);
+
+  const mountain = (sx, sy, left, right, snowLine, seed) => {
+    for (let x = 0; x < W; x++) {
+      const slope = x < sx ? left : right;
+      const jag = Math.round((noise(x * 0.3, 0, seed) - 0.5) * 5);
+      const top = x === sx ? sy : Math.max(sy + 1, Math.round(sy + Math.abs(x - sx) * slope) + jag);
+      if (top >= H) continue;
+      for (let y = top; y < H; y++) {
+        const ridge = sx + (y - sy) * 0.32 + (noise(0, y * 0.2, seed + 7) - 0.5) * 7;
+        const lit = x < ridge;
+        const snowEdge = sy + snowLine + Math.round((noise(x * 0.45, 3, seed + 3) - 0.5) * 10);
+        let c;
+        if (y < snowEdge) c = lit ? C.snow : C.snowShade;
+        else {
+          const crack = noise(x * 0.18 + y * 0.12, y * 0.35, seed + 11) > 0.8;
+          c = lit ? (crack ? C.stoneDark : C.stone) : crack ? C.stoneDeep : C.stoneDark;
+          if (y < snowEdge + 2 && (x + y) % 2 === 0) c = lit ? C.snowShade : C.stoneDark;
+        }
+        put(x, y, c);
+      }
+    }
+  };
+  mountain(116, 62, 1.05, 0.95, 10, 91);
+  mountain(SUMMIT.x, SUMMIT.y, 0.95, 1.1, 18, 37);
+
+  for (let y = SUMMIT.y - 13; y < SUMMIT.y; y++) put(SUMMIT.x, y, C.pole);
+  [6, 8, 9, 8, 6].forEach((len, dy) => {
+    for (let i = 0; i < len; i++) {
+      put(SUMMIT.x + 1 + i, SUMMIT.y - 13 + dy, i > len - 3 || dy === 4 ? C.flagDark : C.flag);
+    }
+  });
+  return art;
+}
+
 function crcTable() {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -1497,3 +1583,4 @@ writePng(dusk(), "dusk.png", 4);
 writePng(breach(), "breach.png", 4);
 writePng(isle(), "isle.png", 4);
 writePng(storm(), "storm.png", 4);
+writePng(peaks(), "peaks.png", 4);
