@@ -101,6 +101,23 @@ Native Wayland presents are much cheaper than XWayland ones (1414 vs 1037 shown)
 
 The verify skill's 1000 FPS floor is not reached on this laptop with these options on main either.
 
+### Follow-up: where the rest of the frame goes (2026-11-29 evening)
+
+Frame stats with GPU timing per section, Hills, 8 chunks, XWayland, main (`c5dbfcbd`): GPU work is about 0.49 ms of a 1.0 ms frame: terrain opaque 0.37 ms, translucent 0.06 ms, terrain cutout 0.02 ms, sky, hand and HUD about 0.04 ms together. The rest is the wait in swapchain acquire (0.87 ms mean): the XWayland present path, which also uses the same GPU (Xwayland and Mutter). Native Wayland showed 1414 instead of 1037 FPS for the same reason. Nothing in the client forces X11, so players on a Wayland session get the native path.
+
+Present-path switches tried (temporary environment switches, not committed; frame stats without GPU timing, presented frames per second, medians of 3 interleaved runs; a Codex measurement ran on the same laptop for part of this batch, so treat the small differences as noise):
+
+| Variant | Presented FPS (runs) | 1 % low |
+|---|---:|---:|
+| Mailbox, frame latency 2 (current) | 1073 (1102, 1073, 1024) | 620 |
+| Mailbox, frame latency 3 | 1053 (1122, 1053, 1001) | 617 |
+| Mailbox, frame latency 1 | 993 (522, 1071, 993) | 568 |
+| Immediate, frame latency 2 | 919 (1094, 502, 919) | 398 |
+
+Frame latency 1 and Immediate each had a run with a one-second stall. Dropping `COPY_SRC` from the swapchain usage (it lets F2 copy the frame) showed no gain either. The current present setup stays.
+
+Terrain cutout is only 0.02 ms on Hills, so back-face culling for cutout cubes has nothing to win here; the shader changes in "Ideas not done" were measured as noise before (`benchmarks.md`). What is left at 8 chunks is the opaque terrain itself (vertex work and rasterising about 40 % more quads than with GPU occlusion culling, which costs more than it saves on this iGPU).
+
 ## Ranked causes (ms per frame at the measured rates)
 
 1. Thrown-away frames from the 1 ms pacer: at main's 922 drawn / 628 shown, about 0.5 ms of every shown frame interval was spent on a frame nobody saw. Fixed by the hold (PR 1).
