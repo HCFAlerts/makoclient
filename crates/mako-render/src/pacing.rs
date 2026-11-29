@@ -2,7 +2,11 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const PRESENTS_PER_REFRESH: u32 = 32;
-const WINDOWED_MIN_INTERVAL: Duration = Duration::from_millis(1);
+const WINDOWED_MIN_INTERVAL: Duration = if cfg!(windows) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_micros(500)
+};
 const FULLSCREEN_MIN_INTERVAL: Duration = Duration::from_micros(500);
 const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
 const PRESENT_SPIN: Duration = Duration::from_micros(300);
@@ -45,8 +49,12 @@ fn average(old: Option<Duration>, sample: Duration) -> Duration {
 
 impl PresentPacer {
     pub fn new(refresh_millihertz: Option<u32>, fullscreen: bool) -> Self {
+        Self::with_interval(present_interval(refresh_millihertz, fullscreen))
+    }
+
+    fn with_interval(interval: Duration) -> Self {
         Self {
-            interval: present_interval(refresh_millihertz, fullscreen),
+            interval,
             last: None,
             began: None,
             work: None,
@@ -139,10 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn windowed_interval_never_drops_below_one_millisecond() {
-        assert_eq!(micros(present_interval(Some(60_000), false)), 1_000);
-        assert_eq!(micros(present_interval(Some(144_000), false)), 1_000);
-        assert_eq!(micros(present_interval(Some(240_000), false)), 1_000);
+    fn windowed_interval_never_drops_below_the_window_minimum() {
+        let min = WINDOWED_MIN_INTERVAL.as_micros();
+        assert_eq!(micros(present_interval(Some(144_000), false)), min);
+        assert_eq!(micros(present_interval(Some(240_000), false)), min);
+        assert!(micros(present_interval(Some(60_000), false)) >= min);
     }
 
     #[test]
@@ -167,7 +176,7 @@ mod tests {
 
     #[test]
     fn pacer_presents_first_then_waits_for_the_interval() {
-        let mut pacer = PresentPacer::new(Some(144_000), false);
+        let mut pacer = PresentPacer::with_interval(Duration::from_millis(1));
         let start = Instant::now();
         assert!(pacer.due(start));
         pacer.presented(start);
@@ -178,7 +187,7 @@ mod tests {
 
     #[test]
     fn pacer_ignores_a_clock_that_runs_backwards() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now() + Duration::from_secs(1);
         pacer.presented(start);
         assert!(!pacer.due(start - Duration::from_millis(500)));
@@ -190,7 +199,7 @@ mod tests {
 
     #[test]
     fn pacer_holds_a_frame_that_would_finish_after_the_present_is_due() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now();
         assert_eq!(pacer.hold(start), None);
         pacer.presented(start);
@@ -201,7 +210,7 @@ mod tests {
 
     #[test]
     fn pacer_draws_hidden_frames_while_one_fits_before_the_present() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now();
         assert_eq!(pacer.hold(start), None);
         pacer.presented(start);
@@ -214,7 +223,7 @@ mod tests {
 
     #[test]
     fn pacer_starts_early_by_the_preparation_time() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now();
         assert_eq!(pacer.hold(start), None);
         pacer.reached(start + us(400));
@@ -227,7 +236,7 @@ mod tests {
 
     #[test]
     fn pacer_spins_only_for_the_last_moment_before_the_present() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now();
         pacer.presented(start);
         assert_eq!(pacer.spin_until(start + us(500)), None);
@@ -237,7 +246,7 @@ mod tests {
 
     #[test]
     fn pacer_never_holds_slow_frames() {
-        let mut pacer = PresentPacer::new(Some(60_000), false);
+        let mut pacer = PresentPacer::with_interval(us(1_000));
         let start = Instant::now();
         assert_eq!(pacer.hold(start), None);
         pacer.presented(start);
