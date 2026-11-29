@@ -30,6 +30,17 @@ const OWNER_GRACE_TICKS: u32 = 5;
 const HIT_MARGIN: f32 = 0.3;
 const HIT_SEARCH: f64 = 1.0;
 const ROTATION_FOLLOW: f32 = 0.2;
+const FIREBALL_ACCELERATION: f64 = 0.1;
+const FIREBALL_DRAG: f32 = 0.95;
+const FIREBALL_WATER_DRAG: f32 = 0.8;
+const FIREBALL_WATER_PROBE: f64 = 0.4;
+const FIREBALL_LARGE_SIZE: f32 = 1.0;
+const FIREBALL_SMALL_SIZE: f32 = 0.3125;
+const FALLING_GRAVITY: f64 = 0.03999999910593033;
+const FALLING_DRAG: f64 = 0.9800000190734863;
+const FALLING_SIZE: f32 = 0.98;
+const TNT_GROUND_SLIDE: f64 = 0.699999988079071;
+const TNT_GROUND_BOUNCE: f64 = -0.5;
 const TELEPORT_IGNORE_XZ: f64 = 0.03125;
 const TELEPORT_IGNORE_Y: f64 = 0.015625;
 
@@ -38,6 +49,8 @@ pub enum ProjectileKind {
     Arrow,
     Thrown { gravity: f32 },
     Bobber,
+    Fireball { size: f32 },
+    Falling { slides: bool },
 }
 
 impl ProjectileKind {
@@ -48,6 +61,14 @@ impl ProjectileKind {
             73 => Self::Thrown { gravity: 0.05 },
             75 => Self::Thrown { gravity: 0.07 },
             90 => Self::Bobber,
+            63 => Self::Fireball {
+                size: FIREBALL_LARGE_SIZE,
+            },
+            64 | 66 => Self::Fireball {
+                size: FIREBALL_SMALL_SIZE,
+            },
+            50 => Self::Falling { slides: true },
+            70 => Self::Falling { slides: false },
             _ => return None,
         })
     }
@@ -56,7 +77,13 @@ impl ProjectileKind {
         match self {
             Self::Arrow => 0.5,
             Self::Thrown { .. } | Self::Bobber => 0.25,
+            Self::Fireball { size } => size,
+            Self::Falling { .. } => FALLING_SIZE,
         }
+    }
+
+    fn turns_with_motion(self) -> bool {
+        matches!(self, Self::Arrow | Self::Thrown { .. })
     }
 }
 
@@ -99,6 +126,7 @@ pub struct Projectile {
     bounds: Aabb,
     prev: Point,
     motion: Point,
+    acceleration: Point,
     yaw: f32,
     pitch: f32,
     prev_yaw: f32,
@@ -201,6 +229,7 @@ impl Projectile {
             bounds: bounds_at(pos, half_width, height),
             prev: pos,
             motion: [0.0; 3],
+            acceleration: [0.0; 3],
             yaw,
             pitch,
             prev_yaw: 0.0,
@@ -216,10 +245,12 @@ impl Projectile {
             random: JavaRandom::new(0),
             removed: false,
         };
-        if let Some(velocity) = velocity
-            && kind != ProjectileKind::Bobber
-        {
-            projectile.set_velocity(velocity);
+        if let Some(velocity) = velocity {
+            match kind {
+                ProjectileKind::Bobber => {}
+                ProjectileKind::Fireball { .. } => projectile.set_acceleration(velocity),
+                _ => projectile.set_velocity(velocity),
+            }
         }
         Some(projectile)
     }
@@ -230,7 +261,10 @@ impl Projectile {
     }
 
     fn in_water(&self, world: &World) -> bool {
-        let b = &self.bounds;
+        Self::water_in(world, &self.bounds)
+    }
+
+    fn water_in(world: &World, b: &Aabb) -> bool {
         let low = [b.min_x, b.min_y, b.min_z].map(|v| floor_double(v + WATER_CONTRACT));
         let high = [b.max_x, b.max_y, b.max_z].map(|v| floor_double(v - WATER_CONTRACT));
         (low[0]..=high[0]).any(|x| {
@@ -279,10 +313,23 @@ impl Projectile {
         self.random = JavaRandom::from_state(state);
     }
 
+    fn set_acceleration(&mut self, velocity: [i16; 3]) {
+        let wanted = velocity.map(|v| f64::from(v) / VELOCITY_SCALE);
+        let squared = wanted[0] * wanted[0] + wanted[1] * wanted[1] + wanted[2] * wanted[2];
+        let length = f64::from(squared.sqrt() as f32);
+        if length > 0.0 {
+            self.acceleration = wanted.map(|w| w / length * FIREBALL_ACCELERATION);
+        }
+    }
+
+    pub fn acceleration(&self) -> Point {
+        self.acceleration
+    }
+
     pub fn set_velocity(&mut self, velocity: [i16; 3]) {
         self.motion = velocity.map(|v| f64::from(v) / VELOCITY_SCALE);
         self.client_motion = self.motion;
-        if self.kind != ProjectileKind::Bobber && self.prev_yaw == 0.0 && self.prev_pitch == 0.0 {
+        if self.kind.turns_with_motion() && self.prev_yaw == 0.0 && self.prev_pitch == 0.0 {
             (self.yaw, self.pitch) = motion_angles(self.motion);
             (self.prev_yaw, self.prev_pitch) = (self.yaw, self.pitch);
         }
@@ -338,6 +385,44 @@ impl Projectile {
                 self.motion[1] -= f64::from(gravity);
             }
             ProjectileKind::Bobber => self.tick_bobber(world, entities, scratch),
+            ProjectileKind::Fireball { .. } => self.tick_fireball(world),
+            ProjectileKind::Falling { slides } => self.tick_falling(world, slides, scratch),
+        }
+    }
+
+    fn tick_fireball(&mut self, world: &World) {
+        self.advance();
+        let probe = Aabb {
+            min_y: self.bounds.min_y + FIREBALL_WATER_PROBE,
+            max_y: self.bounds.max_y - FIREBALL_WATER_PROBE,
+            ..self.bounds
+        };
+        let drag = if Self::water_in(world, &probe) {
+            f64::from(FIREBALL_WATER_DRAG)
+        } else {
+            f64::from(FIREBALL_DRAG)
+        };
+        for (m, a) in self.motion.iter_mut().zip(self.acceleration) {
+            *m += a;
+            *m *= drag;
+        }
+    }
+
+    fn tick_falling(&mut self, world: &World, slides: bool, scratch: &mut Vec<Aabb>) {
+        self.motion[1] -= FALLING_GRAVITY;
+        let moved = collide(world, self.bounds, &mut self.motion, scratch);
+        let b = moved.bounds;
+        self.bounds = b;
+        self.pos = [
+            (b.min_x + b.max_x) / 2.0,
+            b.min_y,
+            (b.min_z + b.max_z) / 2.0,
+        ];
+        self.motion = self.motion.map(|m| m * FALLING_DRAG);
+        if slides && moved.on_ground {
+            self.motion[0] *= TNT_GROUND_SLIDE;
+            self.motion[2] *= TNT_GROUND_SLIDE;
+            self.motion[1] *= TNT_GROUND_BOUNCE;
         }
     }
 
@@ -535,5 +620,153 @@ impl Projectile {
             pitch: self.prev_pitch + (self.pitch - self.prev_pitch) * t,
             shake: (self.shake as f32 - t).max(0.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    fn flat_world() -> World {
+        let mut world = World::new();
+        world.insert_column(
+            mako_world::ColumnPos { x: 0, z: 0 },
+            mako_world::Column::empty(),
+        );
+        world
+    }
+
+    fn floor_world() -> World {
+        let mut world = flat_world();
+        for x in 0..4 {
+            for z in 0..4 {
+                world.set_block(x, 63, z, BlockState::new(1, 0));
+            }
+        }
+        world
+    }
+
+    fn fireball(velocity: [i16; 3]) -> Projectile {
+        Projectile::spawn(63, [0.5, 80.0, 0.5], 0.0, 0.0, Some(velocity)).unwrap()
+    }
+
+    #[test]
+    fn fireball_acceleration_is_the_spawn_direction_scaled_to_a_tenth() {
+        let p = fireball([8000, 0, 0]);
+        assert_eq!(p.acceleration(), [0.1, 0.0, 0.0]);
+        assert_eq!(p.motion(), [0.0; 3]);
+    }
+
+    #[test]
+    fn fireball_without_spawn_velocity_does_not_accelerate() {
+        let p = Projectile::spawn(63, [0.0; 3], 0.0, 0.0, None).unwrap();
+        assert_eq!(p.acceleration(), [0.0; 3]);
+    }
+
+    #[test]
+    fn fireball_tick_moves_then_accelerates_then_drags() {
+        let world = flat_world();
+        let mut scratch = Vec::new();
+        let mut p = fireball([8000, 0, 0]);
+        let drag = f64::from(0.95f32);
+        p.tick(&world, &[], &mut scratch);
+        let first = (0.0 + 0.1) * drag;
+        assert_eq!(p.position()[0], 0.5);
+        assert_eq!(p.motion()[0], first);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.position()[0], 0.5 + first);
+        assert_eq!(p.motion()[0], (first + 0.1) * drag);
+    }
+
+    #[test]
+    fn fireball_velocity_packet_sets_motion_but_keeps_acceleration() {
+        let world = flat_world();
+        let mut scratch = Vec::new();
+        let mut p = fireball([0, 0, 8000]);
+        p.set_velocity([4000, 0, 0]);
+        assert_eq!(p.acceleration(), [0.0, 0.0, 0.1]);
+        p.tick(&world, &[], &mut scratch);
+        let drag = f64::from(0.95f32);
+        assert_eq!(p.position()[0], 1.0);
+        assert_eq!(p.motion()[0], 0.5 * drag);
+        assert_eq!(p.motion()[2], 0.1 * drag);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.position()[0], 1.0 + 0.5 * drag);
+    }
+
+    #[test]
+    fn fireball_passes_through_blocks() {
+        let mut world = flat_world();
+        world.set_block(1, 80, 0, BlockState::new(1, 0));
+        let mut scratch = Vec::new();
+        let mut p = fireball([8000, 0, 0]);
+        p.set_velocity([8000, 0, 0]);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.position()[0], 1.5);
+        assert_eq!(p.take_impact(), None);
+    }
+
+    #[test]
+    fn small_fireball_and_wither_skull_are_smaller_than_the_large_one() {
+        let size = |object| match ProjectileKind::of_object(object) {
+            Some(ProjectileKind::Fireball { size }) => size,
+            _ => 0.0,
+        };
+        assert_eq!(size(63), 1.0);
+        assert_eq!(size(64), 0.3125);
+        assert_eq!(size(66), 0.3125);
+    }
+
+    #[test]
+    fn fireball_drags_harder_in_water() {
+        let mut world = flat_world();
+        for x in 0..3 {
+            for y in 78..83 {
+                for z in 0..3 {
+                    world.set_block(x, y, z, BlockState::new(9, 0));
+                }
+            }
+        }
+        let mut scratch = Vec::new();
+        let mut p = fireball([8000, 0, 0]);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.motion()[0], 0.1 * f64::from(0.8f32));
+    }
+
+    #[test]
+    fn falling_object_follows_gravity_and_drag_in_java_order() {
+        let world = flat_world();
+        let mut scratch = Vec::new();
+        let mut p = Projectile::spawn(70, [0.5, 100.0, 0.5], 0.0, 0.0, None).unwrap();
+        p.tick(&world, &[], &mut scratch);
+        let first = (0.0 - 0.03999999910593033) * 0.9800000190734863;
+        assert_eq!(p.motion()[1], first);
+        assert_eq!(p.position()[1], 100.0 + (0.0 - 0.03999999910593033));
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(
+            p.motion()[1],
+            (first - 0.03999999910593033) * 0.9800000190734863
+        );
+    }
+
+    #[test]
+    fn primed_tnt_slides_and_stops_bouncing_on_the_ground() {
+        let world = floor_world();
+        let mut scratch = Vec::new();
+        let mut p = Projectile::spawn(50, [1.5, 64.0, 1.5], 0.0, 0.0, None).unwrap();
+        p.set_velocity([800, 0, 0]);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.motion()[0], 0.1 * 0.9800000190734863 * 0.699999988079071);
+        assert_eq!(p.motion()[1], 0.0);
+    }
+
+    #[test]
+    fn falling_block_does_not_slide_on_the_client() {
+        let world = floor_world();
+        let mut scratch = Vec::new();
+        let mut p = Projectile::spawn(70, [1.5, 64.0, 1.5], 0.0, 0.0, None).unwrap();
+        p.set_velocity([800, 0, 0]);
+        p.tick(&world, &[], &mut scratch);
+        assert_eq!(p.motion()[0], 0.1 * 0.9800000190734863);
     }
 }

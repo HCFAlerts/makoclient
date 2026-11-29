@@ -1353,7 +1353,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows the items of your inventory on the screen.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.7, 0.8)),
+        hud: Some((0.54, 0.6)),
         settings: &[
             toggle(
                 "slots",
@@ -1693,6 +1693,29 @@ pub const BUILTIN: &[ModInfo] = &[
                 (0.0, 100.0, 2.0),
                 0.0,
             ),
+        ],
+    },
+    ModInfo {
+        id: crate::ACTION_BAR,
+        name: "Action bar",
+        description: "Moves and resizes the text above the hotbar that servers send. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: Some((0.5, 0.73)),
+        settings: &[
+            toggle(
+                "shadow",
+                "Text shadow",
+                "Draws a shadow behind the text. Vanilla has none.",
+                false,
+            ),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {

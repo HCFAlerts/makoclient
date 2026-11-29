@@ -3,6 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::{SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, tile_banner_rect};
+use mako_world::item_data::PLAYER_SKULL;
 use mako_world::light::light_tables;
 use mako_world::mob_size;
 use mako_world::tiles::{STANDING_BANNER, STANDING_SIGN, WALL_BANNER, WALL_SIGN};
@@ -13,7 +14,6 @@ const SIGN_SCALE: f32 = 0.666_666_7;
 const TEXT_SCALE: f32 = 0.016_666_668 * SIGN_SCALE;
 const BEAM_TOP: i32 = 256;
 const PIG: u8 = 90;
-const HUMAN_SKULL: u8 = 3;
 const SPAWNER_MOB_SCALE: f32 = 0.4375;
 const SPAWNER_SPIN: f32 = 16.6;
 const SPAWNER_LIFT: f32 = 0.4;
@@ -588,17 +588,16 @@ impl TileBuilder {
                     }
                 }
                 TileKind::Skull => {
-                    let (kind, rotation, textured) = match &tile.data {
+                    let (kind, rotation, has_owner) = match &tile.data {
                         TileData::Skull {
                             kind,
                             rotation,
-                            texture,
-                            ..
-                        } => (*kind, *rotation, texture.is_some()),
+                            owner,
+                        } => (*kind, *rotation, owner.is_some()),
                         _ => (0, 0, false),
                     };
                     let matrix = skull_matrix(at, tile.block, rotation);
-                    if kind == HUMAN_SKULL && textured {
+                    if kind == PLAYER_SKULL && has_owner {
                         mesh.heads.push((at, matrix));
                     } else {
                         self.skull(&matrix, kind, light, &mut mesh.opaque);
@@ -865,7 +864,7 @@ impl TileBuilder {
         let name = match kind {
             1 => "skull/wither",
             2 => "skull/zombie",
-            HUMAN_SKULL => "skull/human",
+            PLAYER_SKULL => "skull/human",
             4 => "skull/creeper",
             _ => "skull/skeleton",
         };
@@ -873,7 +872,7 @@ impl TileBuilder {
             return;
         };
         painter.cuboid(matrix, [-4.0, -8.0, -4.0], [8.0, 8.0, 8.0], (0.0, 0.0), 0.0);
-        if kind == HUMAN_SKULL {
+        if kind == PLAYER_SKULL {
             painter.cuboid(
                 matrix,
                 [-4.0, -8.0, -4.0],
@@ -1474,19 +1473,17 @@ mod tests {
         world.tiles.set_data(
             [1, 5, 1],
             TileData::Skull {
-                kind: HUMAN_SKULL,
+                kind: PLAYER_SKULL,
                 rotation: 4,
-                owner: None,
-                texture: Some("http://textures.minecraft.net/texture/ab".into()),
+                owner: Some(mako_world::SkullOwner::Name("head".into())),
             },
         );
         world.tiles.set_data(
             [2, 5, 1],
             TileData::Skull {
-                kind: HUMAN_SKULL,
+                kind: PLAYER_SKULL,
                 rotation: 4,
                 owner: None,
-                texture: None,
             },
         );
         let builder = TileBuilder::new(sheet_with(&["skull/human"]));

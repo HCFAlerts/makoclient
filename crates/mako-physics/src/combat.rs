@@ -507,8 +507,8 @@ impl Clicker {
                     (pos[2] - origin[2]) as f32,
                 ];
                 out.push(ClickAction::InteractAt { id, hit });
-                let entity = world.entities.get(id).copied();
-                if entity.is_some_and(|entity| is_posable_armor_stand(&entity)) {
+                let entity = world.entities.get(id);
+                if entity.is_some_and(is_posable_armor_stand) {
                     return;
                 }
                 out.push(ClickAction::Interact { id });
@@ -521,7 +521,10 @@ impl Clicker {
                 }) {
                     out.push(ClickAction::Swing);
                 }
-                if entity.is_some_and(|entity| self.interact(world, id, &entity, env)) {
+                if entity
+                    .cloned()
+                    .is_some_and(|entity| self.interact(world, id, &entity, env))
+                {
                     use_item = false;
                 }
                 if let Some([yaw, pitch]) = self.turn.take() {
@@ -2361,6 +2364,7 @@ mod sound_tests {
             tag_hash: 0,
             raw_tag: None,
             dye: None,
+            skull_owner: None,
         }
     }
 

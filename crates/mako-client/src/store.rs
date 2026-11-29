@@ -1,22 +1,25 @@
 use std::sync::OnceLock;
 
+use crate::cosmetics::CapeChoice;
+
 pub const SHOP: &str = "https://makoclient.com";
 pub const CAPE_W: usize = 10;
 pub const CAPE_H: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preview {
-    Beta,
-    Cape,
+pub enum Offer {
+    Buy(&'static str),
+    Code,
+    Soon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub name: &'static str,
     pub detail: &'static str,
-    pub price: &'static str,
+    pub offer: Offer,
     pub page: &'static str,
-    pub preview: Preview,
+    pub cape: Option<CapeChoice>,
     pub grant: &'static str,
 }
 
@@ -24,52 +27,129 @@ impl Item {
     pub fn owned(&self) -> bool {
         crate::cosmetics::owned().is_some_and(|owned| owned.has(self.grant))
     }
+
+    pub fn buyable(&self) -> Option<&'static str> {
+        (matches!(self.offer, Offer::Buy(_)) && !self.owned()).then_some(self.page)
+    }
+
+    pub fn note(&self) -> &'static str {
+        match self.offer {
+            Offer::Buy(price) => price,
+            Offer::Code => "With a code",
+            Offer::Soon => "Soon",
+        }
+    }
 }
 
-pub const ITEMS: [Item; 2] = [
+const fn cape(
+    name: &'static str,
+    detail: &'static str,
+    offer: Offer,
+    page: &'static str,
+    cape: CapeChoice,
+    grant: &'static str,
+) -> Item {
+    Item {
+        name,
+        detail,
+        offer,
+        page,
+        cape: Some(cape),
+        grant,
+    }
+}
+
+pub const ITEMS: [Item; 7] = [
     Item {
         name: "Beta access",
-        detail: "Play Mako Client before the public release.",
-        price: "15 USD",
+        detail: "Play before the public release.",
+        offer: Offer::Buy("15 USD"),
         page: "beta",
-        preview: Preview::Beta,
+        cape: None,
         grant: crate::cosmetics::BETA,
     },
-    Item {
-        name: "Mako Beta cape",
-        detail: "Comes with beta access.",
-        price: "With beta",
-        page: "beta",
-        preview: Preview::Cape,
-        grant: "mako_beta",
-    },
+    cape(
+        "Mako Beta cape",
+        "Comes with beta access.",
+        Offer::Buy("With beta"),
+        "beta",
+        CapeChoice::MakoBeta,
+        "mako_beta",
+    ),
+    cape(
+        "Invited cape",
+        "For players a friend invited.",
+        Offer::Code,
+        "",
+        CapeChoice::Invited,
+        "mako_invited",
+    ),
+    cape(
+        "Abyss cape",
+        "A light in the deep.",
+        Offer::Soon,
+        "",
+        CapeChoice::Abyss,
+        "mako_abyss",
+    ),
+    cape(
+        "Koi cape",
+        "Swims upstream.",
+        Offer::Soon,
+        "",
+        CapeChoice::Koi,
+        "mako_koi",
+    ),
+    cape(
+        "Storm cape",
+        "Thunder over open water.",
+        Offer::Soon,
+        "",
+        CapeChoice::Storm,
+        "mako_storm",
+    ),
+    cape(
+        "Sunset cape",
+        "The last light of the day.",
+        Offer::Soon,
+        "",
+        CapeChoice::Sunset,
+        "mako_sunset",
+    ),
 ];
 
-pub fn cape_back() -> &'static [(u8, u8, u32)] {
-    static PIXELS: OnceLock<Vec<(u8, u8, u32)>> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        let Some((_, bytes)) = crate::cosmetics::CapeChoice::MakoBeta.texture() else {
-            return Vec::new();
-        };
-        let Ok(image) = mako_assets::player_cape(bytes) else {
-            return Vec::new();
-        };
-        let mut pixels = Vec::with_capacity(CAPE_W * CAPE_H);
-        for y in 0..CAPE_H {
-            for x in 0..CAPE_W {
-                let at = ((y + 1) * image.width as usize + x + 1) * 4;
-                let Some(texel) = image.rgba.get(at..at + 4) else {
-                    continue;
-                };
-                if texel[3] >= 128 {
-                    let color =
-                        u32::from(texel[0]) << 16 | u32::from(texel[1]) << 8 | u32::from(texel[2]);
-                    pixels.push((x as u8, y as u8, color));
-                }
+type Pixels = Vec<(u8, u8, u32)>;
+
+pub fn cape_back(choice: CapeChoice) -> &'static [(u8, u8, u32)] {
+    static PIXELS: OnceLock<Vec<(CapeChoice, Pixels)>> = OnceLock::new();
+    PIXELS
+        .get_or_init(|| {
+            CapeChoice::ALL
+                .into_iter()
+                .map(|choice| (choice, back_pixels(choice).unwrap_or_default()))
+                .collect()
+        })
+        .iter()
+        .find(|(known, _)| *known == choice)
+        .map_or(&[], |(_, pixels)| pixels)
+}
+
+fn back_pixels(choice: CapeChoice) -> Option<Pixels> {
+    let (_, bytes) = choice.texture()?;
+    let image = mako_assets::player_cape(bytes).ok()?;
+    let mut pixels = Vec::with_capacity(CAPE_W * CAPE_H);
+    for y in 0..CAPE_H {
+        for x in 0..CAPE_W {
+            let at = ((y + 1) * image.width as usize + x + 1) * 4;
+            let texel = image.rgba.get(at..at + 4)?;
+            if texel[3] >= 128 {
+                let color =
+                    u32::from(texel[0]) << 16 | u32::from(texel[1]) << 8 | u32::from(texel[2]);
+                pixels.push((x as u8, y as u8, color));
             }
         }
-        pixels
-    })
+    }
+    Some(pixels)
 }
 
 pub fn checkout_url(page: &str, player: &str) -> String {
@@ -111,7 +191,10 @@ mod tests {
 
     #[test]
     fn the_cape_preview_has_pixels() {
-        assert!(cape_back().len() > CAPE_W * CAPE_H / 2);
+        for choice in CapeChoice::ALL.into_iter().skip(1) {
+            assert!(cape_back(choice).len() > CAPE_W * CAPE_H / 2, "{choice:?}");
+        }
+        assert!(cape_back(CapeChoice::None).is_empty());
     }
 
     #[test]
@@ -121,11 +204,23 @@ mod tests {
     }
 
     #[test]
-    fn every_item_points_to_a_shop_page() {
-        assert!(
-            ITEMS
-                .iter()
-                .all(|item| !item.page.is_empty() && !item.price.is_empty())
-        );
+    fn only_items_with_a_price_open_the_shop() {
+        for item in ITEMS {
+            let sold = matches!(item.offer, Offer::Buy(_));
+            assert_eq!(!item.page.is_empty(), sold, "{}", item.name);
+            assert!(!item.note().is_empty());
+            if let Some(cape) = item.cape {
+                assert_eq!(cape.item(), Some(item.grant));
+            }
+        }
+        for choice in CapeChoice::ALL.into_iter().skip(1) {
+            assert_eq!(
+                ITEMS
+                    .iter()
+                    .filter(|item| item.cape == Some(choice))
+                    .count(),
+                1
+            );
+        }
     }
 }

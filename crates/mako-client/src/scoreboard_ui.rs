@@ -258,14 +258,18 @@ pub fn columns(count: usize) -> (usize, usize) {
 }
 
 pub fn draw_badge(ui: &mut Ui, x: f32, y: f32, alpha: f32) {
+    draw_badge_scaled(ui, (x, y), 1.0, alpha);
+}
+
+pub fn draw_badge_scaled(ui: &mut Ui, (x, y): (f32, f32), scale: f32, alpha: f32) {
     for (shift, shade) in [(1.0, 0.25), (0.0, 1.0)] {
         for run in BADGE_RUNS {
             let [r, g, b, a] = run.color;
             ui.rect(
-                x + run.x + shift,
-                y + run.y + shift,
-                run.width,
-                1.0,
+                x + (run.x + shift) * scale,
+                y + (run.y + shift) * scale,
+                run.width * scale,
+                run.height * scale,
                 [r * shade, g * shade, b * shade, a * alpha],
                 0.0,
             );

@@ -361,7 +361,9 @@ impl Particles {
             if !matches!(entity.kind, EntityKind::Player { .. }) || !entity.is_using_item() {
                 continue;
             }
-            let held = entity.equipment[SLOT_HELD].map(|worn| (worn.item, worn.damage));
+            let held = entity.equipment[SLOT_HELD]
+                .as_ref()
+                .map(|worn| (worn.item, worn.damage));
             let state = self.eating.entry(id).or_insert(Eating {
                 item: held.unwrap_or_default(),
                 count: held

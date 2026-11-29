@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copy of `standard/host/peakstone-host` from the Peakstone repository (commit 5d1f876d), kept identical so a mod
+# runs the same in Mako as in any other launcher. Update by copying the folder again; do not edit here.
+[package]
+name = "peakstone-host"
+version = "0.1.0"
+description = "Run Peakstone Rust Minecraft mods (peakstone:mods@1.0.0) in any Rust launcher"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+
+[lints]
+workspace = true

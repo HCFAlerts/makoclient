@@ -1,0 +1,1140 @@
+//! Peakstone mods in the game: the catalog mods and the player's own packages the launcher stored under
+//! `<config>/peakstone`, run with `peakstone-host` exactly as the standard `peakstone:mods@1.0.0` says. Each mod
+//! draws in its own HUD area, sees only the permissions it declared, and a server can turn any of them off with the
+//! id `peakstone:<id>`.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, PoisonError};
+
+use mako_mods::{ModConfig, PEAKSTONE_PREFIX, Placement};
+use mako_peakstone::http::{Http, base_url};
+use mako_peakstone::mods::{self, Catalog, Folders, Installed, import_drops, installed_packages};
+use mako_peakstone::store::write_atomic;
+use mako_render::{Ui, rgba};
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
+use mako_world::item_data::max_damage;
+use mako_world::{Effects, Inventory};
+use peakstone_host::{
+    ArmorPiece, ArmorSlot, Bind, Button, CallError, Clicks, Color, Durability, Effect, Event, Host,
+    Mod, Permission, Rotation, Runtime, Size, Vec3,
+};
+use winit::keyboard::KeyCode;
+
+use crate::font::{BitmapFont, LINE};
+use crate::hud_mods;
+use crate::items::ItemIcons;
+use crate::widgets::Rect;
+
+pub const GAME_VERSION: &str = "1.8.9";
+const DEFAULT_AREA: Size = Size {
+    width: 100,
+    height: 20,
+};
+const MAX_AREA: Size = Size {
+    width: 320,
+    height: 180,
+};
+const MARGIN: f32 = 2.0;
+const GAP: f32 = 4.0;
+const NO_END: i32 = 32767;
+/// Ids of mods the player turned off in the Peakstone menu.
+const DISABLED_FILE: &str = "disabled.json";
+
+/// What every mod may read this frame. Filled by the game before each call.
+#[derive(Debug, Default)]
+pub struct Frame {
+    pub fps: u32,
+    pub cps: Clicks,
+    pub armor: Vec<ArmorPiece>,
+    pub effects: Vec<Effect>,
+    pub position: Option<Vec3>,
+    pub facing: Option<Rotation>,
+    pub down: HashSet<Button>,
+    pub typing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Draw {
+    Rect {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        color: Color,
+    },
+    Text {
+        text: String,
+        x: i32,
+        y: i32,
+        color: Color,
+        shadow: bool,
+    },
+    Item {
+        item: u16,
+        x: i32,
+        y: i32,
+    },
+}
+
+/// The game side of one mod. The library calls it only for the permissions the mod declared.
+pub struct GameHost {
+    frame: Rc<RefCell<Frame>>,
+    font: BitmapFont,
+    area: Size,
+    draws: Vec<Draw>,
+    settings: BTreeMap<String, String>,
+    settings_file: Option<PathBuf>,
+    settings_changed: bool,
+}
+
+impl GameHost {
+    fn save_settings(&mut self) {
+        if !self.settings_changed {
+            return;
+        }
+        self.settings_changed = false;
+        if let Some(file) = &self.settings_file
+            && let Ok(json) = serde_json::to_vec(&self.settings)
+        {
+            let _ = write_atomic(file, &json);
+        }
+    }
+}
+
+fn clamp_size(size: Size) -> Size {
+    Size {
+        width: size.width.clamp(1, MAX_AREA.width),
+        height: size.height.clamp(1, MAX_AREA.height),
+    }
+}
+
+impl Host for GameHost {
+    fn area(&mut self) -> Size {
+        self.area
+    }
+
+    fn request_size(&mut self, size: Size) {
+        self.area = clamp_size(size);
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
+        self.draws.push(Draw::Rect {
+            x,
+            y,
+            width,
+            height,
+            color,
+        });
+    }
+
+    fn draw_text(&mut self, text: &str, x: i32, y: i32, color: Color, shadow: bool) {
+        self.draws.push(Draw::Text {
+            text: text.to_owned(),
+            x,
+            y,
+            color,
+            shadow,
+        });
+    }
+
+    fn text_width(&mut self, text: &str) -> u32 {
+        self.font.width(text).ceil().max(0.0) as u32
+    }
+
+    fn line_height(&mut self) -> u32 {
+        LINE as u32
+    }
+
+    fn draw_item(&mut self, item: &str, x: i32, y: i32) {
+        if let Some(item) = crate::chat_item::item_id(item) {
+            self.draws.push(Draw::Item { item, x, y });
+        }
+    }
+
+    fn is_down(&mut self, button: Button) -> bool {
+        let frame = self.frame.borrow();
+        !frame.typing && frame.down.contains(&button)
+    }
+
+    fn text_field_focused(&mut self) -> bool {
+        self.frame.borrow().typing
+    }
+
+    fn bind_registered(&mut self, _: &Bind) {}
+
+    fn fps(&mut self) -> u32 {
+        self.frame.borrow().fps
+    }
+
+    fn cps(&mut self) -> Clicks {
+        self.frame.borrow().cps
+    }
+
+    fn armor(&mut self) -> Vec<ArmorPiece> {
+        self.frame.borrow().armor.clone()
+    }
+
+    fn effects(&mut self) -> Vec<Effect> {
+        self.frame.borrow().effects.clone()
+    }
+
+    fn position(&mut self) -> Option<Vec3> {
+        self.frame.borrow().position
+    }
+
+    fn facing(&mut self) -> Option<Rotation> {
+        self.frame.borrow().facing
+    }
+
+    fn config_get(&mut self, key: &str) -> Option<String> {
+        self.settings.get(key).cloned()
+    }
+
+    fn config_set(&mut self, key: &str, value: &str) {
+        self.settings.insert(key.to_owned(), value.to_owned());
+        self.settings_changed = true;
+    }
+
+    fn config_remove(&mut self, key: &str) {
+        self.settings_changed |= self.settings.remove(key).is_some();
+    }
+
+    fn config_keys(&mut self) -> Vec<String> {
+        self.settings.keys().cloned().collect()
+    }
+}
+
+/// One installed mod as the Peakstone menu shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub local: bool,
+    pub enabled: bool,
+    pub permissions: Vec<String>,
+    /// Why the mod is not running: refused at load, stopped by a trap or a limit.
+    pub problem: Option<String>,
+}
+
+struct Slot {
+    status: Status,
+    /// `peakstone:<id>`: the id servers turn the mod off with and the HUD editor places it by.
+    element: &'static str,
+    label: &'static str,
+    module: Option<Mod<GameHost>>,
+}
+
+/// A Peakstone mod's HUD area as the HUD editor sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub size: (f32, f32),
+}
+
+/// Keeps each distinct element id and mod name once for the life of the game, so the HUD editor can hold them
+/// like the built-in mod ids.
+fn intern(text: &str) -> &'static str {
+    static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&known) = seen.get(text) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    seen.insert(kept);
+    kept
+}
+
+/// Where each area goes: its saved placement, or else stacked down the right edge at full size, in order.
+pub fn layout(
+    config: &ModConfig,
+    areas: &[Area],
+    (screen, base): ((f32, f32), f32),
+    out: &mut Vec<(&'static str, Rect, f32)>,
+) {
+    let mut y = MARGIN;
+    for area in areas {
+        let (w, h) = area.size;
+        let placed = match config.placement(area.id) {
+            Some(p) => {
+                let scale = hud_mods::snapped_scale(p.scale, base);
+                let rect = hud_mods::element_rect(Placement { scale, ..p }, area.size, screen);
+                (rect, scale)
+            }
+            None => {
+                let rect = Rect::new((screen.0 - w - MARGIN).round(), y, w, h);
+                y += h + GAP;
+                (rect, 1.0)
+            }
+        };
+        out.push((area.id, placed.0, placed.1));
+    }
+}
+
+impl Slot {
+    fn running(&self) -> bool {
+        self.status.enabled && self.module.as_ref().is_some_and(Mod::is_active)
+    }
+
+    fn has(&self, permission: Permission) -> bool {
+        self.module
+            .as_ref()
+            .is_some_and(|m| m.permissions().contains(&permission))
+    }
+
+    fn call(
+        &mut self,
+        what: impl FnOnce(&mut Mod<GameHost>) -> Result<(), CallError>,
+    ) -> Option<String> {
+        let module = self.module.as_mut()?;
+        let result = what(module);
+        module.host_mut().save_settings();
+        match result {
+            Ok(()) => None,
+            Err(error) => {
+                let message = format!("{} stopped: {error}", self.status.name);
+                self.status.problem = Some(error.to_string());
+                Some(message)
+            }
+        }
+    }
+}
+
+pub struct PeakstoneMods {
+    runtime: Runtime,
+    folders: Option<Folders>,
+    frame: Rc<RefCell<Frame>>,
+    slots: Vec<Slot>,
+    disabled: HashSet<String>,
+    in_world: bool,
+    messages: Vec<String>,
+    areas: Vec<Area>,
+    drawn: Vec<usize>,
+    rects: Vec<(&'static str, Rect, f32)>,
+}
+
+fn load_settings(file: &PathBuf) -> BTreeMap<String, String> {
+    fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+impl PeakstoneMods {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        let folders = root.map(|r| Folders::at(&r));
+        let disabled = folders
+            .as_ref()
+            .and_then(|f| fs::read(f.settings.join(DISABLED_FILE)).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            runtime: Runtime::default(),
+            folders,
+            frame: Rc::new(RefCell::new(Frame::default())),
+            slots: Vec::new(),
+            disabled,
+            in_world: false,
+            messages: Vec::new(),
+            areas: Vec::new(),
+            drawn: Vec::new(),
+            rects: Vec::new(),
+        }
+    }
+
+    pub fn folders(&self) -> Option<&Folders> {
+        self.folders.as_ref()
+    }
+
+    /// Adds dropped packages, then loads every installed mod again, so new and changed files take effect without
+    /// restarting the game. Mods keep their saved settings.
+    pub fn reload(&mut self, font: &BitmapFont) {
+        for slot in &mut self.slots {
+            if let Some(module) = slot.module.as_mut() {
+                module.host_mut().save_settings();
+            }
+        }
+        self.slots.clear();
+        let Some(folders) = self.folders.clone() else {
+            return;
+        };
+        for (file, result) in import_drops(&folders, GAME_VERSION) {
+            match result {
+                Ok(name) => self.messages.push(format!("Added {name}.")),
+                Err(error) => self.messages.push(format!("{file}: {error}")),
+            }
+        }
+        for package in installed_packages(&folders, GAME_VERSION) {
+            let slot = self.load(&folders, package, font);
+            self.slots.push(slot);
+        }
+        if self.in_world {
+            self.broadcast(Event::WorldJoined);
+        }
+    }
+
+    fn load(&mut self, folders: &Folders, package: Installed, font: &BitmapFont) -> Slot {
+        let manifest = package.manifest;
+        let enabled = !self.disabled.contains(&manifest.id);
+        let mut status = Status {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            local: package.local,
+            enabled,
+            permissions: manifest.permissions.clone(),
+            problem: None,
+        };
+        let element = intern(&format!("{PEAKSTONE_PREFIX}{}", manifest.id));
+        let label = intern(&manifest.name);
+        let settings_file = folders.settings.join(format!("{}.json", manifest.id));
+        let host = GameHost {
+            frame: Rc::clone(&self.frame),
+            font: font.clone(),
+            area: DEFAULT_AREA,
+            draws: Vec::new(),
+            settings: load_settings(&settings_file),
+            settings_file: Some(settings_file),
+            settings_changed: false,
+        };
+        let module = match self
+            .runtime
+            .load(&package.wasm, &manifest.permissions, host)
+        {
+            Ok(module) => module,
+            Err(error) => {
+                status.problem = Some(error.to_string());
+                self.messages
+                    .push(format!("{} was not loaded: {error}", manifest.name));
+                return Slot {
+                    status,
+                    element,
+                    label,
+                    module: None,
+                };
+            }
+        };
+        let mut slot = Slot {
+            status,
+            element,
+            label,
+            module: Some(module),
+        };
+        if let Some(message) = slot.call(Mod::init) {
+            self.messages.push(message);
+        }
+        slot
+    }
+
+    pub fn statuses(&self) -> Vec<Status> {
+        self.slots.iter().map(|s| s.status.clone()).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if enabled {
+            self.disabled.remove(id);
+        } else {
+            self.disabled.insert(id.to_owned());
+        }
+        for slot in self.slots.iter_mut().filter(|s| s.status.id == id) {
+            slot.status.enabled = enabled;
+        }
+        if let Some(folders) = &self.folders {
+            let mut ids: Vec<&String> = self.disabled.iter().collect();
+            ids.sort();
+            if let Ok(json) = serde_json::to_vec(&ids) {
+                let _ = write_atomic(&folders.settings.join(DISABLED_FILE), &json);
+            }
+        }
+    }
+
+    pub fn note(&mut self, message: String) {
+        self.messages.push(message);
+    }
+
+    /// Messages for the player since the last call: mods added, refused or stopped.
+    pub fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
+    }
+
+    pub fn frame_mut(&self) -> std::cell::RefMut<'_, Frame> {
+        self.frame.borrow_mut()
+    }
+
+    fn each_running(
+        &mut self,
+        allows: &dyn Fn(&str) -> bool,
+        mut call: impl FnMut(&mut Slot) -> Option<String>,
+    ) {
+        for slot in &mut self.slots {
+            if slot.running()
+                && allows(slot.element)
+                && let Some(message) = call(slot)
+            {
+                self.messages.push(message);
+            }
+        }
+    }
+
+    fn broadcast(&mut self, event: Event) {
+        self.each_running(&|_| true, |slot| slot.call(|m| m.on_event(event)));
+    }
+
+    pub fn world_joined(&mut self) {
+        self.in_world = true;
+        self.broadcast(Event::WorldJoined);
+    }
+
+    pub fn world_left(&mut self) {
+        if !self.in_world {
+            return;
+        }
+        self.in_world = false;
+        self.frame.borrow_mut().down.clear();
+        self.broadcast(Event::WorldLeft);
+    }
+
+    pub fn tick(&mut self, ticks: u32, allows: &dyn Fn(&str) -> bool) {
+        for _ in 0..ticks.min(10) {
+            self.each_running(allows, |slot| slot.call(Mod::tick));
+        }
+    }
+
+    /// A key or mouse button changed. Mods with `input` get the event and their key binds fire.
+    pub fn button(&mut self, button: Button, pressed: bool, allows: &dyn Fn(&str) -> bool) {
+        {
+            let mut frame = self.frame.borrow_mut();
+            if pressed {
+                frame.down.insert(button);
+            } else {
+                frame.down.remove(&button);
+            }
+            if frame.typing {
+                return;
+            }
+        }
+        let event = if pressed {
+            Event::ButtonPressed(button)
+        } else {
+            Event::ButtonReleased(button)
+        };
+        self.each_running(allows, |slot| {
+            if !slot.has(Permission::Input) {
+                return None;
+            }
+            let binds: Vec<u32> = slot
+                .module
+                .as_ref()
+                .map(|m| {
+                    m.binds()
+                        .iter()
+                        .filter(|b| b.default_button == Some(button))
+                        .map(|b| b.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            slot.call(|m| {
+                m.on_event(event)?;
+                for id in binds {
+                    m.on_event(if pressed {
+                        Event::BindPressed(id)
+                    } else {
+                        Event::BindReleased(id)
+                    })?;
+                }
+                Ok(())
+            })
+        });
+    }
+
+    /// Runs `render` for every mod with `hud` and draws what it asked for in its area, where the player placed it
+    /// in the HUD editor or else stacked down the right edge.
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        items: &ItemIcons,
+        allows: &dyn Fn(&str) -> bool,
+        config: &ModConfig,
+    ) {
+        self.areas.clear();
+        self.drawn.clear();
+        let mut messages = Vec::new();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if !slot.running() || !slot.has(Permission::Hud) || !allows(slot.element) {
+                continue;
+            }
+            if let Some(module) = slot.module.as_mut() {
+                module.host_mut().draws.clear();
+            }
+            if let Some(message) = slot.call(Mod::render) {
+                messages.push(message);
+                continue;
+            }
+            let Some(module) = slot.module.as_mut() else {
+                continue;
+            };
+            let area = module.host_mut().area;
+            self.areas.push(Area {
+                id: slot.element,
+                name: slot.label,
+                size: (area.width as f32, area.height as f32),
+            });
+            self.drawn.push(index);
+        }
+        self.messages.extend(messages);
+        self.rects.clear();
+        layout(
+            config,
+            &self.areas,
+            (ui.size(), ui.scale()),
+            &mut self.rects,
+        );
+        let base = ui.scale();
+        for (&index, &(_, rect, scale)) in self.drawn.iter().zip(&self.rects) {
+            let Some(module) = self.slots.get_mut(index).and_then(|s| s.module.as_mut()) else {
+                continue;
+            };
+            ui.set_scale(base * scale);
+            let origin = (rect.x / scale, rect.y / scale);
+            let size = (rect.w / scale, rect.h / scale);
+            paint(ui, font, items, origin, size, &module.host_mut().draws);
+            ui.set_scale(base);
+        }
+    }
+
+    /// The areas drawn in the last frame, for the HUD editor.
+    pub fn areas(&self) -> &[Area] {
+        &self.areas
+    }
+
+    /// Saves every mod's settings, for example when the game closes.
+    pub fn save(&mut self) {
+        for slot in &mut self.slots {
+            if let Some(module) = slot.module.as_mut() {
+                module.host_mut().save_settings();
+            }
+        }
+    }
+}
+
+/// A finished background job of the Peakstone page.
+pub enum Done {
+    Catalog(Result<Catalog, String>),
+    Installed(Result<String, String>),
+}
+
+/// Loads the catalog, or installs one mod, on its own thread so the game never waits on the network.
+pub fn spawn(folders: Folders, install: Option<String>) -> Receiver<Done> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let http = Http::new(concat!("MakoClient/", env!("CARGO_PKG_VERSION")));
+        let done = match install {
+            Some(id) => Done::Installed(http.and_then(|h| {
+                mods::install(&folders, &h, &id, GAME_VERSION).map_err(|e| e.to_string())
+            })),
+            None => Done::Catalog(http.and_then(|h| {
+                mods::load(&folders, &h, &base_url(), GAME_VERSION).map_err(|e| e.to_string())
+            })),
+        };
+        let _ = tx.send(done);
+    });
+    rx
+}
+
+fn color(rgba_value: Color) -> mako_render::Color {
+    rgba(rgba_value >> 8, (rgba_value & 0xff) as f32 / 255.0)
+}
+
+fn paint(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    items: &ItemIcons,
+    (ox, oy): (f32, f32),
+    (w, h): (f32, f32),
+    draws: &[Draw],
+) {
+    ui.set_clip(Some((ox, oy, w, h)));
+    for draw in draws {
+        match draw {
+            Draw::Rect {
+                x,
+                y,
+                width,
+                height,
+                color: c,
+            } => ui.rect(
+                ox + *x as f32,
+                oy + *y as f32,
+                *width as f32,
+                *height as f32,
+                color(*c),
+                0.0,
+            ),
+            Draw::Text {
+                text,
+                x,
+                y,
+                color: c,
+                shadow,
+            } => {
+                let (x, y) = (ox + *x as f32, oy + *y as f32);
+                if *shadow {
+                    font.draw(ui, x, y, text, color(*c));
+                } else {
+                    font.draw_flat(ui, x, y, text, color(*c));
+                }
+            }
+            Draw::Item { item, x, y } => {
+                let stack = mako_world::ItemStack::new(*item, 1, 0);
+                items.draw(ui, ox + *x as f32, oy + *y as f32, &stack);
+            }
+        }
+    }
+    ui.set_clip(None);
+}
+
+const ARMOR_ORDER: [ArmorSlot; ARMOR_SLOTS] = [
+    ArmorSlot::Head,
+    ArmorSlot::Chest,
+    ArmorSlot::Legs,
+    ArmorSlot::Feet,
+];
+
+pub fn armor(inventory: &Inventory) -> Vec<ArmorPiece> {
+    ARMOR_ORDER
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &slot)| {
+            let stack = inventory.slot(ARMOR_START + i)?;
+            let item = format!("minecraft:{}", crate::chat_item::registry_name(stack.item)?);
+            let max = max_damage(stack.item);
+            let durability = (max > 0).then(|| Durability {
+                left: u32::from(max).saturating_sub(stack.damage.max(0) as u32),
+                max: u32::from(max),
+            });
+            Some(ArmorPiece {
+                slot,
+                item,
+                durability,
+            })
+        })
+        .collect()
+}
+
+pub fn effects(effects: &Effects) -> Vec<Effect> {
+    effects
+        .iter()
+        .filter_map(|e| {
+            Some(Effect {
+                id: format!("minecraft:{}", crate::commands::effect_registry_name(e.id)?),
+                level: (i16::from(e.amplifier) + 1).clamp(1, 255) as u8,
+                ticks_left: (e.duration < NO_END).then(|| e.duration.max(0) as u32),
+            })
+        })
+        .collect()
+}
+
+/// The USB HID usage id of a key, as the standard names keys.
+pub fn hid(code: KeyCode) -> Option<u16> {
+    use KeyCode as K;
+    let letters = [
+        K::KeyA,
+        K::KeyB,
+        K::KeyC,
+        K::KeyD,
+        K::KeyE,
+        K::KeyF,
+        K::KeyG,
+        K::KeyH,
+        K::KeyI,
+        K::KeyJ,
+        K::KeyK,
+        K::KeyL,
+        K::KeyM,
+        K::KeyN,
+        K::KeyO,
+        K::KeyP,
+        K::KeyQ,
+        K::KeyR,
+        K::KeyS,
+        K::KeyT,
+        K::KeyU,
+        K::KeyV,
+        K::KeyW,
+        K::KeyX,
+        K::KeyY,
+        K::KeyZ,
+    ];
+    if let Some(i) = letters.iter().position(|&k| k == code) {
+        return Some(4 + i as u16);
+    }
+    let digits = [
+        K::Digit1,
+        K::Digit2,
+        K::Digit3,
+        K::Digit4,
+        K::Digit5,
+        K::Digit6,
+        K::Digit7,
+        K::Digit8,
+        K::Digit9,
+        K::Digit0,
+    ];
+    if let Some(i) = digits.iter().position(|&k| k == code) {
+        return Some(30 + i as u16);
+    }
+    let function = [
+        K::F1,
+        K::F2,
+        K::F3,
+        K::F4,
+        K::F5,
+        K::F6,
+        K::F7,
+        K::F8,
+        K::F9,
+        K::F10,
+        K::F11,
+        K::F12,
+    ];
+    if let Some(i) = function.iter().position(|&k| k == code) {
+        return Some(58 + i as u16);
+    }
+    let numpad = [
+        K::Numpad1,
+        K::Numpad2,
+        K::Numpad3,
+        K::Numpad4,
+        K::Numpad5,
+        K::Numpad6,
+        K::Numpad7,
+        K::Numpad8,
+        K::Numpad9,
+        K::Numpad0,
+    ];
+    if let Some(i) = numpad.iter().position(|&k| k == code) {
+        return Some(89 + i as u16);
+    }
+    Some(match code {
+        K::Enter => 40,
+        K::Escape => 41,
+        K::Backspace => 42,
+        K::Tab => 43,
+        K::Space => 44,
+        K::Minus => 45,
+        K::Equal => 46,
+        K::BracketLeft => 47,
+        K::BracketRight => 48,
+        K::Backslash => 49,
+        K::Semicolon => 51,
+        K::Quote => 52,
+        K::Backquote => 53,
+        K::Comma => 54,
+        K::Period => 55,
+        K::Slash => 56,
+        K::CapsLock => 57,
+        K::PrintScreen => 70,
+        K::ScrollLock => 71,
+        K::Pause => 72,
+        K::Insert => 73,
+        K::Home => 74,
+        K::PageUp => 75,
+        K::Delete => 76,
+        K::End => 77,
+        K::PageDown => 78,
+        K::ArrowRight => 79,
+        K::ArrowLeft => 80,
+        K::ArrowDown => 81,
+        K::ArrowUp => 82,
+        K::NumLock => 83,
+        K::NumpadDivide => 84,
+        K::NumpadMultiply => 85,
+        K::NumpadSubtract => 86,
+        K::NumpadAdd => 87,
+        K::NumpadEnter => 88,
+        K::NumpadDecimal => 99,
+        K::IntlBackslash => 100,
+        K::ControlLeft => 224,
+        K::ShiftLeft => 225,
+        K::AltLeft => 226,
+        K::SuperLeft => 227,
+        K::ControlRight => 228,
+        K::ShiftRight => 229,
+        K::AltRight => 230,
+        K::SuperRight => 231,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_use_hid_usage_ids() {
+        assert_eq!(hid(KeyCode::KeyA), Some(4));
+        assert_eq!(hid(KeyCode::KeyZ), Some(29));
+        assert_eq!(hid(KeyCode::Digit1), Some(30));
+        assert_eq!(hid(KeyCode::Digit0), Some(39));
+        assert_eq!(hid(KeyCode::Space), Some(44));
+        assert_eq!(hid(KeyCode::F12), Some(69));
+        assert_eq!(hid(KeyCode::Numpad0), Some(98));
+        assert_eq!(hid(KeyCode::ShiftRight), Some(229));
+        assert_eq!(hid(KeyCode::Fn), None);
+    }
+
+    #[test]
+    fn colors_are_rrggbbaa() {
+        let c = color(0xff000080);
+        assert!((c[0] - 1.0).abs() < 1e-6 && c[1] == 0.0 && c[2] == 0.0);
+        assert!((c[3] - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn areas_stay_within_the_limits() {
+        assert_eq!(
+            clamp_size(Size {
+                width: 0,
+                height: 9999
+            }),
+            Size {
+                width: 1,
+                height: 180
+            }
+        );
+    }
+
+    #[test]
+    fn unplaced_areas_stack_down_the_right_edge_and_placed_ones_keep_their_spot() {
+        let areas = [
+            Area {
+                id: "peakstone:a",
+                name: "A",
+                size: (100.0, 20.0),
+            },
+            Area {
+                id: "peakstone:b",
+                name: "B",
+                size: (50.0, 10.0),
+            },
+            Area {
+                id: "peakstone:c",
+                name: "C",
+                size: (60.0, 30.0),
+            },
+        ];
+        let screen = (640.0, 360.0);
+        let mut config = ModConfig::default();
+        let mut out = Vec::new();
+        layout(&config, &areas, (screen, 2.0), &mut out);
+        assert_eq!(
+            out,
+            vec![
+                ("peakstone:a", Rect::new(538.0, 2.0, 100.0, 20.0), 1.0),
+                ("peakstone:b", Rect::new(588.0, 26.0, 50.0, 10.0), 1.0),
+                ("peakstone:c", Rect::new(578.0, 40.0, 60.0, 30.0), 1.0),
+            ]
+        );
+
+        let placed = Placement {
+            x: 0.0,
+            y: 1.0,
+            scale: 2.0,
+        };
+        config.set_placement("peakstone:a", Some(placed));
+        out.clear();
+        layout(&config, &areas, (screen, 2.0), &mut out);
+        assert_eq!(
+            out[0],
+            (
+                "peakstone:a",
+                hud_mods::element_rect(placed, (100.0, 20.0), screen),
+                2.0
+            )
+        );
+        assert_eq!(out[0].1.y + out[0].1.h, screen.1 - MARGIN);
+        assert_eq!(out[1].1, Rect::new(588.0, 2.0, 50.0, 10.0));
+        assert_eq!(out[2].1, Rect::new(578.0, 16.0, 60.0, 30.0));
+    }
+
+    #[test]
+    fn interned_ids_are_kept_once() {
+        let a = intern(&format!("{PEAKSTONE_PREFIX}same"));
+        let b = intern("peakstone:same");
+        assert!(std::ptr::eq(a, b));
+    }
+
+    #[test]
+    fn a_folder_without_mods_loads_nothing_and_says_nothing() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.reload(&BitmapFont::from_atlas(&[]));
+        assert!(mods.is_empty());
+        assert!(mods.take_messages().is_empty());
+        mods.world_joined();
+        mods.tick(3, &|_| true);
+        mods.world_left();
+    }
+
+    const DRAWING_MOD: &str = r#"(module
+      (import "peakstone:mods/hud@1.0.0" "fill-rect" (func $fill_rect (param i32 i32 i32 i32 i32)))
+      (import "peakstone:mods/config@1.0.0" "set" (func $config_set (param i32 i32 i32 i32 i32)))
+      (memory (export "memory") 2)
+      (global $heap (mut i32) (i32.const 65536))
+      (data (i32.const 64) "scale")
+      (data (i32.const 72) "2")
+      (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+        (local $p i32)
+        (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                               (i32.sub (i32.const 0) (local.get 2))))
+        (global.set $heap (i32.add (local.get $p) (local.get 3)))
+        (local.get $p))
+      (func (export "init") (result i32)
+        (call $config_set (i32.const 64) (i32.const 5) (i32.const 72) (i32.const 1) (i32.const 32))
+        (i32.const 16))
+      (func (export "tick"))
+      (func (export "render")
+        (call $fill_rect (i32.const 1) (i32.const 2) (i32.const 3) (i32.const 4) (i32.const 0x11223344)))
+      (func (export "on-event") (param i32 i32 i32))
+    )"#;
+
+    fn package(id: &str, wasm: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let manifest = serde_json::json!({
+            "id": id, "name": "Drawing mod", "version": "1.0.0", "content_type": "mako_mod",
+            "mako_api": 1, "game_versions": [GAME_VERSION], "entry": "mod.wasm",
+            "permissions": ["hud", "config"]
+        });
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in [
+            ("manifest.json", manifest.to_string().into_bytes()),
+            ("mod.wasm", wasm.to_vec()),
+            ("icon.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .expect("zip entry");
+            zip.write_all(&data).expect("zip data");
+        }
+        zip.finish().expect("zip").into_inner()
+    }
+
+    #[test]
+    fn a_dropped_mod_loads_draws_saves_settings_and_can_be_turned_off() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let wasm = wat::parse_str(DRAWING_MOD).expect("wat");
+        let folders = Folders::at(tmp.path());
+        fs::create_dir_all(&folders.drop).expect("drop folder");
+        fs::write(
+            folders.drop.join("drawing.mpk"),
+            package("drawing-mod", &wasm),
+        )
+        .expect("write");
+
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.reload(&BitmapFont::from_atlas(&[]));
+        assert_eq!(mods.take_messages(), vec!["Added Drawing mod.".to_owned()]);
+        let status = &mods.statuses()[0];
+        assert_eq!(status.id, "drawing-mod");
+        assert!(status.local && status.enabled && status.problem.is_none());
+        let saved =
+            fs::read_to_string(folders.settings.join("drawing-mod.json")).expect("settings");
+        assert_eq!(saved, r#"{"scale":"2"}"#);
+
+        let slot = &mut mods.slots[0];
+        assert_eq!(slot.call(Mod::render), None);
+        let host = slot.module.as_mut().expect("module").host_mut();
+        assert_eq!(
+            host.draws,
+            vec![Draw::Rect {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+                color: 0x11223344
+            }]
+        );
+
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 2.0);
+        let (font, items) = (BitmapFont::from_atlas(&[]), ItemIcons::default());
+        let config = ModConfig::default();
+        mods.draw(&mut ui, &font, &items, &|_| false, &config);
+        assert!(mods.areas().is_empty());
+        let before = ui.vertex_count();
+        mods.draw(&mut ui, &font, &items, &|_| true, &config);
+        assert_eq!(
+            mods.areas(),
+            [Area {
+                id: "peakstone:drawing-mod",
+                name: "Drawing mod",
+                size: (100.0, 20.0),
+            }]
+        );
+        assert!(ui.vertex_count() > before);
+        assert_eq!(ui.scale(), 2.0);
+
+        mods.set_enabled("drawing-mod", false);
+        assert!(!mods.slots[0].running());
+        mods.reload(&BitmapFont::from_atlas(&[]));
+        assert!(!mods.statuses()[0].enabled);
+    }
+
+    #[test]
+    fn a_mod_that_breaks_the_rules_is_listed_with_its_problem() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let folders = Folders::at(tmp.path());
+        let wasm = wat::parse_str("(module)").expect("wat");
+        mako_peakstone::mods::add_local(&folders, package("empty-mod", &wasm), GAME_VERSION)
+            .expect("add");
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.reload(&BitmapFont::from_atlas(&[]));
+        let status = &mods.statuses()[0];
+        assert!(status.problem.is_some());
+        assert!(mods.take_messages()[0].starts_with("Drawing mod was not loaded"));
+    }
+
+    #[test]
+    fn turned_off_mods_stay_off_after_a_restart() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.set_enabled("travel-stats", false);
+        mods.set_enabled("my-hud", false);
+        mods.set_enabled("my-hud", true);
+        let again = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        assert!(again.disabled.contains("travel-stats"));
+        assert!(!again.disabled.contains("my-hud"));
+    }
+
+    #[test]
+    fn effects_and_armor_use_registry_names() {
+        let mut list = Effects::default();
+        list.apply(mako_world::inventory::Effect {
+            id: 1,
+            amplifier: 1,
+            duration: 600,
+        });
+        list.apply(mako_world::inventory::Effect {
+            id: 16,
+            amplifier: 0,
+            duration: NO_END,
+        });
+        let out = effects(&list);
+        assert_eq!(out[0].id, "minecraft:speed");
+        assert_eq!(out[0].level, 2);
+        assert_eq!(out[0].ticks_left, Some(600));
+        assert_eq!(out[1].id, "minecraft:night_vision");
+        assert_eq!(out[1].ticks_left, None);
+    }
+}

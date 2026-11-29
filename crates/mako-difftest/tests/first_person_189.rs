@@ -178,7 +178,7 @@ fn world_camera_bobbing_tilt_and_fov_match_the_java_client() {
             (-pitch).to_radians(),
         );
         camera.fov_y = fov.to_radians();
-        camera.position -= camera.forward() * first_person_offset;
+        camera.shift(-camera.forward() * first_person_offset);
         let eye = view_roll(hurt_roll)
             * camera_bob(
                 bob_on,

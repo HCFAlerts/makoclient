@@ -8,6 +8,10 @@
   #stage { position: relative; }
   canvas { display: block; image-rendering: pixelated; }
   @font-face { font-family: "Poppins"; font-weight: 600; src: url("../web/assets/fonts/poppins-latin-600-normal.woff2") format("woff2"); }
+  @font-face { font-family: "Poppins"; font-weight: 400; src: url("../web/assets/fonts/poppins-latin-400-normal.woff2") format("woff2"); }
+  #tag { position: absolute; left: 0; right: 0; text-align: center; font-family: "Poppins", sans-serif; font-weight: 400; color: #b9c9dc; text-shadow: 0 2px 12px rgba(2, 6, 15, 0.9); }
+  #tag strong { color: #eef4fa; font-weight: 600; }
+  #tag small { display: block; margin-top: 0.55em; font-size: 0.62em; letter-spacing: 0.08em; color: #5aa2ff; font-weight: 600; }
   #mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1; filter: drop-shadow(0 0 24px rgba(7, 114, 254, 0.45)); }
   #mark img { display: block; }
   #mark.row img { display: inline; }
@@ -15,7 +19,7 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="c"></canvas><div id="mark"></div></div>
+<div id="stage"><canvas id="c"></canvas><div id="mark"></div><div id="tag"></div></div>
 <script src="../web/scene.js"></script>
 <script>
   const q = new URLSearchParams(location.search);
@@ -26,6 +30,11 @@
   const LOGO = q.get("logo") || "none";
   const LOGO_W = +q.get("lw") || 0.36;
   const LOGO_Y = q.has("ly") ? +q.get("ly") : 0.5;
+  // Optional text under the logo: `tag` (a **bold** part allowed), `tag2` (small line), `ty` (top, 0..1), `ts` (size, x width).
+  const TAG = q.get("tag");
+  const TAG2 = q.get("tag2");
+  const TAG_Y = q.has("ty") ? +q.get("ty") : 0.62;
+  const TAG_S = +q.get("ts") || 0.034;
 
   const aw = Math.ceil(W / PX);
   const ah = Math.ceil(H / PX);
@@ -67,6 +76,15 @@
       sub.style.marginLeft = Math.round(lh * 0.16) + "px";
       mark.append(img, sub);
     }
+  }
+
+  if (TAG) {
+    const tag = document.getElementById("tag");
+    tag.style.top = TAG_Y * 100 + "%";
+    tag.style.fontSize = Math.round(W * TAG_S) + "px";
+    const parts = TAG.split("**");
+    parts.forEach((text, i) => tag.append(i % 2 ? Object.assign(document.createElement("strong"), { textContent: text }) : text));
+    if (TAG2) tag.append(Object.assign(document.createElement("small"), { textContent: TAG2 }));
   }
 </script>
 </body>

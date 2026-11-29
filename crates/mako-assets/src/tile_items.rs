@@ -23,6 +23,7 @@ struct Slot {
 
 pub const SIGN_TEXTURE_AT: (u32, u32) = (0, 448);
 pub const BANNER_TEXTURE_AT: (u32, u32) = (192, 384);
+pub const SKULL_TEXTURE_AT: (u32, u32) = (192, 304);
 
 const SLOTS: [Slot; 10] = [
     Slot {
@@ -76,7 +77,7 @@ const SLOTS: [Slot; 10] = [
     Slot {
         key: "tile_char",
         path: "entity/steve.png",
-        at: (192, 304),
+        at: SKULL_TEXTURE_AT,
         rows: COPY_ROWS,
     },
     Slot {
