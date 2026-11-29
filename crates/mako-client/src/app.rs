@@ -7849,9 +7849,19 @@ impl App {
                         &shown,
                         &mut self.hud_layout,
                     );
+                }
+                if !self.hud.hidden && !self.hud.debug {
                     let policy = &self.mods.policy;
-                    self.peakstone
-                        .draw(ui, &self.font, &self.item_icons, &|id| policy.allows(id));
+                    self.peakstone.draw(
+                        ui,
+                        &self.font,
+                        &self.item_icons,
+                        &|id| policy.allows(id),
+                        &self.mods.config,
+                    );
+                    self.mod_menu.set_peakstone_areas(self.peakstone.areas());
+                } else {
+                    self.mod_menu.set_peakstone_areas(&[]);
                 }
                 if !self.hud.hidden
                     && self.hud.debug

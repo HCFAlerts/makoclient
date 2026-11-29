@@ -22,6 +22,7 @@ use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
 use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
+use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
 use crate::store::{Item as StoreItem, Offer};
 use crate::widgets::{Field, Rect};
@@ -1043,6 +1044,7 @@ pub struct ModMenu {
     crosshair_editor: bool,
     stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
+    peakstone_areas: Vec<Area>,
     editor_screen: (f32, f32),
     editor_hover: Option<&'static str>,
     undo: Vec<(&'static str, Option<Placement>)>,
@@ -2105,6 +2107,7 @@ impl ModMenu {
             crosshair_editor: false,
             stroke: None,
             elements: Vec::new(),
+            peakstone_areas: Vec::new(),
             editor_screen: (0.0, 0.0),
             editor_hover: None,
             undo: Vec::new(),
@@ -2866,6 +2869,27 @@ impl ModMenu {
             (self.editor_screen, view.gui()),
             &mut self.elements,
         );
+        peakstone_mods::layout(
+            &mods.config,
+            &self.peakstone_areas,
+            (self.editor_screen, view.gui()),
+            &mut self.elements,
+        );
+    }
+
+    /// The Peakstone mods' HUD areas from the last frame, so the HUD editor can place them.
+    pub fn set_peakstone_areas(&mut self, areas: &[Area]) {
+        self.peakstone_areas.clear();
+        self.peakstone_areas.extend_from_slice(areas);
+    }
+
+    fn element_name(&self, id: &str) -> Option<&'static str> {
+        mako_mods::find(id).map(|info| info.name).or_else(|| {
+            self.peakstone_areas
+                .iter()
+                .find(|area| area.id == id)
+                .map(|area| area.name)
+        })
     }
 
     fn hub_blocks(&self, view: Viewport) -> bool {
@@ -2953,11 +2977,15 @@ impl ModMenu {
         }
         if editor_first && button == MouseButton::Left {
             self.editor_layout(view, mods, frame);
-            if let Some(index) = self
-                .gear_at(self.gui_point(view))
-                .and_then(|id| BUILTIN.iter().position(|info| info.id == id))
-            {
-                self.show(Page::Mod(index));
+            let gear = self.gear_at(self.gui_point(view));
+            let page = gear.and_then(|id| {
+                if id.starts_with(mako_mods::PEAKSTONE_PREFIX) {
+                    return Some(Page::Peakstone);
+                }
+                BUILTIN.iter().position(|info| info.id == id).map(Page::Mod)
+            });
+            if let Some(page) = page {
+                self.show(page);
                 self.from_editor = true;
                 return Outcome {
                     click: true,
@@ -3123,7 +3151,7 @@ impl ModMenu {
                     return;
                 }
                 self.wheel_rest -= notches;
-                let Some((id, _, scale)) = self.element_at(view, mods, frame) else {
+                let Some((id, rect, scale)) = self.element_at(view, mods, frame) else {
                     return;
                 };
                 let step = if fast { 0.10 } else { 0.01 };
@@ -3133,19 +3161,21 @@ impl ModMenu {
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
-                if let Some(placement) = mods.config.placement(id) {
-                    if self.wheeled != Some(id) {
-                        self.remember(id, Some(placement));
-                        self.wheeled = Some(id);
-                    }
-                    mods.config.set_placement(
-                        id,
-                        Some(Placement {
-                            scale: next,
-                            ..placement
-                        }),
-                    );
+                let saved = mods.config.placement(id);
+                let placement = saved.unwrap_or_else(|| {
+                    hud_mods::placement_at((rect.x, rect.y), rect, view.gui_size(), scale)
+                });
+                if self.wheeled != Some(id) {
+                    self.remember(id, saved);
+                    self.wheeled = Some(id);
                 }
+                mods.config.set_placement(
+                    id,
+                    Some(Placement {
+                        scale: next,
+                        ..placement
+                    }),
+                );
                 mods.save();
             }
             Page::Mod(_) | Page::Settings => {
@@ -3541,6 +3571,7 @@ impl ModMenu {
                 for id in hud_mods::hud_ids() {
                     mods.config.set_placement(id, None);
                 }
+                mods.config.clear_peakstone_placements();
                 mods.changed();
             }
             Hit::ClearCrosshair => {
@@ -6041,8 +6072,8 @@ impl ModMenu {
                 let center = (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0);
                 gear_icon(ui, center, gear.w * 0.42, rgb(TEXT));
             }
-            if active && let Some(info) = mako_mods::find(id) {
-                let label = format!("{}  {}%", info.name, (scale * 100.0).round());
+            if active && let Some(name) = self.element_name(id) {
+                let label = format!("{name}  {}%", (scale * 100.0).round());
                 let width = ui.text_width(&label, 5.0, Weight::SemiBold) + 8.0;
                 let above = if rect.y > 12.0 {
                     rect.y - 11.0
@@ -7241,6 +7272,65 @@ mod tests {
             menu.hub_blocks(VIEW),
             "a widget reaching outside: the button wins"
         );
+    }
+
+    #[test]
+    fn hud_editor_places_peakstone_mods() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let id = "peakstone:nether-coords";
+        menu.set_peakstone_areas(&[Area {
+            id,
+            name: "Nether Coords",
+            size: (100.0, 20.0),
+        }]);
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let g = VIEW.gui();
+        let screen = VIEW.gui_size();
+        let (found, rect, scale) = menu.elements[0];
+        assert_eq!(found, id);
+        assert_eq!(scale, 1.0);
+        assert_eq!(
+            rect,
+            Rect::new((screen.0 - 102.0).round(), 2.0, 100.0, 20.0)
+        );
+        assert_eq!(menu.element_name(id), Some("Nether Coords"));
+
+        let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
+        menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(start.0 - 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let moved = mods.config.placement(id).expect("placed");
+        assert!(moved.x < 0.9 && moved.y > 0.2, "{moved:?}");
+        menu.scroll(lines(1.0), true, VIEW, &mut mods, &frame);
+        let bigger = mods.config.placement(id).map(|p| p.scale);
+        assert!(bigger.is_some_and(|s| s > 1.0), "{bigger:?}");
+        menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+        assert_eq!(mods.config.placement(id), None);
+        assert!(menu.undo(&mut mods));
+        assert!(mods.config.placement(id).is_some());
+
+        draw(&mut menu, &mods, &fixture);
+        let (_, rect, _) = menu.elements[0];
+        let gear = ModMenu::gear_rect(rect);
+        menu.cursor(
+            (gear.x + gear.w / 2.0) * g,
+            (gear.y + gear.h / 2.0) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        assert!(menu.press(MouseButton::Left, VIEW, &mut mods, &frame).click);
+        assert_eq!(menu.page, Page::Peakstone);
+
+        menu.set_peakstone_areas(&[]);
+        menu.show(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.elements.is_empty());
     }
 
     #[test]
