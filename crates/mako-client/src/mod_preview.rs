@@ -71,6 +71,7 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
         mako_mods::BOSS_BAR => (140.0, 76.0),
         mako_mods::CHAT => (140.0, 64.0),
         mako_mods::WAYPOINTS => (140.0, 70.0),
+        mako_mods::PARTICLE_CHANGER => (100.0, 50.0),
         mako_mods::TAB_LIST => (140.0, 76.0),
         _ => return None,
     })
@@ -98,6 +99,7 @@ pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f3
         mako_mods::BOSS_BAR => boss_bar(&mut p, mods),
         mako_mods::CHAT => chat(&mut p, mods),
         mako_mods::WAYPOINTS => waypoints(&mut p, mods),
+        mako_mods::PARTICLE_CHANGER => particles(&mut p, mods),
         mako_mods::TAB_LIST => tab_list(&mut p, mods),
         _ => {}
     }
@@ -754,6 +756,33 @@ fn boss_bar(p: &mut Painter, mods: &Mods) {
 
 fn back_alpha(mods: &Mods, id: &str, vanilla: f32) -> f32 {
     (vanilla * number(mods, id, "background", 100.0) / 100.0).clamp(0.0, 1.0)
+}
+
+fn particles(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::PARTICLE_CHANGER;
+    let crits = number(mods, id, "crit_multiplier", 1.0)
+        .round()
+        .clamp(1.0, 5.0) as usize;
+    let sharp = number(mods, id, "sharpness_multiplier", 1.0)
+        .round()
+        .clamp(1.0, 5.0) as usize;
+    let size = 2.4 * number(mods, id, "size", 100.0).clamp(50.0, 200.0) / 100.0;
+    p.figure(50.0, 6.0, SKIN, Some(HAIR), None);
+    let mut seed = 0x2545_f491u32;
+    let mut next = |range: f32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * range
+    };
+    for (count, color, left) in [(crits, 0xf0e6c8, true), (sharp, 0x5ad2ff, false)] {
+        for _ in 0..8 * count {
+            let dx = 6.0 + next(30.0);
+            let x = if left { 50.0 - dx } else { 50.0 + dx };
+            let y = 2.0 + next(34.0);
+            p.rect(x - size / 2.0, y - size / 2.0, size, size, rgb(color));
+        }
+    }
+    p.label(22.0, 41.0, "Crit");
+    p.label(78.0, 41.0, "Sharpness");
 }
 
 fn waypoints(p: &mut Painter, mods: &Mods) {
