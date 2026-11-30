@@ -10,3 +10,5 @@ The client draws the back of a cape on a 10 × 16 pixel face. Both in-game textu
 The bug reporter cape concept has [600 × 960 artwork](bug-reporter/cape.png), a [4.5-second animated preview](bug-reporter/cape.gif), and a [static 64 × 32 game texture](bug-reporter/texture.png).
 
 The wave variant has [600 × 960 artwork](bug-reporter/cape-waves.png), a [4.5-second animated preview](bug-reporter/cape-waves.gif), and a [static 64 × 32 game texture](bug-reporter/texture-waves.png).
+
+The contributor cape concept has [600 × 960 artwork](contributor/cape.png), a [4.5-second animated preview](contributor/cape.gif), and a [static 64 × 32 game texture](contributor/texture.png).
