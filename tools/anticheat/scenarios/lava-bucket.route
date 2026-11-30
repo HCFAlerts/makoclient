@@ -19,5 +19,8 @@ repeat 4
 1 slot=1 pitch=45 rclick
 10
 1 rclick
+# Wait until the left-over flowing water drains. It pushes the bot by less than 0.03 blocks per tick, so the client
+# sends no position (as vanilla does) and Grim checks the next click from a stale position across a block edge (#44).
+40
 10 forward
 end
