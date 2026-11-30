@@ -77,6 +77,35 @@ pub struct Profile {
 pub struct ProfileStore {
     profiles: Vec<Profile>,
     active: usize,
+    /// Server key (see [`server_key`]) to the profile name used there.
+    servers: std::collections::BTreeMap<String, String>,
+}
+
+/// Most servers a player can tie to a profile.
+pub const MAX_SERVERS: usize = 64;
+
+/// The key a server is remembered by: the host in lower case without a trailing dot, plus the port when it is not
+/// 25565. `Mc.Hypixel.net:25565` and `mc.hypixel.net.` are the same server.
+pub fn server_key(address: &str) -> Option<String> {
+    let address = address.trim();
+    let (host, port) = match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host, port.parse::<u16>().ok()?),
+        _ => (address, 25565),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(if port == 25565 {
+        host
+    } else {
+        format!("{host}:{port}")
+    })
 }
 
 fn low_end(current: &ModConfig) -> ModConfig {
@@ -106,6 +135,7 @@ impl ProfileStore {
                 },
             ],
             active: 0,
+            servers: std::collections::BTreeMap::new(),
         }
     }
 
@@ -177,7 +207,27 @@ impl ProfileStore {
             .and_then(Value::as_str)
             .and_then(|name| profiles.iter().position(|p| same_name(&p.name, name)))
             .unwrap_or(0);
-        Some(Self { profiles, active })
+        let mut servers = std::collections::BTreeMap::new();
+        if let Some(map) = root.get("servers").and_then(Value::as_object) {
+            for (server, name) in map.iter() {
+                if servers.len() >= MAX_SERVERS {
+                    break;
+                }
+                let (Some(key), Some(profile)) = (
+                    server_key(server),
+                    name.as_str()
+                        .and_then(|name| profiles.iter().find(|p| same_name(&p.name, name))),
+                ) else {
+                    continue;
+                };
+                servers.insert(key, profile.name.clone());
+            }
+        }
+        Some(Self {
+            profiles,
+            active,
+            servers,
+        })
     }
 
     fn to_json(&self) -> String {
@@ -196,6 +246,14 @@ impl ProfileStore {
         root.insert("version".into(), Value::from(VERSION));
         root.insert("active".into(), Value::from(self.active_name()));
         root.insert("profiles".into(), Value::Array(profiles));
+        if !self.servers.is_empty() {
+            let servers: Map<String, Value> = self
+                .servers
+                .iter()
+                .map(|(server, name)| (server.clone(), Value::from(name.as_str())))
+                .collect();
+            root.insert("servers".into(), Value::Object(servers));
+        }
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
 
@@ -275,7 +333,12 @@ impl ProfileStore {
         if self.taken(&name, Some(index)) {
             return Err(ProfileError::Exists);
         }
-        self.profiles[index].name = name;
+        let old = std::mem::replace(&mut self.profiles[index].name, name.clone());
+        for used in self.servers.values_mut() {
+            if same_name(used, &old) {
+                used.clone_from(&name);
+            }
+        }
         Ok(())
     }
 
@@ -286,7 +349,9 @@ impl ProfileStore {
         if self.profiles.len() == 1 {
             return Err(ProfileError::LastProfile);
         }
-        self.profiles.remove(index);
+        let removed = self.profiles.remove(index);
+        self.servers
+            .retain(|_, used| !same_name(used, &removed.name));
         if index == self.active {
             self.active = index.saturating_sub(1).min(self.profiles.len() - 1);
             return Ok(Some(self.profiles[self.active].config.clone()));
@@ -295,6 +360,59 @@ impl ProfileStore {
             self.active -= 1;
         }
         Ok(None)
+    }
+
+    /// The profile tied to this server, if any.
+    pub fn for_server(&self, key: &str) -> Option<usize> {
+        let name = self.servers.get(key)?;
+        self.profiles.iter().position(|p| same_name(&p.name, name))
+    }
+
+    /// Ties the active profile to this server, or unties it when it already was. Returns whether it is tied now.
+    pub fn toggle_server(&mut self, key: &str) -> bool {
+        let active = self.active_name().to_string();
+        if self
+            .servers
+            .get(key)
+            .is_some_and(|used| same_name(used, &active))
+        {
+            self.servers.remove(key);
+            return false;
+        }
+        if self.servers.len() >= MAX_SERVERS && !self.servers.contains_key(key) {
+            return false;
+        }
+        self.servers.insert(key.to_string(), active);
+        true
+    }
+
+    /// Adds a shared profile and makes it active. A taken name gets a number (`PvP 2`).
+    pub fn import(
+        &mut self,
+        name: &str,
+        config: ModConfig,
+        live: &ModConfig,
+    ) -> Result<String, ProfileError> {
+        let name = clean_name(name)?;
+        if self.profiles.len() >= MAX_PROFILES {
+            return Err(ProfileError::TooMany);
+        }
+        let mut unique = name.clone();
+        let mut n = 2;
+        while self.taken(&unique, None) {
+            let suffix = format!(" {n}");
+            let room = MAX_NAME_CHARS - suffix.len();
+            let base: String = name.chars().take(room).collect();
+            unique = format!("{}{suffix}", base.trim_end());
+            n += 1;
+        }
+        self.remember(live);
+        self.profiles.push(Profile {
+            name: unique.clone(),
+            config,
+        });
+        self.active = self.profiles.len() - 1;
+        Ok(unique)
     }
 
     fn taken(&self, name: &str, except: Option<usize>) -> bool {
@@ -307,6 +425,80 @@ impl ProfileStore {
 
 fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
+}
+
+/// Start of a profile share code. The rest is the profile as JSON, deflated and in URL-safe base64.
+pub const CODE_PREFIX: &str = "MAKO-PROFILE-1:";
+/// Longest code accepted from the clipboard.
+const MAX_CODE_CHARS: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeError {
+    NotACode,
+    Broken,
+}
+
+impl fmt::Display for CodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotACode => f.write_str("The clipboard holds no Mako profile code."),
+            Self::Broken => f.write_str("This profile code is damaged or too large."),
+        }
+    }
+}
+
+/// A code another player can paste to get this profile: name, mods, settings and HUD layout. The Nick hider text
+/// goes back to its default, since it may be a real name.
+pub fn share_code(name: &str, config: &ModConfig) -> String {
+    use base64::Engine as _;
+    let mut shared = config.clone();
+    shared.set_nick_text("");
+    let config: Value = serde_json::from_str(&shared.to_json()).unwrap_or(Value::Null);
+    let mut root = Map::new();
+    root.insert("name".into(), Value::from(name));
+    root.insert("config".into(), config);
+    let json = Value::Object(root).to_string();
+    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    let _ = packed.write_all(json.as_bytes());
+    let bytes = packed.finish().unwrap_or_default();
+    format!(
+        "{CODE_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    )
+}
+
+/// The name and settings in a share code. Unknown mods and bad values are dropped the same way as in the settings
+/// file; the decoded text is capped at the settings file limit.
+pub fn read_share_code(text: &str) -> Result<(String, ModConfig), CodeError> {
+    use base64::Engine as _;
+    let text = text.trim();
+    let body = text.strip_prefix(CODE_PREFIX).ok_or(CodeError::NotACode)?;
+    if body.len() > MAX_CODE_CHARS {
+        return Err(CodeError::Broken);
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(body.trim_end_matches('='))
+        .map_err(|_| CodeError::Broken)?;
+    let mut json = String::new();
+    flate2::read::DeflateDecoder::new(bytes.as_slice())
+        .take(mako_mods::MAX_CONFIG_BYTES + 1)
+        .read_to_string(&mut json)
+        .map_err(|_| CodeError::Broken)?;
+    if json.len() as u64 > mako_mods::MAX_CONFIG_BYTES {
+        return Err(CodeError::Broken);
+    }
+    let root: Value = serde_json::from_str(&json).map_err(|_| CodeError::Broken)?;
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(|name| clean_name(name).ok())
+        .unwrap_or_else(|| "Shared".to_string());
+    let config = root
+        .get("config")
+        .filter(|c| c.is_object())
+        .and_then(|c| ModConfig::from_json(&c.to_string()).ok())
+        .ok_or(CodeError::Broken)?;
+    Ok((name, config))
 }
 
 #[cfg(test)]
@@ -531,5 +723,98 @@ mod tests {
         let mut store = ProfileStore::starting(&ModConfig::default());
         assert!(store.delete(0).unwrap().is_some());
         assert_eq!(store.active_name(), LOW_END_NAME);
+    }
+
+    #[test]
+    fn a_share_code_carries_the_name_and_settings_but_not_the_nick() {
+        let mut config = live();
+        config.set_nick_text("RealName");
+        let code = share_code("PvP", &config);
+        assert!(code.starts_with(CODE_PREFIX));
+        assert!(code.len() < 4000, "{} characters", code.len());
+        let (name, read) = read_share_code(&format!("  {code}\n")).unwrap();
+        assert_eq!(name, "PvP");
+        let default_nick = ModConfig::default().nick_text().to_string();
+        assert_eq!(read.nick_text(), default_nick);
+        assert!(!code.contains("RealName"));
+        config.set_nick_text("");
+        assert_eq!(read, config);
+    }
+
+    #[test]
+    fn broken_or_foreign_codes_are_refused() {
+        assert_eq!(read_share_code("hello").unwrap_err(), CodeError::NotACode);
+        assert_eq!(
+            read_share_code(&format!("{CODE_PREFIX}!!!")).unwrap_err(),
+            CodeError::Broken
+        );
+        let code = share_code("PvP", &live());
+        let cut = &code[..code.len() - 10];
+        assert!(read_share_code(cut).is_err());
+        use base64::Engine as _;
+        let mut bomb = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        bomb.write_all(&vec![b' '; 300 * 1024]).unwrap();
+        let bomb = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bomb.finish().unwrap());
+        assert_eq!(
+            read_share_code(&format!("{CODE_PREFIX}{bomb}")).unwrap_err(),
+            CodeError::Broken
+        );
+    }
+
+    #[test]
+    fn an_imported_profile_gets_a_free_name_and_becomes_active() {
+        let current = live();
+        let mut store = ProfileStore::starting(&current);
+        let name = store
+            .import("Default", ModConfig::default(), &current)
+            .unwrap();
+        assert_eq!(name, "Default 2");
+        assert_eq!(store.active_name(), "Default 2");
+        let long = "A".repeat(MAX_NAME_CHARS);
+        store.import(&long, ModConfig::default(), &current).unwrap();
+        let again = store.import(&long, ModConfig::default(), &current).unwrap();
+        assert_eq!(again.chars().count(), MAX_NAME_CHARS);
+        assert!(again.ends_with(" 2"));
+    }
+
+    #[test]
+    fn servers_are_keyed_by_host_and_port() {
+        assert_eq!(
+            server_key("Mc.Hypixel.net").as_deref(),
+            Some("mc.hypixel.net")
+        );
+        assert_eq!(
+            server_key("mc.hypixel.net.:25565").as_deref(),
+            Some("mc.hypixel.net")
+        );
+        assert_eq!(
+            server_key("play.example.org:25570").as_deref(),
+            Some("play.example.org:25570")
+        );
+        assert_eq!(server_key("127.0.0.1:25565").as_deref(), Some("127.0.0.1"));
+        assert_eq!(server_key("bad host"), None);
+        assert_eq!(server_key("host:notaport"), None);
+        assert_eq!(server_key(""), None);
+    }
+
+    #[test]
+    fn a_server_follows_its_profile_through_rename_delete_and_saving() {
+        let current = live();
+        let mut store = ProfileStore::starting(&current);
+        store.switch(1, &current);
+        assert!(store.toggle_server("mc.hypixel.net"));
+        assert_eq!(store.for_server("mc.hypixel.net"), Some(1));
+        store.rename(1, "Bedwars").unwrap();
+        assert_eq!(store.for_server("mc.hypixel.net"), Some(1));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.json");
+        store.save(Some(&path)).unwrap();
+        let loaded = ProfileStore::load(Some(&path), &current);
+        assert_eq!(loaded.for_server("mc.hypixel.net"), Some(1));
+        assert!(!store.toggle_server("mc.hypixel.net"));
+        assert_eq!(store.for_server("mc.hypixel.net"), None);
+        assert!(store.toggle_server("mc.hypixel.net"));
+        store.delete(1).unwrap();
+        assert_eq!(store.for_server("mc.hypixel.net"), None);
     }
 }

@@ -687,7 +687,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
         "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
-        | "mods-sakura" | "mods-sidebar" => Some(ModPage::Mods),
+        | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -3289,6 +3289,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                     menu.open_style_picker(index, "text_color", mods);
                 }
             }
+            Some("mods-profiles") => menu.show_profile_code_copied(mods),
             _ => {}
         }
         if let Some((x, y)) = scene.cursor {

@@ -5,7 +5,10 @@ use mako_render::{Ui, Weight, rgb};
 use winit::keyboard::KeyCode;
 
 use super::{DANGER, Hit, ModMenu, SEARCH_H, TEXT, fit, wrap};
-use crate::mod_profiles::{DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore};
+use crate::mod_profiles::{
+    DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore, read_share_code, server_key,
+    share_code,
+};
 use crate::mods::Mods;
 use crate::widgets::{Field, Rect};
 
@@ -29,6 +32,16 @@ pub(super) enum ProfileHit {
     Name,
     Save,
     Cancel,
+    CopyCode,
+    PasteCode,
+    Server,
+}
+
+/// A clipboard step the menu cannot do itself; the app does it after the click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    Copy(String),
+    Paste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +58,11 @@ pub(super) struct Profiles {
     edit: Option<(Edit, Field)>,
     confirm: Option<usize>,
     error: Option<ProfileError>,
+    /// A short result line under the buttons, red when it is a problem.
+    notice: Option<(String, bool)>,
+    request: Option<ClipboardRequest>,
+    /// The server the player is on, as a [`server_key`].
+    server: Option<String>,
 }
 
 impl Profiles {
@@ -57,6 +75,7 @@ impl Profiles {
         self.edit = None;
         self.confirm = None;
         self.error = None;
+        self.notice = None;
     }
 
     fn ensure(&mut self, mods: &Mods) {
@@ -126,6 +145,11 @@ impl ModMenu {
         };
         let names: Vec<String> = store.names().map(str::to_string).collect();
         let active = store.active();
+        let server = self
+            .profiles
+            .server
+            .clone()
+            .map(|key| (store.for_server(&key) == Some(active), key));
         let editing = self.profiles.edit.as_ref().map(|(edit, field)| {
             let hint = match edit {
                 Edit::New => "Name for a copy of your current settings.",
@@ -135,15 +159,19 @@ impl ModMenu {
         });
         let confirm = self.profiles.confirm == Some(active);
         let inner = PANEL_W - 2.0 * PANEL_PAD;
-        let error_lines = match self.profiles.error {
-            Some(error) => wrap(ui, &error.to_string(), SMALL, inner),
-            None => Vec::new(),
+        let (message, danger) = match (&self.profiles.error, &self.profiles.notice) {
+            (Some(error), _) => (Some(error.to_string()), true),
+            (None, Some((text, danger))) => (Some(text.clone()), *danger),
+            (None, None) => (None, false),
         };
+        let error_lines = message.map_or_else(Vec::new, |text| wrap(ui, &text, SMALL, inner));
         let line = ui.line_height(SMALL);
         let footer = if editing.is_some() {
             FIELD_H + 2.0 + line + 4.0 + BUTTON_H
+        } else if server.is_some() {
+            3.0 * BUTTON_H + 8.0
         } else {
-            BUTTON_H
+            2.0 * BUTTON_H + 4.0
         };
         let errors = if error_lines.is_empty() {
             0.0
@@ -267,11 +295,49 @@ impl ModMenu {
                 let rect = Rect::new(left + n as f32 * (third + 4.0), y, third, BUTTON_H);
                 self.button(ui, rect, Hit::Profile(action), label, primary);
             }
+            y += BUTTON_H + 4.0;
+            let half = ((inner - 4.0) / 2.0).floor();
+            self.button(
+                ui,
+                Rect::new(left, y, half, BUTTON_H),
+                Hit::Profile(ProfileHit::CopyCode),
+                "Copy code",
+                false,
+            );
+            self.button(
+                ui,
+                Rect::new(left + half + 4.0, y, half, BUTTON_H),
+                Hit::Profile(ProfileHit::PasteCode),
+                "Paste code",
+                false,
+            );
             y += BUTTON_H;
+            if let Some((used, key)) = &server {
+                y += 4.0;
+                let label = if *used {
+                    format!("Used on {key}")
+                } else {
+                    format!("Use on {key}")
+                };
+                let label = fit(ui, &label, 5.4, Weight::SemiBold, inner - 10.0);
+                self.button(
+                    ui,
+                    Rect::new(left, y, inner, BUTTON_H),
+                    Hit::Profile(ProfileHit::Server),
+                    &label,
+                    *used,
+                );
+                y += BUTTON_H;
+            }
         }
         y += 4.0;
+        let color = if danger {
+            rgb(DANGER)
+        } else {
+            self.palette.muted
+        };
         for text in &error_lines {
-            ui.text(left, y, text, SMALL, Weight::Regular, rgb(DANGER));
+            ui.text(left, y, text, SMALL, Weight::Regular, color);
             y += line;
         }
     }
@@ -280,6 +346,9 @@ impl ModMenu {
         self.profiles.ensure(mods);
         if action != ProfileHit::Delete {
             self.profiles.confirm = None;
+        }
+        if !matches!(action, ProfileHit::Panel | ProfileHit::Name) {
+            self.profiles.notice = None;
         }
         match action {
             ProfileHit::Panel | ProfileHit::Name => {}
@@ -322,6 +391,101 @@ impl ModMenu {
                 self.profiles.edit = None;
                 self.profiles.error = None;
             }
+            ProfileHit::CopyCode => {
+                self.profiles.error = None;
+                let name = self
+                    .profiles
+                    .store
+                    .as_ref()
+                    .map_or(DEFAULT_NAME, ProfileStore::active_name)
+                    .to_string();
+                self.profiles.request =
+                    Some(ClipboardRequest::Copy(share_code(&name, &mods.config)));
+                self.profiles.notice = Some((
+                    format!("Code for {name} copied. Others paste it here."),
+                    false,
+                ));
+            }
+            ProfileHit::PasteCode => {
+                self.profiles.error = None;
+                self.profiles.request = Some(ClipboardRequest::Paste);
+            }
+            ProfileHit::Server => {
+                self.profiles.error = None;
+                let (Some(key), Some(store)) =
+                    (self.profiles.server.clone(), self.profiles.store.as_mut())
+                else {
+                    return;
+                };
+                let name = store.active_name().to_string();
+                let text = if store.toggle_server(&key) {
+                    format!("{name} is used whenever you join {key}.")
+                } else {
+                    format!("Joining {key} no longer changes the profile.")
+                };
+                self.profiles.save();
+                self.profiles.notice = Some((text, false));
+            }
+        }
+    }
+
+    /// Opens the profile list on a server and copies a code, as the `mods-profiles` snapshot scene shows it.
+    pub fn show_profile_code_copied(&mut self, mods: &mut Mods) {
+        self.profile_server_joined("mc.example.net", mods);
+        self.profile_action(ProfileHit::Chip, mods);
+        self.profile_action(ProfileHit::CopyCode, mods);
+        self.profiles.request = None;
+    }
+
+    /// The player joined a server. Switches to the profile tied to it and returns its name, or `None` when nothing
+    /// changed.
+    pub fn profile_server_joined(&mut self, address: &str, mods: &mut Mods) -> Option<String> {
+        self.profiles.ensure(mods);
+        let key = server_key(address);
+        self.profiles.server.clone_from(&key);
+        let store = self.profiles.store.as_mut()?;
+        let index = store.for_server(&key?)?;
+        if index == store.active() {
+            return None;
+        }
+        let config = store.switch(index, &mods.config)?;
+        let name = store.active_name().to_string();
+        self.profiles.save();
+        self.apply_profile(config, mods);
+        Some(name)
+    }
+
+    pub fn profile_server_left(&mut self) {
+        self.profiles.server = None;
+    }
+
+    pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
+        self.profiles.request.take()
+    }
+
+    /// Adds the profile in a pasted share code and switches to it.
+    pub fn paste_profile_code(&mut self, text: &str, mods: &mut Mods) {
+        self.profiles.ensure(mods);
+        let (name, config) = match read_share_code(text) {
+            Ok(shared) => shared,
+            Err(error) => {
+                self.profiles.notice = Some((error.to_string(), true));
+                return;
+            }
+        };
+        let result = self
+            .profiles
+            .store
+            .as_mut()
+            .map(|store| store.import(&name, config.clone(), &mods.config));
+        match result {
+            Some(Ok(name)) => {
+                self.profiles.save();
+                self.profiles.notice = Some((format!("Added {name}."), false));
+                self.apply_profile(config, mods);
+            }
+            Some(Err(error)) => self.profiles.error = Some(error),
+            None => {}
         }
     }
 
@@ -537,5 +701,88 @@ mod tests {
         assert!(menu.profile_key(KeyCode::Escape, None, &mut mods));
         assert!(!menu.profiles.open);
         assert!(!menu.profile_key(KeyCode::Escape, None, &mut mods));
+    }
+
+    #[test]
+    fn copy_then_paste_adds_the_shared_profile() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        mods.config.set_enabled(mako_mods::COMPASS, true);
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::CopyCode, &mut mods);
+        let Some(ClipboardRequest::Copy(code)) = menu.take_clipboard_request() else {
+            panic!("no copy request");
+        };
+        menu.profile_action(ProfileHit::Pick(1), &mut mods);
+        assert!(!mods.config.enabled(mako_mods::COMPASS));
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::PasteCode, &mut mods);
+        assert_eq!(menu.take_clipboard_request(), Some(ClipboardRequest::Paste));
+        menu.paste_profile_code(&code, &mut mods);
+        assert_eq!(names(&menu), vec!["Default", "Low-end", "Default 2"]);
+        assert!(mods.config.enabled(mako_mods::COMPASS));
+        assert_eq!(
+            menu.profiles.notice,
+            Some(("Added Default 2.".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn pasting_something_else_says_so_and_changes_nothing() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.paste_profile_code("just some text", &mut mods);
+        assert_eq!(names(&menu), vec!["Default", "Low-end"]);
+        assert!(
+            menu.profiles
+                .notice
+                .as_ref()
+                .is_some_and(|(_, danger)| *danger)
+        );
+    }
+
+    #[test]
+    fn joining_a_tied_server_switches_the_profile() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        mods.config.set_enabled(mako_mods::KEYSTROKES, true);
+        assert_eq!(
+            menu.profile_server_joined("Mc.Hypixel.net:25565", &mut mods),
+            None
+        );
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Pick(1), &mut mods);
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Server, &mut mods);
+        assert!(
+            menu.profiles
+                .notice
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("mc.hypixel.net"))
+        );
+        menu.profile_action(ProfileHit::Pick(0), &mut mods);
+        assert!(mods.config.enabled(mako_mods::KEYSTROKES));
+        menu.profile_server_left();
+        assert_eq!(
+            menu.profile_server_joined("mc.hypixel.net", &mut mods)
+                .as_deref(),
+            Some("Low-end")
+        );
+        assert!(!mods.config.enabled(mako_mods::KEYSTROKES));
+        assert_eq!(
+            menu.profile_server_joined("mc.hypixel.net", &mut mods),
+            None
+        );
+        assert_eq!(menu.profile_server_joined("other.net", &mut mods), None);
+    }
+
+    #[test]
+    fn without_a_server_the_server_button_does_nothing() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Server, &mut mods);
+        assert_eq!(menu.profiles.notice, None);
     }
 }
