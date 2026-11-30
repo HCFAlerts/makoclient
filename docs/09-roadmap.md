@@ -22,6 +22,8 @@ AI writes code fast. These things wait on the world, not on code:
 
 Founder decision 2026-11-18: the beta is a closed beta in early December 2026 with Minecraft 1.8.9 only. 1.21.11 starts after 1.8.9 is fully done. Older estimates in the table before the beta no longer apply.
 
+Since 2026-11-29 Mako Client is free and open source (GPL-3.0, `Jan1k1/makoclient`): the 1.8.9 beta is public and free, the waitlist is closed, and the paid early access and Stripe sales in phase 6 are dropped. Cosmetics come from claim codes (bug reports, merged pull requests).
+
 | Phase | When (estimate) | Product | Marketing | Done when |
 | --- | --- | --- | --- | --- |
 | 0 | by 2026-11-23 | Repo and CI, domain, website with waitlist, Azure app + Mojang request | TikTok, Discord, first videos | Request sent, website live, first video out |
@@ -57,13 +59,13 @@ Founder decision 2026-11-18: the beta is a closed beta in early December 2026 wi
 
 - [x] Private GitHub repo `mako-client`
 - [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
-- [ ] CI (Windows + Linux), once there is code
+- [x] CI (Linux build, tests, clippy; Windows cross-check on every PR; hosted Windows job on demand)
 - [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
-- [ ] Website: waitlist on Discord (`services/discord-worker` built; the founder creates the Discord application and deploys it)
-- [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
+- [x] Website: waitlist on Discord (ran until 2026-11-29; closed now that the client is free)
+- [x] Buy the domain (`makoclient.com`)
 - [ ] `@makoclient` on TikTok, YouTube and X
-- [ ] Discord server
+- [x] Discord server
 - [ ] "Mako" trademark check on TMview
-- [ ] Azure app registration (founder's Microsoft account)
-- [ ] Minecraft API access request to Mojang (needs the website and a description)
+- [x] Azure app registration (founder's Microsoft account)
+- [x] Minecraft API access request to Mojang (approved 2026-11-18)
 - [ ] First TikTok video
