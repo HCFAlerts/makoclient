@@ -90,7 +90,9 @@ jobs:
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
       - name: Grim server log
         if: always()
-        run: tail -n 80 .local/grim-server/logs/latest.log 2>/dev/null || ls -la .local/grim-server 2>/dev/null || true
+        run: |
+          tail -n 80 .local/grim-server/logs/latest.log 2>/dev/null || ls -la .local/grim-server 2>/dev/null || true
+          tail -n 40 .local/grim-server/console.log 2>/dev/null || true
       - name: Summary
         if: always()
         run: |

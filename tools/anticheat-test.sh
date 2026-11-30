@@ -64,9 +64,22 @@ cleanup() {
 trap cleanup EXIT
 
 echo "waiting for the server to finish loading"
+restarts=0
 for ((i = 0; i < 240; i++)); do
   if [[ -f "$log" ]] && grep -q "Done (" "$log"; then break; fi
-  server_running || { echo "server stopped while starting; see $log" >&2; exit 1; }
+  if ! server_running; then
+    echo "server stopped while starting; console:" >&2
+    tail -n 30 "$root/.local/grim-server/console.log" >&2 2>/dev/null || true
+    if [[ "$started_here" == 1 && "$restarts" -lt 1 ]]; then
+      restarts=$((restarts + 1))
+      echo "starting it once more" >&2
+      sleep 5
+      "$root/tools/grim-server.sh" --background --port "$port" --grim-channel "$grim_channel"
+      continue
+    fi
+    echo "see $log" >&2
+    exit 1
+  fi
   sleep 1
 done
 grep -q "Done (" "$log" 2>/dev/null || { echo "timed out waiting for 'Done' in $log" >&2; exit 1; }

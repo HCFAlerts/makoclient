@@ -301,7 +301,7 @@ fi
 
 if [[ "$background" == 1 ]]; then
   rm -f "$log"
-  nohup setsid nice -n 10 java "${java_args[@]}" </dev/null >/dev/null 2>&1 &
+  nohup setsid nice -n 10 java "${java_args[@]}" </dev/null >"$dir/console.log" 2>&1 &
   echo $! > "$pid_file"
   echo "grim server $mc starting on port $port (pid $(cat "$pid_file")), log $log"
 else
