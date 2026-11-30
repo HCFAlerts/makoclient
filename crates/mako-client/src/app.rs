@@ -1444,6 +1444,7 @@ impl App {
             .set_tiles(mako_render::BlockTiles::new(atlas));
         let mut renderer = Renderer::from_opened(gpu, atlas)?;
         crate::startup::mark("renderer ready");
+        crate::cosmetics::install_hd(&mut renderer);
         if self.frame_stats.is_some() {
             renderer.track_presents();
             renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
@@ -6322,12 +6323,10 @@ impl App {
                 let mut look = self.skins.look(uuid, textures);
                 if !hide_skin
                     && self.mods.cosmetics_allowed()
-                    && let Some((key, png)) = self
-                        .cosmetics_sync
-                        .cape(uuid)
-                        .and_then(crate::cosmetics::CapeChoice::texture)
+                    && let Some(choice) = self.cosmetics_sync.cape(uuid)
+                    && let Some(slot) = self.cosmetic_cape(choice)
                 {
-                    look.cape = self.skins.embedded_cape(key, png);
+                    look.cape = Some(slot);
                 }
                 let cape = look
                     .cape
@@ -6618,11 +6617,19 @@ impl App {
         let mut look = self.own_skin_look();
         if !self.mods.nick_hides_skin()
             && self.mods.cosmetics_allowed()
-            && let Some((key, png)) = crate::cosmetics::effective().texture()
+            && let Some(slot) = self.cosmetic_cape(crate::cosmetics::effective())
         {
-            look.cape = self.skins.embedded_cape(key, png);
+            look.cape = Some(slot);
         }
         look
+    }
+
+    fn cosmetic_cape(&self, choice: crate::cosmetics::CapeChoice) -> Option<u16> {
+        if choice.hd().is_some() && crate::cosmetics::hd_ready() {
+            return Some(mako_render::HD_CAPE_SLOT);
+        }
+        let (key, png) = choice.texture()?;
+        self.skins.embedded_cape(key, png)
     }
 
     fn own_skin_look(&self) -> Look {
@@ -8052,11 +8059,7 @@ impl App {
         } else if let Some(preview) = self.mod_menu.locker_preview() {
             gui_models.clear();
             let look = self.own_skin_look();
-            let cape = preview
-                .cape()
-                .texture()
-                .and_then(|(key, png)| self.skins.embedded_cape(key, png))
-                .or(look.cape);
+            let cape = self.cosmetic_cape(preview.cape()).or(look.cape);
             preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
         } else {
             let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));

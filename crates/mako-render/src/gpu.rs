@@ -15,7 +15,9 @@ use crate::daylight::{
     Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
 };
-use crate::entities::{EntityMesh, EntityRenderer, SKIN_SIZE, SKULL_SKIN_ROWS, skull_gui_origin};
+use crate::entities::{
+    EntityMesh, EntityRenderer, HD_CAPE_FRONT, SKIN_SIZE, SKULL_SKIN_ROWS, skull_gui_origin,
+};
 use crate::first_person::{
     Bobbing, HAND_FOV_DEGREES, camera_bob, hand_bob_correction, hand_projection_fov, view_roll,
 };
@@ -47,6 +49,15 @@ const QUEUED_FRAMES: u32 = 3;
 const LOW_LATENCY_QUEUED_FRAMES: u32 = 1;
 const FRAME_LATENCY: u32 = 2;
 const LOW_LATENCY_FRAME_LATENCY: u32 = 1;
+
+struct HdCape {
+    frames: Image,
+    columns: u32,
+    count: u32,
+    frame: Duration,
+    started: Instant,
+    shown: Option<u32>,
+}
 
 fn queued_frames(low_latency: bool) -> u32 {
     if low_latency {
@@ -123,6 +134,7 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
+    hd_cape: Option<HdCape>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
@@ -910,6 +922,7 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
+            hd_cape: None,
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
             entity_renderer,
@@ -1358,6 +1371,41 @@ impl Renderer {
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
+    }
+
+    pub fn set_hd_cape(&mut self, base: &Image, frames: Image, frame: Duration) -> bool {
+        let (w, h) = HD_CAPE_FRONT;
+        let (columns, rows) = (frames.width / w, frames.height / h);
+        let count = columns * rows;
+        if count == 0 || frame.is_zero() || !self.entity_renderer.set_hd_cape(&self.queue, base) {
+            return false;
+        }
+        self.hd_cape = Some(HdCape {
+            frames,
+            columns,
+            count,
+            frame,
+            started: Instant::now(),
+            shown: None,
+        });
+        true
+    }
+
+    fn animate_hd_cape(&mut self, now: Instant) {
+        let Some(cape) = &mut self.hd_cape else {
+            return;
+        };
+        if !self.entities.uses_hd_cape() && !self.gui_entities.uses_hd_cape() {
+            return;
+        }
+        let ticks = now.saturating_duration_since(cape.started).as_nanos() / cape.frame.as_nanos();
+        let index = (ticks % u128::from(cape.count)) as u32;
+        if cape.shown != Some(index) {
+            let cell = (index % cape.columns, index / cape.columns);
+            self.entity_renderer
+                .set_hd_cape_front(&self.queue, &cape.frames, cell);
+            cape.shown = Some(index);
+        }
     }
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
@@ -2062,6 +2110,7 @@ impl Renderer {
         if self.suspended {
             return false;
         }
+        self.animate_hd_cape(Instant::now());
         let Some(surface) = &self.surface else {
             self.render_offscreen(camera);
             return true;

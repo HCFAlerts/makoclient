@@ -722,7 +722,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
             Some(ModPage::Store)
         }
-        "locker" => Some(ModPage::Locker),
+        "locker" => {
+            crate::cosmetics::set(crate::cosmetics::CapeChoice::MakoBeta);
+            Some(ModPage::Locker)
+        }
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
         _ => {
             let wanted = name.strip_prefix("mod-")?;
@@ -2647,6 +2650,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
+    crate::cosmetics::install_hd(&mut renderer);
     let mut font = BitmapFont::from_atlas(&[]);
     let mut hud = Hud::new(font.clone());
     let head_scene = matches!(
@@ -3544,6 +3548,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
     }
     if let Some(preview) = locker_preview {
+        let hd = (preview.cape().hd().is_some() && crate::cosmetics::hd_ready())
+            .then_some(mako_render::HD_CAPE_SLOT);
         preview.draw(
             renderer.gui_entities_mut(),
             &crate::skins::Look {
@@ -3551,7 +3557,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 skin: custom.0,
                 cape: None,
             },
-            custom.1,
+            custom.1.or(hd),
             textured,
         );
     }

@@ -4810,12 +4810,13 @@ impl ModMenu {
         let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
         let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
         let snap = |v: f32| (v * scale).round() / scale;
-        for &(px, py, color) in crate::store::cape_back(cape) {
+        for &(px, py, span, color) in crate::store::cape_back(cape) {
+            let size = unit * f32::from(span);
             ui.rect(
                 snap(left + f32::from(px) * unit),
                 snap(top + f32::from(py) * unit),
-                unit,
-                unit,
+                size,
+                size,
                 rgb(color),
                 0.0,
             );
