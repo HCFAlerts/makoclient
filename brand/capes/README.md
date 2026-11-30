@@ -1,7 +1,11 @@
 # Reward capes
 
-| Cape | Intended recipient | In-game texture (64 × 32) | HD artwork (1024 × 512) |
+| Cape | Intended recipient | In-game texture (64 × 32) | HD artwork |
 | --- | --- | --- | --- |
-| Beta | Players who report a bug (claim code) | [Beta](../../crates/mako-client/assets/capes/mako-beta.png) | [Beta HD](hd/beta.png) |
+| Mako Beta (bug reporter) | Players who report a bug (claim code) | [Beta](../../crates/mako-client/assets/capes/mako-beta.png) | [Waves, 600 × 960](bug-reporter/cape-waves.png), [animated](bug-reporter/cape-waves.gif) |
 
-The client draws the back of a cape on a 10 × 16 pixel face. The in-game Mako Beta texture (redrawn 2026-11-29) shows a Mako fin in waves; the HD artwork is the older design. The HD textures preserve the full wordmarks from the [Beta](../concepts/beta-cape-concept.webp) and [Invited](../concepts/invited-cape.webp) artwork.
+The client draws the back of a cape on a 10 × 16 pixel face. Own capes can also ship an HD animated front face: `tools/cape-frames.py` turns the animated preview into the frame strip the client uses (`crates/mako-client/assets/capes/mako-beta-hd.png`).
+
+The bug reporter cape concept has [600 × 960 artwork](bug-reporter/cape.png), a [4.5-second animated preview](bug-reporter/cape.gif), and a [static 64 × 32 game texture](bug-reporter/texture.png). The wave variant has [600 × 960 artwork](bug-reporter/cape-waves.png), a [4.5-second animated preview](bug-reporter/cape-waves.gif), and a [static 64 × 32 game texture](bug-reporter/texture-waves.png).
+
+Older artwork: [Beta concept](../concepts/beta-cape-concept.webp), [Invited concept](../concepts/invited-cape.webp), [HD](hd/).

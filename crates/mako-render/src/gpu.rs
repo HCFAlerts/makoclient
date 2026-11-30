@@ -15,7 +15,9 @@ use crate::daylight::{
     Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
 };
-use crate::entities::{EntityMesh, EntityRenderer, SKIN_SIZE, SKULL_SKIN_ROWS, skull_gui_origin};
+use crate::entities::{
+    EntityMesh, EntityRenderer, HD_CAPE_FRONT, SKIN_SIZE, SKULL_SKIN_ROWS, skull_gui_origin,
+};
 use crate::first_person::{
     Bobbing, HAND_FOV_DEGREES, camera_bob, hand_bob_correction, hand_projection_fov, view_roll,
 };
@@ -47,6 +49,33 @@ const QUEUED_FRAMES: u32 = 3;
 const LOW_LATENCY_QUEUED_FRAMES: u32 = 1;
 const FRAME_LATENCY: u32 = 2;
 const LOW_LATENCY_FRAME_LATENCY: u32 = 1;
+
+struct HdCape {
+    faces: Vec<Vec<u8>>,
+    frame: Duration,
+    started: Instant,
+    shown: Option<usize>,
+}
+
+fn split_faces(grid: &Image) -> Vec<Vec<u8>> {
+    let (w, h) = (HD_CAPE_FRONT.0 as usize, HD_CAPE_FRONT.1 as usize);
+    let width = grid.width as usize;
+    let (columns, rows) = (width / w, grid.height as usize / h);
+    if grid.rgba.len() != width * grid.height as usize * 4 {
+        return Vec::new();
+    }
+    (0..columns * rows)
+        .map(|index| {
+            let (cx, cy) = (index % columns * w, index / columns * h);
+            (0..h)
+                .flat_map(|y| {
+                    let at = ((cy + y) * width + cx) * 4;
+                    grid.rgba[at..at + w * 4].iter().copied()
+                })
+                .collect()
+        })
+        .collect()
+}
 
 fn queued_frames(low_latency: bool) -> u32 {
     if low_latency {
@@ -123,6 +152,7 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
+    hd_cape: Option<HdCape>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
@@ -910,6 +940,7 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
+            hd_cape: None,
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
             entity_renderer,
@@ -1358,6 +1389,40 @@ impl Renderer {
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
+    }
+
+    pub fn set_hd_cape(&mut self, base: &Image, frames: Image, frame: Duration) -> bool {
+        let faces = split_faces(&frames);
+        if faces.is_empty()
+            || frame.is_zero()
+            || !self.entity_renderer.set_hd_cape(&self.queue, base)
+        {
+            return false;
+        }
+        self.hd_cape = Some(HdCape {
+            faces,
+            frame,
+            started: Instant::now(),
+            shown: None,
+        });
+        true
+    }
+
+    fn animate_hd_cape(&mut self, now: Instant) {
+        let Some(cape) = &mut self.hd_cape else {
+            return;
+        };
+        if !self.entities.uses_hd_cape() && !self.gui_entities.uses_hd_cape() {
+            return;
+        }
+        let ticks = now.saturating_duration_since(cape.started).as_nanos() / cape.frame.as_nanos();
+        let index = (ticks % cape.faces.len() as u128) as usize;
+        if cape.shown != Some(index)
+            && let Some(face) = cape.faces.get(index)
+        {
+            self.entity_renderer.set_hd_cape_front(&self.queue, face);
+            cape.shown = Some(index);
+        }
     }
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
@@ -2062,6 +2127,7 @@ impl Renderer {
         if self.suspended {
             return false;
         }
+        self.animate_hd_cape(Instant::now());
         let Some(surface) = &self.surface else {
             self.render_offscreen(camera);
             return true;
@@ -2402,6 +2468,34 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hd_cape_faces_are_cut_from_the_grid_in_reading_order() {
+        let (w, h) = HD_CAPE_FRONT;
+        let mut rgba = vec![0u8; (2 * w * 2 * h * 4) as usize];
+        for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % (2 * w), i as u32 / (2 * w));
+            pixel[0] = (x / w + 2 * (y / h)) as u8;
+        }
+        let faces = split_faces(&Image {
+            width: 2 * w,
+            height: 2 * h,
+            rgba,
+        });
+        assert_eq!(faces.len(), 4);
+        for (index, face) in faces.iter().enumerate() {
+            assert_eq!(face.len(), (w * h * 4) as usize);
+            assert!(face.as_chunks::<4>().0.iter().all(|p| p[0] == index as u8));
+        }
+        assert!(
+            split_faces(&Image {
+                width: w,
+                height: h,
+                rgba: Vec::new()
+            })
+            .is_empty()
+        );
+    }
+
     use super::*;
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 

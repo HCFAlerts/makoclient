@@ -39,6 +39,15 @@ const BANNER_BAND_TOP: u32 = GUI_GALACTIC.y;
 const BANNER_BAND_HEIGHT: u32 = GUI_WINDOWS_TOP - GUI_GALACTIC.y;
 const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
+const _: () = assert!(SHEET_HEIGHT <= 8192);
+pub const HD_CAPE_SLOT: u16 = u16::MAX;
+pub const HD_CAPE_SCALE: u32 = 12;
+pub const HD_CAPE_WIDTH: u32 = 22 * HD_CAPE_SCALE;
+pub const HD_CAPE_HEIGHT: u32 = 17 * HD_CAPE_SCALE;
+pub const HD_CAPE_FRONT: (u32, u32) = (10 * HD_CAPE_SCALE, 16 * HD_CAPE_SCALE);
+const HD_CAPE_ROWS: u32 = HD_CAPE_HEIGHT.div_ceil(SKIN_SIZE);
+const HD_CAPE_ORIGIN: (u32, u32) = (0, SKIN_AREA_HEIGHT - HD_CAPE_ROWS * SKIN_SIZE);
+const _: () = assert!(HD_CAPE_WIDTH <= SHEET_WIDTH);
 pub const MAP_SLOTS: u16 = 216;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
@@ -61,7 +70,7 @@ const TOP_SLOT_ROWS: u32 = 2;
 const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
 pub const SKIN_SLOTS: u16 =
-    (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS)) as u16;
+    (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS - HD_CAPE_ROWS)) as u16;
 
 fn map_slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot);
@@ -302,6 +311,7 @@ pub struct EntityMesh {
     old_held: bool,
     armour_hurt: bool,
     ghost: bool,
+    hd_cape: bool,
 }
 
 impl Default for EntityMesh {
@@ -315,6 +325,7 @@ impl Default for EntityMesh {
             old_held: false,
             armour_hurt: false,
             ghost: false,
+            hd_cape: false,
         }
     }
 }
@@ -394,6 +405,7 @@ impl EntityMesh {
 
     pub fn clear(&mut self) {
         self.lamp = [1.0; 3];
+        self.hd_cape = false;
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -402,6 +414,10 @@ impl EntityMesh {
 
     pub fn is_empty(&self) -> bool {
         self.batches.iter().all(|b| b.indices.is_empty())
+    }
+
+    pub fn uses_hd_cape(&self) -> bool {
+        self.hd_cape
     }
 
     #[cfg(test)]
@@ -683,11 +699,18 @@ impl EntityMesh {
         }
         if let Some(cape) = player.cape {
             let m = cape_matrix(cape_root, cape.swing, player.pose.sneaking);
-            self.skin_box(
+            let (origin, scale) = if cape.slot == HD_CAPE_SLOT {
+                self.hd_cape = true;
+                (HD_CAPE_ORIGIN, HD_CAPE_SCALE as f32)
+            } else {
+                (slot_origin(cape.slot), 1.0)
+            };
+            self.scaled_box(
+                Layer::Model,
                 &CAPE_BOX,
                 m,
                 light,
-                slot_origin(cape.slot),
+                (origin, scale),
                 [1.0; 4],
                 [1.0, 0.0],
             );
@@ -888,6 +911,20 @@ impl EntityMesh {
         base: Color,
         extra: [f32; 2],
     ) {
+        self.scaled_box(layer, b, m, light, (origin, 1.0), base, extra);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scaled_box(
+        &mut self,
+        layer: Layer,
+        b: &SkinBox,
+        m: Mat4,
+        light: Mat3,
+        (origin, scale): ((u32, u32), f32),
+        base: Color,
+        extra: [f32; 2],
+    ) {
         for face in box_faces(b) {
             let normal = m.transform_vector3(face.normal).normalize_or_zero();
             let shade = entity_shade(light * normal);
@@ -898,7 +935,7 @@ impl EntityMesh {
                 base[3],
             ];
             let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
-            let [u0, v0, u1, v1] = face.uv;
+            let [u0, v0, u1, v1] = face.uv.map(|c| c * scale);
             let uv = [
                 sheet_uv(origin, u0, v0),
                 sheet_uv(origin, u1, v0),
@@ -1807,6 +1844,30 @@ impl EntityRenderer {
         true
     }
 
+    pub fn set_hd_cape(&self, queue: &GatedQueue, image: &Image) -> bool {
+        let fits = image.width == HD_CAPE_WIDTH
+            && image.height == HD_CAPE_HEIGHT
+            && image.rgba.len() == (image.width * image.height * 4) as usize;
+        if fits {
+            let layout = Region::image(image.width, image.height);
+            self.write_region(queue, &image.rgba, HD_CAPE_ORIGIN, layout);
+        }
+        fits
+    }
+
+    pub fn set_hd_cape_front(&self, queue: &GatedQueue, face: &[u8]) -> bool {
+        let (w, h) = HD_CAPE_FRONT;
+        let fits = face.len() == (w * h * 4) as usize;
+        if fits {
+            let origin = (
+                HD_CAPE_ORIGIN.0 + HD_CAPE_SCALE,
+                HD_CAPE_ORIGIN.1 + HD_CAPE_SCALE,
+            );
+            self.write_region(queue, face, origin, Region::image(w, h));
+        }
+        fits
+    }
+
     pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
         if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return false;
@@ -2570,7 +2631,7 @@ mod tests {
         assert!(BORDER_ORIGIN.1 + BORDER_TEXTURE_SIZE <= SHEET_HEIGHT);
         assert!(MAP_ICONS_ORIGIN.0 + MAP_PIXELS <= SHEET_WIDTH);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
-        assert_eq!(SKIN_SLOTS, 248);
+        assert_eq!(SKIN_SLOTS, 184);
     }
 
     #[test]
@@ -2689,7 +2750,7 @@ mod tests {
             assert!(seen.insert((x, y)), "{slot}");
             assert!(x >= FONT_ORIGIN.0 + 128 || y >= 128, "{slot}");
         }
-        assert_eq!(SKIN_SLOTS, 248);
+        assert_eq!(SKIN_SLOTS, 184);
     }
 
     #[test]
@@ -2706,6 +2767,42 @@ mod tests {
         assert_eq!(mesh.quad_count(), 7 * 6);
         let cape = &mesh.batches[0].vertices[6 * 24..];
         assert!(in_cell(cape, slot_origin(3), 22.0, 17.0));
+    }
+
+    #[test]
+    fn no_skin_slot_overlaps_the_hd_cape_band() {
+        for slot in 0..SKIN_SLOTS {
+            let (x, y) = slot_origin(slot);
+            let clear_above = y + SKIN_SIZE <= HD_CAPE_ORIGIN.1;
+            let clear_beside = x >= HD_CAPE_ORIGIN.0 + HD_CAPE_WIDTH;
+            assert!(clear_above || clear_beside, "slot {slot} at {x},{y}");
+        }
+        assert!(HD_CAPE_ORIGIN.1 + HD_CAPE_HEIGHT <= SKIN_AREA_HEIGHT);
+    }
+
+    #[test]
+    fn an_hd_cape_reads_the_hd_band_at_its_scale() {
+        let mut mesh = EntityMesh::default();
+        assert!(!mesh.uses_hd_cape());
+        mesh.player(&PlayerInstance {
+            layers: 0,
+            cape: Some(Cape {
+                slot: HD_CAPE_SLOT,
+                swing: CapeSwing::default(),
+            }),
+            ..player(SkinModel::Classic, true)
+        });
+        assert!(mesh.uses_hd_cape());
+        let cape = &mesh.batches[0].vertices[6 * 24..];
+        assert!(in_cell(
+            cape,
+            HD_CAPE_ORIGIN,
+            HD_CAPE_WIDTH as f32,
+            HD_CAPE_HEIGHT as f32
+        ));
+        assert!(!in_cell(cape, HD_CAPE_ORIGIN, 22.0, 17.0));
+        mesh.clear();
+        assert!(!mesh.uses_hd_cape());
     }
 
     #[test]
