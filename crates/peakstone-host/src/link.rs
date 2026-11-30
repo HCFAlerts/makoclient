@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use wasmi::{Caller, Error, Extern, Linker, Memory, StoreLimits, TypedFunc};
+use wasmi::{Caller, Error, Linker, Memory, StoreLimits, TypedFunc};
 
 use crate::abi::module_name;
 use crate::error::Phase;
@@ -23,6 +23,10 @@ pub(crate) struct State<H> {
     pub draws: u32,
     pub draw_cap: u32,
     pub binds: Vec<Bind>,
+    /// The mod's `memory` and `cabi_realloc`, set once after instantiation. Host functions read these instead of
+    /// `Caller::get_export`, which reads a bad instance pointer on Windows (issue #37).
+    pub memory: Option<Memory>,
+    pub realloc: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
 }
 
 /// The mod broke the canonical ABI. It stops the mod with [`crate::StopReason::Abi`].
@@ -77,8 +81,8 @@ fn valid_bind_name(name: &str) -> bool {
 // ---- memory access
 
 fn memory<H>(c: &Cx<'_, H>) -> Result<Memory, Error> {
-    c.get_export("memory")
-        .and_then(Extern::into_memory)
+    c.data()
+        .memory
         .ok_or_else(|| abi("the mod does not export `memory`"))
 }
 
@@ -139,11 +143,10 @@ fn ret_ptr(ptr: i32) -> u32 {
 /// lists.
 fn alloc<H>(c: &mut Cx<'_, H>, align: u32, size: usize) -> Result<u32, Error> {
     let size = u32::try_from(size).map_err(|_| abi("a result is larger than 4 GiB"))?;
-    let realloc: TypedFunc<(i32, i32, i32, i32), i32> = c
-        .get_export("cabi_realloc")
-        .and_then(Extern::into_func)
-        .ok_or_else(|| abi("the mod does not export `cabi_realloc`"))?
-        .typed(&*c)?;
+    let realloc = c
+        .data()
+        .realloc
+        .ok_or_else(|| abi("the mod does not export `cabi_realloc`"))?;
     let ptr = realloc.call(&mut *c, (0, 0, align as i32, size as i32))? as u32;
     if align > 1 && !ptr.is_multiple_of(align) {
         return Err(abi(format!(
