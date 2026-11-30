@@ -3545,7 +3545,15 @@ impl ModMenu {
                 self.locker_drag = Some((self.cursor.0, self.locker_yaw));
                 outcome.click = false;
             }
-            Hit::Cape(choice) => self.locker_pick = choice,
+            Hit::Cape(choice) => {
+                self.locker_pick = choice;
+                if locker::cape_action(choice, crate::cosmetics::owned())
+                    == locker::CapeAction::Equip
+                {
+                    crate::cosmetics::set(choice);
+                    self.pending_save = true;
+                }
+            }
             Hit::CapeButton(choice) => {
                 self.locker_pick = choice;
                 match locker::cape_action(choice, crate::cosmetics::owned()) {
@@ -4019,7 +4027,7 @@ impl ModMenu {
                 TAB_H,
             );
             let hovered = self.is_hovered(hit);
-            if open > 0.0 {
+            if open > 0.0 && !self.locker_only {
                 let fill = alpha(self.palette.control, open);
                 ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
             }
