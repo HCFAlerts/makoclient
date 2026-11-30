@@ -43,6 +43,7 @@ static RUN: std::sync::Mutex<Option<Run>> = std::sync::Mutex::new(None);
 /// What the running marker says about this run, so a report after a hard crash can say how far the game got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Note {
+    version: String,
     started: u64,
     alive: u64,
     in_game: bool,
@@ -52,7 +53,8 @@ struct Note {
 impl Note {
     fn text(&self) -> String {
         format!(
-            "started={}\nalive={}\nin_game={}\ngpu_name={}\ngpu_backend={}\ngpu_driver={}\n",
+            "version={}\nstarted={}\nalive={}\nin_game={}\ngpu_name={}\ngpu_backend={}\ngpu_driver={}\n",
+            one_line(&self.version),
             self.started,
             self.alive,
             u8::from(self.in_game),
@@ -75,6 +77,7 @@ impl Note {
                     started = true;
                 }
                 "alive" => note.alive = value.parse().unwrap_or(0),
+                "version" => note.version = cap(value, 32),
                 "in_game" => note.in_game = value == "1",
                 "gpu_name" => note.gpu.name = cap(value, 128),
                 "gpu_backend" => note.gpu.backend = cap(value, 16),
@@ -186,6 +189,7 @@ fn prepare(dir: &Path, consent: Consent) {
     if std::fs::create_dir_all(dir).is_ok() {
         let now = unix_now();
         let note = Note {
+            version: VERSION.to_owned(),
             started: now,
             alive: now,
             ..Note::default()
@@ -200,7 +204,9 @@ fn prepare(dir: &Path, consent: Consent) {
                 });
             }
         } else {
-            let _ = std::fs::write(&marker, b"");
+            // No marker for a run without crash reports, so nothing about it is sent if reports are turned on
+            // later.
+            let _ = std::fs::remove_file(&marker);
         }
     }
 }
@@ -262,7 +268,7 @@ fn end_run() {
 struct CrashBody {
     v: u8,
     kind: &'static str,
-    version: &'static str,
+    version: String,
     os: &'static str,
     arch: &'static str,
     gpu: Gpu,
@@ -277,7 +283,7 @@ impl CrashBody {
         Self {
             v: 1,
             kind,
-            version: VERSION,
+            version: VERSION.to_owned(),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             gpu: gpu(),
@@ -313,7 +319,13 @@ impl CrashBody {
         if let Some(exit) = exit {
             parts.push(format!("exit {exit}"));
         }
+        // The crashed run may have been an older build than the one sending the report.
+        let version = note
+            .map(|note| note.version.clone())
+            .filter(|version| !version.is_empty())
+            .unwrap_or_else(|| VERSION.to_owned());
         Self {
+            version,
             gpu: note.map_or_else(gpu, |note| note.gpu.clone()),
             message: parts.join(", "),
             ..Self::base("unexpected_exit")
@@ -695,6 +707,7 @@ mod tests {
     #[test]
     fn the_running_marker_round_trips_its_note() {
         let note = Note {
+            version: "0.1.0+abc".into(),
             started: 100,
             alive: 160,
             in_game: true,
@@ -719,6 +732,7 @@ mod tests {
             crash_reports: true,
         };
         let note = Note {
+            version: "0.1.0+0123456789ab".into(),
             started: 1000,
             alive: 1754,
             in_game: true,
@@ -738,6 +752,7 @@ mod tests {
             "ran about 754 s, in a world, exit 0xC0000005"
         );
         assert_eq!(bodies[0]["gpu"]["name"], "Radeon");
+        assert_eq!(bodies[0]["version"], "0.1.0+0123456789ab");
         assert!(!dir.path().join(LAST_EXIT).exists());
         let fresh = Note::parse(&std::fs::read_to_string(dir.path().join(MARKER)).unwrap());
         assert!(fresh.is_some_and(|note| !note.in_game));
@@ -753,6 +768,24 @@ mod tests {
         std::fs::write(dir.path().join(MARKER), "started=5\n").unwrap();
         std::fs::write(dir.path().join(LAST_EXIT), "exit=stopped\n").unwrap();
         prepare(dir.path(), consent);
+        assert!(queued_bodies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_run_without_crash_reports_leaves_nothing_to_report_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = Consent {
+            analytics: false,
+            crash_reports: false,
+        };
+        let on = Consent {
+            analytics: false,
+            crash_reports: true,
+        };
+        prepare(dir.path(), off);
+        assert!(!dir.path().join(MARKER).exists());
+        std::fs::write(dir.path().join(LAST_EXIT), "exit=signal 9\n").unwrap();
+        prepare(dir.path(), on);
         assert!(queued_bodies(dir.path()).is_empty());
     }
 

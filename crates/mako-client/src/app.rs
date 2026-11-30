@@ -7527,7 +7527,6 @@ impl App {
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
-        crate::telemetry::heartbeat(self.in_game);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
@@ -8731,6 +8730,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Here and not in `redraw`, which stops while a minimized window draws nothing.
+        crate::telemetry::heartbeat(self.in_game);
         if self.options.smoke {
             self.redraw(event_loop);
             return;
