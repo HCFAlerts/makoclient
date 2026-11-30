@@ -23,7 +23,7 @@ Since 2026-11-27 Eda is no longer part of the team: the founder owns every area 
 
 ### How we work
 
-- **Branches and pull requests.** Work happens on topic branches and lands on `main` through pull requests after fmt, clippy and tests pass (see `AGENTS.md`). Unfinished work goes to `wip/<topic>`.
+- **Branches and pull requests.** Work happens on topic branches and lands on `main` through pull requests after fmt, clippy and tests pass (see `CONTRIBUTING.md`). Unfinished work goes to `wip/<topic>`.
 - **Releases.** Only the founder publishes launcher and client releases. Dev build first; official release after the founder tests it.
 - **AI limits.** Parallel agents work on separate files, so two agents never edit the same files.
 
@@ -44,7 +44,6 @@ The founder switches between a Windows PC and a Linux laptop every day. GitHub i
 
 - **Start of work:** `git pull --rebase`, check issues, PRs and CI.
 - **End of work:** commit and push everything. Unfinished work goes to a `wip/<topic>` branch and is pushed.
-- Details: [AGENTS.md](../AGENTS.md).
 
 ## Weekly rhythm
 
@@ -74,9 +73,9 @@ The founder switches between a Windows PC and a Linux laptop every day. GitHub i
 - Architecture and decisions are written down in `docs/`.
 - A human checks every change before it lands.
 
-## AI rules
+## Project rules
 
-Full rules: [AGENTS.md](../AGENTS.md) (all AI agents) and [CLAUDE.md](../CLAUDE.md) (extra for Claude). Highlights:
+Full rules: [CONTRIBUTING.md](../CONTRIBUTING.md#project-rules). Highlights:
 
 - Everything in the repo is in English.
 - Pull at the start, commit and push at the end.

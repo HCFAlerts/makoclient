@@ -1,6 +1,6 @@
 # Server mod control (`mako:control`)
 
-Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako mods for their players (AGENTS.md hard rule 5). Code: `crates/mako-mods/src/control.rs` (parser and rules), `crates/mako-mods/src/features.rs` (every id a server can turn off), `crates/mako-client/src/mods.rs` (client glue). The public list of those ids, with names, descriptions and defaults, is [server-control-features.md](server-control-features.md) and `web/server-control.html`.
+Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako mods for their players (CONTRIBUTING.md hard rule 5). Code: `crates/mako-mods/src/control.rs` (parser and rules), `crates/mako-mods/src/features.rs` (every id a server can turn off), `crates/mako-client/src/mods.rs` (client glue). The public list of those ids, with names, descriptions and defaults, is [server-control-features.md](server-control-features.md) and `web/server-control.html`.
 
 ## Rules
 

@@ -4,9 +4,9 @@ Status: planned on 2026-11-25. Nothing is built yet. Docs only.
 
 ## Goal
 
-Mako is the launcher for customization. Players can change almost everything about how Mako looks, in the launcher and in the game. Changes are visual only. Nothing gives a player an advantage over vanilla 1.8.9 (AGENTS.md, hard rule 5).
+Mako is the launcher for customization. Players can change almost everything about how Mako looks, in the launcher and in the game. Changes are visual only. Nothing gives a player an advantage over vanilla 1.8.9 (CONTRIBUTING.md, hard rule 5).
 
-Players can upload their own images, video, and fonts. Mako never ships Mojang assets (AGENTS.md, hard rule 2).
+Players can upload their own images, video, and fonts. Mako never ships Mojang assets (CONTRIBUTING.md, hard rule 2).
 
 ## One Theme system
 

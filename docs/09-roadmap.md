@@ -58,7 +58,7 @@ Since 2026-11-29 Mako Client is free and open source (GPL-3.0, `Jan1k1/makoclien
 ## Phase 0 checklist
 
 - [x] Private GitHub repo `mako-client`
-- [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
+- [x] Project rules (`CONTRIBUTING.md`), commit hook
 - [x] CI (Linux build, tests, clippy; Windows cross-check on every PR; hosted Windows job on demand)
 - [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
 - [x] Website: waitlist on Discord (ran until 2026-11-29; closed now that the client is free)

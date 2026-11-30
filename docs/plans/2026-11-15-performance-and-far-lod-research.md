@@ -1,6 +1,6 @@
 # Research: render speed, FPS records and far terrain (2026-11-15)
 
-Ideas from public docs, READMEs, release notes and articles. No mod source code was read. Many of the named projects are GPL, LGPL, PolyForm or ARR: use the ideas only and write the code from a description (AGENTS.md hard rule 1).
+Ideas from public docs, READMEs, release notes and articles. No mod source code was read. Many of the named projects are GPL, LGPL, PolyForm or ARR: use the ideas only and write the code from a description (CONTRIBUTING.md hard rule 1).
 
 Related: #169 (performance), #170 (far render distance in multiplayer), PR #180.
 

@@ -68,7 +68,7 @@ Sources: [Rust 2026 fast builds roadmap](https://rust-lang.github.io/rust-projec
 
 ## Cloud sessions
 
-`tools/cloud-setup.sh` runs as a SessionStart hook (`.claude/settings.json`) only when `CLAUDE_CODE_REMOTE=true`. On the founder's PC and laptop it does nothing.
+`tools/cloud-setup.sh` runs as a SessionStart hook from the maintainer's local agent settings (not in the repo) only when `CLAUDE_CODE_REMOTE=true`. On the founder's PC and laptop it does nothing.
 
 It installs, only when missing:
 
