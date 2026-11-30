@@ -322,7 +322,7 @@ mod tests {
     fn two_items_get_large_tiles_side_by_side() {
         let (columns, tile) = grid_layout(2, (260.0, 180.0));
         assert_eq!(columns, 2);
-        assert!(tile >= 100.0, "tile {tile}");
+        assert_eq!(tile, TILE_MAX_W);
         assert!(2.0 * tile + TILE_GAP <= 260.0);
         assert!(tile * TILE_RATIO <= 180.0);
     }
