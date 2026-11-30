@@ -24,7 +24,7 @@ use crate::mod_preview::{self, HealthPreview, LockerPreview};
 use crate::mods::Mods;
 use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
-use crate::store::{Item as StoreItem, Offer};
+use crate::store::Item as StoreItem;
 use crate::widgets::{Field, Rect};
 
 mod locker;
@@ -80,6 +80,7 @@ const STORE_BUTTON_H: f32 = 17.0;
 const CLAIM_ERROR: u32 = 0xf0_7a_7a;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
+const LOCKER_MARGIN: f32 = 14.0;
 const ROW_H: f32 = 26.0;
 const ROW_GAP: f32 = 6.0;
 const SECTION_H: f32 = 20.0;
@@ -667,8 +668,7 @@ enum Hit {
     TabLocker,
     LockerStage,
     LockerTab(usize),
-    LockerGet,
-    Equip,
+    CapeButton(CapeChoice),
     Cape(CapeChoice),
     StoreEquip(usize),
     ClaimField,
@@ -790,8 +790,7 @@ impl Hit {
                 | Self::StoreEquip(_)
                 | Self::ClaimSend
                 | Self::LockerTab(_)
-                | Self::LockerGet
-                | Self::Equip
+                | Self::CapeButton(_)
                 | Self::Cape(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
@@ -997,6 +996,8 @@ fn snap_axis(origin: f32, extent: f32, screen: f32, radius: f32) -> Option<(f32,
 pub struct ModMenu {
     open: bool,
     themes_only: bool,
+    locker_only: bool,
+    locker_from_editor: bool,
     wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
@@ -2099,6 +2100,8 @@ impl ModMenu {
         Self {
             open: false,
             themes_only: false,
+            locker_only: false,
+            locker_from_editor: false,
             wallpaper: None,
             page: Page::Mods,
             filter: 0,
@@ -2593,6 +2596,8 @@ impl ModMenu {
     pub fn open(&mut self, page: Page) {
         self.open = true;
         self.themes_only = false;
+        self.locker_only = false;
+        self.locker_from_editor = false;
         self.search.clear();
         self.refresh_mod_search();
         self.settings_search.clear();
@@ -2607,6 +2612,14 @@ impl ModMenu {
 
     pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
         self.wallpaper = view;
+    }
+
+    pub fn open_locker(&mut self) {
+        let from_editor = self.open && self.page == Page::HudEditor;
+        self.open(Page::Locker);
+        self.locker_only = true;
+        self.locker_from_editor = from_editor;
+        self.center_cursor = false;
     }
 
     pub fn open_themes(&mut self) {
@@ -3279,6 +3292,22 @@ impl ModMenu {
                 ..Outcome::default()
             };
         }
+        if self.locker_only {
+            if self.page == Page::Store {
+                self.show(Page::Locker);
+            } else if self.locker_from_editor {
+                self.locker_only = false;
+                self.locker_from_editor = false;
+                self.show(Page::HudEditor);
+            } else {
+                self.close();
+                return Outcome {
+                    closed: true,
+                    ..Outcome::default()
+                };
+            }
+            return Outcome::default();
+        }
         match self.page {
             Page::Mods if !self.search.is_empty() => {
                 self.search.clear();
@@ -3499,7 +3528,8 @@ impl ModMenu {
             },
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Shop => self.show(Page::Store),
-            Hit::Locker | Hit::TabLocker => self.show(Page::Locker),
+            Hit::Locker => self.open_locker(),
+            Hit::TabLocker => self.show(Page::Locker),
             Hit::TabPeakstone => self.show(Page::Peakstone),
             Hit::PeakstoneReload
             | Hit::PeakstoneFolder
@@ -3515,16 +3545,24 @@ impl ModMenu {
                 self.locker_drag = Some((self.cursor.0, self.locker_yaw));
                 outcome.click = false;
             }
-            Hit::Cape(choice) => self.locker_pick = choice,
-            Hit::Equip => {
-                if crate::cosmetics::unlocked(self.locker_pick) {
-                    crate::cosmetics::set(self.locker_pick);
+            Hit::Cape(choice) => {
+                self.locker_pick = choice;
+                if locker::cape_action(choice, crate::cosmetics::owned())
+                    == locker::CapeAction::Equip
+                {
+                    crate::cosmetics::set(choice);
                     self.pending_save = true;
                 }
             }
-            Hit::LockerGet => {
-                if self.locker_pick.offer() == Some(Offer::Code) {
-                    self.show(Page::Store);
+            Hit::CapeButton(choice) => {
+                self.locker_pick = choice;
+                match locker::cape_action(choice, crate::cosmetics::owned()) {
+                    locker::CapeAction::Equip => {
+                        crate::cosmetics::set(choice);
+                        self.pending_save = true;
+                    }
+                    locker::CapeAction::Store => self.show(Page::Store),
+                    locker::CapeAction::Nothing => {}
                 }
             }
             Hit::StoreEquip(i) => {
@@ -3885,8 +3923,17 @@ impl ModMenu {
         gui_scale: f32,
     ) -> Option<HealthPreview> {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let pw = (w - 48.0).clamp(300.0, 600.0);
-        let ph = (h - 44.0).clamp(200.0, 340.0);
+        let (pw, ph) = if self.locker_only {
+            (
+                (w - 2.0 * LOCKER_MARGIN).max(300.0),
+                (h - 2.0 * LOCKER_MARGIN).max(200.0),
+            )
+        } else {
+            (
+                (w - 48.0).clamp(300.0, 600.0),
+                (h - 44.0).clamp(200.0, 340.0),
+            )
+        };
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
         if self.themes_only {
             self.palette.backdrop(ui);
@@ -3910,7 +3957,7 @@ impl ModMenu {
         ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
         self.push(p, Hit::Card(usize::MAX));
 
-        let sidebar = !self.themes_only;
+        let sidebar = !self.themes_only && !self.locker_only;
         let left = if sidebar {
             p.x + RAIL_W + (DRAWER_W - RAIL_W) * self.drawer_amount()
         } else {
@@ -3960,10 +4007,12 @@ impl ModMenu {
                 settings,
             ),
         ] {
-            if self.themes_only && hit != Hit::TabSettings {
+            if (self.themes_only && hit != Hit::TabSettings)
+                || self.locker_only != (hit == Hit::TabLocker)
+            {
                 continue;
             }
-            let open = if self.themes_only {
+            let open = if self.themes_only || self.locker_only {
                 1.0
             } else if self.page == Page::Store {
                 0.0
@@ -3978,7 +4027,7 @@ impl ModMenu {
                 TAB_H,
             );
             let hovered = self.is_hovered(hit);
-            if open > 0.0 {
+            if open > 0.0 && !self.locker_only {
                 let fill = alpha(self.palette.control, open);
                 ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
             }
@@ -7927,16 +7976,26 @@ mod tests {
     }
 
     #[test]
-    fn locker_get_opens_the_store_only_for_code_capes() {
-        let mut mods = Mods::new(ModConfig::default(), None);
-        let mut menu = ModMenu::new();
-        menu.open(Page::Locker);
-        menu.locker_pick = CapeChoice::None;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Locker);
-        menu.locker_pick = CapeChoice::MakoBeta;
-        menu.activate(Hit::LockerGet, 1, &mut mods);
-        assert_eq!(menu.page, Page::Store);
+    fn a_cape_button_equips_an_owned_cape_and_opens_the_store_for_a_locked_one() {
+        use crate::cosmetics::Owned;
+        let none = Some(Owned::from_items([]));
+        let beta = Some(Owned::from_items(["mako_beta"]));
+        assert_eq!(
+            locker::cape_action(CapeChoice::None, none),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, None),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, beta),
+            locker::CapeAction::Equip
+        );
+        assert_eq!(
+            locker::cape_action(CapeChoice::MakoBeta, none),
+            locker::CapeAction::Store
+        );
     }
 
     #[test]
@@ -8228,31 +8287,24 @@ mod tests {
                 .unwrap()
         };
         let check_hits = |menu: &ModMenu| {
-            for hit in [
-                Hit::TabMods,
-                Hit::TabPeakstone,
-                Hit::TabLocker,
-                Hit::TabSettings,
-            ] {
+            for hit in [Hit::TabMods, Hit::TabPeakstone, Hit::TabSettings] {
                 let r = rect(menu, hit);
                 for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
                     assert_eq!(menu.hit_at(point), Some(hit));
                 }
             }
         };
-        let (mods_tab, peakstone_tab, locker_tab, settings_tab) = (
+        let (mods_tab, peakstone_tab, settings_tab) = (
             rect(&menu, Hit::TabMods),
             rect(&menu, Hit::TabPeakstone),
-            rect(&menu, Hit::TabLocker),
             rect(&menu, Hit::TabSettings),
         );
+        assert!(menu.hits.iter().all(|&(_, h)| h != Hit::TabLocker));
         assert_eq!(settings_tab.w, TAB_H);
-        assert_eq!(locker_tab.w, TAB_H);
         assert_eq!(peakstone_tab.w, TAB_H);
         assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
         assert!((peakstone_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
-        assert!((locker_tab.x - (peakstone_tab.x + peakstone_tab.w + 8.0)).abs() < 1.0);
-        assert!((settings_tab.x - (locker_tab.x + locker_tab.w + 8.0)).abs() < 1.0);
+        assert!((settings_tab.x - (peakstone_tab.x + peakstone_tab.w + 8.0)).abs() < 1.0);
         check_hits(&menu);
 
         click(&mut menu, &mut mods, &fixture, Hit::TabSettings);
@@ -8261,16 +8313,14 @@ mod tests {
         for _ in 0..12 {
             menu.advance(Some(TAB_SECONDS / 10.0));
             draw(&mut menu, &mods, &fixture);
-            let (m, p, l, s) = (
+            let (m, p, s) = (
                 rect(&menu, Hit::TabMods),
                 rect(&menu, Hit::TabPeakstone),
-                rect(&menu, Hit::TabLocker),
                 rect(&menu, Hit::TabSettings),
             );
             assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
             assert!((p.x - (m.x + m.w + 8.0)).abs() < 1.0);
-            assert!((l.x - (p.x + p.w + 8.0)).abs() < 1.0);
-            assert!((s.x - (l.x + l.w + 8.0)).abs() < 1.0);
+            assert!((s.x - (p.x + p.w + 8.0)).abs() < 1.0);
             check_hits(&menu);
             (settings_w, mods_w) = (s.w, m.w);
         }
@@ -8284,7 +8334,7 @@ mod tests {
     }
 
     #[test]
-    fn the_locker_is_its_own_page_and_not_a_settings_section() {
+    fn the_locker_is_its_own_screen_and_not_a_settings_section() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
@@ -8293,8 +8343,12 @@ mod tests {
         assert!(SECTIONS.iter().all(|(_, name, ..)| *name != "Cosmetics"));
         assert!(menu.locker_preview().is_none());
 
-        click(&mut menu, &mut mods, &fixture, Hit::TabLocker);
+        menu.open_locker();
+        draw(&mut menu, &mods, &fixture);
         assert_eq!(menu.page, Page::Locker);
+        let (w, h) = (VIEW.width as f32 / 3.0, VIEW.height as f32 / 3.0);
+        assert!(menu.frame_rect.w >= w - 2.0 * LOCKER_MARGIN - 1.0);
+        assert!(menu.frame_rect.h >= h - 2.0 * LOCKER_MARGIN - 1.0);
         assert!(menu.locker_preview().is_some());
         let shown = |menu: &ModMenu, hit: Hit| menu.hits.iter().any(|&(_, h)| h == hit);
         for hit in [
@@ -8306,6 +8360,9 @@ mod tests {
             assert!(shown(&menu, hit), "{hit:?} is not on screen");
         }
         assert!(!shown(&menu, Hit::Section(0)));
+        for hit in [Hit::TabMods, Hit::TabPeakstone, Hit::TabSettings] {
+            assert!(!shown(&menu, hit), "{hit:?} is on the locker screen");
+        }
 
         click(
             &mut menu,
@@ -8314,12 +8371,25 @@ mod tests {
             Hit::Cape(CapeChoice::MakoBeta),
         );
         assert_eq!(menu.locker_pick, CapeChoice::MakoBeta);
+        assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert!(!menu.is_open());
+    }
 
-        click(&mut menu, &mut mods, &fixture, Hit::TabMods);
-        assert!(menu.locker_preview().is_none());
-        menu.show(Page::Locker);
+    #[test]
+    fn the_locker_opened_from_the_hud_editor_goes_back_to_it() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        menu.activate(Hit::Locker, 1, &mut mods);
+        assert_eq!(menu.page, Page::Locker);
+        draw(&mut menu, &mods, &fixture);
         assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
-        assert_eq!(menu.page, Page::Mods);
+        assert_eq!(menu.page, Page::HudEditor);
+        menu.open_locker();
+        menu.show(Page::Store);
+        assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert_eq!(menu.page, Page::Locker);
     }
 
     #[test]

@@ -841,6 +841,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         let mut menu = ModMenu::new();
         if name == "themes-title" {
             menu.open_themes();
+        } else if name == "locker" {
+            menu.open_locker();
         } else {
             menu.open(page);
         }
