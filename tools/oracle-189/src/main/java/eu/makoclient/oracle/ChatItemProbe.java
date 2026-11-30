@@ -161,6 +161,22 @@ final class ChatItemProbe {
 			entry.add("tooltip", GSON.toJsonTree(egg.getTooltip(mc.player, false)));
 			tooltips.add("brew_egg_" + id, entry);
 		}
+		for (int effect = 1; effect <= 23; effect++) {
+			for (int amplifier = 0; amplifier <= 2; amplifier++) {
+				String nbt = "{id:\"minecraft:potion\",Count:1b,Damage:8192s,tag:{CustomPotionEffects:[{Id:" + effect
+						+ "b,Amplifier:" + amplifier + "b,Duration:600}]}}";
+				ItemStack potion;
+				try {
+					potion = ItemStack.fromNbt(StringNbtReader.parse(nbt));
+				} catch (NbtException e) {
+					throw new IllegalStateException(nbt, e);
+				}
+				JsonObject entry = new JsonObject();
+				entry.addProperty("slot", Oracle.wire(potion));
+				entry.add("tooltip", GSON.toJsonTree(potion.getTooltip(mc.player, false)));
+				tooltips.add("brew_fx_" + effect + "_" + amplifier, entry);
+			}
+		}
 		try {
 			try (Writer writer = Files.newBufferedWriter(new File(target, "chat-show-item.json").toPath(), StandardCharsets.UTF_8)) {
 				GSON.toJson(fixture, writer);
