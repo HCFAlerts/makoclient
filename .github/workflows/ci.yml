@@ -93,7 +93,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu
 
   windows:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
