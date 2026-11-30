@@ -93,6 +93,26 @@ fn build_world(scenario: &Value) -> Result<World> {
     Ok(world)
 }
 
+/// Sets the probed blocks to what the real client saw in this tick. Scenarios with `follow_probe` let the
+/// integrated server change blocks on its own (water draining after its source is taken away), so the replay takes
+/// the client's view of them instead of comparing.
+fn apply_probe(world: &mut World, scenario: &Value, expected: &Value) -> Result {
+    for (i, at) in scenario["probe"]
+        .as_array()
+        .ok_or("probe")?
+        .iter()
+        .enumerate()
+    {
+        let at = at.as_array().ok_or("probe")?;
+        let raw = int(&expected["probe"][i])?;
+        let state = BlockState::new(u16::try_from(raw >> 4)?, u8::try_from(raw & 15)?);
+        world
+            .set_block(int(&at[0])?, int(&at[1])?, int(&at[2])?, state)
+            .ok_or("probe outside loaded test area")?;
+    }
+    Ok(())
+}
+
 fn stack(spec: &Value) -> Result<ItemStack> {
     let enchantments = match spec.get("ench") {
         Some(list) => list
@@ -1306,6 +1326,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         None
     };
     let mut dead_ticks = 0;
+    let follow_probe = scenario["follow_probe"].as_bool() == Some(true);
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
     {
@@ -1326,6 +1347,9 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             player.pitch = pitch;
         }
         let tick = expected["tick"].as_i64().ok_or("tick")?;
+        if follow_probe {
+            apply_probe(&mut world, &scenario, expected)?;
+        }
         dead_ticks = if expected["health"].as_f64().is_some_and(|h| h <= 0.0) {
             dead_ticks + 1
         } else {
@@ -1587,6 +1611,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             .into_iter()
             .flatten()
             .enumerate()
+            .filter(|_| !follow_probe)
         {
             let at = at.as_array().ok_or("probe")?;
             let state = world.block(int(&at[0])?, int(&at[1])?, int(&at[2])?);

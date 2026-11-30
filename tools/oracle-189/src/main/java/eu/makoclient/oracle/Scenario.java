@@ -103,6 +103,9 @@ final class Scenario {
 		Teleport serverTeleport;
 		@SerializedName("server_sprint")
 		Boolean serverSprint;
+		/** Blocks the integrated server sets at this tick, for example a water source taken away so the water drains. */
+		@SerializedName("set_blocks")
+		List<Box> setBlocks;
 	}
 
 	static final class ServerSpeed {
@@ -243,6 +246,13 @@ final class Scenario {
 			}
 		}
 		for (Event event : events) {
+			if (event.setBlocks != null) {
+				for (Box box : event.setBlocks) {
+					if (box.from == null || box.to == null || box.from.length != 3 || box.to.length != 3) {
+						throw new IllegalStateException(file + ": set_blocks boxes need from and to [x, y, z]");
+					}
+				}
+			}
 			if (event.tick < 0 || event.tick >= totalTicks()) {
 				throw new IllegalStateException(file + ": event tick is outside the scenario");
 			}
