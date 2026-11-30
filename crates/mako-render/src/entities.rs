@@ -1855,23 +1855,15 @@ impl EntityRenderer {
         fits
     }
 
-    pub fn set_hd_cape_front(&self, queue: &GatedQueue, frames: &Image, cell: (u32, u32)) -> bool {
+    pub fn set_hd_cape_front(&self, queue: &GatedQueue, face: &[u8]) -> bool {
         let (w, h) = HD_CAPE_FRONT;
-        let fits = (cell.0 + 1) * w <= frames.width
-            && (cell.1 + 1) * h <= frames.height
-            && frames.rgba.len() == (frames.width * frames.height * 4) as usize;
+        let fits = face.len() == (w * h * 4) as usize;
         if fits {
-            let layout = Region {
-                offset: u64::from((cell.1 * h * frames.width + cell.0 * w) * 4),
-                stride: frames.width * 4,
-                width: w,
-                height: h,
-            };
             let origin = (
                 HD_CAPE_ORIGIN.0 + HD_CAPE_SCALE,
                 HD_CAPE_ORIGIN.1 + HD_CAPE_SCALE,
             );
-            self.write_region(queue, &frames.rgba, origin, layout);
+            self.write_region(queue, face, origin, Region::image(w, h));
         }
         fits
     }
