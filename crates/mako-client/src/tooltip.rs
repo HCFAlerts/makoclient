@@ -1349,10 +1349,13 @@ mod tests {
     /// 1.8.9 jar (CI downloads it from Mojang) and compares every line, the name included.
     #[test]
     fn brewing_egg_and_banner_tooltips_match_the_real_client() -> anyhow::Result<()> {
-        let Ok(mut jar) = mako_assets::MinecraftDir::locate().and_then(|dir| dir.version("1.8.9"))
-        else {
-            eprintln!("no 1.8.9 jar, skipped");
-            return Ok(());
+        let jar = mako_assets::MinecraftDir::locate().and_then(|dir| dir.version("1.8.9"));
+        let mut jar = match jar {
+            Ok(jar) => jar,
+            Err(error) if std::env::var_os("CI").is_some() => {
+                anyhow::bail!("CI has no 1.8.9 jar: {error}")
+            }
+            Err(_) => return Ok(()),
         };
         let mut lang = Translations::default();
         for layer in jar.read_layers("assets/minecraft/lang/en_US.lang")? {
