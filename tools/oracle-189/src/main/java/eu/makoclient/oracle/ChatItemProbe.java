@@ -89,6 +89,24 @@ final class ChatItemProbe {
 			+ "{AttributeName:\"generic.attackDamage\",Name:\"w\",Amount:2.0d,Operation:1,UUIDMost:5L,UUIDLeast:1L}]}}"},
 		{"lore_and_lists", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{display:{Lore:[\"line\"]},"
 			+ "ench:[{id:16s,lvl:1s}],CanDestroy:[\"stone\"]}}"},
+		// brew_ samples are compared with their name line too (tooltip.rs, brewing tooltips test).
+		{"brew_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:8194s}"},
+		{"brew_swiftness_2", "{id:\"minecraft:potion\",Count:1b,Damage:8226s}"},
+		{"brew_swiftness_long", "{id:\"minecraft:potion\",Count:1b,Damage:8258s}"},
+		{"brew_splash_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:16386s}"},
+		{"brew_poison", "{id:\"minecraft:potion\",Count:1b,Damage:8196s}"},
+		{"brew_splash_poison", "{id:\"minecraft:potion\",Count:1b,Damage:16388s}"},
+		{"brew_healing", "{id:\"minecraft:potion\",Count:1b,Damage:8197s}"},
+		{"brew_healing_2", "{id:\"minecraft:potion\",Count:1b,Damage:8229s}"},
+		{"brew_awkward", "{id:\"minecraft:potion\",Count:1b,Damage:16s}"},
+		{"brew_mundane", "{id:\"minecraft:potion\",Count:1b,Damage:64s}"},
+		{"brew_water", "{id:\"minecraft:potion\",Count:1b,Damage:0s}"},
+		{"brew_custom_poison", "{id:\"minecraft:potion\",Count:1b,Damage:0s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_egg_creeper", "{id:\"minecraft:spawn_egg\",Count:1b,Damage:50s}"},
+		{"brew_egg_unknown", "{id:\"minecraft:spawn_egg\",Count:1b,Damage:99s}"},
+		{"brew_banner", "{id:\"minecraft:banner\",Count:1b,Damage:15s,tag:{BlockEntityTag:{Base:15,Patterns:["
+			+ "{Pattern:\"cr\",Color:1},{Pattern:\"bs\",Color:1}]}}}"},
 	};
 
 	static void record(MinecraftClient mc) {
