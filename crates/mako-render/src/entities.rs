@@ -40,14 +40,26 @@ const BANNER_BAND_HEIGHT: u32 = GUI_WINDOWS_TOP - GUI_GALACTIC.y;
 const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
 const _: () = assert!(SHEET_HEIGHT <= 8192);
-pub const HD_CAPE_SLOT: u16 = u16::MAX;
-pub const HD_CAPE_SCALE: u32 = 12;
+pub const HD_CAPES: u16 = 3;
+pub const HD_CAPE_SCALE: u32 = 15;
 pub const HD_CAPE_WIDTH: u32 = 22 * HD_CAPE_SCALE;
 pub const HD_CAPE_HEIGHT: u32 = 17 * HD_CAPE_SCALE;
 pub const HD_CAPE_FRONT: (u32, u32) = (10 * HD_CAPE_SCALE, 16 * HD_CAPE_SCALE);
 const HD_CAPE_ROWS: u32 = HD_CAPE_HEIGHT.div_ceil(SKIN_SIZE);
-const HD_CAPE_ORIGIN: (u32, u32) = (0, SKIN_AREA_HEIGHT - HD_CAPE_ROWS * SKIN_SIZE);
-const _: () = assert!(HD_CAPE_WIDTH <= SHEET_WIDTH);
+const HD_CAPE_TOP: u32 = SKIN_AREA_HEIGHT - HD_CAPE_ROWS * SKIN_SIZE;
+const _: () = assert!(HD_CAPES as u32 * HD_CAPE_WIDTH <= SHEET_WIDTH);
+
+pub const fn hd_cape_slot(index: u16) -> u16 {
+    u16::MAX - index
+}
+
+fn hd_cape_index(slot: u16) -> Option<u16> {
+    (slot > u16::MAX - HD_CAPES).then_some(u16::MAX - slot)
+}
+
+fn hd_cape_origin(index: u16) -> (u32, u32) {
+    (u32::from(index) * HD_CAPE_WIDTH, HD_CAPE_TOP)
+}
 pub const MAP_SLOTS: u16 = 216;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
@@ -311,7 +323,7 @@ pub struct EntityMesh {
     old_held: bool,
     armour_hurt: bool,
     ghost: bool,
-    hd_cape: bool,
+    hd_capes: u8,
 }
 
 impl Default for EntityMesh {
@@ -325,7 +337,7 @@ impl Default for EntityMesh {
             old_held: false,
             armour_hurt: false,
             ghost: false,
-            hd_cape: false,
+            hd_capes: 0,
         }
     }
 }
@@ -405,7 +417,7 @@ impl EntityMesh {
 
     pub fn clear(&mut self) {
         self.lamp = [1.0; 3];
-        self.hd_cape = false;
+        self.hd_capes = 0;
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -416,8 +428,8 @@ impl EntityMesh {
         self.batches.iter().all(|b| b.indices.is_empty())
     }
 
-    pub fn uses_hd_cape(&self) -> bool {
-        self.hd_cape
+    pub fn uses_hd_cape(&self, index: u16) -> bool {
+        self.hd_capes & (1 << index) != 0
     }
 
     #[cfg(test)]
@@ -699,9 +711,9 @@ impl EntityMesh {
         }
         if let Some(cape) = player.cape {
             let m = cape_matrix(cape_root, cape.swing, player.pose.sneaking);
-            let (origin, scale) = if cape.slot == HD_CAPE_SLOT {
-                self.hd_cape = true;
-                (HD_CAPE_ORIGIN, HD_CAPE_SCALE as f32)
+            let (origin, scale) = if let Some(index) = hd_cape_index(cape.slot) {
+                self.hd_capes |= 1 << index;
+                (hd_cape_origin(index), HD_CAPE_SCALE as f32)
             } else {
                 (slot_origin(cape.slot), 1.0)
             };
@@ -1844,25 +1856,24 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_hd_cape(&self, queue: &GatedQueue, image: &Image) -> bool {
-        let fits = image.width == HD_CAPE_WIDTH
+    pub fn set_hd_cape(&self, queue: &GatedQueue, index: u16, image: &Image) -> bool {
+        let fits = index < HD_CAPES
+            && image.width == HD_CAPE_WIDTH
             && image.height == HD_CAPE_HEIGHT
             && image.rgba.len() == (image.width * image.height * 4) as usize;
         if fits {
             let layout = Region::image(image.width, image.height);
-            self.write_region(queue, &image.rgba, HD_CAPE_ORIGIN, layout);
+            self.write_region(queue, &image.rgba, hd_cape_origin(index), layout);
         }
         fits
     }
 
-    pub fn set_hd_cape_front(&self, queue: &GatedQueue, face: &[u8]) -> bool {
+    pub fn set_hd_cape_front(&self, queue: &GatedQueue, index: u16, face: &[u8]) -> bool {
         let (w, h) = HD_CAPE_FRONT;
-        let fits = face.len() == (w * h * 4) as usize;
+        let fits = index < HD_CAPES && face.len() == (w * h * 4) as usize;
         if fits {
-            let origin = (
-                HD_CAPE_ORIGIN.0 + HD_CAPE_SCALE,
-                HD_CAPE_ORIGIN.1 + HD_CAPE_SCALE,
-            );
+            let (x, y) = hd_cape_origin(index);
+            let origin = (x + HD_CAPE_SCALE, y + HD_CAPE_SCALE);
             self.write_region(queue, face, origin, Region::image(w, h));
         }
         fits
@@ -2773,36 +2784,39 @@ mod tests {
     fn no_skin_slot_overlaps_the_hd_cape_band() {
         for slot in 0..SKIN_SLOTS {
             let (x, y) = slot_origin(slot);
-            let clear_above = y + SKIN_SIZE <= HD_CAPE_ORIGIN.1;
-            let clear_beside = x >= HD_CAPE_ORIGIN.0 + HD_CAPE_WIDTH;
-            assert!(clear_above || clear_beside, "slot {slot} at {x},{y}");
+            assert!(y + SKIN_SIZE <= HD_CAPE_TOP, "slot {slot} at {x},{y}");
+            assert!(hd_cape_index(slot).is_none());
         }
-        assert!(HD_CAPE_ORIGIN.1 + HD_CAPE_HEIGHT <= SKIN_AREA_HEIGHT);
+        const { assert!(HD_CAPE_TOP + HD_CAPE_HEIGHT <= SKIN_AREA_HEIGHT) };
+        for index in 0..HD_CAPES {
+            assert_eq!(hd_cape_index(hd_cape_slot(index)), Some(index));
+        }
+        assert_eq!(hd_cape_index(u16::MAX - HD_CAPES), None);
     }
 
     #[test]
     fn an_hd_cape_reads_the_hd_band_at_its_scale() {
         let mut mesh = EntityMesh::default();
-        assert!(!mesh.uses_hd_cape());
+        assert!(!mesh.uses_hd_cape(1));
         mesh.player(&PlayerInstance {
             layers: 0,
             cape: Some(Cape {
-                slot: HD_CAPE_SLOT,
+                slot: hd_cape_slot(1),
                 swing: CapeSwing::default(),
             }),
             ..player(SkinModel::Classic, true)
         });
-        assert!(mesh.uses_hd_cape());
+        assert!(mesh.uses_hd_cape(1) && !mesh.uses_hd_cape(0));
         let cape = &mesh.batches[0].vertices[6 * 24..];
         assert!(in_cell(
             cape,
-            HD_CAPE_ORIGIN,
+            hd_cape_origin(1),
             HD_CAPE_WIDTH as f32,
             HD_CAPE_HEIGHT as f32
         ));
-        assert!(!in_cell(cape, HD_CAPE_ORIGIN, 22.0, 17.0));
+        assert!(!in_cell(cape, hd_cape_origin(1), 22.0, 17.0));
         mesh.clear();
-        assert!(!mesh.uses_hd_cape());
+        assert!(!mesh.uses_hd_cape(1));
     }
 
     #[test]

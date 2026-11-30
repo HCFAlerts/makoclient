@@ -152,7 +152,7 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
-    hd_cape: Option<HdCape>,
+    hd_capes: Vec<(u16, HdCape)>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
@@ -940,7 +940,7 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
-            hd_cape: None,
+            hd_capes: Vec::new(),
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
             entity_renderer,
@@ -1391,37 +1391,48 @@ impl Renderer {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }
 
-    pub fn set_hd_cape(&mut self, base: &Image, frames: Image, frame: Duration) -> bool {
+    pub fn set_hd_cape(
+        &mut self,
+        index: u16,
+        base: &Image,
+        frames: Image,
+        frame: Duration,
+    ) -> bool {
         let faces = split_faces(&frames);
         if faces.is_empty()
             || frame.is_zero()
-            || !self.entity_renderer.set_hd_cape(&self.queue, base)
+            || !self.entity_renderer.set_hd_cape(&self.queue, index, base)
         {
             return false;
         }
-        self.hd_cape = Some(HdCape {
-            faces,
-            frame,
-            started: Instant::now(),
-            shown: None,
-        });
+        self.hd_capes.retain(|(known, _)| *known != index);
+        self.hd_capes.push((
+            index,
+            HdCape {
+                faces,
+                frame,
+                started: Instant::now(),
+                shown: None,
+            },
+        ));
         true
     }
 
-    fn animate_hd_cape(&mut self, now: Instant) {
-        let Some(cape) = &mut self.hd_cape else {
-            return;
-        };
-        if !self.entities.uses_hd_cape() && !self.gui_entities.uses_hd_cape() {
-            return;
-        }
-        let ticks = now.saturating_duration_since(cape.started).as_nanos() / cape.frame.as_nanos();
-        let index = (ticks % cape.faces.len() as u128) as usize;
-        if cape.shown != Some(index)
-            && let Some(face) = cape.faces.get(index)
-        {
-            self.entity_renderer.set_hd_cape_front(&self.queue, face);
-            cape.shown = Some(index);
+    fn animate_hd_capes(&mut self, now: Instant) {
+        for (index, cape) in &mut self.hd_capes {
+            if !self.entities.uses_hd_cape(*index) && !self.gui_entities.uses_hd_cape(*index) {
+                continue;
+            }
+            let ticks =
+                now.saturating_duration_since(cape.started).as_nanos() / cape.frame.as_nanos();
+            let shown = (ticks % cape.faces.len() as u128) as usize;
+            if cape.shown != Some(shown)
+                && let Some(face) = cape.faces.get(shown)
+            {
+                self.entity_renderer
+                    .set_hd_cape_front(&self.queue, *index, face);
+                cape.shown = Some(shown);
+            }
         }
     }
 
@@ -2127,7 +2138,7 @@ impl Renderer {
         if self.suspended {
             return false;
         }
-        self.animate_hd_cape(Instant::now());
+        self.animate_hd_capes(Instant::now());
         let Some(surface) = &self.surface else {
             self.render_offscreen(camera);
             return true;

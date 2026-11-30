@@ -50,13 +50,22 @@ const fn cape(
     }
 }
 
-pub const ITEMS: [Item; 1] = [cape(
-    "Mako Beta cape",
-    "For players who report a bug.",
-    Offer::Code,
-    CapeChoice::MakoBeta,
-    "mako_beta",
-)];
+pub const ITEMS: [Item; 2] = [
+    cape(
+        "Mako Beta cape",
+        "For players who report a bug.",
+        Offer::Code,
+        CapeChoice::MakoBeta,
+        "mako_beta",
+    ),
+    cape(
+        "Contributor cape",
+        "For people whose pull request was merged.",
+        Offer::Code,
+        CapeChoice::Contributor,
+        "mako_contributor",
+    ),
+];
 
 pub type Pixel = (u8, u8, u8, u32);
 type Pixels = Vec<Pixel>;
