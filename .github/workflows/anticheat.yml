@@ -40,8 +40,8 @@ on:
         default: 'release'
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('grim-dispatch-{0}', github.run_id) || 'grim' }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'workflow_dispatch' && format('grim-dispatch-{0}', github.run_id) || format('grim-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
