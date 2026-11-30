@@ -32,8 +32,10 @@ Thumbs.db
 .vscode/
 *.swp
 
-# Claude Code local settings
-.claude/settings.local.json
+# Local agent files
+/.claude/
+/AGENTS.md
+/CLAUDE.md
 
 # Video pipeline
 tools/video/.venv/

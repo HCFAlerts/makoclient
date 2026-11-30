@@ -6,7 +6,7 @@ Tracker: GitHub issue 21 (what is missing for 1.21.11) and issue 22 (rules for e
 
 ## Rules that stay the same
 
-Everything in `AGENTS.md` applies. For this version in particular:
+Everything in `CONTRIBUTING.md` applies. For this version in particular:
 
 - Packet ids and field layouts come from public protocol documentation only (the Minecraft Wiki protocol pages and the PrismarineJS `minecraft-data` tables, MIT). Never from decompiled code.
 - No Mojang code or assets in the repo. 1.21.11 assets are read at runtime from the player's own install or a launcher download.

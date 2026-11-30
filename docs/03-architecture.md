@@ -244,8 +244,7 @@ mako-client/
   tools/              scripts: benchmark, difftest, release
   .github/workflows/  CI
   .githooks/          git hooks
-  AGENTS.md           rules for AI agents
-  CLAUDE.md           extra rules for Claude
+  CONTRIBUTING.md     how to contribute, project rules
   MODS_PERMISSIONS.md permissions from mod authors
 ```
 

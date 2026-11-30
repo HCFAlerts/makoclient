@@ -31,7 +31,7 @@ The founder does not want to set up a company or hire a lawyer yet. These rules 
 - **Horizon** is LGPL-3.0-or-later since 2026-11-15 (MIT before). Inspiration is fine. Never copy its code. We have not copied any.
 - **Do not copy** code from GPL/LGPL projects: ViaVersion, ViaFabricPlus, ViaProxy, Iris, OpenJDK.
 - `cargo-deny` in CI checks dependency licenses.
-- AI rules in `AGENTS.md`: no GPL code.
+- Project rules in `CONTRIBUTING.md`: no GPL code.
 
 ## Mods and licenses
 
@@ -41,7 +41,7 @@ Features and ideas are not protected. Code is.
 | --- | --- | --- |
 | Feature / idea (no code) | Write from scratch | Built into the client |
 | MIT, Apache | Port + credit the author and license | Built in or in the store |
-| GPL, LGPL | Port as a **separate open-source mod** under the same license (the client is GPL-3.0 since 2026-11-29, but hard rule 1 in `AGENTS.md` still keeps foreign GPL code out of the client). | Store only, optional install |
+| GPL, LGPL | Port as a **separate open-source mod** under the same license (the client is GPL-3.0 since 2026-11-29, but hard rule 1 in `CONTRIBUTING.md` still keeps foreign GPL code out of the client). | Store only, optional install |
 | ARR, PolyForm, no license | Only with **written permission** from the author | As agreed |
 
 - Machine-translated code (Java → Rust) is still the author's code. Crediting is not enough.

@@ -28,14 +28,14 @@ Each part brings players to the other two: players find mods on Peakstone, play 
 - **Rust-based.** Mods are written in Rust against the Mako mod API (`mako-mods`, see [03-architecture.md](03-architecture.md)) and compiled to WebAssembly.
 - **Sandboxed.** Mods run in the WASM sandbox (`wasmtime`). A mod cannot read the account, tokens or files. See [05-security.md](05-security.md#mods-wasm-sandbox-proposal).
 - **One click.** The launcher's Mods tab installs, updates, enables and removes Peakstone mods with one click, per game version. The launcher's `Mod` descriptor already has a source field (built-in or Peakstone).
-- **Fair play.** No unfair-advantage mods (AGENTS.md hard rule 5). Every mod can be disabled by a server through the server API; disabled mods are shown, not hidden.
+- **Fair play.** No unfair-advantage mods (CONTRIBUTING.md hard rule 5). Every mod can be disabled by a server through the server API; disabled mods are shown, not hidden.
 - **Trust.** Mods on Peakstone are reviewed and signed. The launcher installs only signed packages.
 - **Built-in mods first.** The PvP HUD mods (keystrokes, CPS, FPS, armor and potion status, coordinates, toggle sprint) ship inside the client first and move to the same mod API.
 
 ## Rules for what may be sold
 
 - Minecraft's EULA and usage guidelines apply. Cosmetics may be sold; gameplay advantages may not.
-- No Mojang code or assets inside mods (AGENTS.md hard rule 2).
+- No Mojang code or assets inside mods (CONTRIBUTING.md hard rule 2).
 - Creator payouts and paid mods are decided later, together with the payment provider.
 
 ## Order
