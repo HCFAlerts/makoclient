@@ -301,8 +301,14 @@ fi
 
 if [[ "$background" == 1 ]]; then
   rm -f "$log"
-  nohup setsid nice -n 10 java "${java_args[@]}" </dev/null >/dev/null 2>&1 &
-  echo $! > "$pid_file"
+  nohup setsid nice -n 10 java "${java_args[@]}" </dev/null >"$dir/console.log" 2>&1 &
+  started=$!
+  echo "$started" > "$pid_file"
+  for _ in $(seq 1 100); do
+    grep -qax java "/proc/$started/comm" 2>/dev/null && break
+    kill -0 "$started" 2>/dev/null || break
+    sleep 0.1
+  done
   echo "grim server $mc starting on port $port (pid $(cat "$pid_file")), log $log"
 else
   exec nice -n 10 java "${java_args[@]}"
