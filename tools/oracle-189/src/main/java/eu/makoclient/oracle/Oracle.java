@@ -750,6 +750,15 @@ public final class Oracle {
 				float amount = event.damage;
 				server.submit(() -> serverPlayer(mc).damage(DamageSource.MAGIC, amount));
 			}
+			if (event.setBlocks != null) {
+				List<Scenario.Box> changes = event.setBlocks;
+				server.submit(() -> {
+					ServerWorld world = server.getWorld(0);
+					for (Scenario.Box box : changes) {
+						fill(world, box, Block.getById(box.id).stateFromData(box.meta));
+					}
+				});
+			}
 			if (event.explosion != null) {
 				Scenario.Blast blast = event.explosion;
 				mc.getNetworkHandler().onExplosion(new ExplosionS2CPacket(blast.at[0], blast.at[1], blast.at[2],

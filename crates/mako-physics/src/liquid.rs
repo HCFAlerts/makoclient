@@ -13,8 +13,10 @@ fn decay(world: &World, x: i32, y: i32, z: i32) -> i32 {
     if m >= 8 { 0 } else { m }
 }
 
+/// The length is rounded to `f32` before dividing: the real client's water push is larger by exactly the
+/// difference between sqrt(2) in double and in float on diagonal flows (draining water traces 897 to 902).
 fn normalize(v: [f64; 3]) -> [f64; 3] {
-    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let d = f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32);
     if d < 1.0E-4 {
         [0.0; 3]
     } else {
