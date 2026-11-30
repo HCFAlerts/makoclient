@@ -30,6 +30,7 @@ use crate::widgets::{Field, Rect};
 mod locker;
 mod peakstone;
 mod profiles;
+pub use profiles::ClipboardRequest;
 mod settings_search;
 
 pub use peakstone::PeakstoneAction;

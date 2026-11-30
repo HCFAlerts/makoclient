@@ -5,7 +5,9 @@ use mako_render::{Ui, Weight, rgb};
 use winit::keyboard::KeyCode;
 
 use super::{DANGER, Hit, ModMenu, SEARCH_H, TEXT, fit, wrap};
-use crate::mod_profiles::{DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore};
+use crate::mod_profiles::{
+    DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore, read_share_code, share_code,
+};
 use crate::mods::Mods;
 use crate::widgets::{Field, Rect};
 
@@ -29,6 +31,15 @@ pub(super) enum ProfileHit {
     Name,
     Save,
     Cancel,
+    CopyCode,
+    PasteCode,
+}
+
+/// A clipboard step the menu cannot do itself; the app does it after the click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    Copy(String),
+    Paste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +56,9 @@ pub(super) struct Profiles {
     edit: Option<(Edit, Field)>,
     confirm: Option<usize>,
     error: Option<ProfileError>,
+    /// A short result line under the buttons, red when it is a problem.
+    notice: Option<(String, bool)>,
+    request: Option<ClipboardRequest>,
 }
 
 impl Profiles {
@@ -57,6 +71,7 @@ impl Profiles {
         self.edit = None;
         self.confirm = None;
         self.error = None;
+        self.notice = None;
     }
 
     fn ensure(&mut self, mods: &Mods) {
@@ -135,15 +150,17 @@ impl ModMenu {
         });
         let confirm = self.profiles.confirm == Some(active);
         let inner = PANEL_W - 2.0 * PANEL_PAD;
-        let error_lines = match self.profiles.error {
-            Some(error) => wrap(ui, &error.to_string(), SMALL, inner),
-            None => Vec::new(),
+        let (message, danger) = match (&self.profiles.error, &self.profiles.notice) {
+            (Some(error), _) => (Some(error.to_string()), true),
+            (None, Some((text, danger))) => (Some(text.clone()), *danger),
+            (None, None) => (None, false),
         };
+        let error_lines = message.map_or_else(Vec::new, |text| wrap(ui, &text, SMALL, inner));
         let line = ui.line_height(SMALL);
         let footer = if editing.is_some() {
             FIELD_H + 2.0 + line + 4.0 + BUTTON_H
         } else {
-            BUTTON_H
+            2.0 * BUTTON_H + 4.0
         };
         let errors = if error_lines.is_empty() {
             0.0
@@ -267,11 +284,32 @@ impl ModMenu {
                 let rect = Rect::new(left + n as f32 * (third + 4.0), y, third, BUTTON_H);
                 self.button(ui, rect, Hit::Profile(action), label, primary);
             }
+            y += BUTTON_H + 4.0;
+            let half = ((inner - 4.0) / 2.0).floor();
+            self.button(
+                ui,
+                Rect::new(left, y, half, BUTTON_H),
+                Hit::Profile(ProfileHit::CopyCode),
+                "Copy code",
+                false,
+            );
+            self.button(
+                ui,
+                Rect::new(left + half + 4.0, y, half, BUTTON_H),
+                Hit::Profile(ProfileHit::PasteCode),
+                "Paste code",
+                false,
+            );
             y += BUTTON_H;
         }
         y += 4.0;
+        let color = if danger {
+            rgb(DANGER)
+        } else {
+            self.palette.muted
+        };
         for text in &error_lines {
-            ui.text(left, y, text, SMALL, Weight::Regular, rgb(DANGER));
+            ui.text(left, y, text, SMALL, Weight::Regular, color);
             y += line;
         }
     }
@@ -280,6 +318,9 @@ impl ModMenu {
         self.profiles.ensure(mods);
         if action != ProfileHit::Delete {
             self.profiles.confirm = None;
+        }
+        if !matches!(action, ProfileHit::Panel | ProfileHit::Name) {
+            self.profiles.notice = None;
         }
         match action {
             ProfileHit::Panel | ProfileHit::Name => {}
@@ -322,6 +363,62 @@ impl ModMenu {
                 self.profiles.edit = None;
                 self.profiles.error = None;
             }
+            ProfileHit::CopyCode => {
+                self.profiles.error = None;
+                let name = self
+                    .profiles
+                    .store
+                    .as_ref()
+                    .map_or(DEFAULT_NAME, ProfileStore::active_name)
+                    .to_string();
+                self.profiles.request =
+                    Some(ClipboardRequest::Copy(share_code(&name, &mods.config)));
+                self.profiles.notice = Some((
+                    format!("Code for {name} copied. Others paste it here."),
+                    false,
+                ));
+            }
+            ProfileHit::PasteCode => {
+                self.profiles.error = None;
+                self.profiles.request = Some(ClipboardRequest::Paste);
+            }
+        }
+    }
+
+    /// Opens the profile list and copies a code, as the `mods-profiles` snapshot scene shows it.
+    pub fn show_profile_code_copied(&mut self, mods: &mut Mods) {
+        self.profile_action(ProfileHit::Chip, mods);
+        self.profile_action(ProfileHit::CopyCode, mods);
+        self.profiles.request = None;
+    }
+
+    pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
+        self.profiles.request.take()
+    }
+
+    /// Adds the profile in a pasted share code and switches to it.
+    pub fn paste_profile_code(&mut self, text: &str, mods: &mut Mods) {
+        self.profiles.ensure(mods);
+        let (name, config) = match read_share_code(text) {
+            Ok(shared) => shared,
+            Err(error) => {
+                self.profiles.notice = Some((error.to_string(), true));
+                return;
+            }
+        };
+        let result = self
+            .profiles
+            .store
+            .as_mut()
+            .map(|store| store.import(&name, config.clone(), &mods.config));
+        match result {
+            Some(Ok(name)) => {
+                self.profiles.save();
+                self.profiles.notice = Some((format!("Added {name}."), false));
+                self.apply_profile(config, mods);
+            }
+            Some(Err(error)) => self.profiles.error = Some(error),
+            None => {}
         }
     }
 
@@ -537,5 +634,44 @@ mod tests {
         assert!(menu.profile_key(KeyCode::Escape, None, &mut mods));
         assert!(!menu.profiles.open);
         assert!(!menu.profile_key(KeyCode::Escape, None, &mut mods));
+    }
+
+    #[test]
+    fn copy_then_paste_adds_the_shared_profile() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        mods.config.set_enabled(mako_mods::COMPASS, true);
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::CopyCode, &mut mods);
+        let Some(ClipboardRequest::Copy(code)) = menu.take_clipboard_request() else {
+            panic!("no copy request");
+        };
+        menu.profile_action(ProfileHit::Pick(1), &mut mods);
+        assert!(!mods.config.enabled(mako_mods::COMPASS));
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::PasteCode, &mut mods);
+        assert_eq!(menu.take_clipboard_request(), Some(ClipboardRequest::Paste));
+        menu.paste_profile_code(&code, &mut mods);
+        assert_eq!(names(&menu), vec!["Default", "Low-end", "Default 2"]);
+        assert!(mods.config.enabled(mako_mods::COMPASS));
+        assert_eq!(
+            menu.profiles.notice,
+            Some(("Added Default 2.".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn pasting_something_else_says_so_and_changes_nothing() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.paste_profile_code("just some text", &mut mods);
+        assert_eq!(names(&menu), vec!["Default", "Low-end"]);
+        assert!(
+            menu.profiles
+                .notice
+                .as_ref()
+                .is_some_and(|(_, danger)| *danger)
+        );
     }
 }

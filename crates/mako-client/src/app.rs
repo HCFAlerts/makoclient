@@ -4973,6 +4973,17 @@ impl App {
         if outcome.click {
             self.sounds.ui_click();
         }
+        match self.mod_menu.take_clipboard_request() {
+            Some(crate::mod_menu::ClipboardRequest::Copy(text)) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &text);
+            }
+            Some(crate::mod_menu::ClipboardRequest::Paste) => {
+                let text = mako_inventory::text_edit::Clipboard::get(&mut self.clipboard)
+                    .unwrap_or_default();
+                self.mod_menu.paste_profile_code(&text, &mut self.mods);
+            }
+            None => {}
+        }
         self.apply_mod_menu_options();
         if outcome.save_settings {
             self.save_settings();

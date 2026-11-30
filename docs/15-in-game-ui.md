@@ -19,6 +19,7 @@ Right Shift opens the HUD editor and moves the cursor to the middle of the windo
 - Named profiles (for example Default, PvP, UHC, Skyblock) with different mods, settings and HUD layouts.
 - Save as a new profile, rename, and share or import a profile as a code or file.
 - Later: switch the profile automatically per server.
+- Built: the Profile chip next to the search field opens the list (Default and Low-end to start, at most 16): pick, New (a copy of the current settings), Rename, Delete (asks once more), **Copy code** and **Paste code**. A code is `MAKO-PROFILE-1:` plus the profile (name, mods, settings, HUD layout) as deflated JSON in URL-safe base64; the Nick hider text is left out. Pasting adds the profile under a free name (`PvP 2`) and switches to it; text that is not a code, a damaged code or one that unpacks to more than the settings file limit (256 KiB) is refused with a message. Code: `mod_profiles.rs`, `mod_menu/profiles.rs`; scene `--scene mods-profiles`.
 
 ## HUD editor
 
