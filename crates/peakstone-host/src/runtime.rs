@@ -111,6 +111,8 @@ impl Runtime {
             draws: 0,
             draw_cap: self.limits.draws_per_render,
             binds: Vec::new(),
+            memory: None,
+            realloc: None,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
@@ -141,6 +143,12 @@ impl Runtime {
                 format!("{e}. Fix: rebuild the mod with the peakstone-mod SDK"),
             )
         })?;
+        let realloc = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&store, "cabi_realloc")
+            .ok();
+        let state = store.data_mut();
+        state.memory = Some(exports.memory);
+        state.realloc = realloc;
         Ok(Mod {
             store,
             exports,
