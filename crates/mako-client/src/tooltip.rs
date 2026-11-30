@@ -60,10 +60,42 @@ const POTION_TYPES: [(u16, u8, [u32; 3]); 13] = [
     (13, 13, [3600, 0, 9600]),
     (14, 14, [3600, 0, 9600]),
 ];
-const EGGS: [(u16, &str); 22] = [
+/// Every entity id the 1.8.9 client registers: a spawn egg with any of these damage values is named after it,
+/// not only the eggs in the creative tab (all 256 damage values recorded with the oracle, `tooltips-189.json`).
+const EGGS: [(u16, &str); 62] = [
+    (1, "Item"),
+    (2, "XPOrb"),
+    (7, "ThrownEgg"),
+    (8, "LeashKnot"),
+    (9, "Painting"),
+    (10, "Arrow"),
+    (11, "Snowball"),
+    (12, "Fireball"),
+    (13, "SmallFireball"),
+    (14, "ThrownEnderpearl"),
+    (15, "EyeOfEnderSignal"),
+    (16, "ThrownPotion"),
+    (17, "ThrownExpBottle"),
+    (18, "ItemFrame"),
+    (19, "WitherSkull"),
+    (20, "PrimedTnt"),
+    (21, "FallingSand"),
+    (22, "FireworksRocketEntity"),
+    (30, "ArmorStand"),
+    (40, "MinecartCommandBlock"),
+    (41, "Boat"),
+    (42, "MinecartRideable"),
+    (43, "MinecartChest"),
+    (44, "MinecartFurnace"),
+    (45, "MinecartTNT"),
+    (46, "MinecartHopper"),
+    (47, "MinecartSpawner"),
+    (48, "Mob"),
+    (49, "Monster"),
     (50, "Creeper"),
     (51, "Skeleton"),
     (52, "Spider"),
+    (53, "Giant"),
     (54, "Zombie"),
     (55, "Slime"),
     (56, "Ghast"),
@@ -73,6 +105,12 @@ const EGGS: [(u16, &str); 22] = [
     (60, "Silverfish"),
     (61, "Blaze"),
     (62, "LavaSlime"),
+    (63, "EnderDragon"),
+    (64, "WitherBoss"),
+    (65, "Bat"),
+    (66, "Witch"),
+    (67, "Endermite"),
+    (68, "Guardian"),
     (90, "Pig"),
     (91, "Sheep"),
     (92, "Cow"),
@@ -80,9 +118,13 @@ const EGGS: [(u16, &str); 22] = [
     (94, "Squid"),
     (95, "Wolf"),
     (96, "MushroomCow"),
+    (97, "SnowMan"),
     (98, "Ozelot"),
+    (99, "VillagerGolem"),
     (100, "EntityHorse"),
+    (101, "Rabbit"),
     (120, "Villager"),
+    (200, "EnderCrystal"),
 ];
 const ENCHANTMENTS: [(i16, &str); 25] = [
     (0, "protect.all"),
@@ -434,6 +476,25 @@ fn modifier_amount(amount: f64) -> String {
     }
 }
 
+/// The attribute an effect changes, as shown under "When Applied:". The amount grows with each level; recorded
+/// with the oracle for every effect at levels I to III (`brew_fx_*`).
+fn effect_modifier(effect: &Effect) -> Option<Modifier> {
+    let (attribute, amount, operation) = match effect.id {
+        1 => ("generic.movementSpeed", 0.2, 2),
+        2 => ("generic.movementSpeed", -0.15, 2),
+        5 => ("generic.attackDamage", 1.3, 2),
+        18 => ("generic.attackDamage", -0.5, 0),
+        21 => ("generic.maxHealth", 4.0, 0),
+        _ => return None,
+    };
+    Some(Modifier {
+        attribute: attribute.to_owned(),
+        amount: amount * f64::from(u16::from(effect.amplifier) + 1),
+        operation,
+        uuid: (0, 0),
+    })
+}
+
 fn modifier_line(lang: &Translations, modifier: &Modifier) -> Option<Line> {
     let shown = if matches!(modifier.operation, 1 | 2) {
         modifier.amount * 100.0
@@ -491,12 +552,26 @@ fn effect_line(lang: &Translations, effect: &Effect) -> Line {
     let color = if HARMFUL.contains(&effect.id) {
         RED
     } else {
-        BLUE
+        GRAY
     };
     Line::plain(text, rgb(color))
 }
 
-fn potion_name(lang: &Translations, meta: u16) -> Option<String> {
+/// The effects a potion shows and is named after. Custom effects in the tag replace the brewed ones, except on a
+/// water bottle (damage 0), which shows none either way (recorded with the oracle, `brew_custom_*`).
+fn potion_effects(meta: u16, tag: Option<&Nbt>) -> Vec<Effect> {
+    if meta == 0 {
+        return Vec::new();
+    }
+    let custom = tag.map(custom_effects).unwrap_or_default();
+    if custom.is_empty() {
+        brewed_effects(meta)
+    } else {
+        custom
+    }
+}
+
+fn potion_name(lang: &Translations, meta: u16, effects: &[Effect]) -> Option<String> {
     if meta == 0 {
         return None;
     }
@@ -505,7 +580,7 @@ fn potion_name(lang: &Translations, meta: u16) -> Option<String> {
     } else {
         String::new()
     };
-    if let Some(first) = brewed_effects(meta).first() {
+    if let Some(first) = effects.first() {
         let key = potion_key(first.id)?;
         return Some(format!(
             "{splash}{}",
@@ -540,7 +615,7 @@ fn spawn_egg_name(lang: &Translations, meta: u16) -> Option<String> {
 fn special_name(stack: &ItemStack, lang: &Translations) -> Option<String> {
     let meta = u16::try_from(stack.damage).ok()?;
     match stack.item {
-        POTION => potion_name(lang, meta),
+        POTION => potion_name(lang, meta, &potion_effects(meta, tag_nbt(stack).as_ref())),
         SPAWN_EGG => spawn_egg_name(lang, meta),
         _ => None,
     }
@@ -695,16 +770,24 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         ));
     }
     if stack.item == POTION && extra.hide_flags & HIDE_ADDITIONAL == 0 {
-        let custom = tag.as_ref().map(custom_effects).unwrap_or_default();
-        let effects = if custom.is_empty() {
-            brewed_effects(meta)
-        } else {
-            custom
-        };
+        let effects = potion_effects(meta, tag.as_ref());
         if effects.is_empty() && meta != 0 {
             out.push(Line::plain(translate(lang, "potion.empty"), rgb(GRAY)));
         }
         out.extend(effects.iter().map(|effect| effect_line(lang, effect)));
+        let applied: Vec<Line> = effects
+            .iter()
+            .filter_map(effect_modifier)
+            .filter_map(|modifier| modifier_line(lang, &modifier))
+            .collect();
+        if !applied.is_empty() {
+            out.push(Line::plain(String::new(), rgb(WHITE)));
+            out.push(Line::plain(
+                translate(lang, "potion.effects.whenDrank"),
+                rgb(DARK_PURPLE),
+            ));
+            out.extend(applied);
+        }
     }
     if stack.item == BANNER
         && extra.hide_flags & HIDE_ADDITIONAL == 0
@@ -1262,6 +1345,56 @@ mod tests {
         color
     }
 
+    /// Potions, spawn eggs and banners need many language keys, so this test reads the real `en_US.lang` from the
+    /// 1.8.9 jar (CI downloads it from Mojang) and compares every line, the name included.
+    #[test]
+    fn brewing_egg_and_banner_tooltips_match_the_real_client() -> anyhow::Result<()> {
+        let Ok(mut jar) = mako_assets::MinecraftDir::locate().and_then(|dir| dir.version("1.8.9"))
+        else {
+            eprintln!("no 1.8.9 jar, skipped");
+            return Ok(());
+        };
+        let mut lang = Translations::default();
+        for layer in jar.read_layers("assets/minecraft/lang/en_US.lang")? {
+            lang.extend(&String::from_utf8_lossy(&layer));
+        }
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tooltips-189.json"))?;
+        let samples = fixture
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("fixture is not an object"))?;
+        let mut checked = 0;
+        let mut failures = Vec::new();
+        for (name, sample) in samples.iter().filter(|(name, _)| name.starts_with("brew_")) {
+            let slot = sample["slot"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing slot in {name}"))?;
+            let wire: Vec<u8> = (0..slot.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&slot[i..i + 2], 16))
+                .collect::<Result<_, _>>()?;
+            let stack = mako_protocol::slot::read_slot(&mut wire.as_slice())?
+                .ok_or_else(|| anyhow::anyhow!("empty slot in {name}"))?;
+            let expected: Vec<String> = serde_json::from_value(sample["tooltip"].clone())?;
+            let actual = lines_with(&stack, &lang, false);
+            let text: Vec<&str> = actual.iter().map(|l| l.text.as_str()).collect();
+            let want: Vec<String> = expected.iter().map(|l| strip_codes(l)).collect();
+            if text != want {
+                failures.push(format!("{name}: {text:?}, java {want:?}"));
+                continue;
+            }
+            for (line, raw) in actual[1..].iter().zip(&expected[1..]) {
+                if !raw.is_empty() && line.color != last_color(raw) {
+                    failures.push(format!("{name}: colour of {raw:?}"));
+                }
+            }
+            checked += 1;
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(checked >= 300, "only {checked} samples");
+        Ok(())
+    }
+
     #[test]
     fn tooltips_match_the_real_client() -> anyhow::Result<()> {
         let fixture: serde_json::Value =
@@ -1284,7 +1417,10 @@ mod tests {
         let samples = fixture
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("fixture is not an object"))?;
-        for (name, sample) in samples {
+        for (name, sample) in samples
+            .iter()
+            .filter(|(name, _)| !name.starts_with("brew_"))
+        {
             let slot = sample["slot"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("missing slot in {name}"))?;
@@ -1354,7 +1490,7 @@ mod tests {
         let lang = brewing_lang();
         let level_two = lines(&item(POTION, 8226), &lang);
         assert_eq!(level_two[1].text, "Speed II (1:30)");
-        assert_eq!(level_two[1].color, rgb(BLUE));
+        assert_eq!(level_two[1].color, rgb(GRAY));
         let poison = lines(&item(POTION, 8196), &lang);
         assert_eq!(poison[1].text, "Poison (0:45)");
         assert_eq!(poison[1].color, rgb(RED));
@@ -1374,21 +1510,29 @@ mod tests {
             ("Amplifier".into(), Nbt::Byte(1)),
             ("Duration".into(), Nbt::Int(600)),
         ]);
-        let mut stack = item(POTION, 0);
+        let mut stack = item(POTION, 8194);
         stack.raw_tag = tagged(Nbt::Compound(vec![(
             "CustomPotionEffects".into(),
             Nbt::List(vec![effect]),
         )]));
         let out = lines(&stack, &lang);
+        assert_eq!(out[0].text, "Potion of Poison");
         assert_eq!(out[1].text, "Poison II (0:30)");
         assert_eq!(out[1].color, rgb(RED));
+        stack.damage = 0;
+        let water = lines(&stack, &lang);
+        assert_eq!(water.len(), 1, "a water bottle shows no custom effects");
     }
 
     #[test]
     fn spawn_eggs_are_named_after_their_entity() {
         let lang = brewing_lang();
         assert_eq!(lines(&item(SPAWN_EGG, 50), &lang)[0].text, "Spawn Creeper");
-        assert_eq!(lines(&item(SPAWN_EGG, 99), &lang)[0].text, "Spawn");
+        assert_eq!(
+            lines(&item(SPAWN_EGG, 99), &lang)[0].text,
+            "Spawn entity.VillagerGolem.name"
+        );
+        assert_eq!(lines(&item(SPAWN_EGG, 3), &lang)[0].text, "Spawn");
     }
 
     #[test]

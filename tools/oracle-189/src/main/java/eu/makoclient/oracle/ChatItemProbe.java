@@ -89,6 +89,30 @@ final class ChatItemProbe {
 			+ "{AttributeName:\"generic.attackDamage\",Name:\"w\",Amount:2.0d,Operation:1,UUIDMost:5L,UUIDLeast:1L}]}}"},
 		{"lore_and_lists", "{id:\"minecraft:iron_sword\",Count:1b,Damage:0s,tag:{display:{Lore:[\"line\"]},"
 			+ "ench:[{id:16s,lvl:1s}],CanDestroy:[\"stone\"]}}"},
+		// brew_ samples are compared with their name line too (tooltip.rs, brewing tooltips test).
+		{"brew_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:8194s}"},
+		{"brew_swiftness_2", "{id:\"minecraft:potion\",Count:1b,Damage:8226s}"},
+		{"brew_swiftness_long", "{id:\"minecraft:potion\",Count:1b,Damage:8258s}"},
+		{"brew_splash_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:16386s}"},
+		{"brew_poison", "{id:\"minecraft:potion\",Count:1b,Damage:8196s}"},
+		{"brew_splash_poison", "{id:\"minecraft:potion\",Count:1b,Damage:16388s}"},
+		{"brew_healing", "{id:\"minecraft:potion\",Count:1b,Damage:8197s}"},
+		{"brew_healing_2", "{id:\"minecraft:potion\",Count:1b,Damage:8229s}"},
+		{"brew_awkward", "{id:\"minecraft:potion\",Count:1b,Damage:16s}"},
+		{"brew_mundane", "{id:\"minecraft:potion\",Count:1b,Damage:64s}"},
+		{"brew_water", "{id:\"minecraft:potion\",Count:1b,Damage:0s}"},
+		{"brew_custom_poison", "{id:\"minecraft:potion\",Count:1b,Damage:0s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_custom_on_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:8194s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_custom_on_awkward", "{id:\"minecraft:potion\",Count:1b,Damage:16s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_custom_on_8192", "{id:\"minecraft:potion\",Count:1b,Damage:8192s,tag:{CustomPotionEffects:["
+			+ "{Id:1b,Amplifier:0b,Duration:1200},{Id:5b,Amplifier:2b,Duration:200}]}}"},
+		{"brew_custom_on_splash", "{id:\"minecraft:potion\",Count:1b,Damage:16384s,tag:{CustomPotionEffects:["
+			+ "{Id:10b,Amplifier:0b,Duration:900}]}}"},
+		{"brew_banner", "{id:\"minecraft:banner\",Count:1b,Damage:15s,tag:{BlockEntityTag:{Base:15,Patterns:["
+			+ "{Pattern:\"cr\",Color:1},{Pattern:\"bs\",Color:1}]}}}"},
 	};
 
 	static void record(MinecraftClient mc) {
@@ -129,6 +153,29 @@ final class ChatItemProbe {
 			entry.addProperty("slot", Oracle.wire(stack));
 			entry.add("tooltip", GSON.toJsonTree(stack.getTooltip(mc.player, false)));
 			tooltips.add(sample[0], entry);
+		}
+		for (int id = 0; id < 256; id++) {
+			ItemStack egg = new ItemStack(Item.byRawId(383), 1, id);
+			JsonObject entry = new JsonObject();
+			entry.addProperty("slot", Oracle.wire(egg));
+			entry.add("tooltip", GSON.toJsonTree(egg.getTooltip(mc.player, false)));
+			tooltips.add("brew_egg_" + id, entry);
+		}
+		for (int effect = 1; effect <= 23; effect++) {
+			for (int amplifier = 0; amplifier <= 2; amplifier++) {
+				String nbt = "{id:\"minecraft:potion\",Count:1b,Damage:8192s,tag:{CustomPotionEffects:[{Id:" + effect
+						+ "b,Amplifier:" + amplifier + "b,Duration:600}]}}";
+				ItemStack potion;
+				try {
+					potion = ItemStack.fromNbt(StringNbtReader.parse(nbt));
+				} catch (NbtException e) {
+					throw new IllegalStateException(nbt, e);
+				}
+				JsonObject entry = new JsonObject();
+				entry.addProperty("slot", Oracle.wire(potion));
+				entry.add("tooltip", GSON.toJsonTree(potion.getTooltip(mc.player, false)));
+				tooltips.add("brew_fx_" + effect + "_" + amplifier, entry);
+			}
 		}
 		try {
 			try (Writer writer = Files.newBufferedWriter(new File(target, "chat-show-item.json").toPath(), StandardCharsets.UTF_8)) {
