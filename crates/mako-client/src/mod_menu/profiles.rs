@@ -6,7 +6,8 @@ use winit::keyboard::KeyCode;
 
 use super::{DANGER, Hit, ModMenu, SEARCH_H, TEXT, fit, wrap};
 use crate::mod_profiles::{
-    DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore, read_share_code, share_code,
+    DEFAULT_NAME, MAX_NAME_CHARS, ProfileError, ProfileStore, read_share_code, server_key,
+    share_code,
 };
 use crate::mods::Mods;
 use crate::widgets::{Field, Rect};
@@ -33,6 +34,7 @@ pub(super) enum ProfileHit {
     Cancel,
     CopyCode,
     PasteCode,
+    Server,
 }
 
 /// A clipboard step the menu cannot do itself; the app does it after the click.
@@ -59,6 +61,8 @@ pub(super) struct Profiles {
     /// A short result line under the buttons, red when it is a problem.
     notice: Option<(String, bool)>,
     request: Option<ClipboardRequest>,
+    /// The server the player is on, as a [`server_key`].
+    server: Option<String>,
 }
 
 impl Profiles {
@@ -141,6 +145,11 @@ impl ModMenu {
         };
         let names: Vec<String> = store.names().map(str::to_string).collect();
         let active = store.active();
+        let server = self
+            .profiles
+            .server
+            .clone()
+            .map(|key| (store.for_server(&key) == Some(active), key));
         let editing = self.profiles.edit.as_ref().map(|(edit, field)| {
             let hint = match edit {
                 Edit::New => "Name for a copy of your current settings.",
@@ -159,6 +168,8 @@ impl ModMenu {
         let line = ui.line_height(SMALL);
         let footer = if editing.is_some() {
             FIELD_H + 2.0 + line + 4.0 + BUTTON_H
+        } else if server.is_some() {
+            3.0 * BUTTON_H + 8.0
         } else {
             2.0 * BUTTON_H + 4.0
         };
@@ -301,6 +312,23 @@ impl ModMenu {
                 false,
             );
             y += BUTTON_H;
+            if let Some((used, key)) = &server {
+                y += 4.0;
+                let label = if *used {
+                    format!("Used on {key}")
+                } else {
+                    format!("Use on {key}")
+                };
+                let label = fit(ui, &label, 5.4, Weight::SemiBold, inner - 10.0);
+                self.button(
+                    ui,
+                    Rect::new(left, y, inner, BUTTON_H),
+                    Hit::Profile(ProfileHit::Server),
+                    &label,
+                    *used,
+                );
+                y += BUTTON_H;
+            }
         }
         y += 4.0;
         let color = if danger {
@@ -382,14 +410,53 @@ impl ModMenu {
                 self.profiles.error = None;
                 self.profiles.request = Some(ClipboardRequest::Paste);
             }
+            ProfileHit::Server => {
+                self.profiles.error = None;
+                let (Some(key), Some(store)) =
+                    (self.profiles.server.clone(), self.profiles.store.as_mut())
+                else {
+                    return;
+                };
+                let name = store.active_name().to_string();
+                let text = if store.toggle_server(&key) {
+                    format!("{name} is used whenever you join {key}.")
+                } else {
+                    format!("Joining {key} no longer changes the profile.")
+                };
+                self.profiles.save();
+                self.profiles.notice = Some((text, false));
+            }
         }
     }
 
-    /// Opens the profile list and copies a code, as the `mods-profiles` snapshot scene shows it.
+    /// Opens the profile list on a server and copies a code, as the `mods-profiles` snapshot scene shows it.
     pub fn show_profile_code_copied(&mut self, mods: &mut Mods) {
+        self.profile_server_joined("mc.example.net", mods);
         self.profile_action(ProfileHit::Chip, mods);
         self.profile_action(ProfileHit::CopyCode, mods);
         self.profiles.request = None;
+    }
+
+    /// The player joined a server. Switches to the profile tied to it and returns its name, or `None` when nothing
+    /// changed.
+    pub fn profile_server_joined(&mut self, address: &str, mods: &mut Mods) -> Option<String> {
+        self.profiles.ensure(mods);
+        let key = server_key(address);
+        self.profiles.server.clone_from(&key);
+        let store = self.profiles.store.as_mut()?;
+        let index = store.for_server(&key?)?;
+        if index == store.active() {
+            return None;
+        }
+        let config = store.switch(index, &mods.config)?;
+        let name = store.active_name().to_string();
+        self.profiles.save();
+        self.apply_profile(config, mods);
+        Some(name)
+    }
+
+    pub fn profile_server_left(&mut self) {
+        self.profiles.server = None;
     }
 
     pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
@@ -673,5 +740,49 @@ mod tests {
                 .as_ref()
                 .is_some_and(|(_, danger)| *danger)
         );
+    }
+
+    #[test]
+    fn joining_a_tied_server_switches_the_profile() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        mods.config.set_enabled(mako_mods::KEYSTROKES, true);
+        assert_eq!(
+            menu.profile_server_joined("Mc.Hypixel.net:25565", &mut mods),
+            None
+        );
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Pick(1), &mut mods);
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Server, &mut mods);
+        assert!(
+            menu.profiles
+                .notice
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("mc.hypixel.net"))
+        );
+        menu.profile_action(ProfileHit::Pick(0), &mut mods);
+        assert!(mods.config.enabled(mako_mods::KEYSTROKES));
+        menu.profile_server_left();
+        assert_eq!(
+            menu.profile_server_joined("mc.hypixel.net", &mut mods)
+                .as_deref(),
+            Some("Low-end")
+        );
+        assert!(!mods.config.enabled(mako_mods::KEYSTROKES));
+        assert_eq!(
+            menu.profile_server_joined("mc.hypixel.net", &mut mods),
+            None
+        );
+        assert_eq!(menu.profile_server_joined("other.net", &mut mods), None);
+    }
+
+    #[test]
+    fn without_a_server_the_server_button_does_nothing() {
+        let mut menu = ModMenu::new();
+        let mut mods = Mods::paused();
+        menu.profile_action(ProfileHit::Chip, &mut mods);
+        menu.profile_action(ProfileHit::Server, &mut mods);
+        assert_eq!(menu.profiles.notice, None);
     }
 }

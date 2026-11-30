@@ -1685,6 +1685,13 @@ impl App {
                 self.menu.page = Page::LoadingTerrain {
                     target: self.server.clone().unwrap_or_default(),
                 };
+                let address = self.server.clone().unwrap_or_default();
+                if let Some(name) = self
+                    .mod_menu
+                    .profile_server_joined(&address, &mut self.mods)
+                {
+                    self.local_chat(&format!("Mako profile {name} for this server."));
+                }
                 if let Some(note) = self.net.as_ref().and_then(NetSession::recording_start_note) {
                     self.recording_chat(&note);
                 }
@@ -2114,6 +2121,7 @@ impl App {
         if let Some(net) = self.net.take() {
             teardown::drop_later(net);
         }
+        self.mod_menu.profile_server_left();
         if let Some(sandbox) = self.sandbox.take() {
             teardown::drop_later(sandbox);
         }

@@ -77,6 +77,35 @@ pub struct Profile {
 pub struct ProfileStore {
     profiles: Vec<Profile>,
     active: usize,
+    /// Server key (see [`server_key`]) to the profile name used there.
+    servers: std::collections::BTreeMap<String, String>,
+}
+
+/// Most servers a player can tie to a profile.
+pub const MAX_SERVERS: usize = 64;
+
+/// The key a server is remembered by: the host in lower case without a trailing dot, plus the port when it is not
+/// 25565. `Mc.Hypixel.net:25565` and `mc.hypixel.net.` are the same server.
+pub fn server_key(address: &str) -> Option<String> {
+    let address = address.trim();
+    let (host, port) = match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host, port.parse::<u16>().ok()?),
+        _ => (address, 25565),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(if port == 25565 {
+        host
+    } else {
+        format!("{host}:{port}")
+    })
 }
 
 fn low_end(current: &ModConfig) -> ModConfig {
@@ -106,6 +135,7 @@ impl ProfileStore {
                 },
             ],
             active: 0,
+            servers: std::collections::BTreeMap::new(),
         }
     }
 
@@ -177,7 +207,27 @@ impl ProfileStore {
             .and_then(Value::as_str)
             .and_then(|name| profiles.iter().position(|p| same_name(&p.name, name)))
             .unwrap_or(0);
-        Some(Self { profiles, active })
+        let mut servers = std::collections::BTreeMap::new();
+        if let Some(map) = root.get("servers").and_then(Value::as_object) {
+            for (server, name) in map.iter() {
+                if servers.len() >= MAX_SERVERS {
+                    break;
+                }
+                let (Some(key), Some(profile)) = (
+                    server_key(server),
+                    name.as_str()
+                        .and_then(|name| profiles.iter().find(|p| same_name(&p.name, name))),
+                ) else {
+                    continue;
+                };
+                servers.insert(key, profile.name.clone());
+            }
+        }
+        Some(Self {
+            profiles,
+            active,
+            servers,
+        })
     }
 
     fn to_json(&self) -> String {
@@ -196,6 +246,14 @@ impl ProfileStore {
         root.insert("version".into(), Value::from(VERSION));
         root.insert("active".into(), Value::from(self.active_name()));
         root.insert("profiles".into(), Value::Array(profiles));
+        if !self.servers.is_empty() {
+            let servers: Map<String, Value> = self
+                .servers
+                .iter()
+                .map(|(server, name)| (server.clone(), Value::from(name.as_str())))
+                .collect();
+            root.insert("servers".into(), Value::Object(servers));
+        }
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
 
@@ -275,7 +333,12 @@ impl ProfileStore {
         if self.taken(&name, Some(index)) {
             return Err(ProfileError::Exists);
         }
-        self.profiles[index].name = name;
+        let old = std::mem::replace(&mut self.profiles[index].name, name.clone());
+        for used in self.servers.values_mut() {
+            if same_name(used, &old) {
+                used.clone_from(&name);
+            }
+        }
         Ok(())
     }
 
@@ -286,7 +349,9 @@ impl ProfileStore {
         if self.profiles.len() == 1 {
             return Err(ProfileError::LastProfile);
         }
-        self.profiles.remove(index);
+        let removed = self.profiles.remove(index);
+        self.servers
+            .retain(|_, used| !same_name(used, &removed.name));
         if index == self.active {
             self.active = index.saturating_sub(1).min(self.profiles.len() - 1);
             return Ok(Some(self.profiles[self.active].config.clone()));
@@ -295,6 +360,30 @@ impl ProfileStore {
             self.active -= 1;
         }
         Ok(None)
+    }
+
+    /// The profile tied to this server, if any.
+    pub fn for_server(&self, key: &str) -> Option<usize> {
+        let name = self.servers.get(key)?;
+        self.profiles.iter().position(|p| same_name(&p.name, name))
+    }
+
+    /// Ties the active profile to this server, or unties it when it already was. Returns whether it is tied now.
+    pub fn toggle_server(&mut self, key: &str) -> bool {
+        let active = self.active_name().to_string();
+        if self
+            .servers
+            .get(key)
+            .is_some_and(|used| same_name(used, &active))
+        {
+            self.servers.remove(key);
+            return false;
+        }
+        if self.servers.len() >= MAX_SERVERS && !self.servers.contains_key(key) {
+            return false;
+        }
+        self.servers.insert(key.to_string(), active);
+        true
     }
 
     /// Adds a shared profile and makes it active. A taken name gets a number (`PvP 2`).
@@ -684,5 +773,46 @@ mod tests {
         let again = store.import(&long, ModConfig::default(), &current).unwrap();
         assert_eq!(again.chars().count(), MAX_NAME_CHARS);
         assert!(again.ends_with(" 2"));
+    }
+
+    #[test]
+    fn servers_are_keyed_by_host_and_port() {
+        assert_eq!(
+            server_key("Mc.Hypixel.net").as_deref(),
+            Some("mc.hypixel.net")
+        );
+        assert_eq!(
+            server_key("mc.hypixel.net.:25565").as_deref(),
+            Some("mc.hypixel.net")
+        );
+        assert_eq!(
+            server_key("play.example.org:25570").as_deref(),
+            Some("play.example.org:25570")
+        );
+        assert_eq!(server_key("127.0.0.1:25565").as_deref(), Some("127.0.0.1"));
+        assert_eq!(server_key("bad host"), None);
+        assert_eq!(server_key("host:notaport"), None);
+        assert_eq!(server_key(""), None);
+    }
+
+    #[test]
+    fn a_server_follows_its_profile_through_rename_delete_and_saving() {
+        let current = live();
+        let mut store = ProfileStore::starting(&current);
+        store.switch(1, &current);
+        assert!(store.toggle_server("mc.hypixel.net"));
+        assert_eq!(store.for_server("mc.hypixel.net"), Some(1));
+        store.rename(1, "Bedwars").unwrap();
+        assert_eq!(store.for_server("mc.hypixel.net"), Some(1));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.json");
+        store.save(Some(&path)).unwrap();
+        let loaded = ProfileStore::load(Some(&path), &current);
+        assert_eq!(loaded.for_server("mc.hypixel.net"), Some(1));
+        assert!(!store.toggle_server("mc.hypixel.net"));
+        assert_eq!(store.for_server("mc.hypixel.net"), None);
+        assert!(store.toggle_server("mc.hypixel.net"));
+        store.delete(1).unwrap();
+        assert_eq!(store.for_server("mc.hypixel.net"), None);
     }
 }
