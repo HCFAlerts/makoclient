@@ -51,12 +51,30 @@ const FRAME_LATENCY: u32 = 2;
 const LOW_LATENCY_FRAME_LATENCY: u32 = 1;
 
 struct HdCape {
-    frames: Image,
-    columns: u32,
-    count: u32,
+    faces: Vec<Vec<u8>>,
     frame: Duration,
     started: Instant,
-    shown: Option<u32>,
+    shown: Option<usize>,
+}
+
+fn split_faces(grid: &Image) -> Vec<Vec<u8>> {
+    let (w, h) = (HD_CAPE_FRONT.0 as usize, HD_CAPE_FRONT.1 as usize);
+    let width = grid.width as usize;
+    let (columns, rows) = (width / w, grid.height as usize / h);
+    if grid.rgba.len() != width * grid.height as usize * 4 {
+        return Vec::new();
+    }
+    (0..columns * rows)
+        .map(|index| {
+            let (cx, cy) = (index % columns * w, index / columns * h);
+            (0..h)
+                .flat_map(|y| {
+                    let at = ((cy + y) * width + cx) * 4;
+                    grid.rgba[at..at + w * 4].iter().copied()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn queued_frames(low_latency: bool) -> u32 {
@@ -1374,16 +1392,15 @@ impl Renderer {
     }
 
     pub fn set_hd_cape(&mut self, base: &Image, frames: Image, frame: Duration) -> bool {
-        let (w, h) = HD_CAPE_FRONT;
-        let (columns, rows) = (frames.width / w, frames.height / h);
-        let count = columns * rows;
-        if count == 0 || frame.is_zero() || !self.entity_renderer.set_hd_cape(&self.queue, base) {
+        let faces = split_faces(&frames);
+        if faces.is_empty()
+            || frame.is_zero()
+            || !self.entity_renderer.set_hd_cape(&self.queue, base)
+        {
             return false;
         }
         self.hd_cape = Some(HdCape {
-            frames,
-            columns,
-            count,
+            faces,
             frame,
             started: Instant::now(),
             shown: None,
@@ -1399,11 +1416,11 @@ impl Renderer {
             return;
         }
         let ticks = now.saturating_duration_since(cape.started).as_nanos() / cape.frame.as_nanos();
-        let index = (ticks % u128::from(cape.count)) as u32;
-        if cape.shown != Some(index) {
-            let cell = (index % cape.columns, index / cape.columns);
-            self.entity_renderer
-                .set_hd_cape_front(&self.queue, &cape.frames, cell);
+        let index = (ticks % cape.faces.len() as u128) as usize;
+        if cape.shown != Some(index)
+            && let Some(face) = cape.faces.get(index)
+        {
+            self.entity_renderer.set_hd_cape_front(&self.queue, face);
             cape.shown = Some(index);
         }
     }
@@ -2451,6 +2468,34 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hd_cape_faces_are_cut_from_the_grid_in_reading_order() {
+        let (w, h) = HD_CAPE_FRONT;
+        let mut rgba = vec![0u8; (2 * w * 2 * h * 4) as usize];
+        for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % (2 * w), i as u32 / (2 * w));
+            pixel[0] = (x / w + 2 * (y / h)) as u8;
+        }
+        let faces = split_faces(&Image {
+            width: 2 * w,
+            height: 2 * h,
+            rgba,
+        });
+        assert_eq!(faces.len(), 4);
+        for (index, face) in faces.iter().enumerate() {
+            assert_eq!(face.len(), (w * h * 4) as usize);
+            assert!(face.as_chunks::<4>().0.iter().all(|p| p[0] == index as u8));
+        }
+        assert!(
+            split_faces(&Image {
+                width: w,
+                height: h,
+                rgba: Vec::new()
+            })
+            .is_empty()
+        );
+    }
+
     use super::*;
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
