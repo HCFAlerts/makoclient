@@ -448,7 +448,7 @@ impl fmt::Display for CodeError {
 }
 
 /// A code another player can paste to get this profile: name, mods, settings and HUD layout. The Nick hider text
-/// is left out, since it may be a real name.
+/// goes back to its default, since it may be a real name.
 pub fn share_code(name: &str, config: &ModConfig) -> String {
     use base64::Engine as _;
     let mut shared = config.clone();
@@ -734,7 +734,9 @@ mod tests {
         assert!(code.len() < 4000, "{} characters", code.len());
         let (name, read) = read_share_code(&format!("  {code}\n")).unwrap();
         assert_eq!(name, "PvP");
-        assert_eq!(read.nick_text(), "");
+        let default_nick = ModConfig::default().nick_text().to_string();
+        assert_eq!(read.nick_text(), default_nick);
+        assert!(!code.contains("RealName"));
         config.set_nick_text("");
         assert_eq!(read, config);
     }
