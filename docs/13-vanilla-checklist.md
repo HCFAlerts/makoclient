@@ -189,7 +189,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | Inactivity FPS (#408): 30 FPS while unfocused, no drawing while minimized or hidden, game ticks and network at the normal rate; Unfocused / Minimized / OFF in Video Settings | 🟡 | unit tests (pacing); not yet checked on a real display | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
 | Crash handler and log file: the log file is done (the launcher sends client output to `client.log` in its log folder); the crash handler is a panic hook for every thread that writes `crash-reports/crash-YYYY-MM-DD_HH.MM.SS-client.txt` in the config folder (time, version, git commit, OS, arch, graphics card, message, location, thread, backtrace, last 200 log lines with tokens, server address and IPs removed; no environment, arguments or account data) and then calls the previous hook; a lost graphics device writes the same report and exits; the launcher shows "The game crashed" with Open report and Copy report | ✅ | unit tests | |
-| Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
+| Release build profile benchmarked against vanilla and Lunar | ✅ | bench (vanilla 1.8.9; Lunar, OneClient, Dawn, Badlion and vanilla in Prism on Hills, 2026-11-30, [perf/hills-oneclient-gap.md](perf/hills-oneclient-gap.md)) | |
 
 ## How to work on an item
 
