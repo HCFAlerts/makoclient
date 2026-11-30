@@ -1036,7 +1036,8 @@ fn main() -> Result<()> {
                 log_path: log_directory.join("client.log"),
                 warning,
                 updated_to,
-                process: ClientProcess::with_crash_dir(crash::reports_dir()),
+                process: ClientProcess::with_crash_dir(crash::reports_dir())
+                    .with_exit_notes(crash::client_dir().map(|dir| dir.join("telemetry"))),
                 launch_in_progress: false,
                 import_in_progress: false,
                 updates,

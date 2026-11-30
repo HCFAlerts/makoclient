@@ -7527,6 +7527,7 @@ impl App {
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
+        crate::telemetry::heartbeat(self.in_game);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
