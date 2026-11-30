@@ -69,6 +69,10 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
         mako_mods::NAMETAG => (96.0, 64.0),
         mako_mods::TITLES => (128.0, 80.0),
         mako_mods::BOSS_BAR => (140.0, 76.0),
+        mako_mods::CHAT => (140.0, 64.0),
+        mako_mods::WAYPOINTS => (140.0, 70.0),
+        mako_mods::PARTICLE_CHANGER => (100.0, 50.0),
+        mako_mods::TAB_LIST => (140.0, 76.0),
         _ => return None,
     })
 }
@@ -93,6 +97,10 @@ pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f3
         mako_mods::NAMETAG => nametag(&mut p, mods),
         mako_mods::TITLES => titles(&mut p, mods),
         mako_mods::BOSS_BAR => boss_bar(&mut p, mods),
+        mako_mods::CHAT => chat(&mut p, mods),
+        mako_mods::WAYPOINTS => waypoints(&mut p, mods),
+        mako_mods::PARTICLE_CHANGER => particles(&mut p, mods),
+        mako_mods::TAB_LIST => tab_list(&mut p, mods),
         _ => {}
     }
 }
@@ -138,6 +146,30 @@ impl Painter<'_, '_> {
         let font = self.frame.font;
         let x = (self.ox + cx - font.width(text) * scale / 2.0).round();
         font.draw_scaled(self.ui, (x, self.oy + y), text, color, scale, shadow);
+    }
+
+    fn text_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        color: Color,
+        scale: f32,
+        shadow: bool,
+    ) -> f32 {
+        let font = self.frame.font;
+        font.draw_scaled(
+            self.ui,
+            ((self.ox + x).round(), self.oy + y),
+            text,
+            color,
+            scale,
+            shadow,
+        )
+    }
+
+    fn width(&self, text: &str) -> f32 {
+        self.frame.font.width(text)
     }
 
     fn tag(&mut self, cx: f32, y: f32, spans: &[(String, u32)]) {
@@ -719,6 +751,192 @@ fn boss_bar(p: &mut Painter, mods: &Mods) {
             k,
             true,
         );
+    }
+}
+
+fn back_alpha(mods: &Mods, id: &str, vanilla: f32) -> f32 {
+    (vanilla * number(mods, id, "background", 100.0) / 100.0).clamp(0.0, 1.0)
+}
+
+fn particles(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::PARTICLE_CHANGER;
+    let crits = number(mods, id, "crit_multiplier", 1.0)
+        .round()
+        .clamp(1.0, 5.0) as usize;
+    let sharp = number(mods, id, "sharpness_multiplier", 1.0)
+        .round()
+        .clamp(1.0, 5.0) as usize;
+    let size = 2.4 * number(mods, id, "size", 100.0).clamp(50.0, 200.0) / 100.0;
+    p.figure(50.0, 6.0, SKIN, Some(HAIR), None);
+    let mut seed = 0x2545_f491u32;
+    let mut next = |range: f32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * range
+    };
+    for (count, color, left) in [(crits, 0xf0e6c8, true), (sharp, 0x5ad2ff, false)] {
+        for _ in 0..8 * count {
+            let dx = 6.0 + next(30.0);
+            let x = if left { 50.0 - dx } else { 50.0 + dx };
+            let y = 2.0 + next(34.0);
+            p.rect(x - size / 2.0, y - size / 2.0, size, size, rgb(color));
+        }
+    }
+    p.label(22.0, 41.0, "Crit");
+    p.label(78.0, 41.0, "Sharpness");
+}
+
+fn waypoints(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::WAYPOINTS;
+    let (w, h) = (140.0, 70.0);
+    let ground = 52.0;
+    p.rect(0.0, 0.0, w, ground, rgb(0x78a7ff));
+    p.rect(0.0, ground, w, h - ground, rgb(0x5b8c3a));
+    p.rect(0.0, ground, w, 2.0, rgb(0x6fa64a));
+    let max = number(mods, id, "max_distance", 0.0);
+    let beacon = mods.config.flag(id, "beacon");
+    let distance = mods.config.flag(id, "distance");
+    for (cx, base, name, meters, color) in [
+        (40.0, ground + 6.0, "Home", 128, 0x55ffff),
+        (104.0, ground - 2.0, "Base", 2350, 0xffaa00),
+    ] {
+        if max > 0.0 && f64::from(meters) > f64::from(max) {
+            continue;
+        }
+        if beacon {
+            p.line((cx, base), (cx, 0.0), 2.0, rgba(color, 0.6));
+        }
+        let label = if distance {
+            format!("{name} [{meters}m]")
+        } else {
+            name.to_owned()
+        };
+        let lw = p.width(&label);
+        let top = base - 26.0;
+        p.rect(cx - lw / 2.0 - 2.0, top - 1.0, lw + 4.0, 10.0, rgba(0, 0.4));
+        p.text(cx, top, &label, rgb(color), 1.0, false);
+    }
+}
+
+fn chat(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::CHAT;
+    let (w, h) = (140.0, 64.0);
+    p.rect(0.0, 0.0, w, h, rgb(PANEL));
+    let stamp = if mods.config.flag(id, "timestamps") {
+        "[12:04] "
+    } else {
+        ""
+    };
+    let mut lines: Vec<(String, Option<&str>)> = vec![
+        (format!("{stamp}<Alex> nice clutch"), None),
+        (format!("{stamp}Steve joined the game"), None),
+    ];
+    if mods.config.flag(id, "stack") {
+        lines.push((format!("{stamp}<Steve> gg"), Some(" [x3]")));
+    } else {
+        for _ in 0..3 {
+            lines.push((format!("{stamp}<Steve> gg"), None));
+        }
+    }
+    let back = back_alpha(mods, id, 0.5);
+    let line_h = 9.0;
+    let top = h - 4.0 - line_h * lines.len() as f32;
+    p.rect(
+        2.0,
+        top - 1.0,
+        w - 20.0,
+        line_h * lines.len() as f32 + 1.0,
+        rgba(0, back),
+    );
+    for (row, (text, count)) in lines.iter().enumerate() {
+        let y = top + line_h * row as f32;
+        let color = if text.contains("joined") {
+            0xffff55
+        } else {
+            WHITE
+        };
+        let end = p.text_at(4.0, y, text, rgb(color), 1.0, true);
+        if let Some(count) = count {
+            p.text_at(4.0 + end, y, count, rgb(0xaaaaaa), 1.0, true);
+        }
+    }
+}
+
+fn tab_list(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::TAB_LIST;
+    let (w, h) = (140.0, 76.0);
+    p.rect(0.0, 0.0, w, h, rgb(PANEL));
+    let k = number(mods, id, "scale", 100.0) / 100.0;
+    let numbers = mods.config.flag(id, "ping_numbers");
+    let back = back_alpha(mods, id, 0.5);
+    let players = [("Steve", 23), ("Alex", 61), ("Jeb", 148), ("Notch", 310)];
+    let header = mods.config.flag(id, "header").then_some("Mako Network");
+    let footer = mods.config.flag(id, "footer").then_some("makoclient.com");
+    let ping_w = if numbers {
+        p.width("310ms") + 2.0
+    } else {
+        12.0
+    };
+    let name_w = players
+        .iter()
+        .map(|(name, _)| p.width(name))
+        .fold(0.0, f32::max);
+    let list_w = ((name_w + ping_w + 6.0) * k).max(header.map_or(0.0, |t| p.width(t) * k) + 4.0);
+    let row_h = 9.0 * k;
+    let extra = |text: Option<&str>| if text.is_some() { row_h + 2.0 } else { 0.0 };
+    let total = extra(header) + row_h * players.len() as f32 + extra(footer) + 2.0;
+    let x = (w - list_w - 2.0) / 2.0;
+    let mut y = ((h - total) / 2.0).max(1.0);
+    p.rect(x, y, list_w + 2.0, total, rgba(0, back));
+    y += 1.0;
+    if let Some(text) = header {
+        p.text(w / 2.0, y, text, rgb(WHITE), k, true);
+        y += row_h + 2.0;
+    }
+    for (name, ping) in players {
+        p.rect(x + 1.0, y, list_w, row_h - 1.0, rgba(WHITE, 0.125));
+        p.text_at(x + 2.0 * k, y, name, rgb(WHITE), k, true);
+        let right = x + 1.0 + list_w;
+        if numbers {
+            let value = format!("{ping}ms");
+            let color = match ping {
+                0..100 => 0x55ff55,
+                100..200 => 0xffff55,
+                _ => 0xff5555,
+            };
+            p.text_at(
+                right - (p.width(&value) + 1.0) * k,
+                y,
+                &value,
+                rgb(color),
+                k,
+                true,
+            );
+        } else {
+            let bars = match ping {
+                0..150 => 5,
+                150..300 => 3,
+                _ => 1,
+            };
+            for bar in 0..5 {
+                let height = (bar + 1) as f32 * 1.4 * k;
+                let color = if bar < bars {
+                    rgb(0x55ff55)
+                } else {
+                    rgba(0, 0.5)
+                };
+                p.rect(
+                    right - (11.0 - bar as f32 * 2.0) * k,
+                    y + row_h - 2.0 - height,
+                    k,
+                    height,
+                    color,
+                );
+            }
+        }
+        y += row_h;
+    }
+    if let Some(text) = footer {
+        p.text(w / 2.0, y + 2.0, text, rgb(0xaaaaaa), k, true);
     }
 }
 
