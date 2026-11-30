@@ -74,7 +74,8 @@ const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const STORE_CARD_H: f32 = 68.0;
 const STORE_CARD_MIN_W: f32 = 100.0;
-const STORE_CARD_MAX_H: f32 = 200.0;
+const STORE_CARD_MAX_H: f32 = 150.0;
+const STORE_CLAIM_W: f32 = 240.0;
 const STORE_BUTTON_W: f32 = 42.0;
 const STORE_BUTTON_H: f32 = 17.0;
 const CLAIM_ERROR: u32 = 0xf0_7a_7a;
@@ -4621,12 +4622,10 @@ impl ModMenu {
 
     fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
         let items = &crate::store::ITEMS;
-        let claim_w = (body.w * 0.46).clamp(150.0, 250.0);
-        let title_w = body.w - claim_w - GAP;
         ui.text(
             body.x + 1.0,
             body.y,
-            "Store",
+            "Redeem a code",
             8.0,
             Weight::SemiBold,
             rgb(TEXT),
@@ -4634,10 +4633,10 @@ impl ModMenu {
         let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
         let subtitle = fit(
             ui,
-            "Beta access and capes for Mako Client.",
+            "Codes come from the Mako team, for example for a bug report or a merged pull request.",
             5.2,
             Weight::Regular,
-            title_w,
+            body.w,
         );
         ui.text(
             body.x + 1.0,
@@ -4647,15 +4646,14 @@ impl ModMenu {
             Weight::Regular,
             self.palette.muted,
         );
-        let claim = Rect::new(body.x + body.w - claim_w, body.y, claim_w, STORE_BUTTON_H);
-        let status_y = self.draw_claim(ui, claim);
-        let top = (subtitle_y + ui.line_height(5.2)).max(status_y) + GAP;
-        let note_h = ui.line_height(5.0);
-        let available = (body.y + body.h - note_h - GAP - top).max(STORE_CARD_H);
-        let columns =
-            (((body.w + GAP) / (STORE_CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
+        let claim_w = body.w.min(STORE_CLAIM_W);
+        let claim_y = subtitle_y + ui.line_height(5.2) + GAP;
+        let claim = Rect::new(body.x, claim_y, claim_w, STORE_BUTTON_H);
+        let top = self.draw_claim(ui, claim) + GAP;
+        let available = (body.y + body.h - top).max(STORE_CARD_H);
+        let card_w = STORE_CARD_MIN_W.min(body.w);
+        let columns = (((body.w + GAP) / (card_w + GAP)).floor() as usize).clamp(1, items.len());
         let rows = items.len().div_ceil(columns);
-        let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32).floor();
         let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
             .min(STORE_CARD_MAX_H)
             .floor();
@@ -4668,15 +4666,6 @@ impl ModMenu {
             );
             self.draw_store_card(ui, card, i);
         }
-        let note = Rect::new(body.x, body.y + body.h - note_h, body.w, note_h);
-        centered_text(
-            ui,
-            note,
-            "Buying opens makoclient.com in your browser. The game never sees payment details.",
-            5.0,
-            Weight::Regular,
-            self.palette.muted,
-        );
     }
 
     fn draw_claim(&mut self, ui: &mut Ui, row: Rect) -> f32 {
