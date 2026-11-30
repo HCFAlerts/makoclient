@@ -59,9 +59,9 @@ pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
     Armour, Cape, EntityMesh, FrameContent, HD_CAPE_FRONT, HD_CAPE_HEIGHT, HD_CAPE_SCALE,
-    HD_CAPE_SLOT, HD_CAPE_WIDTH, HandArm, HeadItem, HealthLabel, HeldItem, LEATHER_DEFAULT,
-    LabelLine, LabelStyle, MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
-    skull_gui_uv_shift,
+    HD_CAPE_WIDTH, HD_CAPES, HandArm, HeadItem, HealthLabel, HeldItem, LEATHER_DEFAULT, LabelLine,
+    LabelStyle, MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
+    hd_cape_slot, skull_gui_uv_shift,
 };
 pub use frustum::Frustum;
 pub use gpu::{

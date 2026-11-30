@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum CapeChoice {
     MakoBeta,
+    Contributor,
     #[default]
     #[serde(other)]
     None,
@@ -41,13 +42,27 @@ static MAKO_BETA: CapeInfo = CapeInfo {
     }),
 };
 
+static CONTRIBUTOR: CapeInfo = CapeInfo {
+    label: "Contributor",
+    hint: "For people whose pull request was merged",
+    locked: "Get a code when your pull request is merged",
+    item: "mako_contributor",
+    key: "contributor",
+    png: include_bytes!("../assets/capes/contributor.png"),
+    hd: Some(HdArt {
+        frames: include_bytes!("../assets/capes/contributor-hd.png"),
+        frame: std::time::Duration::from_millis(125),
+    }),
+};
+
 impl CapeChoice {
-    pub const ALL: [Self; 2] = [Self::None, Self::MakoBeta];
+    pub const ALL: [Self; 3] = [Self::None, Self::MakoBeta, Self::Contributor];
 
     fn info(self) -> Option<&'static CapeInfo> {
         match self {
             Self::None => None,
             Self::MakoBeta => Some(&MAKO_BETA),
+            Self::Contributor => Some(&CONTRIBUTOR),
         }
     }
 
@@ -108,30 +123,44 @@ impl CapeChoice {
 }
 
 static CHOICE: AtomicU8 = AtomicU8::new(CapeChoice::None as u8);
-static HD_READY: AtomicBool = AtomicBool::new(false);
+static HD_READY: AtomicU8 = AtomicU8::new(0);
 
-pub fn hd_ready() -> bool {
-    HD_READY.load(Ordering::Relaxed)
+fn hd_index(choice: CapeChoice) -> Option<u16> {
+    let position = CapeChoice::ALL
+        .into_iter()
+        .filter(|c| c.hd().is_some())
+        .position(|c| c == choice)?;
+    u16::try_from(position)
+        .ok()
+        .filter(|&index| index < mako_render::HD_CAPES)
 }
 
-pub fn install_hd(renderer: &mut mako_render::Renderer) -> bool {
-    let Some(choice) = CapeChoice::ALL.into_iter().find(|c| c.hd().is_some()) else {
-        return false;
-    };
-    let (Some(hd), Some((_, png))) = (choice.hd(), choice.texture()) else {
-        return false;
-    };
-    let images = mako_assets::decode_png(hd.frames)
-        .and_then(|frames| Ok((frames, mako_assets::player_cape(png)?)));
-    let ready = match images {
-        Ok((frames, small)) => renderer.set_hd_cape(&hd_base(&small, &frames), frames, hd.frame),
-        Err(error) => {
-            log::warn!("cannot read the HD cape {}: {error}", choice.label());
-            false
+pub fn hd_slot(choice: CapeChoice) -> Option<u16> {
+    let index = hd_index(choice)?;
+    (HD_READY.load(Ordering::Relaxed) & (1 << index) != 0).then(|| mako_render::hd_cape_slot(index))
+}
+
+pub fn install_hd(renderer: &mut mako_render::Renderer) {
+    let mut ready = 0u8;
+    for choice in CapeChoice::ALL {
+        let (Some(index), Some(hd), Some((_, png))) =
+            (hd_index(choice), choice.hd(), choice.texture())
+        else {
+            continue;
+        };
+        let images = mako_assets::decode_png(hd.frames)
+            .and_then(|frames| Ok((frames, mako_assets::player_cape(png)?)));
+        match images {
+            Ok((frames, small)) => {
+                let base = hd_base(&small, &frames);
+                if renderer.set_hd_cape(index, &base, frames, hd.frame) {
+                    ready |= 1 << index;
+                }
+            }
+            Err(error) => log::warn!("cannot read the HD cape {}: {error}", choice.label()),
         }
-    };
+    }
     HD_READY.store(ready, Ordering::Relaxed);
-    ready
 }
 
 fn hd_base(small: &mako_assets::Image, frames: &mako_assets::Image) -> mako_assets::Image {
@@ -344,14 +373,19 @@ mod tests {
     }
 
     #[test]
-    fn the_mako_beta_hd_frames_decode_into_whole_front_faces() {
-        let hd = CapeChoice::MakoBeta.hd().unwrap();
-        let frames = mako_assets::decode_png(hd.frames).unwrap();
+    fn every_hd_cape_has_whole_front_faces_and_its_own_index() {
         let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
-        assert_eq!(frames.width % front_w, 0);
-        assert_eq!(frames.height % front_h, 0);
-        assert!((frames.width / front_w) * (frames.height / front_h) > 1);
-        assert!(!hd.frame.is_zero());
+        for choice in [CapeChoice::MakoBeta, CapeChoice::Contributor] {
+            let hd = choice.hd().unwrap();
+            let frames = mako_assets::decode_png(hd.frames).unwrap();
+            assert_eq!(frames.width % front_w, 0);
+            assert_eq!(frames.height % front_h, 0);
+            assert!((frames.width / front_w) * (frames.height / front_h) > 1);
+            assert!(!hd.frame.is_zero());
+        }
+        assert_eq!(hd_index(CapeChoice::MakoBeta), Some(0));
+        assert_eq!(hd_index(CapeChoice::Contributor), Some(1));
+        assert_eq!(hd_index(CapeChoice::None), None);
     }
 
     #[test]

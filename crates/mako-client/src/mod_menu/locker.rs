@@ -252,7 +252,8 @@ impl ModMenu {
             _ => self.locker_pick,
         };
         let open = cosmetics::unlocked(shown);
-        let code = !open && shown.offer() == Some(Offer::Code);
+        let picked = self.locker_pick;
+        let code = !cosmetics::unlocked(picked) && picked.offer() == Some(Offer::Code);
         let name_size = 7.4;
         let hint_size = 5.0;
         let info_h = ui.line_height(name_size)
@@ -305,7 +306,7 @@ impl ModMenu {
                 ENTER_CODE_W,
                 STORE_BUTTON_H,
             );
-            self.button(ui, button, Hit::CapeButton(shown), "Enter code", true);
+            self.button(ui, button, Hit::CapeButton(picked), "Enter code", true);
             y = button.y + button.h;
         }
         if !allowed {

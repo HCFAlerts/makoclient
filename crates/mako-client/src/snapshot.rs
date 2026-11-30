@@ -3548,8 +3548,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
     }
     if let Some(preview) = locker_preview {
-        let hd = (preview.cape().hd().is_some() && crate::cosmetics::hd_ready())
-            .then_some(mako_render::HD_CAPE_SLOT);
+        let hd = crate::cosmetics::hd_slot(preview.cape());
         preview.draw(
             renderer.gui_entities_mut(),
             &crate::skins::Look {

@@ -6625,8 +6625,8 @@ impl App {
     }
 
     fn cosmetic_cape(&self, choice: crate::cosmetics::CapeChoice) -> Option<u16> {
-        if choice.hd().is_some() && crate::cosmetics::hd_ready() {
-            return Some(mako_render::HD_CAPE_SLOT);
+        if let Some(slot) = crate::cosmetics::hd_slot(choice) {
+            return Some(slot);
         }
         let (key, png) = choice.texture()?;
         self.skins.embedded_cape(key, png)
