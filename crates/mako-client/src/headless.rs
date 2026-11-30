@@ -47,6 +47,7 @@ struct Clicking {
     blockers: Vec<mako_physics::Aabb>,
     actions: Vec<ClickAction>,
     tally: Tally,
+    trace: bool,
 }
 
 impl Clicking {
@@ -54,6 +55,7 @@ impl Clicking {
         Self {
             clicker: Clicker::default(),
             pick_boxes: Vec::new(),
+            trace: std::env::var_os("MAKO_TICK_TRACE").is_some(),
             blockers: Vec::new(),
             actions: Vec::new(),
             tally: Tally::default(),
@@ -208,12 +210,30 @@ fn route_tick(
                 stack,
             } => {
                 clicking.tally.placements += 1;
+                if clicking.trace {
+                    let eye = sim.player.eye_position();
+                    log::info!(
+                        "tick trace use on block {block:?} face {face} cursor {cursor:?} eye {:.6} {:.6} {:.6} yaw {} pitch {}",
+                        eye[0],
+                        eye[1],
+                        eye[2],
+                        sim.player.yaw,
+                        sim.player.pitch
+                    );
+                }
                 if let Some(net) = net {
                     net.send_use_on_block(block, face, cursor, stack)?;
                 }
             }
             ClickAction::UseItem { stack } => {
                 clicking.tally.item_uses += 1;
+                if clicking.trace {
+                    log::info!(
+                        "tick trace use item yaw {} pitch {}",
+                        sim.player.yaw,
+                        sim.player.pitch
+                    );
+                }
                 if let Some(net) = net {
                     net.send_use_item(stack)?;
                 }
