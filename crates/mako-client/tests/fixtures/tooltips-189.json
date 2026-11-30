@@ -225,5 +225,2204 @@
       "§7Can break:",
       "§8Stone"
     ]
+  },
+  "brew_swiftness": {
+    "slot": "017501200200",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed (3:00)",
+      "",
+      "§5When Applied:",
+      "§9+20% Speed"
+    ]
+  },
+  "brew_swiftness_2": {
+    "slot": "017501202200",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed II (1:30)",
+      "",
+      "§5When Applied:",
+      "§9+40% Speed"
+    ]
+  },
+  "brew_swiftness_long": {
+    "slot": "017501204200",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed (8:00)",
+      "",
+      "§5When Applied:",
+      "§9+20% Speed"
+    ]
+  },
+  "brew_splash_swiftness": {
+    "slot": "017501400200",
+    "tooltip": [
+      "Splash Potion of Swiftness§r",
+      "§7Speed (2:15)",
+      "",
+      "§5When Applied:",
+      "§9+20% Speed"
+    ]
+  },
+  "brew_poison": {
+    "slot": "017501200400",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison (0:45)"
+    ]
+  },
+  "brew_splash_poison": {
+    "slot": "017501400400",
+    "tooltip": [
+      "Splash Potion of Poison§r",
+      "§cPoison (0:33)"
+    ]
+  },
+  "brew_healing": {
+    "slot": "017501200500",
+    "tooltip": [
+      "Potion of Healing§r",
+      "§7Instant Health"
+    ]
+  },
+  "brew_healing_2": {
+    "slot": "017501202500",
+    "tooltip": [
+      "Potion of Healing§r",
+      "§7Instant Health II"
+    ]
+  },
+  "brew_awkward": {
+    "slot": "017501001000",
+    "tooltip": [
+      "Awkward Potion§r",
+      "§7No Effects"
+    ]
+  },
+  "brew_mundane": {
+    "slot": "017501004000",
+    "tooltip": [
+      "Mundane Potion§r",
+      "§7No Effects"
+    ]
+  },
+  "brew_water": {
+    "slot": "017501000000",
+    "tooltip": [
+      "Water Bottle§r"
+    ]
+  },
+  "brew_custom_poison": {
+    "slot": "01750100000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572010000",
+    "tooltip": [
+      "Water Bottle§r"
+    ]
+  },
+  "brew_custom_on_swiftness": {
+    "slot": "01750120020a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison II (0:30)"
+    ]
+  },
+  "brew_custom_on_awkward": {
+    "slot": "01750100100a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison II (0:30)"
+    ]
+  },
+  "brew_custom_on_8192": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000020300084475726174696f6e000004b0010002496401010009416d706c696669657200000300084475726174696f6e000000c8010002496405010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed (1:00)",
+      "§7Strength III (0:10)",
+      "",
+      "§5When Applied:",
+      "§9+20% Speed",
+      "§9+390% Attack Damage"
+    ]
+  },
+  "brew_custom_on_splash": {
+    "slot": "01750140000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000038401000249640a010009416d706c6966696572000000",
+    "tooltip": [
+      "Splash Potion of Regeneration§r",
+      "§7Regeneration (0:45)"
+    ]
+  },
+  "brew_banner": {
+    "slot": "01a901000f0a00000a000e426c6f636b456e746974795461670900085061747465726e730a000000020800075061747465726e00026372030005436f6c6f7200000001000800075061747465726e00026273030005436f6c6f720000000100030004426173650000000f0000",
+    "tooltip": [
+      "White Banner§r",
+      "Red Saltire",
+      "Red Base Fess"
+    ]
+  },
+  "brew_egg_0": {
+    "slot": "017f01000000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_1": {
+    "slot": "017f01000100",
+    "tooltip": [
+      "Spawn Item§r"
+    ]
+  },
+  "brew_egg_2": {
+    "slot": "017f01000200",
+    "tooltip": [
+      "Spawn Experience Orb§r"
+    ]
+  },
+  "brew_egg_3": {
+    "slot": "017f01000300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_4": {
+    "slot": "017f01000400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_5": {
+    "slot": "017f01000500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_6": {
+    "slot": "017f01000600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_7": {
+    "slot": "017f01000700",
+    "tooltip": [
+      "Spawn entity.ThrownEgg.name§r"
+    ]
+  },
+  "brew_egg_8": {
+    "slot": "017f01000800",
+    "tooltip": [
+      "Spawn entity.LeashKnot.name§r"
+    ]
+  },
+  "brew_egg_9": {
+    "slot": "017f01000900",
+    "tooltip": [
+      "Spawn Painting§r"
+    ]
+  },
+  "brew_egg_10": {
+    "slot": "017f01000a00",
+    "tooltip": [
+      "Spawn Arrow§r"
+    ]
+  },
+  "brew_egg_11": {
+    "slot": "017f01000b00",
+    "tooltip": [
+      "Spawn Snowball§r"
+    ]
+  },
+  "brew_egg_12": {
+    "slot": "017f01000c00",
+    "tooltip": [
+      "Spawn Fireball§r"
+    ]
+  },
+  "brew_egg_13": {
+    "slot": "017f01000d00",
+    "tooltip": [
+      "Spawn Small Fireball§r"
+    ]
+  },
+  "brew_egg_14": {
+    "slot": "017f01000e00",
+    "tooltip": [
+      "Spawn entity.ThrownEnderpearl.name§r"
+    ]
+  },
+  "brew_egg_15": {
+    "slot": "017f01000f00",
+    "tooltip": [
+      "Spawn entity.EyeOfEnderSignal.name§r"
+    ]
+  },
+  "brew_egg_16": {
+    "slot": "017f01001000",
+    "tooltip": [
+      "Spawn Potion§r"
+    ]
+  },
+  "brew_egg_17": {
+    "slot": "017f01001100",
+    "tooltip": [
+      "Spawn entity.ThrownExpBottle.name§r"
+    ]
+  },
+  "brew_egg_18": {
+    "slot": "017f01001200",
+    "tooltip": [
+      "Spawn entity.ItemFrame.name§r"
+    ]
+  },
+  "brew_egg_19": {
+    "slot": "017f01001300",
+    "tooltip": [
+      "Spawn entity.WitherSkull.name§r"
+    ]
+  },
+  "brew_egg_20": {
+    "slot": "017f01001400",
+    "tooltip": [
+      "Spawn Block of TNT§r"
+    ]
+  },
+  "brew_egg_21": {
+    "slot": "017f01001500",
+    "tooltip": [
+      "Spawn Falling Block§r"
+    ]
+  },
+  "brew_egg_22": {
+    "slot": "017f01001600",
+    "tooltip": [
+      "Spawn entity.FireworksRocketEntity.name§r"
+    ]
+  },
+  "brew_egg_23": {
+    "slot": "017f01001700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_24": {
+    "slot": "017f01001800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_25": {
+    "slot": "017f01001900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_26": {
+    "slot": "017f01001a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_27": {
+    "slot": "017f01001b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_28": {
+    "slot": "017f01001c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_29": {
+    "slot": "017f01001d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_30": {
+    "slot": "017f01001e00",
+    "tooltip": [
+      "Spawn Armor Stand§r"
+    ]
+  },
+  "brew_egg_31": {
+    "slot": "017f01001f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_32": {
+    "slot": "017f01002000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_33": {
+    "slot": "017f01002100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_34": {
+    "slot": "017f01002200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_35": {
+    "slot": "017f01002300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_36": {
+    "slot": "017f01002400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_37": {
+    "slot": "017f01002500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_38": {
+    "slot": "017f01002600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_39": {
+    "slot": "017f01002700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_40": {
+    "slot": "017f01002800",
+    "tooltip": [
+      "Spawn entity.MinecartCommandBlock.name§r"
+    ]
+  },
+  "brew_egg_41": {
+    "slot": "017f01002900",
+    "tooltip": [
+      "Spawn Boat§r"
+    ]
+  },
+  "brew_egg_42": {
+    "slot": "017f01002a00",
+    "tooltip": [
+      "Spawn entity.MinecartRideable.name§r"
+    ]
+  },
+  "brew_egg_43": {
+    "slot": "017f01002b00",
+    "tooltip": [
+      "Spawn entity.MinecartChest.name§r"
+    ]
+  },
+  "brew_egg_44": {
+    "slot": "017f01002c00",
+    "tooltip": [
+      "Spawn entity.MinecartFurnace.name§r"
+    ]
+  },
+  "brew_egg_45": {
+    "slot": "017f01002d00",
+    "tooltip": [
+      "Spawn entity.MinecartTNT.name§r"
+    ]
+  },
+  "brew_egg_46": {
+    "slot": "017f01002e00",
+    "tooltip": [
+      "Spawn entity.MinecartHopper.name§r"
+    ]
+  },
+  "brew_egg_47": {
+    "slot": "017f01002f00",
+    "tooltip": [
+      "Spawn entity.MinecartSpawner.name§r"
+    ]
+  },
+  "brew_egg_48": {
+    "slot": "017f01003000",
+    "tooltip": [
+      "Spawn Mob§r"
+    ]
+  },
+  "brew_egg_49": {
+    "slot": "017f01003100",
+    "tooltip": [
+      "Spawn Monster§r"
+    ]
+  },
+  "brew_egg_50": {
+    "slot": "017f01003200",
+    "tooltip": [
+      "Spawn Creeper§r"
+    ]
+  },
+  "brew_egg_51": {
+    "slot": "017f01003300",
+    "tooltip": [
+      "Spawn Skeleton§r"
+    ]
+  },
+  "brew_egg_52": {
+    "slot": "017f01003400",
+    "tooltip": [
+      "Spawn Spider§r"
+    ]
+  },
+  "brew_egg_53": {
+    "slot": "017f01003500",
+    "tooltip": [
+      "Spawn Giant§r"
+    ]
+  },
+  "brew_egg_54": {
+    "slot": "017f01003600",
+    "tooltip": [
+      "Spawn Zombie§r"
+    ]
+  },
+  "brew_egg_55": {
+    "slot": "017f01003700",
+    "tooltip": [
+      "Spawn Slime§r"
+    ]
+  },
+  "brew_egg_56": {
+    "slot": "017f01003800",
+    "tooltip": [
+      "Spawn Ghast§r"
+    ]
+  },
+  "brew_egg_57": {
+    "slot": "017f01003900",
+    "tooltip": [
+      "Spawn Zombie Pigman§r"
+    ]
+  },
+  "brew_egg_58": {
+    "slot": "017f01003a00",
+    "tooltip": [
+      "Spawn Enderman§r"
+    ]
+  },
+  "brew_egg_59": {
+    "slot": "017f01003b00",
+    "tooltip": [
+      "Spawn Cave Spider§r"
+    ]
+  },
+  "brew_egg_60": {
+    "slot": "017f01003c00",
+    "tooltip": [
+      "Spawn Silverfish§r"
+    ]
+  },
+  "brew_egg_61": {
+    "slot": "017f01003d00",
+    "tooltip": [
+      "Spawn Blaze§r"
+    ]
+  },
+  "brew_egg_62": {
+    "slot": "017f01003e00",
+    "tooltip": [
+      "Spawn Magma Cube§r"
+    ]
+  },
+  "brew_egg_63": {
+    "slot": "017f01003f00",
+    "tooltip": [
+      "Spawn Ender Dragon§r"
+    ]
+  },
+  "brew_egg_64": {
+    "slot": "017f01004000",
+    "tooltip": [
+      "Spawn Wither§r"
+    ]
+  },
+  "brew_egg_65": {
+    "slot": "017f01004100",
+    "tooltip": [
+      "Spawn Bat§r"
+    ]
+  },
+  "brew_egg_66": {
+    "slot": "017f01004200",
+    "tooltip": [
+      "Spawn Witch§r"
+    ]
+  },
+  "brew_egg_67": {
+    "slot": "017f01004300",
+    "tooltip": [
+      "Spawn Endermite§r"
+    ]
+  },
+  "brew_egg_68": {
+    "slot": "017f01004400",
+    "tooltip": [
+      "Spawn Guardian§r"
+    ]
+  },
+  "brew_egg_69": {
+    "slot": "017f01004500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_70": {
+    "slot": "017f01004600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_71": {
+    "slot": "017f01004700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_72": {
+    "slot": "017f01004800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_73": {
+    "slot": "017f01004900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_74": {
+    "slot": "017f01004a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_75": {
+    "slot": "017f01004b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_76": {
+    "slot": "017f01004c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_77": {
+    "slot": "017f01004d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_78": {
+    "slot": "017f01004e00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_79": {
+    "slot": "017f01004f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_80": {
+    "slot": "017f01005000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_81": {
+    "slot": "017f01005100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_82": {
+    "slot": "017f01005200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_83": {
+    "slot": "017f01005300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_84": {
+    "slot": "017f01005400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_85": {
+    "slot": "017f01005500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_86": {
+    "slot": "017f01005600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_87": {
+    "slot": "017f01005700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_88": {
+    "slot": "017f01005800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_89": {
+    "slot": "017f01005900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_90": {
+    "slot": "017f01005a00",
+    "tooltip": [
+      "Spawn Pig§r"
+    ]
+  },
+  "brew_egg_91": {
+    "slot": "017f01005b00",
+    "tooltip": [
+      "Spawn Sheep§r"
+    ]
+  },
+  "brew_egg_92": {
+    "slot": "017f01005c00",
+    "tooltip": [
+      "Spawn Cow§r"
+    ]
+  },
+  "brew_egg_93": {
+    "slot": "017f01005d00",
+    "tooltip": [
+      "Spawn Chicken§r"
+    ]
+  },
+  "brew_egg_94": {
+    "slot": "017f01005e00",
+    "tooltip": [
+      "Spawn Squid§r"
+    ]
+  },
+  "brew_egg_95": {
+    "slot": "017f01005f00",
+    "tooltip": [
+      "Spawn Wolf§r"
+    ]
+  },
+  "brew_egg_96": {
+    "slot": "017f01006000",
+    "tooltip": [
+      "Spawn Mooshroom§r"
+    ]
+  },
+  "brew_egg_97": {
+    "slot": "017f01006100",
+    "tooltip": [
+      "Spawn Snow Golem§r"
+    ]
+  },
+  "brew_egg_98": {
+    "slot": "017f01006200",
+    "tooltip": [
+      "Spawn Ocelot§r"
+    ]
+  },
+  "brew_egg_99": {
+    "slot": "017f01006300",
+    "tooltip": [
+      "Spawn Iron Golem§r"
+    ]
+  },
+  "brew_egg_100": {
+    "slot": "017f01006400",
+    "tooltip": [
+      "Spawn Horse§r"
+    ]
+  },
+  "brew_egg_101": {
+    "slot": "017f01006500",
+    "tooltip": [
+      "Spawn Rabbit§r"
+    ]
+  },
+  "brew_egg_102": {
+    "slot": "017f01006600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_103": {
+    "slot": "017f01006700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_104": {
+    "slot": "017f01006800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_105": {
+    "slot": "017f01006900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_106": {
+    "slot": "017f01006a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_107": {
+    "slot": "017f01006b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_108": {
+    "slot": "017f01006c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_109": {
+    "slot": "017f01006d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_110": {
+    "slot": "017f01006e00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_111": {
+    "slot": "017f01006f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_112": {
+    "slot": "017f01007000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_113": {
+    "slot": "017f01007100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_114": {
+    "slot": "017f01007200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_115": {
+    "slot": "017f01007300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_116": {
+    "slot": "017f01007400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_117": {
+    "slot": "017f01007500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_118": {
+    "slot": "017f01007600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_119": {
+    "slot": "017f01007700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_120": {
+    "slot": "017f01007800",
+    "tooltip": [
+      "Spawn Villager§r"
+    ]
+  },
+  "brew_egg_121": {
+    "slot": "017f01007900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_122": {
+    "slot": "017f01007a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_123": {
+    "slot": "017f01007b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_124": {
+    "slot": "017f01007c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_125": {
+    "slot": "017f01007d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_126": {
+    "slot": "017f01007e00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_127": {
+    "slot": "017f01007f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_128": {
+    "slot": "017f01008000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_129": {
+    "slot": "017f01008100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_130": {
+    "slot": "017f01008200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_131": {
+    "slot": "017f01008300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_132": {
+    "slot": "017f01008400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_133": {
+    "slot": "017f01008500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_134": {
+    "slot": "017f01008600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_135": {
+    "slot": "017f01008700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_136": {
+    "slot": "017f01008800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_137": {
+    "slot": "017f01008900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_138": {
+    "slot": "017f01008a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_139": {
+    "slot": "017f01008b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_140": {
+    "slot": "017f01008c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_141": {
+    "slot": "017f01008d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_142": {
+    "slot": "017f01008e00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_143": {
+    "slot": "017f01008f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_144": {
+    "slot": "017f01009000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_145": {
+    "slot": "017f01009100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_146": {
+    "slot": "017f01009200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_147": {
+    "slot": "017f01009300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_148": {
+    "slot": "017f01009400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_149": {
+    "slot": "017f01009500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_150": {
+    "slot": "017f01009600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_151": {
+    "slot": "017f01009700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_152": {
+    "slot": "017f01009800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_153": {
+    "slot": "017f01009900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_154": {
+    "slot": "017f01009a00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_155": {
+    "slot": "017f01009b00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_156": {
+    "slot": "017f01009c00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_157": {
+    "slot": "017f01009d00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_158": {
+    "slot": "017f01009e00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_159": {
+    "slot": "017f01009f00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_160": {
+    "slot": "017f0100a000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_161": {
+    "slot": "017f0100a100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_162": {
+    "slot": "017f0100a200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_163": {
+    "slot": "017f0100a300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_164": {
+    "slot": "017f0100a400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_165": {
+    "slot": "017f0100a500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_166": {
+    "slot": "017f0100a600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_167": {
+    "slot": "017f0100a700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_168": {
+    "slot": "017f0100a800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_169": {
+    "slot": "017f0100a900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_170": {
+    "slot": "017f0100aa00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_171": {
+    "slot": "017f0100ab00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_172": {
+    "slot": "017f0100ac00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_173": {
+    "slot": "017f0100ad00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_174": {
+    "slot": "017f0100ae00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_175": {
+    "slot": "017f0100af00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_176": {
+    "slot": "017f0100b000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_177": {
+    "slot": "017f0100b100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_178": {
+    "slot": "017f0100b200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_179": {
+    "slot": "017f0100b300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_180": {
+    "slot": "017f0100b400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_181": {
+    "slot": "017f0100b500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_182": {
+    "slot": "017f0100b600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_183": {
+    "slot": "017f0100b700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_184": {
+    "slot": "017f0100b800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_185": {
+    "slot": "017f0100b900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_186": {
+    "slot": "017f0100ba00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_187": {
+    "slot": "017f0100bb00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_188": {
+    "slot": "017f0100bc00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_189": {
+    "slot": "017f0100bd00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_190": {
+    "slot": "017f0100be00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_191": {
+    "slot": "017f0100bf00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_192": {
+    "slot": "017f0100c000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_193": {
+    "slot": "017f0100c100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_194": {
+    "slot": "017f0100c200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_195": {
+    "slot": "017f0100c300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_196": {
+    "slot": "017f0100c400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_197": {
+    "slot": "017f0100c500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_198": {
+    "slot": "017f0100c600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_199": {
+    "slot": "017f0100c700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_200": {
+    "slot": "017f0100c800",
+    "tooltip": [
+      "Spawn entity.EnderCrystal.name§r"
+    ]
+  },
+  "brew_egg_201": {
+    "slot": "017f0100c900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_202": {
+    "slot": "017f0100ca00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_203": {
+    "slot": "017f0100cb00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_204": {
+    "slot": "017f0100cc00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_205": {
+    "slot": "017f0100cd00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_206": {
+    "slot": "017f0100ce00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_207": {
+    "slot": "017f0100cf00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_208": {
+    "slot": "017f0100d000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_209": {
+    "slot": "017f0100d100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_210": {
+    "slot": "017f0100d200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_211": {
+    "slot": "017f0100d300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_212": {
+    "slot": "017f0100d400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_213": {
+    "slot": "017f0100d500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_214": {
+    "slot": "017f0100d600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_215": {
+    "slot": "017f0100d700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_216": {
+    "slot": "017f0100d800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_217": {
+    "slot": "017f0100d900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_218": {
+    "slot": "017f0100da00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_219": {
+    "slot": "017f0100db00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_220": {
+    "slot": "017f0100dc00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_221": {
+    "slot": "017f0100dd00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_222": {
+    "slot": "017f0100de00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_223": {
+    "slot": "017f0100df00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_224": {
+    "slot": "017f0100e000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_225": {
+    "slot": "017f0100e100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_226": {
+    "slot": "017f0100e200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_227": {
+    "slot": "017f0100e300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_228": {
+    "slot": "017f0100e400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_229": {
+    "slot": "017f0100e500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_230": {
+    "slot": "017f0100e600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_231": {
+    "slot": "017f0100e700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_232": {
+    "slot": "017f0100e800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_233": {
+    "slot": "017f0100e900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_234": {
+    "slot": "017f0100ea00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_235": {
+    "slot": "017f0100eb00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_236": {
+    "slot": "017f0100ec00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_237": {
+    "slot": "017f0100ed00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_238": {
+    "slot": "017f0100ee00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_239": {
+    "slot": "017f0100ef00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_240": {
+    "slot": "017f0100f000",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_241": {
+    "slot": "017f0100f100",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_242": {
+    "slot": "017f0100f200",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_243": {
+    "slot": "017f0100f300",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_244": {
+    "slot": "017f0100f400",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_245": {
+    "slot": "017f0100f500",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_246": {
+    "slot": "017f0100f600",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_247": {
+    "slot": "017f0100f700",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_248": {
+    "slot": "017f0100f800",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_249": {
+    "slot": "017f0100f900",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_250": {
+    "slot": "017f0100fa00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_251": {
+    "slot": "017f0100fb00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_252": {
+    "slot": "017f0100fc00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_253": {
+    "slot": "017f0100fd00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_254": {
+    "slot": "017f0100fe00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_egg_255": {
+    "slot": "017f0100ff00",
+    "tooltip": [
+      "Spawn§r"
+    ]
+  },
+  "brew_fx_1_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496401010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+20% Speed"
+    ]
+  },
+  "brew_fx_1_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496401010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed II (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+40% Speed"
+    ]
+  },
+  "brew_fx_1_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496401010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Swiftness§r",
+      "§7Speed III (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+60% Speed"
+    ]
+  },
+  "brew_fx_2_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496402010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Slowness§r",
+      "§cSlowness (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-15% Speed"
+    ]
+  },
+  "brew_fx_2_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496402010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Slowness§r",
+      "§cSlowness II (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-30% Speed"
+    ]
+  },
+  "brew_fx_2_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496402010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Slowness§r",
+      "§cSlowness III (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-45% Speed"
+    ]
+  },
+  "brew_fx_3_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496403010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Haste§r",
+      "§7Haste (0:30)"
+    ]
+  },
+  "brew_fx_3_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496403010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Haste§r",
+      "§7Haste II (0:30)"
+    ]
+  },
+  "brew_fx_3_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496403010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Haste§r",
+      "§7Haste III (0:30)"
+    ]
+  },
+  "brew_fx_4_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496404010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Dullness§r",
+      "§cMining Fatigue (0:30)"
+    ]
+  },
+  "brew_fx_4_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496404010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Dullness§r",
+      "§cMining Fatigue II (0:30)"
+    ]
+  },
+  "brew_fx_4_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496404010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Dullness§r",
+      "§cMining Fatigue III (0:30)"
+    ]
+  },
+  "brew_fx_5_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496405010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Strength§r",
+      "§7Strength (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+130% Attack Damage"
+    ]
+  },
+  "brew_fx_5_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496405010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Strength§r",
+      "§7Strength II (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+260% Attack Damage"
+    ]
+  },
+  "brew_fx_5_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496405010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Strength§r",
+      "§7Strength III (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+390% Attack Damage"
+    ]
+  },
+  "brew_fx_6_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496406010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Healing§r",
+      "§7Instant Health (0:30)"
+    ]
+  },
+  "brew_fx_6_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496406010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Healing§r",
+      "§7Instant Health II (0:30)"
+    ]
+  },
+  "brew_fx_6_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496406010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Healing§r",
+      "§7Instant Health III (0:30)"
+    ]
+  },
+  "brew_fx_7_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496407010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Harming§r",
+      "§cInstant Damage (0:30)"
+    ]
+  },
+  "brew_fx_7_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496407010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Harming§r",
+      "§cInstant Damage II (0:30)"
+    ]
+  },
+  "brew_fx_7_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496407010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Harming§r",
+      "§cInstant Damage III (0:30)"
+    ]
+  },
+  "brew_fx_8_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496408010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Leaping§r",
+      "§7Jump Boost (0:30)"
+    ]
+  },
+  "brew_fx_8_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496408010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Leaping§r",
+      "§7Jump Boost II (0:30)"
+    ]
+  },
+  "brew_fx_8_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496408010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Leaping§r",
+      "§7Jump Boost III (0:30)"
+    ]
+  },
+  "brew_fx_9_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496409010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Nausea§r",
+      "§cNausea (0:30)"
+    ]
+  },
+  "brew_fx_9_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496409010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Nausea§r",
+      "§cNausea II (0:30)"
+    ]
+  },
+  "brew_fx_9_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496409010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Nausea§r",
+      "§cNausea III (0:30)"
+    ]
+  },
+  "brew_fx_10_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640a010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Regeneration§r",
+      "§7Regeneration (0:30)"
+    ]
+  },
+  "brew_fx_10_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640a010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Regeneration§r",
+      "§7Regeneration II (0:30)"
+    ]
+  },
+  "brew_fx_10_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640a010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Regeneration§r",
+      "§7Regeneration III (0:30)"
+    ]
+  },
+  "brew_fx_11_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640b010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Resistance§r",
+      "§7Resistance (0:30)"
+    ]
+  },
+  "brew_fx_11_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640b010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Resistance§r",
+      "§7Resistance II (0:30)"
+    ]
+  },
+  "brew_fx_11_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640b010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Resistance§r",
+      "§7Resistance III (0:30)"
+    ]
+  },
+  "brew_fx_12_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640c010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Fire Resistance§r",
+      "§7Fire Resistance (0:30)"
+    ]
+  },
+  "brew_fx_12_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640c010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Fire Resistance§r",
+      "§7Fire Resistance II (0:30)"
+    ]
+  },
+  "brew_fx_12_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640c010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Fire Resistance§r",
+      "§7Fire Resistance III (0:30)"
+    ]
+  },
+  "brew_fx_13_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640d010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Water Breathing§r",
+      "§7Water Breathing (0:30)"
+    ]
+  },
+  "brew_fx_13_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640d010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Water Breathing§r",
+      "§7Water Breathing II (0:30)"
+    ]
+  },
+  "brew_fx_13_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640d010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Water Breathing§r",
+      "§7Water Breathing III (0:30)"
+    ]
+  },
+  "brew_fx_14_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640e010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Invisibility§r",
+      "§7Invisibility (0:30)"
+    ]
+  },
+  "brew_fx_14_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640e010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Invisibility§r",
+      "§7Invisibility II (0:30)"
+    ]
+  },
+  "brew_fx_14_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640e010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Invisibility§r",
+      "§7Invisibility III (0:30)"
+    ]
+  },
+  "brew_fx_15_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640f010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Blindness§r",
+      "§cBlindness (0:30)"
+    ]
+  },
+  "brew_fx_15_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640f010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Blindness§r",
+      "§cBlindness II (0:30)"
+    ]
+  },
+  "brew_fx_15_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e0000025801000249640f010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Blindness§r",
+      "§cBlindness III (0:30)"
+    ]
+  },
+  "brew_fx_16_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496410010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Night Vision§r",
+      "§7Night Vision (0:30)"
+    ]
+  },
+  "brew_fx_16_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496410010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Night Vision§r",
+      "§7Night Vision II (0:30)"
+    ]
+  },
+  "brew_fx_16_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496410010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Night Vision§r",
+      "§7Night Vision III (0:30)"
+    ]
+  },
+  "brew_fx_17_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496411010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Hunger§r",
+      "§cHunger (0:30)"
+    ]
+  },
+  "brew_fx_17_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496411010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Hunger§r",
+      "§cHunger II (0:30)"
+    ]
+  },
+  "brew_fx_17_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496411010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Hunger§r",
+      "§cHunger III (0:30)"
+    ]
+  },
+  "brew_fx_18_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496412010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Weakness§r",
+      "§cWeakness (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-0.5 Attack Damage"
+    ]
+  },
+  "brew_fx_18_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496412010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Weakness§r",
+      "§cWeakness II (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-1 Attack Damage"
+    ]
+  },
+  "brew_fx_18_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496412010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Weakness§r",
+      "§cWeakness III (0:30)",
+      "",
+      "§5When Applied:",
+      "§c-1.5 Attack Damage"
+    ]
+  },
+  "brew_fx_19_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison (0:30)"
+    ]
+  },
+  "brew_fx_19_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison II (0:30)"
+    ]
+  },
+  "brew_fx_19_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496413010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Poison§r",
+      "§cPoison III (0:30)"
+    ]
+  },
+  "brew_fx_20_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496414010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Decay§r",
+      "§cWither (0:30)"
+    ]
+  },
+  "brew_fx_20_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496414010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Decay§r",
+      "§cWither II (0:30)"
+    ]
+  },
+  "brew_fx_20_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496414010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Decay§r",
+      "§cWither III (0:30)"
+    ]
+  },
+  "brew_fx_21_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496415010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Health Boost§r",
+      "§7Health Boost (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+4 Max Health"
+    ]
+  },
+  "brew_fx_21_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496415010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Health Boost§r",
+      "§7Health Boost II (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+8 Max Health"
+    ]
+  },
+  "brew_fx_21_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496415010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Health Boost§r",
+      "§7Health Boost III (0:30)",
+      "",
+      "§5When Applied:",
+      "§9+12 Max Health"
+    ]
+  },
+  "brew_fx_22_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496416010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Absorption§r",
+      "§7Absorption (0:30)"
+    ]
+  },
+  "brew_fx_22_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496416010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Absorption§r",
+      "§7Absorption II (0:30)"
+    ]
+  },
+  "brew_fx_22_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496416010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Absorption§r",
+      "§7Absorption III (0:30)"
+    ]
+  },
+  "brew_fx_23_0": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496417010009416d706c6966696572000000",
+    "tooltip": [
+      "Potion of Saturation§r",
+      "§7Saturation (0:30)"
+    ]
+  },
+  "brew_fx_23_1": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496417010009416d706c6966696572010000",
+    "tooltip": [
+      "Potion of Saturation§r",
+      "§7Saturation II (0:30)"
+    ]
+  },
+  "brew_fx_23_2": {
+    "slot": "01750120000a0000090013437573746f6d506f74696f6e456666656374730a000000010300084475726174696f6e00000258010002496417010009416d706c6966696572020000",
+    "tooltip": [
+      "Potion of Saturation§r",
+      "§7Saturation III (0:30)"
+    ]
   }
 }
