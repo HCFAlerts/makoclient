@@ -103,8 +103,14 @@ final class ChatItemProbe {
 		{"brew_water", "{id:\"minecraft:potion\",Count:1b,Damage:0s}"},
 		{"brew_custom_poison", "{id:\"minecraft:potion\",Count:1b,Damage:0s,tag:{CustomPotionEffects:["
 			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
-		{"brew_egg_creeper", "{id:\"minecraft:spawn_egg\",Count:1b,Damage:50s}"},
-		{"brew_egg_unknown", "{id:\"minecraft:spawn_egg\",Count:1b,Damage:99s}"},
+		{"brew_custom_on_swiftness", "{id:\"minecraft:potion\",Count:1b,Damage:8194s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_custom_on_awkward", "{id:\"minecraft:potion\",Count:1b,Damage:16s,tag:{CustomPotionEffects:["
+			+ "{Id:19b,Amplifier:1b,Duration:600}]}}"},
+		{"brew_custom_on_8192", "{id:\"minecraft:potion\",Count:1b,Damage:8192s,tag:{CustomPotionEffects:["
+			+ "{Id:1b,Amplifier:0b,Duration:1200},{Id:5b,Amplifier:2b,Duration:200}]}}"},
+		{"brew_custom_on_splash", "{id:\"minecraft:potion\",Count:1b,Damage:16384s,tag:{CustomPotionEffects:["
+			+ "{Id:10b,Amplifier:0b,Duration:900}]}}"},
 		{"brew_banner", "{id:\"minecraft:banner\",Count:1b,Damage:15s,tag:{BlockEntityTag:{Base:15,Patterns:["
 			+ "{Pattern:\"cr\",Color:1},{Pattern:\"bs\",Color:1}]}}}"},
 	};
@@ -147,6 +153,13 @@ final class ChatItemProbe {
 			entry.addProperty("slot", Oracle.wire(stack));
 			entry.add("tooltip", GSON.toJsonTree(stack.getTooltip(mc.player, false)));
 			tooltips.add(sample[0], entry);
+		}
+		for (int id = 0; id < 256; id++) {
+			ItemStack egg = new ItemStack(Item.byRawId(383), 1, id);
+			JsonObject entry = new JsonObject();
+			entry.addProperty("slot", Oracle.wire(egg));
+			entry.add("tooltip", GSON.toJsonTree(egg.getTooltip(mc.player, false)));
+			tooltips.add("brew_egg_" + id, entry);
 		}
 		try {
 			try (Writer writer = Files.newBufferedWriter(new File(target, "chat-show-item.json").toPath(), StandardCharsets.UTF_8)) {
