@@ -9,10 +9,15 @@ use crate::menu::config_dir;
 
 pub const ENDPOINT: &str = "https://telemetry.makoclient.com";
 const SENDS: bool = !cfg!(any(debug_assertions, feature = "dev"));
+/// The package version alone is 0.1.0 for every build, so reports also carry the commit they were built from.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAKO_GIT_COMMIT"));
 const MAX_OUTBOX: usize = 50;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_BACKTRACE: usize = 48 * 1024;
 const MARKER: &str = "running";
+/// Written by the launcher when the game process ends: `exit=<code>`, `exit=signal <n>` or `exit=stopped`.
+const LAST_EXIT: &str = "last-exit";
+const NOTE_EVERY: Duration = Duration::from_secs(30);
 const INSTALL_ID: &str = "install-id";
 const OUTBOX: &str = "outbox";
 const BUCKET_MS: f64 = 0.25;
@@ -33,6 +38,69 @@ pub struct Gpu {
 
 static CONSENT: OnceLock<Consent> = OnceLock::new();
 static GPU: OnceLock<Gpu> = OnceLock::new();
+static RUN: std::sync::Mutex<Option<Run>> = std::sync::Mutex::new(None);
+
+/// What the running marker says about this run, so a report after a hard crash can say how far the game got.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Note {
+    started: u64,
+    alive: u64,
+    in_game: bool,
+    gpu: Gpu,
+}
+
+impl Note {
+    fn text(&self) -> String {
+        format!(
+            "started={}\nalive={}\nin_game={}\ngpu_name={}\ngpu_backend={}\ngpu_driver={}\n",
+            self.started,
+            self.alive,
+            u8::from(self.in_game),
+            one_line(&self.gpu.name),
+            one_line(&self.gpu.backend),
+            one_line(&self.gpu.driver),
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut note = Self::default();
+        let mut started = false;
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "started" => {
+                    note.started = value.parse().ok()?;
+                    started = true;
+                }
+                "alive" => note.alive = value.parse().unwrap_or(0),
+                "in_game" => note.in_game = value == "1",
+                "gpu_name" => note.gpu.name = cap(value, 128),
+                "gpu_backend" => note.gpu.backend = cap(value, 16),
+                "gpu_driver" => note.gpu.driver = cap(value, 128),
+                _ => {}
+            }
+        }
+        started.then_some(note)
+    }
+}
+
+struct Run {
+    marker: PathBuf,
+    note: Note,
+    written: std::time::Instant,
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 fn dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("telemetry"))
@@ -44,6 +112,29 @@ pub fn set_gpu(info: &wgpu::AdapterInfo) {
         backend: format!("{:?}", info.backend),
         driver: cap(&format!("{} {}", info.driver, info.driver_info), 128),
     });
+    update_note(|note| note.gpu = gpu(), true);
+}
+
+/// Called every frame. Rewrites the running marker when the player enters or leaves a world, and every 30 seconds.
+pub fn heartbeat(in_game: bool) {
+    update_note(|note| note.in_game = in_game, false);
+}
+
+fn update_note(change: impl FnOnce(&mut Note), force: bool) {
+    let Ok(mut run) = RUN.lock() else {
+        return;
+    };
+    let Some(run) = run.as_mut() else {
+        return;
+    };
+    let before = run.note.clone();
+    change(&mut run.note);
+    if !force && run.note == before && run.written.elapsed() < NOTE_EVERY {
+        return;
+    }
+    run.note.alive = unix_now();
+    run.written = std::time::Instant::now();
+    let _ = std::fs::write(&run.marker, run.note.text());
 }
 
 pub fn gpu() -> Gpu {
@@ -77,12 +168,55 @@ fn prepare(dir: &Path, consent: Consent) {
         remove_kind(&outbox, "crash");
     }
     let marker = dir.join(MARKER);
-    if marker.exists() && consent.crash_reports {
-        queue_at(&outbox, "crash", &CrashBody::unexpected_exit());
+    let last_exit = std::fs::read_to_string(dir.join(LAST_EXIT)).ok();
+    let _ = std::fs::remove_file(dir.join(LAST_EXIT));
+    if consent.crash_reports
+        && let Ok(text) = std::fs::read_to_string(&marker)
+    {
+        let exit = last_exit.as_deref().and_then(parse_exit);
+        if exit.as_deref() != Some("stopped") {
+            let note = Note::parse(&text);
+            queue_at(
+                &outbox,
+                "crash",
+                &CrashBody::unexpected_exit_after(note.as_ref(), exit.as_deref()),
+            );
+        }
     }
     if std::fs::create_dir_all(dir).is_ok() {
-        let _ = std::fs::write(&marker, b"");
+        let now = unix_now();
+        let note = Note {
+            started: now,
+            alive: now,
+            ..Note::default()
+        };
+        if consent.crash_reports {
+            let _ = std::fs::write(&marker, note.text());
+            if let Ok(mut run) = RUN.lock() {
+                *run = Some(Run {
+                    marker,
+                    note,
+                    written: std::time::Instant::now(),
+                });
+            }
+        } else {
+            let _ = std::fs::write(&marker, b"");
+        }
     }
+}
+
+/// The launcher's note on how the process ended. Only short, plain values are passed on.
+fn parse_exit(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix("exit="))?
+        .trim();
+    let plain = !value.is_empty()
+        && value.len() <= 24
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'-');
+    plain.then(|| value.to_owned())
 }
 
 pub fn clean_exit(stats: &SessionStats, view: SessionView) {
@@ -92,6 +226,7 @@ pub fn clean_exit(stats: &SessionStats, view: SessionView) {
     if !SENDS {
         return;
     }
+    end_run();
     let _ = std::fs::remove_file(dir.join(MARKER));
     if CONSENT.get().is_some_and(|consent| consent.analytics)
         && let Some(body) = stats.body(install_id(&dir), view)
@@ -112,7 +247,15 @@ pub fn record_panic(message: &str, location: &str, thread: &str, backtrace: &str
         "crash",
         &CrashBody::panic(message, location, thread, backtrace),
     );
+    end_run();
     let _ = std::fs::remove_file(dir.join(MARKER));
+}
+
+/// Stops heartbeats from writing the marker again after it was removed.
+fn end_run() {
+    if let Ok(mut run) = RUN.lock() {
+        *run = None;
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +277,7 @@ impl CrashBody {
         Self {
             v: 1,
             kind,
-            version: env!("CARGO_PKG_VERSION"),
+            version: VERSION,
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             gpu: gpu(),
@@ -145,8 +288,36 @@ impl CrashBody {
         }
     }
 
+    #[cfg(test)]
     fn unexpected_exit() -> Self {
         Self::base("unexpected_exit")
+    }
+
+    /// A report for a run that left its marker behind. The message says how long the run lasted, whether the
+    /// player was in a world and how the process ended, when the marker and the launcher know it.
+    fn unexpected_exit_after(note: Option<&Note>, exit: Option<&str>) -> Self {
+        let mut parts = Vec::new();
+        if let Some(note) = note {
+            if note.alive >= note.started {
+                parts.push(format!("ran about {} s", note.alive - note.started));
+            }
+            parts.push(
+                if note.in_game {
+                    "in a world"
+                } else {
+                    "in the menus"
+                }
+                .to_owned(),
+            );
+        }
+        if let Some(exit) = exit {
+            parts.push(format!("exit {exit}"));
+        }
+        Self {
+            gpu: note.map_or_else(gpu, |note| note.gpu.clone()),
+            message: parts.join(", "),
+            ..Self::base("unexpected_exit")
+        }
     }
 
     fn panic(message: &str, location: &str, thread: &str, backtrace: &str) -> Self {
@@ -234,7 +405,7 @@ impl SessionStats {
         Some(SessionBody {
             v: 1,
             install: install?,
-            version: env!("CARGO_PKG_VERSION"),
+            version: VERSION,
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             gpu: gpu(),
@@ -512,6 +683,89 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&queued[0]).unwrap()).unwrap();
         assert_eq!(body["kind"], "unexpected_exit");
         assert!(body.get("install").is_none());
+    }
+
+    fn queued_bodies(dir: &Path) -> Vec<serde_json::Value> {
+        entries(&dir.join(OUTBOX))
+            .iter()
+            .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_running_marker_round_trips_its_note() {
+        let note = Note {
+            started: 100,
+            alive: 160,
+            in_game: true,
+            gpu: Gpu {
+                name: "Card\nwith newline".into(),
+                backend: "Vulkan".into(),
+                driver: "radv 26.0".into(),
+            },
+        };
+        let parsed = Note::parse(&note.text()).unwrap();
+        assert_eq!(parsed.gpu.name, "Card with newline");
+        assert_eq!(parsed.alive, 160);
+        assert!(parsed.in_game);
+        assert_eq!(Note::parse(""), None);
+    }
+
+    #[test]
+    fn an_unexpected_exit_says_how_long_where_and_how_the_run_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let consent = Consent {
+            analytics: false,
+            crash_reports: true,
+        };
+        let note = Note {
+            started: 1000,
+            alive: 1754,
+            in_game: true,
+            gpu: Gpu {
+                name: "Radeon".into(),
+                backend: "Dx12".into(),
+                driver: "26.1".into(),
+            },
+        };
+        std::fs::write(dir.path().join(MARKER), note.text()).unwrap();
+        std::fs::write(dir.path().join(LAST_EXIT), "exit=0xC0000005\n").unwrap();
+        prepare(dir.path(), consent);
+        let bodies = queued_bodies(dir.path());
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(
+            bodies[0]["message"],
+            "ran about 754 s, in a world, exit 0xC0000005"
+        );
+        assert_eq!(bodies[0]["gpu"]["name"], "Radeon");
+        assert!(!dir.path().join(LAST_EXIT).exists());
+        let fresh = Note::parse(&std::fs::read_to_string(dir.path().join(MARKER)).unwrap());
+        assert!(fresh.is_some_and(|note| !note.in_game));
+    }
+
+    #[test]
+    fn a_run_stopped_from_the_launcher_is_not_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let consent = Consent {
+            analytics: false,
+            crash_reports: true,
+        };
+        std::fs::write(dir.path().join(MARKER), "started=5\n").unwrap();
+        std::fs::write(dir.path().join(LAST_EXIT), "exit=stopped\n").unwrap();
+        prepare(dir.path(), consent);
+        assert!(queued_bodies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn only_plain_exit_notes_are_passed_on() {
+        assert_eq!(parse_exit("exit=signal 9\n").as_deref(), Some("signal 9"));
+        assert_eq!(
+            parse_exit("exit=-1073741819").as_deref(),
+            Some("-1073741819")
+        );
+        assert_eq!(parse_exit("exit=/home/someone/x"), None);
+        assert_eq!(parse_exit(&format!("exit={}", "9".repeat(40))), None);
+        assert_eq!(parse_exit("nothing"), None);
     }
 
     #[test]
