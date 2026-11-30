@@ -70,6 +70,7 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
         mako_mods::TITLES => (128.0, 80.0),
         mako_mods::BOSS_BAR => (140.0, 76.0),
         mako_mods::CHAT => (140.0, 64.0),
+        mako_mods::WAYPOINTS => (140.0, 70.0),
         mako_mods::TAB_LIST => (140.0, 76.0),
         _ => return None,
     })
@@ -96,6 +97,7 @@ pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f3
         mako_mods::TITLES => titles(&mut p, mods),
         mako_mods::BOSS_BAR => boss_bar(&mut p, mods),
         mako_mods::CHAT => chat(&mut p, mods),
+        mako_mods::WAYPOINTS => waypoints(&mut p, mods),
         mako_mods::TAB_LIST => tab_list(&mut p, mods),
         _ => {}
     }
@@ -752,6 +754,38 @@ fn boss_bar(p: &mut Painter, mods: &Mods) {
 
 fn back_alpha(mods: &Mods, id: &str, vanilla: f32) -> f32 {
     (vanilla * number(mods, id, "background", 100.0) / 100.0).clamp(0.0, 1.0)
+}
+
+fn waypoints(p: &mut Painter, mods: &Mods) {
+    let id = mako_mods::WAYPOINTS;
+    let (w, h) = (140.0, 70.0);
+    let ground = 52.0;
+    p.rect(0.0, 0.0, w, ground, rgb(0x78a7ff));
+    p.rect(0.0, ground, w, h - ground, rgb(0x5b8c3a));
+    p.rect(0.0, ground, w, 2.0, rgb(0x6fa64a));
+    let max = number(mods, id, "max_distance", 0.0);
+    let beacon = mods.config.flag(id, "beacon");
+    let distance = mods.config.flag(id, "distance");
+    for (cx, base, name, meters, color) in [
+        (40.0, ground + 6.0, "Home", 128, 0x55ffff),
+        (104.0, ground - 2.0, "Base", 2350, 0xffaa00),
+    ] {
+        if max > 0.0 && f64::from(meters) > f64::from(max) {
+            continue;
+        }
+        if beacon {
+            p.line((cx, base), (cx, 0.0), 2.0, rgba(color, 0.6));
+        }
+        let label = if distance {
+            format!("{name} [{meters}m]")
+        } else {
+            name.to_owned()
+        };
+        let lw = p.width(&label);
+        let top = base - 26.0;
+        p.rect(cx - lw / 2.0 - 2.0, top - 1.0, lw + 4.0, 10.0, rgba(0, 0.4));
+        p.text(cx, top, &label, rgb(color), 1.0, false);
+    }
 }
 
 fn chat(p: &mut Painter, mods: &Mods) {
