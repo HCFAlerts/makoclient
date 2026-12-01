@@ -35,5 +35,5 @@ pub use limits::Limits;
 pub use runtime::{Mod, Runtime};
 pub use types::{
     ArmorPiece, ArmorSlot, Bind, BindError, Button, Clicks, Color, ConfigError, Durability, Effect,
-    Event, Permission, Rotation, Size, Vec3,
+    Event, ExperienceBar, FoodBar, HealthBar, ItemStack, Permission, Rotation, Size, Vec3,
 };

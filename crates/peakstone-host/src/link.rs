@@ -529,6 +529,71 @@ fn ps_facing<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
     write_at(&mut c, ret_ptr(ret), 4, &b.0)
 }
 
+fn ps_health<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
+    let health = c.data_mut().host.health();
+    // option<health>: case @0, current @4, max @8, absorption @12.
+    let mut b = Buf::new(16);
+    if let Some(h) = health {
+        b.u8(0, 1);
+        b.f32(4, h.current);
+        b.f32(8, h.max);
+        b.f32(12, h.absorption);
+    }
+    write_at(&mut c, ret_ptr(ret), 4, &b.0)
+}
+
+fn ps_food<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
+    let food = c.data_mut().host.food();
+    // option<food>: case @0, level @4, saturation @8.
+    let mut b = Buf::new(12);
+    if let Some(f) = food {
+        b.u8(0, 1);
+        b.u32(4, f.level);
+        b.f32(8, f.saturation);
+    }
+    write_at(&mut c, ret_ptr(ret), 4, &b.0)
+}
+
+fn ps_experience<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
+    let experience = c.data_mut().host.experience();
+    // option<experience>: case @0, level @4, progress @8.
+    let mut b = Buf::new(12);
+    if let Some(e) = experience {
+        b.u8(0, 1);
+        b.u32(4, e.level);
+        b.f32(8, e.progress);
+    }
+    write_at(&mut c, ret_ptr(ret), 4, &b.0)
+}
+
+fn ps_held_item<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
+    let held = c.data_mut().host.held_item();
+    // option<item-stack>: case @0, item string @4, count @12, durability option @16 (case @16, left @20,
+    // max @24); 28 bytes.
+    let mut b = Buf::new(28);
+    if let Some(stack) = held {
+        let (p, l) = store_string(&mut c, &stack.item)?;
+        b.u8(0, 1);
+        b.u32(4, p);
+        b.u32(8, l);
+        b.u32(12, stack.count);
+        if let Some(d) = stack.durability {
+            b.u8(16, 1);
+            b.u32(20, d.left);
+            b.u32(24, d.max);
+        }
+    }
+    write_at(&mut c, ret_ptr(ret), 4, &b.0)
+}
+
+fn ps_item_count<H: Host>(mut c: Cx<'_, H>, ptr: i32, len: i32) -> Result<i32, Error> {
+    let item = read_string(&c, ptr, len)?;
+    if item.is_empty() || item.chars().count() > MAX_TEXT_CHARS {
+        return Ok(0);
+    }
+    Ok(c.data_mut().host.item_count(&item) as i32)
+}
+
 // ---- config
 
 fn config_get<H: Host>(mut c: Cx<'_, H>, ptr: i32, len: i32, ret: i32) -> Result<(), Error> {
@@ -666,6 +731,11 @@ pub(crate) fn link<H: Host + 'static>(
                 linker.func_wrap(m, "effects", ps_effects::<H>)?;
                 linker.func_wrap(m, "position", ps_position::<H>)?;
                 linker.func_wrap(m, "facing", ps_facing::<H>)?;
+                linker.func_wrap(m, "health", ps_health::<H>)?;
+                linker.func_wrap(m, "food", ps_food::<H>)?;
+                linker.func_wrap(m, "experience", ps_experience::<H>)?;
+                linker.func_wrap(m, "held-item", ps_held_item::<H>)?;
+                linker.func_wrap(m, "item-count", ps_item_count::<H>)?;
             }
             Permission::Config => {
                 linker.func_wrap(m, "get", config_get::<H>)?;
