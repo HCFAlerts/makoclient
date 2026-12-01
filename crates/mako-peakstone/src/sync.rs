@@ -59,47 +59,64 @@ fn fallback(
     }
 }
 
-/// Fetches `<base>/snapshot.json` (the staging catalog until peakstone.app serves the API) with the saved ETag. A new snapshot is saved only when it parses and is not older than the
-/// saved one (a stale CDN copy never rolls the catalog back); otherwise the last good snapshot is kept.
+/// Fetches `<base>/snapshot.json` with the saved ETag. A new snapshot is saved only when it parses and is not older than
+/// the saved one (a stale CDN copy never rolls the catalog back); otherwise the last good snapshot is kept.
 pub fn sync(fetch: &dyn Fetch, base: &str, cache: &Path) -> Result<(Snapshot, Synced), SyncError> {
+    sync_from(fetch, &[base], cache)
+}
+
+/// Like [`sync`], trying each base address in order until one gives a usable answer: a new snapshot, or `304` for the
+/// saved one. An address that is unreachable, answers another status, or sends a snapshot that does not parse or is
+/// older than the saved one is skipped. When none works, the last good snapshot is kept.
+///
+/// Mako tries `peakstone.app` first and the staging bucket second, so the same build works before and after
+/// peakstone.app serves the catalog.
+pub fn sync_from(
+    fetch: &dyn Fetch,
+    bases: &[&str],
+    cache: &Path,
+) -> Result<(Snapshot, Synced), SyncError> {
     let last = saved(cache);
     let etag = last.as_ref().and_then(|(_, e)| e.as_deref());
-    let reply = match fetch.get(
-        &format!("{}/snapshot.json", base.trim_end_matches('/')),
-        etag,
-    ) {
-        Ok(reply) => reply,
-        Err(e) => return fallback(last, e),
-    };
-    match reply.status {
-        304 => match last {
-            Some((snapshot, _)) => Ok((snapshot, Synced::Unchanged)),
-            None => Err(SyncError::NoCatalog(
-                "HTTP 304 without a saved catalog".to_owned(),
-            )),
-        },
-        200 => {
-            let snapshot = match Snapshot::parse(&reply.body) {
-                Ok(s) => s,
-                Err(e) => return fallback(last, e.to_string()),
-            };
-            if let Some((old, _)) = &last
-                && snapshot.cursor_seq() < old.cursor_seq()
-            {
-                return fallback(
-                    last,
-                    "the downloaded catalog is older than the saved one".to_owned(),
-                );
+    let mut why = "no catalog address".to_owned();
+    for base in bases {
+        let reply = match fetch.get(
+            &format!("{}/snapshot.json", base.trim_end_matches('/')),
+            etag,
+        ) {
+            Ok(reply) => reply,
+            Err(e) => {
+                why = e;
+                continue;
             }
-            write_atomic(&cache.join(SNAPSHOT_FILE), &reply.body)?;
-            match &reply.etag {
-                Some(e) => write_atomic(&cache.join(ETAG_FILE), e.as_bytes())?,
-                None => {
-                    let _ = fs::remove_file(cache.join(ETAG_FILE));
+        };
+        match reply.status {
+            304 => match last {
+                Some((snapshot, _)) => return Ok((snapshot, Synced::Unchanged)),
+                None => why = "HTTP 304 without a saved catalog".to_owned(),
+            },
+            200 => match Snapshot::parse(&reply.body) {
+                Err(e) => why = e.to_string(),
+                Ok(snapshot)
+                    if last
+                        .as_ref()
+                        .is_some_and(|(old, _)| snapshot.cursor_seq() < old.cursor_seq()) =>
+                {
+                    why = "the downloaded catalog is older than the saved one".to_owned();
                 }
-            }
-            Ok((snapshot, Synced::Fresh))
+                Ok(snapshot) => {
+                    write_atomic(&cache.join(SNAPSHOT_FILE), &reply.body)?;
+                    match &reply.etag {
+                        Some(e) => write_atomic(&cache.join(ETAG_FILE), e.as_bytes())?,
+                        None => {
+                            let _ = fs::remove_file(cache.join(ETAG_FILE));
+                        }
+                    }
+                    return Ok((snapshot, Synced::Fresh));
+                }
+            },
+            status => why = format!("Peakstone answered HTTP {status}"),
         }
-        status => fallback(last, format!("Peakstone answered HTTP {status}")),
     }
+    fallback(last, why)
 }

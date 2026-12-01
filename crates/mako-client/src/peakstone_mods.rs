@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
 
 use mako_mods::{ModConfig, PEAKSTONE_PREFIX, Placement};
-use mako_peakstone::http::{Http, base_url};
+use mako_peakstone::http::{Http, base_urls};
 use mako_peakstone::mods::{self, Catalog, Folders, Installed, import_drops, installed_packages};
 use mako_peakstone::store::write_atomic;
 use mako_render::{Ui, rgba};
@@ -824,7 +824,9 @@ pub fn spawn(folders: Folders, install: Option<String>) -> Receiver<Done> {
                 mods::install(&folders, &h, &id, GAME_VERSION).map_err(|e| e.to_string())
             })),
             None => Done::Catalog(http.and_then(|h| {
-                mods::load(&folders, &h, &base_url(), GAME_VERSION).map_err(|e| e.to_string())
+                let bases = base_urls();
+                let bases: Vec<&str> = bases.iter().map(String::as_str).collect();
+                mods::load(&folders, &h, &bases, GAME_VERSION).map_err(|e| e.to_string())
             })),
         };
         let _ = tx.send(done);

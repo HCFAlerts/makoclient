@@ -83,13 +83,13 @@ fn snapshot() -> Vec<u8> {
 fn the_catalog_hides_built_in_mods_and_offers_the_newest_fitting_version() {
     let tmp = tempfile::tempdir().unwrap();
     let folders = Folders::at(tmp.path());
-    let catalog = load(&folders, &Serve(snapshot()), "https://x.test", "1.8.9").unwrap();
+    let catalog = load(&folders, &Serve(snapshot()), &["https://x.test"], "1.8.9").unwrap();
     assert_eq!(catalog.reach, Reach::Fresh);
     assert_eq!(catalog.catalog.len(), 1);
     assert_eq!(catalog.catalog[0].id, "travel-stats");
     assert_eq!(catalog.catalog[0].version.as_deref(), Some("1.1.0"));
 
-    let later = load(&folders, &Offline, "https://x.test", "26.1").unwrap();
+    let later = load(&folders, &Offline, &["https://x.test"], "26.1").unwrap();
     assert_eq!(later.reach, Reach::Offline);
     assert_eq!(later.catalog[0].version.as_deref(), Some("2.0.0"));
     assert_eq!(load_saved(&folders, "26.1").unwrap().catalog, later.catalog);
@@ -112,7 +112,7 @@ fn own_mods_are_listed_removed_and_must_fit_the_game() {
         ModsError::NotAPackage(_)
     ));
 
-    let catalog = load(&folders, &Offline, "https://x.test", "1.8.9").unwrap();
+    let catalog = load(&folders, &Offline, &["https://x.test"], "1.8.9").unwrap();
     assert_eq!(catalog.reach, Reach::Unavailable);
     assert_eq!(catalog.installed.len(), 1);
     let own = &catalog.installed[0];

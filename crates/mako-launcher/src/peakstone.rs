@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use base64::Engine;
-use mako_peakstone::http::{Http, base_url};
+use mako_peakstone::http::{Http, base_urls};
 use mako_peakstone::mods::{self, Catalog, Folders, image_mime};
 
 const USER_AGENT: &str = concat!("MakoLauncher/", env!("CARGO_PKG_VERSION"));
@@ -18,12 +18,9 @@ fn http() -> Result<Http> {
 }
 
 pub fn catalog(game_version: &str) -> Result<Catalog> {
-    Ok(mods::load(
-        &folders()?,
-        &http()?,
-        &base_url(),
-        game_version,
-    )?)
+    let bases = base_urls();
+    let bases: Vec<&str> = bases.iter().map(String::as_str).collect();
+    Ok(mods::load(&folders()?, &http()?, &bases, game_version)?)
 }
 
 pub fn install(id: &str, game_version: &str) -> Result<String> {
