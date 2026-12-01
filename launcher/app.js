@@ -202,6 +202,7 @@ function fillSettings(includeName = true) {
   $("#crash-reports").checked = preferences.crash_reports ?? true;
   $("#daily-count").checked = preferences.daily_count ?? true;
   $("#analytics").checked = preferences.analytics === true;
+  syncSendNothing();
   $("#graphics-api").value = preferences.graphics_api ?? "";
   fillLaunchSettings();
   const channel = preferences.update_channel ?? "stable";
@@ -1867,9 +1868,19 @@ $("#consent-allow").addEventListener("click", () => answerConsent(true));
 $("#consent-decline").addEventListener("click", () => answerConsent(false));
 
 function saveSetting(key, value, label) {
+  saveSettings({ [key]: value }, label);
+}
+
+function changes(patch) {
+  return Object.entries(patch).some(
+    ([key, value]) => state.preferences[key] !== value,
+  );
+}
+
+function saveSettings(patch, label) {
   if (!state || pending !== null) return;
   if (!savingSettings) {
-    if (state.preferences[key] === value) return;
+    if (!changes(patch)) return;
     settingsError = null;
   }
   savingSettings += 1;
@@ -1877,8 +1888,8 @@ function saveSetting(key, value, label) {
   updateSession();
   settingsWrites = settingsWrites.then(async () => {
     try {
-      if (state.preferences[key] !== value) {
-        await save({ ...state.preferences, [key]: value });
+      if (changes(patch)) {
+        await save({ ...state.preferences, ...patch });
       }
     } catch (error) {
       settingsError = `Could not save ${label}. ${errorText(error)}`;
@@ -1897,6 +1908,23 @@ function saveSetting(key, value, label) {
     }
   });
 }
+
+// One switch for everything the game may send on its own (wishlist: "one visible switch to turn off all
+// telemetry"). Update checks and the beta access check are not telemetry and stay as they are.
+const SEND_NOTHING = { crash_reports: false, daily_count: false, analytics: false };
+function syncSendNothing() {
+  if (!state) return;
+  const off = !changes(SEND_NOTHING);
+  const button = $("#send-nothing");
+  button.disabled = off;
+  button.textContent = off ? "All off" : "Turn all off";
+  $("#send-nothing-summary").textContent = off
+    ? "Nothing is sent: crash reports, the player count and usage statistics are off"
+    : "Turn off crash reports, the player count and usage statistics in one click";
+}
+$("#send-nothing").addEventListener("click", () =>
+  saveSettings(SEND_NOTHING, "the privacy settings"),
+);
 
 const settings = {
   checker: ["checker", "checker textures"],
