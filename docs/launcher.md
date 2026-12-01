@@ -382,6 +382,7 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 - Settings, Privacy, "Share usage statistics and benchmark results" changes the answer later. It shows Off while unset. When on, the launcher passes `--analytics`; unset or off passes nothing.
 - With `--analytics`, the client sends each finished benchmark result to `bench.makoclient.com` by itself (no second question per run). Without it, nothing is sent. Dev and debug builds never send.
 - Old preference files without these fields load as unset and crash reports on.
+- Settings, Privacy, "Send nothing" (2026-12-01): one button that turns off crash reports, the daily player count and usage statistics together, in a single save. When all three are off it reads "All off" and is disabled. Update checks and the beta access check are not telemetry and are not affected.
 
 ## Crash dialog: 2026-11-18
 
