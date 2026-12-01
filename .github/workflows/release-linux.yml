@@ -6,20 +6,27 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to attach the AppImage to, for example v0.1.14 (built from the branch you run this on)
-        required: true
+        description: Release tag to attach the AppImages to, for example v0.1.14 (built from the branch you run this on). Empty keeps them as workflow artifacts only, for testing.
+        required: false
+        default: 
 
 permissions:
   contents: write
 
 concurrency:
-  group: linux-release-${{ inputs.tag || github.event.release.tag_name }}
+  group: linux-release-${{ inputs.tag || github.event.release.tag_name || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   appimage:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    # x86_64 and ARM64 (aarch64). GitHub's ARM runners are free for public repositories. Ubuntu 22.04 keeps the
+    # glibc floor at 2.35 for both.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
       CARGO_INCREMENTAL: '0'
@@ -40,11 +47,27 @@ jobs:
           tool: tauri-cli@2
       - name: Build the AppImage
         run: bash tools/package-launcher-linux.sh --unsigned
+      - name: Keep as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: appimage-${{ matrix.runner }}
+          path: |
+            .local/release/*/*.AppImage
+            .local/release/*/SHA256SUMS-linux
+          retention-days: 14
       - name: Attach to the release
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           dir="$(ls -d .local/release/*/ | head -n1)"
           ls -la "$dir"
-          gh release upload "$TAG" "$dir"/*.AppImage "$dir/SHA256SUMS-linux" --clobber
+          arch="$(uname -m)"
+          # Both jobs write SHA256SUMS-linux; give the ARM one its own name so they do not replace each other.
+          sums="$dir/SHA256SUMS-linux"
+          if [ "$arch" != x86_64 ]; then
+            mv "$sums" "$dir/SHA256SUMS-linux-$arch"
+            sums="$dir/SHA256SUMS-linux-$arch"
+          fi
+          gh release upload "$TAG" "$dir"/*.AppImage "$sums" --clobber

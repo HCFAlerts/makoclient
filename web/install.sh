@@ -18,8 +18,9 @@ fail() { say "mako: $*" >&2; exit 1; }
 
 [ "$(uname -s)" = Linux ] || fail "this installer is for Linux. Windows: https://makoclient.com/download"
 case "$(uname -m)" in
-  x86_64 | amd64) arch=x86_64 ;;
-  *) fail "Mako Client has Linux builds for x86_64 only so far ($(uname -m) is not supported yet)." ;;
+  x86_64 | amd64) arch=x86_64; sums=SHA256SUMS-linux ;;
+  aarch64 | arm64) arch=aarch64; sums=SHA256SUMS-linux-aarch64 ;;
+  *) fail "Mako Client has Linux builds for x86_64 and ARM64 only ($(uname -m) is not supported)." ;;
 esac
 
 if command -v curl >/dev/null 2>&1; then
@@ -36,16 +37,16 @@ command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is needed (coreutils)."
 say "Looking for the newest Mako Client release..."
 releases="$(get "https://api.github.com/repos/$repo/releases?per_page=20")" || fail "cannot reach GitHub."
 appimage_url="$(printf '%s\n' "$releases" | grep -o "\"browser_download_url\": *\"https://github.com/$repo/releases/download/[^\"]*-linux-$arch\.AppImage\"" | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
-[ -n "$appimage_url" ] || fail "no Linux build is published yet. See https://github.com/$repo/releases"
-sums_url="${appimage_url%/*}/SHA256SUMS-linux"
+[ -n "$appimage_url" ] || fail "no Linux $arch build is published yet. See https://github.com/$repo/releases"
+sums_url="${appimage_url%/*}/$sums"
 file="${appimage_url##*/}"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 say "Downloading $file"
 save "$appimage_url" "$tmp/$file"
-get "$sums_url" > "$tmp/SHA256SUMS-linux" || fail "cannot download the checksum file."
-(cd "$tmp" && grep " $file\$" SHA256SUMS-linux | sha256sum -c --status -) || fail "checksum mismatch, the download is broken or was changed. Nothing was installed."
+get "$sums_url" > "$tmp/$sums" || fail "cannot download the checksum file."
+(cd "$tmp" && grep " $file\$" "$sums" | sha256sum -c --status -) || fail "checksum mismatch, the download is broken or was changed. Nothing was installed."
 say "Checksum OK."
 
 chmod +x "$tmp/$file"
