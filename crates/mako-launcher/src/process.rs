@@ -127,6 +127,9 @@ pub fn arguments(
     if !preferences.crash_reports {
         args.push("--no-crash-reports".into());
     }
+    if preferences.daily_count {
+        args.push("--daily-count".into());
+    }
     if preferences.safe_mode {
         args.push("--safe-mode".into());
     } else if let Some(api) = preferences.graphics_api {
@@ -623,7 +626,8 @@ mod tests {
                 "Notch",
                 "--game-version",
                 "1.8.9",
-                "--session-from-stdin"
+                "--session-from-stdin",
+                "--daily-count"
             ]
         );
         assert!(args.iter().all(|arg| !arg.contains("SECRET-VALUE")));
@@ -647,6 +651,7 @@ mod tests {
     fn builds_only_valid_client_arguments() -> Result<()> {
         let mut preferences = Preferences {
             checker: true,
+            daily_count: false,
             ..Preferences::default()
         };
         let mut expected = vec!["--name", "MakoDev", "--game-version", "1.8.9"];
@@ -698,6 +703,7 @@ mod tests {
                 &Preferences {
                     analytics,
                     crash_reports,
+                    daily_count: false,
                     ..Preferences::default()
                 },
                 None,
@@ -714,6 +720,8 @@ mod tests {
         assert_eq!(args(None, false)?, expected);
         expected.insert(base.len(), "--analytics");
         assert_eq!(args(Some(true), false)?, expected);
+        let counted = arguments(&Preferences::default(), None, Start::Multiplayer)?;
+        assert_eq!(counted.last().map(String::as_str), Some("--daily-count"));
         Ok(())
     }
 

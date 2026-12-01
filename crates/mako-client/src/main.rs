@@ -177,6 +177,7 @@ fn main() -> Result<()> {
     telemetry::start(telemetry::Consent {
         analytics: has("--analytics"),
         crash_reports: !has("--no-crash-reports"),
+        daily_count: has("--daily-count"),
     });
     if has("--safe-mode") {
         safe_mode::enter();

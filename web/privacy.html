@@ -85,13 +85,21 @@
   <section class="part">
     <p class="kicker">Launcher and game</p>
     <h2>What the software can send.</h2>
-    <p class="text">Everything below that comes to us goes only to our own servers. Builds made for development never send crash reports, usage statistics or benchmark results. They do send Quick setup results, and the Mako account requests for cosmetics when you play signed in.</p>
+    <p class="text">Everything below that comes to us goes only to our own servers. Builds made for development never send crash reports, the player count, usage statistics or benchmark results. They do send Quick setup results, and the Mako account requests for cosmetics when you play signed in.</p>
     <dl class="rows glass">
       <div class="row">
         <dt>Crash reports<small>On by default, you can turn it off</small></dt>
         <dd>
           <p>Sent automatically after a crash, unless you turn off <strong>Send crash reports automatically</strong> in the launcher: Settings, Privacy.</p>
           <p><strong>What:</strong> client version, operating system, CPU type, graphics card, graphics API and driver, the error message, where in the code it happened, the thread name and a backtrace. We remove tokens, your home folder and your user name from the text first. A report has no install ID. If the game ends in a way that leaves no error text, the report says only how long the game ran, whether you were in a world or in the menus, and the exit code. When you stop the game from the launcher, nothing is sent.</p>
+          <p><strong>Kept:</strong> 90 days.</p>
+        </dd>
+      </div>
+      <div class="row">
+        <dt>Player count<small>On by default, you can turn it off</small></dt>
+        <dd>
+          <p>So we know how many people play and for how long. Sent once a day when you start the game, unless you turn off <strong>Count me as a player</strong> in the launcher: Settings, Privacy.</p>
+          <p><strong>What:</strong> client version, operating system, CPU type and today's date. If you played on an earlier day, also that date and how many minutes you were in a world. There is no install ID and no time of day. We store the date and the minutes as separate rows that hold only the date, so your days cannot be linked to each other or to you. Turning it off also deletes the count the game has not sent yet.</p>
           <p><strong>Kept:</strong> 90 days.</p>
         </dd>
       </div>
@@ -146,7 +154,7 @@
         </dd>
       </div>
     </dl>
-    <p class="text">For crash reports, statistics, benchmark results, Quick setup results and update checks we do not store your IP address, user agent, player name, account, chat or the servers you play on. Your IP address is used in memory only, to limit how fast one computer can send, and is never written to our database.</p>
+    <p class="text">For crash reports, the player count, statistics, benchmark results, Quick setup results and update checks we do not store your IP address, user agent, player name, account, chat or the servers you play on. Your IP address is used in memory only, to limit how fast one computer can send, and is never written to our database.</p>
   </section>
 
   <section class="part">
