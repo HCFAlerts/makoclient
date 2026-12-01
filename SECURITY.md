@@ -12,7 +12,7 @@ Email **support@makoclient.com** with "Security" in the subject. Include:
 - steps to reproduce, or a proof of concept,
 - whether you want to be credited, and under which name.
 
-We answer within 3 days and keep you updated until it is fixed.
+We aim to answer within a few days and keep you updated until it is fixed.
 
 ## What we promise
 
