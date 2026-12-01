@@ -408,6 +408,7 @@ pub struct App {
     background: bool,
     loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
+    turn_trace: Option<crate::turn_trace::TurnTrace>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
     server_reduced_debug: bool,
@@ -1292,6 +1293,7 @@ impl App {
             window_activity: WindowActivity::default(),
             background: false,
             loose_ahead: 0.0,
+            turn_trace: crate::turn_trace::TurnTrace::from_env(),
             frame_stats: options
                 .benchmark
                 .as_ref()
@@ -8197,6 +8199,21 @@ impl App {
         let pumped = sent.map_or(Duration::ZERO, |sent| sent.elapsed());
         if !rendered {
             return;
+        }
+        if let Some(trace) = &mut self.turn_trace {
+            let world = gfx.renderer.world();
+            let stats = world.stats();
+            if let Some(line) = trace.observe(crate::turn_trace::Sample {
+                yaw: render_camera.yaw,
+                pitch: render_camera.pitch,
+                visible: stats.visible_sections,
+                occluded: stats.occluded_sections,
+                culled: stats.culled_sections,
+                pending_meshes: self.mesh_queue.len(),
+                gpu_culling: world.culls_on_gpu(),
+            }) {
+                log::info!("{line}");
+            }
         }
         #[cfg(feature = "frame-log")]
         if let (Some(log), Some(sent)) = (&mut self.latency_log, sent) {

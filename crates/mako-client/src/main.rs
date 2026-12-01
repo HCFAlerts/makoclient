@@ -120,6 +120,7 @@ mod titles;
 mod tnt_timer;
 mod tooltip;
 mod trade_ui;
+mod turn_trace;
 mod ui_style;
 mod unicode_font;
 mod view;
