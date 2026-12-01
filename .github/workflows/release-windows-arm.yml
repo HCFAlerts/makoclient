@@ -6,6 +6,9 @@ name: Windows ARM64 release
 on:
   release:
     types: [published]
+  # A pull request that changes this file builds it once, as a test (artifact only).
+  pull_request:
+    paths: ['.github/workflows/release-windows-arm.yml']
   workflow_dispatch:
     inputs:
       tag:
