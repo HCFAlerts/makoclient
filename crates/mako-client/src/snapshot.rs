@@ -3395,9 +3395,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             Instant::now(),
         ));
     }
+    // `MAKO_SCENE_CLEAN=1` leaves the vanilla HUD out, for clean landscape shots in videos.
+    let clean = std::env::var_os("MAKO_SCENE_CLEAN").is_some();
     if sky.is_none()
         && weather.is_none()
         && !movement_scene
+        && !clean
         && !matches!(
             scene.name,
             Some("themes-title" | "title-panorama" | "servers-panorama")
