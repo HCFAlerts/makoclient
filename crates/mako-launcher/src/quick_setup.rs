@@ -39,7 +39,6 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cap {
-    Keep,
     Uncapped,
     Limit { fps: u32 },
 }
@@ -152,7 +151,6 @@ impl Choice {
     fn option_lines(self) -> Vec<(&'static str, String)> {
         let mut lines = self.video.option_lines().to_vec();
         match self.cap {
-            Cap::Keep => {}
             Cap::Uncapped => {
                 lines.push(("maxFps", UNLIMITED_FPS.to_string()));
                 lines.push(("enableVsync", "false".into()));
@@ -231,11 +229,13 @@ fn plan_balanced(offered: &[GraphicsApi], runs: &[Measured], target: u32) -> Nex
     let api = winner.api;
     let holds =
         |video: Video| find(api, video).is_some_and(|run| run.ok() && run.fps >= f64::from(target));
+    // Balanced aims for twice the refresh rate, so it must not leave the game at its default 120 FPS limit
+    // with VSync on: it turns both off, like Max.
     let pick = |video: Video| {
         Next::Done(Some(Choice {
             api,
             video,
-            cap: Cap::Keep,
+            cap: Cap::Uncapped,
         }))
     };
     if winner.fps >= f64::from(target) {
@@ -821,11 +821,12 @@ mod tests {
     const A: GraphicsApi = GraphicsApi::Vulkan;
     const B: GraphicsApi = GraphicsApi::Gl;
 
+    /// What Balanced picks: the video settings with no frame limit and VSync off.
     fn keep(api: GraphicsApi, video: Video) -> Next {
         Next::Done(Some(Choice {
             api,
             video,
-            cap: Cap::Keep,
+            cap: Cap::Uncapped,
         }))
     }
 
@@ -1024,7 +1025,6 @@ mod tests {
             }
             .option_lines()
         };
-        assert_eq!(line(Cap::Keep).len(), 3);
         let uncapped = line(Cap::Uncapped);
         assert!(uncapped.contains(&("maxFps", "260".to_string())));
         assert!(uncapped.contains(&("enableVsync", "false".to_string())));
@@ -1179,7 +1179,7 @@ mod tests {
             choice: Some(Choice {
                 api: A,
                 video: BASELINE,
-                cap: Cap::Keep,
+                cap: Cap::Uncapped,
             }),
             target_fps: 240,
             on_battery: false,
