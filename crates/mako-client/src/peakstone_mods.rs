@@ -234,8 +234,10 @@ impl Host for GameHost {
     }
 
     fn item_count(&mut self, item: &str) -> u32 {
+        // Names only: `item_id` also reads old item numbers, which the standard does not use.
         let Some(number) = item
             .strip_prefix("minecraft:")
+            .filter(|name| !name.bytes().all(|b| b.is_ascii_digit()))
             .and_then(crate::chat_item::item_id)
         else {
             return 0;
