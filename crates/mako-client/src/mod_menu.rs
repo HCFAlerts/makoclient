@@ -6383,7 +6383,7 @@ impl ModMenu {
             0.0
         };
         let card = editor_hub_card((w, h), brand_w.max(wide));
-        ui.rect(card.x, card.y, card.w, card.h, glass(0.72), HUB_CARD_RADIUS);
+        ui.rect(card.x, card.y, card.w, card.h, glass(0.92), HUB_CARD_RADIUS);
         ui.stroke(
             card.x,
             card.y,
@@ -6401,7 +6401,8 @@ impl ModMenu {
             outline(ui, main, self.palette.accent, round);
         }
         let hovered = self.is_hovered(Hit::EditorMods);
-        let fill = glass(if hovered { 0.62 } else { 0.42 });
+        // Lighter than the card it sits on, so the main button reads as one.
+        let fill = rgba(TEXT, if hovered { 0.14 } else { 0.08 });
         ui.rect(main.x, main.y, main.w, main.h, fill, round);
         if hovered {
             let edge = alpha(self.palette.accent, 0.7);
@@ -6428,7 +6429,7 @@ impl ModMenu {
         ] {
             let hovered = self.is_hovered(hit);
             if hovered {
-                ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
+                ui.rect(side.x, side.y, side.w, side.h, rgba(TEXT, 0.08), round);
             }
             let color = rgba(TEXT, if hovered { 0.95 } else { 0.7 });
             let middle = (side.x + HUB_BUTTON / 2.0, side.y + HUB_BUTTON / 2.0);
