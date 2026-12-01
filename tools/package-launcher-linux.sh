@@ -3,6 +3,7 @@
 # Needs: cargo install tauri-cli --version '^2' --locked
 # Environment: TAURI_SIGNING_PRIVATE_KEY (key text or file path), TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
 #              MAKO_UPDATE_ENDPOINT (https URL of latest.json), MAKO_UPDATE_PUBKEY (public key text).
+#              Without them it uses ~/.mako/mako-update.key, ~/.mako/mako-update.key.pub and the stable channel.
 # Optional: --config-extra FILE  extra Tauri config merged last, and --skip-manifest (both used by
 #           tools/test-launcher-updates.py, which builds against a local http server).
 #           --unsigned  build a plain AppImage without updater signing or self-update (CI builds for
@@ -23,8 +24,20 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$unsigned" = 0 ]; then
+  # Like tools/package-launcher-windows.ps1: the update key pair in ~/.mako and the stable endpoint are the
+  # defaults, so a signed build needs no environment on the founder's machines.
+  keys="$HOME/.mako"
+  : "${MAKO_UPDATE_ENDPOINT:=https://updates.makoclient.com/stable/latest.json?target={{target}}&arch={{arch}}&current_version={{current_version}}}"
+  export MAKO_UPDATE_ENDPOINT
+  if [ -z "${MAKO_UPDATE_PUBKEY:-}" ] && [ -f "$keys/mako-update.key.pub" ]; then
+    MAKO_UPDATE_PUBKEY="$(tr -d '\r\n' < "$keys/mako-update.key.pub")"
+    export MAKO_UPDATE_PUBKEY
+  fi
+  if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -f "$keys/mako-update.key" ]; then
+    export TAURI_SIGNING_PRIVATE_KEY="$keys/mako-update.key"
+  fi
   for name in TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY; do
-    if [ -z "${!name:-}" ]; then echo "$name is not set." >&2; exit 1; fi
+    if [ -z "${!name:-}" ]; then echo "$name is not set and ~/.mako has no key pair (mako-update.key, mako-update.key.pub)." >&2; exit 1; fi
   done
 else
   unset TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY
