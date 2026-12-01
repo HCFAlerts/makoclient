@@ -9,17 +9,21 @@ use crate::catalog::MAX_SNAPSHOT_BYTES;
 use crate::mods::Net;
 use crate::sync::{Fetch, Reply};
 
-/// The staging catalog. Every build reads it until peakstone.app serves the API; then the default becomes
-/// [`crate::catalog::BASE_URL`].
+/// The staging catalog: the R2 bucket's `r2.dev` address. Builds try [`crate::catalog::BASE_URL`] first and fall back to
+/// it, so they work before and after peakstone.app serves the catalog (Peakstone `docs/SWITCH.md`).
 pub const STAGING_URL: &str = "https://pub-a8e779f70e9648dd8c48043975092c26.r2.dev";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `MAKO_PEAKSTONE_URL` when it is an https address, else the staging catalog.
-pub fn base_url() -> String {
-    std::env::var("MAKO_PEAKSTONE_URL")
+/// Where to read the catalog, in order: `MAKO_PEAKSTONE_URL` alone when it is an https address, else peakstone.app and
+/// then the staging bucket.
+pub fn base_urls() -> Vec<String> {
+    match std::env::var("MAKO_PEAKSTONE_URL")
         .ok()
         .filter(|url| url.starts_with("https://"))
-        .unwrap_or_else(|| STAGING_URL.to_owned())
+    {
+        Some(url) => vec![url],
+        None => vec![crate::catalog::BASE_URL.to_owned(), STAGING_URL.to_owned()],
+    }
 }
 
 pub struct Http(Client);

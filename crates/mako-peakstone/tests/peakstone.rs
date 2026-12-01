@@ -7,7 +7,7 @@ use mako_peakstone::catalog::{BASE_URL, FileRef, Project, Snapshot, Version};
 use mako_peakstone::link::parse_install_link;
 use mako_peakstone::package::{PackageError, TrustedKey, verify_local, verify_package};
 use mako_peakstone::store::{install, installed, package_path, remove};
-use mako_peakstone::sync::{Fetch, Reply, Synced, sync};
+use mako_peakstone::sync::{Fetch, Reply, Synced, sync, sync_from};
 use sha2::{Digest, Sha256};
 
 struct Signer {
@@ -533,4 +533,41 @@ fn own_mods_install_without_a_signature_but_with_every_other_rule() {
         verify_local(vec![0; 25 * 1024 * 1024 + 1]).unwrap_err(),
         PackageError::TooLarge
     );
+}
+
+#[test]
+fn sync_from_falls_back_to_the_next_address() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path();
+    let bases = [BASE_URL, "https://staging.example"];
+    let html = || {
+        Ok(Reply {
+            status: 404,
+            etag: None,
+            body: b"<html>old app</html>".to_vec(),
+        })
+    };
+
+    // peakstone.app still serves the old app: the staging bucket answers.
+    let fake = Fake::new(vec![html(), ok("c_000005", "\"a\"")]);
+    let (s, how) = sync_from(&fake, &bases, dir).unwrap();
+    assert_eq!((s.cursor.as_str(), how), ("c_000005", Synced::Fresh));
+    assert_eq!(fake.seen.borrow().len(), 2);
+
+    // After the switch peakstone.app answers and the bucket is not asked.
+    let fake = Fake::new(vec![ok("c_000006", "\"b\"")]);
+    let (s, how) = sync_from(&fake, &bases, dir).unwrap();
+    assert_eq!((s.cursor.as_str(), how), ("c_000006", Synced::Fresh));
+    assert_eq!(fake.seen.borrow().len(), 1);
+
+    // A 200 that is not a snapshot counts as a failure too; with both down the saved catalog stays.
+    let junk = Ok(Reply {
+        status: 200,
+        etag: None,
+        body: b"<html>".to_vec(),
+    });
+    let fake = Fake::new(vec![junk, Err("offline".to_owned())]);
+    let (s, how) = sync_from(&fake, &bases, dir).unwrap();
+    assert_eq!(s.cursor, "c_000006");
+    assert!(matches!(how, Synced::Offline(_)));
 }

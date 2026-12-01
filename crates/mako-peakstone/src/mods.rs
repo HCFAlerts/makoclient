@@ -184,10 +184,10 @@ fn gone_view(id: &str, version: &str) -> ModView {
 pub fn load(
     folders: &Folders,
     fetch: &dyn Fetch,
-    base: &str,
+    bases: &[&str],
     game_version: &str,
 ) -> Result<Catalog, ModsError> {
-    let (snapshot, reach, message) = match sync::sync(fetch, base, &folders.catalog) {
+    let (snapshot, reach, message) = match sync::sync_from(fetch, bases, &folders.catalog) {
         Ok((snapshot, Synced::Offline(why))) => (Some(snapshot), Reach::Offline, Some(why)),
         Ok((snapshot, _)) => (Some(snapshot), Reach::Fresh, None),
         Err(e) => (None, Reach::Unavailable, Some(e.to_string())),
