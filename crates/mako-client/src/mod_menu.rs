@@ -57,8 +57,6 @@ const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 24.0;
 const GEAR_BUTTON: f32 = 18.0;
 const HUB_BUTTON: f32 = 24.0;
-const HUB_CARD_PAD: f32 = 12.0;
-const HUB_CARD_RADIUS: f32 = 14.0;
 const HUB_MODS_W: f32 = 88.0;
 const SWITCH_W: f32 = 22.0;
 const SWITCH_H: f32 = 11.0;
@@ -6375,24 +6373,6 @@ impl ModMenu {
         let row = main.y;
         let top = row - brand::mark_lockup_height(EDITOR_BRAND) - 12.0;
         let at = ((w - brand_w) / 2.0, top);
-        // A dark glass card behind the brand, the buttons and the hint line, so HUD widgets placed in the middle of
-        // the screen do not show through them. It fades with the rest of the hub while a widget is dragged.
-        let wide = if self.elements.is_empty() {
-            ui.text_width(EMPTY, 4.6, Weight::Regular)
-        } else {
-            0.0
-        };
-        let card = editor_hub_card((w, h), brand_w.max(wide));
-        ui.rect(card.x, card.y, card.w, card.h, glass(0.92), HUB_CARD_RADIUS);
-        ui.stroke(
-            card.x,
-            card.y,
-            card.w,
-            card.h,
-            rgba(TEXT, 0.08),
-            HUB_CARD_RADIUS,
-            0.5,
-        );
         let shadow = brand::Colors::flat(rgba(0, 0.4));
         brand::lockup(ui, (at.0 + 0.7, at.1 + 0.7), EDITOR_BRAND, false, shadow);
         brand::lockup(ui, at, EDITOR_BRAND, false, self.palette.brand);
@@ -6401,8 +6381,7 @@ impl ModMenu {
             outline(ui, main, self.palette.accent, round);
         }
         let hovered = self.is_hovered(Hit::EditorMods);
-        // Lighter than the card it sits on, so the main button reads as one.
-        let fill = rgba(TEXT, if hovered { 0.14 } else { 0.08 });
+        let fill = glass(if hovered { 0.62 } else { 0.42 });
         ui.rect(main.x, main.y, main.w, main.h, fill, round);
         if hovered {
             let edge = alpha(self.palette.accent, 0.7);
@@ -6429,7 +6408,7 @@ impl ModMenu {
         ] {
             let hovered = self.is_hovered(hit);
             if hovered {
-                ui.rect(side.x, side.y, side.w, side.h, rgba(TEXT, 0.08), round);
+                ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
             }
             let color = rgba(TEXT, if hovered { 0.95 } else { 0.7 });
             let middle = (side.x + HUB_BUTTON / 2.0, side.y + HUB_BUTTON / 2.0);
@@ -6600,21 +6579,6 @@ fn editor_hub_buttons(size: (f32, f32)) -> [(Rect, Hit); 3] {
         (side(main.x - HUB_BUTTON - 5.0), Hit::Shop),
         (side(main.x + main.w + 5.0), Hit::Locker),
     ]
-}
-
-/// The glass card behind the HUD editor's brand, buttons and hint line.
-fn editor_hub_card(size: (f32, f32), brand_w: f32) -> Rect {
-    let [main, (shop, _), (locker, _)] = editor_hub_buttons(size);
-    let top = main.0.y - brand::mark_lockup_height(EDITOR_BRAND) - 12.0;
-    let left = shop.x.min((size.0 - brand_w) / 2.0) - HUB_CARD_PAD;
-    let right = (locker.x + locker.w).max((size.0 + brand_w) / 2.0) + HUB_CARD_PAD;
-    let bottom = main.0.y + HUB_BUTTON + 9.0 + 8.0 + HUB_CARD_PAD * 0.6;
-    Rect::new(
-        left,
-        top - HUB_CARD_PAD,
-        right - left,
-        bottom - top + HUB_CARD_PAD,
-    )
 }
 
 fn editor_hub_mods_button((w, h): (f32, f32)) -> Rect {
