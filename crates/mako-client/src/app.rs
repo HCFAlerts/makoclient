@@ -1119,7 +1119,9 @@ impl App {
         );
         camera.fov_y = game_options.fov_radians();
         let uuid = options.session.as_ref().map(|s| s.uuid.as_str());
-        let mods = if crate::safe_mode::active() {
+        // Benchmark and Quick setup runs measure the game alone: none of the player's mods, so every graphics
+        // API and setting is compared the same way on every machine.
+        let mods = if crate::safe_mode::active() || options.benchmark.is_some() {
             Mods::paused()
         } else {
             Mods::load(mods_path(uuid, &options.name))
@@ -1322,8 +1324,11 @@ impl App {
             import_offer_source: None,
             potions: Potions::default(),
             hud_layout: Vec::new(),
+            // No folder means no Peakstone mods, which is what a benchmark run wants.
             peakstone: crate::peakstone_mods::PeakstoneMods::new(
-                mako_mods::config_dir().map(|dir| dir.join("peakstone")),
+                mako_mods::config_dir()
+                    .filter(|_| options.benchmark.is_none())
+                    .map(|dir| dir.join("peakstone")),
             ),
             peakstone_job: None,
             held_codes: Vec::new(),

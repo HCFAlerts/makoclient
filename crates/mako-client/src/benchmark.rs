@@ -198,6 +198,9 @@ impl Settings {
     }
 
     pub fn apply(&self, options: &mut crate::game_options::GameOptions) {
+        // Measure what the hardware can do: the player's own frame limit (120 by default) would cap every run
+        // at the same number. VSync is already off for benchmark runs (main.rs).
+        options.max_fps = crate::game_options::UNLIMITED_FPS;
         if let Some(far) = self.far {
             options.far_distance = far;
         }
@@ -884,6 +887,7 @@ mod tests {
         let mut options = untouched.clone();
         settings(&[]).unwrap().apply(&mut options);
         assert_eq!(options.render_distance, untouched.render_distance);
+        assert_eq!(options.max_fps, crate::game_options::UNLIMITED_FPS);
         assert!(settings(&["--render-distance", "1"]).is_err());
         assert!(settings(&["--render-distance", "65"]).is_err());
         assert!(settings(&["--graphics", "ultra"]).is_err());
