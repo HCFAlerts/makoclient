@@ -173,6 +173,46 @@ pub struct Rotation {
     pub pitch: f32,
 }
 
+/// Health in half hearts. Example: `HealthBar { current: 17.5, max: 20.0, absorption: 4.0 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HealthBar {
+    /// From 0 to `max`. Example: `17.5`.
+    pub current: f32,
+    /// Example: `20.0`.
+    pub max: f32,
+    /// The extra (yellow) hearts, in half hearts. Example: `4.0`.
+    pub absorption: f32,
+}
+
+/// The food bar. Example: `FoodBar { level: 18, saturation: 5.0 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FoodBar {
+    /// From 0 to 20. Example: `18`.
+    pub level: u32,
+    /// From 0 to `level`. Example: `5.0`.
+    pub saturation: f32,
+}
+
+/// Experience. Example: `ExperienceBar { level: 30, progress: 0.5 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ExperienceBar {
+    /// Example: `30`.
+    pub level: u32,
+    /// From 0 up to, but not including, 1. Example: `0.5`.
+    pub progress: f32,
+}
+
+/// A stack of items. Example: `ItemStack { item: "minecraft:bow".into(), count: 1, durability: None }`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ItemStack {
+    /// The namespaced item id. Example: `"minecraft:bow"`.
+    pub item: String,
+    /// From 1. Example: `1`.
+    pub count: u32,
+    /// `None` for items without durability.
+    pub durability: Option<Durability>,
+}
+
 /// A permission a mod declares in `manifest.json`. Each unlocks one interface.
 /// Example: `Permission::parse("player_state")` is `Some(Permission::PlayerState)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -181,7 +221,8 @@ pub enum Permission {
     Hud,
     /// `input`: the player's own keys and mouse, and the mod's own key binds.
     Input,
-    /// `player_state`: the player's own FPS, clicks, armour, effects, position and facing.
+    /// `player_state`: the player's own FPS, clicks, armour, effects, position, facing, health, food, experience,
+    /// held item and item counts.
     PlayerState,
     /// `config`: the mod's own settings.
     Config,

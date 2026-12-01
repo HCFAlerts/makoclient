@@ -2,7 +2,10 @@
 
 //! The trait a launcher implements to give mods real drawing, input, player state and settings.
 
-use crate::types::{ArmorPiece, Bind, Button, Clicks, Color, Effect, Rotation, Size, Vec3};
+use crate::types::{
+    ArmorPiece, Bind, Button, Clicks, Color, Effect, ExperienceBar, FoodBar, HealthBar, ItemStack,
+    Rotation, Size, Vec3,
+};
 
 /// What a launcher provides to one mod. Make one value per loaded mod, so each mod has its own HUD area and its own
 /// settings.
@@ -12,7 +15,10 @@ use crate::types::{ArmorPiece, Bind, Button, Clicks, Color, Effect, Rotation, Si
 /// to the area, config keys already checked. The launcher does the game side: drawing, reading state, saving.
 ///
 /// ```
-/// use peakstone_host::{ArmorPiece, Bind, Button, Clicks, Color, Effect, Host, Rotation, Size, Vec3};
+/// use peakstone_host::{
+///     ArmorPiece, Bind, Button, Clicks, Color, Effect, ExperienceBar, FoodBar, HealthBar, Host, ItemStack,
+///     Rotation, Size, Vec3,
+/// };
 ///
 /// /// A host that draws nothing and reports an empty world. Useful as a start for tests.
 /// #[derive(Default)]
@@ -37,6 +43,11 @@ use crate::types::{ArmorPiece, Bind, Button, Clicks, Color, Effect, Rotation, Si
 ///     fn effects(&mut self) -> Vec<Effect> { Vec::new() }
 ///     fn position(&mut self) -> Option<Vec3> { None }
 ///     fn facing(&mut self) -> Option<Rotation> { None }
+///     fn health(&mut self) -> Option<HealthBar> { None }
+///     fn food(&mut self) -> Option<FoodBar> { None }
+///     fn experience(&mut self) -> Option<ExperienceBar> { None }
+///     fn held_item(&mut self) -> Option<ItemStack> { None }
+///     fn item_count(&mut self, _item: &str) -> u32 { 0 }
 ///     fn config_get(&mut self, key: &str) -> Option<String> { self.settings.get(key).cloned() }
 ///     fn config_set(&mut self, key: &str, value: &str) { self.settings.insert(key.into(), value.into()); }
 ///     fn config_remove(&mut self, key: &str) { self.settings.remove(key); }
@@ -99,6 +110,22 @@ pub trait Host {
 
     /// Where the player looks. `None` outside a world.
     fn facing(&mut self) -> Option<Rotation>;
+
+    /// Health and extra hearts, in half hearts. `None` outside a world.
+    fn health(&mut self) -> Option<HealthBar>;
+
+    /// The food bar. `None` outside a world.
+    fn food(&mut self) -> Option<FoodBar>;
+
+    /// Experience level and bar. `None` outside a world.
+    fn experience(&mut self) -> Option<ExperienceBar>;
+
+    /// The item in the main hand. `None` for an empty hand and outside a world.
+    fn held_item(&mut self) -> Option<ItemStack>;
+
+    /// How many of `item` (a namespaced id, at most 256 characters) the player carries: hotbar, main inventory and
+    /// off hand, not armour; every variant counts. 0 for ids you do not know and outside a world.
+    fn item_count(&mut self, item: &str) -> u32;
 
     // config: this mod's own settings, kept between game sessions.
 

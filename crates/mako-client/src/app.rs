@@ -7855,6 +7855,23 @@ impl App {
                 yaw: info.yaw.rem_euclid(360.0),
                 pitch: self.sim.player.pitch,
             });
+            shared.health = info.health.map(|current| peakstone_host::HealthBar {
+                current,
+                max: info.max_health.unwrap_or(current),
+                absorption: info.absorption,
+            });
+            shared.food = info.food.map(|level| peakstone_host::FoodBar {
+                level: u32::try_from(level).unwrap_or(0),
+                saturation: info.saturation,
+            });
+            shared.experience =
+                info.experience
+                    .map(|(progress, level)| peakstone_host::ExperienceBar {
+                        level: u32::try_from(level).unwrap_or(0),
+                        progress,
+                    });
+            shared.held = crate::peakstone_mods::held(&self.world.inventory);
+            shared.carried = crate::peakstone_mods::carried(&self.world.inventory);
             shared.typing = peakstone_typing;
         }
         let doll_shown = draw_hud && hud_doll && !self.hud.hidden;

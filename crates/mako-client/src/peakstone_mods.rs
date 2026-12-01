@@ -17,12 +17,13 @@ use mako_peakstone::http::{Http, base_url};
 use mako_peakstone::mods::{self, Catalog, Folders, Installed, import_drops, installed_packages};
 use mako_peakstone::store::write_atomic;
 use mako_render::{Ui, rgba};
-use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::item_data::max_damage;
 use mako_world::{Effects, Inventory};
 use peakstone_host::{
-    ArmorPiece, ArmorSlot, Bind, Button, CallError, Clicks, Color, Durability, Effect, Event, Host,
-    Mod, Permission, Rotation, Runtime, Size, Vec3,
+    ArmorPiece, ArmorSlot, Bind, Button, CallError, Clicks, Color, Durability, Effect, Event,
+    ExperienceBar, FoodBar, HealthBar, Host, ItemStack, Mod, Permission, Rotation, Runtime, Size,
+    Vec3,
 };
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -61,8 +62,26 @@ pub struct Frame {
     pub effects: Vec<Effect>,
     pub position: Option<Vec3>,
     pub facing: Option<Rotation>,
+    pub health: Option<HealthBar>,
+    pub food: Option<FoodBar>,
+    pub experience: Option<ExperienceBar>,
+    pub held: Option<ItemStack>,
+    /// How many of each item number the hotbar and main inventory hold.
+    pub carried: BTreeMap<u16, u32>,
     pub down: HashSet<Button>,
     pub typing: bool,
+}
+
+impl Frame {
+    /// Forgets the world: what `world-left` leaves behind is what a mod reads outside a world.
+    fn leave_world(&mut self) {
+        *self = Frame {
+            fps: self.fps,
+            cps: self.cps,
+            typing: self.typing,
+            ..Frame::default()
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +215,39 @@ impl Host for GameHost {
 
     fn facing(&mut self) -> Option<Rotation> {
         self.frame.borrow().facing
+    }
+
+    fn health(&mut self) -> Option<HealthBar> {
+        self.frame.borrow().health
+    }
+
+    fn food(&mut self) -> Option<FoodBar> {
+        self.frame.borrow().food
+    }
+
+    fn experience(&mut self) -> Option<ExperienceBar> {
+        self.frame.borrow().experience
+    }
+
+    fn held_item(&mut self) -> Option<ItemStack> {
+        self.frame.borrow().held.clone()
+    }
+
+    fn item_count(&mut self, item: &str) -> u32 {
+        // Names only: `item_id` also reads old item numbers, which the standard does not use.
+        let Some(number) = item
+            .strip_prefix("minecraft:")
+            .filter(|name| !name.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(crate::chat_item::item_id)
+        else {
+            return 0;
+        };
+        self.frame
+            .borrow()
+            .carried
+            .get(&number)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn config_get(&mut self, key: &str) -> Option<String> {
@@ -626,7 +678,7 @@ impl PeakstoneMods {
             return;
         }
         self.in_world = false;
-        self.frame.borrow_mut().down.clear();
+        self.frame.borrow_mut().leave_world();
         self.broadcast(Event::WorldLeft);
     }
 
@@ -839,25 +891,55 @@ const ARMOR_ORDER: [ArmorSlot; ARMOR_SLOTS] = [
     ArmorSlot::Feet,
 ];
 
+fn namespaced(item: u16) -> Option<String> {
+    Some(format!(
+        "minecraft:{}",
+        crate::chat_item::registry_name(item)?
+    ))
+}
+
+fn durability(stack: &mako_world::inventory::ItemStack) -> Option<Durability> {
+    let max = max_damage(stack.item);
+    (max > 0).then(|| Durability {
+        left: u32::from(max).saturating_sub(stack.damage.max(0) as u32),
+        max: u32::from(max),
+    })
+}
+
 pub fn armor(inventory: &Inventory) -> Vec<ArmorPiece> {
     ARMOR_ORDER
         .iter()
         .enumerate()
         .filter_map(|(i, &slot)| {
             let stack = inventory.slot(ARMOR_START + i)?;
-            let item = format!("minecraft:{}", crate::chat_item::registry_name(stack.item)?);
-            let max = max_damage(stack.item);
-            let durability = (max > 0).then(|| Durability {
-                left: u32::from(max).saturating_sub(stack.damage.max(0) as u32),
-                max: u32::from(max),
-            });
             Some(ArmorPiece {
                 slot,
-                item,
-                durability,
+                item: namespaced(stack.item)?,
+                durability: durability(stack),
             })
         })
         .collect()
+}
+
+/// The stack in the selected hotbar slot. Example: a bow with 300 of 384 uses left.
+pub fn held(inventory: &Inventory) -> Option<ItemStack> {
+    let stack = inventory.held().filter(|s| s.count > 0)?;
+    Some(ItemStack {
+        item: namespaced(stack.item)?,
+        count: u32::from(stack.count),
+        durability: durability(stack),
+    })
+}
+
+/// How many of each item number the hotbar and main inventory hold; armour and the crafting grid do not count.
+pub fn carried(inventory: &Inventory) -> BTreeMap<u16, u32> {
+    let mut counts = BTreeMap::new();
+    for stack in
+        (MAIN_START..HOTBAR_START + usize::from(HOTBAR_SIZE)).filter_map(|i| inventory.slot(i))
+    {
+        *counts.entry(stack.item).or_insert(0) += u32::from(stack.count);
+    }
+    counts
 }
 
 pub fn effects(effects: &Effects) -> Vec<Effect> {
@@ -1415,5 +1497,64 @@ mod tests {
         assert_eq!(out[0].ticks_left, Some(600));
         assert_eq!(out[1].id, "minecraft:night_vision");
         assert_eq!(out[1].ticks_left, None);
+    }
+
+    #[test]
+    fn held_item_and_item_counts_come_from_the_inventory() {
+        let id = |name| crate::chat_item::item_id(name).expect(name);
+        let stack = |name, count, damage| Some(mako_world::ItemStack::new(id(name), count, damage));
+        let mut inventory = Inventory::default();
+        inventory.set_slot(HOTBAR_START, stack("bow", 1, 84));
+        inventory.set_slot(HOTBAR_START + 1, stack("arrow", 64, 0));
+        inventory.set_slot(MAIN_START, stack("arrow", 10, 0));
+        inventory.set_slot(ARMOR_START, stack("diamond_helmet", 1, 0));
+
+        assert_eq!(
+            held(&inventory),
+            Some(ItemStack {
+                item: "minecraft:bow".to_owned(),
+                count: 1,
+                durability: Some(Durability {
+                    left: 300,
+                    max: 384
+                }),
+            })
+        );
+        inventory.select(1);
+        assert_eq!(held(&inventory).map(|s| s.count), Some(64));
+        inventory.select(2);
+        assert_eq!(held(&inventory), None);
+
+        let frame = Rc::new(RefCell::new(Frame {
+            carried: carried(&inventory),
+            health: Some(HealthBar {
+                current: 17.5,
+                max: 20.0,
+                absorption: 4.0,
+            }),
+            ..Frame::default()
+        }));
+        let mut host = GameHost {
+            frame: Rc::clone(&frame),
+            font: BitmapFont::from_atlas(&[]),
+            area: DEFAULT_AREA,
+            draws: Vec::new(),
+            settings: BTreeMap::new(),
+            settings_file: None,
+            settings_changed: false,
+        };
+        assert_eq!(host.item_count("minecraft:arrow"), 74);
+        assert_eq!(host.item_count("minecraft:bow"), 1);
+        assert_eq!(host.item_count("minecraft:diamond_helmet"), 0);
+        assert_eq!(host.item_count("arrow"), 0);
+        assert_eq!(host.item_count("minecraft:262"), 0);
+        assert_eq!(host.item_count("minecraft:no_such_item"), 0);
+        assert_eq!(host.health().map(|h| h.current), Some(17.5));
+
+        frame.borrow_mut().fps = 144;
+        frame.borrow_mut().leave_world();
+        assert_eq!(host.health(), None);
+        assert_eq!(host.item_count("minecraft:arrow"), 0);
+        assert_eq!(host.fps(), 144);
     }
 }

@@ -113,7 +113,7 @@ Limits: 25 MiB package, 50 MiB unpacked, 1,000 entries, no absolute paths or `..
 | --- | --- |
 | `hud` | Draw on the HUD in its own area. |
 | `input` | Read the player's own keys and mouse buttons; register its own key binds. |
-| `player_state` | Read the player's own FPS, CPS, armour, potion effects, coordinates and facing. |
+| `player_state` | Read the player's own FPS, CPS, armour, potion effects, coordinates, facing, health, food, experience, held item and item counts. |
 | `config` | Store and read its own settings. |
 
 Nothing in v1 reads other players, entities, the world or the network. New permissions only through review and a new entry in this table.
