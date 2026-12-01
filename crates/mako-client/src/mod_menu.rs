@@ -40,7 +40,7 @@ const TEXT: u32 = 0xffffff;
 const PRESS_A_KEY: &str = "Press a key...";
 const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
-const CARD_H: f32 = 92.0;
+const CARD_H: f32 = 98.0;
 const CARD_MIN_W: f32 = 110.0;
 const RAIL_W: f32 = 36.0;
 const DRAWER_W: f32 = 122.0;
@@ -75,6 +75,7 @@ const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const STORE_CARD_H: f32 = 68.0;
 const STORE_CARD_MIN_W: f32 = 100.0;
+const STORE_CARD_MAX_W: f32 = 140.0;
 const STORE_CARD_MAX_H: f32 = 150.0;
 const STORE_CLAIM_W: f32 = 240.0;
 const STORE_BUTTON_W: f32 = 42.0;
@@ -240,6 +241,8 @@ enum Glyph {
     Gear,
     Import,
     Locker,
+    Cart,
+    Peak,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -637,6 +640,8 @@ enum Hit {
     TabMods,
     TabSettings,
     TabPeakstone,
+    TabStore,
+    StoreSection,
     PeakstoneReload,
     PeakstoneFolder,
     PeakstoneToggle(usize),
@@ -1593,6 +1598,23 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
             poly(ui, &shape, w, color);
         }
         Glyph::Locker => cosmetics_icon(ui, (cx, cy), r, color),
+        Glyph::Cart => shop_icon(ui, (cx, cy), r, color),
+        Glyph::Peak => {
+            // Two mountain tops with a snow line on the higher one: Peakstone.
+            let ridge = [
+                p(-1.0, 0.8),
+                p(-0.2, -0.75),
+                p(0.22, 0.05),
+                p(0.5, -0.35),
+                p(1.0, 0.8),
+            ];
+            for pair in ridge.windows(2) {
+                ui.line(pair[0], pair[1], w, color);
+            }
+            ui.line(p(-1.0, 0.8), p(1.0, 0.8), w, color);
+            ui.line(p(-0.48, -0.2), p(-0.2, 0.02), w, color);
+            ui.line(p(-0.2, 0.02), p(0.06, -0.24), w, color);
+        }
         Glyph::Import => {
             ui.line(p(0.0, -0.95), p(0.0, 0.35), w, color);
             ui.line(p(-0.45, -0.1), p(0.0, 0.35), w, color);
@@ -3539,6 +3561,7 @@ impl ModMenu {
             | Hit::PeakstoneRemove(_)
             | Hit::PeakstoneInstall(_)
             | Hit::PeakstoneBind(..) => self.peakstone_hit(hit),
+            Hit::TabStore | Hit::StoreSection => {}
             Hit::LockerTab(n) => {
                 self.locker_tab = n;
                 self.list_scroll.reset();
@@ -3990,7 +4013,7 @@ impl ModMenu {
             (
                 Hit::TabPeakstone,
                 "Peakstone",
-                Glyph::Import,
+                Glyph::Peak,
                 self.page == Page::Peakstone,
                 peakstone,
             ),
@@ -4008,13 +4031,22 @@ impl ModMenu {
                 self.page == Page::Settings,
                 settings,
             ),
+            // Shown only on the Store page (opened from the cart in the HUD editor), so the page has a name.
+            (
+                Hit::TabStore,
+                "Store",
+                Glyph::Cart,
+                self.page == Page::Store,
+                1.0,
+            ),
         ] {
             if (self.themes_only && hit != Hit::TabSettings)
                 || self.locker_only != (hit == Hit::TabLocker)
+                || (hit == Hit::TabStore && self.page != Page::Store)
             {
                 continue;
             }
-            let open = if self.themes_only || self.locker_only {
+            let open = if self.themes_only || self.locker_only || hit == Hit::TabStore {
                 1.0
             } else if self.page == Page::Store {
                 0.0
@@ -4379,6 +4411,7 @@ impl ModMenu {
         let items = match self.page {
             Page::Settings => SECTIONS.len(),
             Page::Locker => locker::TABS.len(),
+            Page::Store => 1,
             _ => FILTERS.len(),
         };
         for i in 0..items {
@@ -4387,6 +4420,13 @@ impl ModMenu {
                     let (_, label, _, glyph) = SECTIONS[i];
                     (Hit::Section(i), label, glyph, self.section == i, None)
                 }
+                Page::Store => (
+                    Hit::StoreSection,
+                    "Capes",
+                    Glyph::Locker,
+                    true,
+                    Some(crate::store::ITEMS.len()),
+                ),
                 Page::Locker => {
                     let (label, glyph) = locker::TABS[i];
                     let active = self.locker_tab == i;
@@ -4652,8 +4692,12 @@ impl ModMenu {
         let claim = Rect::new(body.x, claim_y, claim_w, STORE_BUTTON_H);
         let top = self.draw_claim(ui, claim) + GAP;
         let available = (body.y + body.h - top).max(STORE_CARD_H);
-        let card_w = STORE_CARD_MIN_W.min(body.w);
-        let columns = (((body.w + GAP) / (card_w + GAP)).floor() as usize).clamp(1, items.len());
+        let columns = (((body.w + GAP) / (STORE_CARD_MIN_W.min(body.w) + GAP)).floor() as usize)
+            .clamp(1, items.len());
+        // Cards grow with the window up to a comfortable width instead of staying at the minimum.
+        let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32)
+            .clamp(STORE_CARD_MIN_W.min(body.w), STORE_CARD_MAX_W)
+            .floor();
         let rows = items.len().div_ceil(columns);
         let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
             .min(STORE_CARD_MAX_H)
@@ -4723,7 +4767,8 @@ impl ModMenu {
         }
         let pad = 6.0;
         let (name_size, detail_size) = (6.2, 4.8);
-        let info_h = ui.line_height(name_size) + ui.line_height(detail_size) + 5.0 + STORE_BUTTON_H;
+        let info_h =
+            ui.line_height(name_size) + 2.0 * ui.line_height(detail_size) + 5.0 + STORE_BUTTON_H;
         let well = Rect::new(
             x + pad,
             y + pad,
@@ -4749,15 +4794,25 @@ impl ModMenu {
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
-        ui.text(
-            x + pad,
-            text_y + ui.line_height(name_size) + 1.0,
-            &detail,
-            detail_size,
-            Weight::Regular,
-            self.palette.muted,
-        );
+        // The description gets two lines; only what does not fit in two ends with an ellipsis.
+        let text_w = w - 2.0 * pad;
+        let mut lines = wrap(ui, item.detail, detail_size, text_w);
+        if lines.len() > 2 {
+            let rest = lines[1..].join(" ");
+            lines.truncate(1);
+            lines.push(rest);
+        }
+        for (n, line) in lines.iter().enumerate() {
+            let line = fit(ui, line, detail_size, Weight::Regular, text_w);
+            ui.text(
+                x + pad,
+                text_y + ui.line_height(name_size) + 1.0 + n as f32 * ui.line_height(detail_size),
+                &line,
+                detail_size,
+                Weight::Regular,
+                self.palette.muted,
+            );
+        }
         let row_y = y + h - pad - STORE_BUTTON_H;
         let (note, color) = match (equipped, owned, item.offer) {
             (true, ..) => ("Equipped", self.palette.accent),
@@ -4850,7 +4905,25 @@ impl ModMenu {
         let name_size = 6.6;
         let name_h = ui.line_height(name_size);
         let row_y = card.y + card.h - pad - GEAR_BUTTON;
-        let name_y = row_y - 4.0 - name_h;
+        // One line under the name says what the mod does (or why a server locked it), so the grid can be read
+        // without hovering every card. The full text stays in the hover help.
+        let about_size = 4.6;
+        let about_h = ui.line_height(about_size);
+        let about_y = row_y - 4.0 - about_h;
+        let name_y = about_y - name_h;
+        let (about, about_color) = match locked {
+            Some(reason) => (reason, rgba(DANGER, 0.85)),
+            None => (info.description, alpha(self.palette.muted, 0.9)),
+        };
+        let about = fit(ui, about, about_size, Weight::Regular, card.w - 2.0 * pad);
+        centered_text(
+            ui,
+            Rect::new(card.x + pad, about_y, card.w - 2.0 * pad, about_h),
+            &about,
+            about_size,
+            Weight::Regular,
+            about_color,
+        );
         let name = fit(
             ui,
             info.name,
