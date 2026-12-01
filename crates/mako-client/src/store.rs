@@ -16,7 +16,8 @@ pub enum Offer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub name: &'static str,
-    pub detail: &'static str,
+    /// The longer text in the store's side panel.
+    pub about: &'static str,
     pub offer: Offer,
     pub cape: Option<CapeChoice>,
     pub grant: &'static str,
@@ -36,14 +37,14 @@ impl Item {
 
 const fn cape(
     name: &'static str,
-    detail: &'static str,
+    about: &'static str,
     offer: Offer,
     cape: CapeChoice,
     grant: &'static str,
 ) -> Item {
     Item {
         name,
-        detail,
+        about,
         offer,
         cape: Some(cape),
         grant,
@@ -53,14 +54,14 @@ const fn cape(
 pub const ITEMS: [Item; 2] = [
     cape(
         "Mako Beta cape",
-        "For players who report a bug.",
+        "The cape of the first Mako players. Found a bug? Report it on GitHub or in our Discord with the steps to see it, and we send you a code for this cape.",
         Offer::Code,
         CapeChoice::MakoBeta,
         "mako_beta",
     ),
     cape(
         "Contributor cape",
-        "For people whose pull request was merged.",
+        "For everyone who helps build Mako. When your pull request is merged into Jan1k1/makoclient, you get a code for this cape.",
         Offer::Code,
         CapeChoice::Contributor,
         "mako_contributor",
