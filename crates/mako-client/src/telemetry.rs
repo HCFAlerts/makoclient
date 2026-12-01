@@ -20,6 +20,10 @@ const LAST_EXIT: &str = "last-exit";
 const NOTE_EVERY: Duration = Duration::from_secs(30);
 const INSTALL_ID: &str = "install-id";
 const OUTBOX: &str = "outbox";
+/// The daily player count's state: the last day it was sent, and the seconds in a world on the day it counts.
+const DAILY: &str = "daily";
+/// A day's minutes are capped at a full day, as the telemetry service expects.
+const MAX_DAY_MINUTES: u64 = 1440;
 const BUCKET_MS: f64 = 0.25;
 const BUCKETS: usize = 1024;
 
@@ -27,6 +31,9 @@ const BUCKETS: usize = 1024;
 pub struct Consent {
     pub analytics: bool,
     pub crash_reports: bool,
+    /// The anonymous daily player count. The launcher asks for it (`--daily-count`) unless the player turned it
+    /// off; a game started any other way, such as a test run, is not counted.
+    pub daily_count: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -153,7 +160,7 @@ pub fn start(consent: Consent) {
         return;
     };
     prepare(&dir, consent);
-    if consent.analytics || consent.crash_reports {
+    if consent.analytics || consent.crash_reports || consent.daily_count {
         let outbox = dir.join(OUTBOX);
         let _ = std::thread::Builder::new()
             .name("mako-telemetry".into())
@@ -169,6 +176,12 @@ fn prepare(dir: &Path, consent: Consent) {
     }
     if !consent.crash_reports {
         remove_kind(&outbox, "crash");
+    }
+    if consent.daily_count {
+        count_day(dir, &utc_day(unix_now()));
+    } else {
+        let _ = std::fs::remove_file(dir.join(DAILY));
+        remove_kind(&outbox, "daily");
     }
     let marker = dir.join(MARKER);
     let last_exit = std::fs::read_to_string(dir.join(LAST_EXIT)).ok();
@@ -234,6 +247,9 @@ pub fn clean_exit(stats: &SessionStats, view: SessionView) {
     }
     end_run();
     let _ = std::fs::remove_file(dir.join(MARKER));
+    if CONSENT.get().is_some_and(|consent| consent.daily_count) {
+        add_played(&dir, &utc_day(unix_now()), stats.in_game as u64);
+    }
     if CONSENT.get().is_some_and(|consent| consent.analytics)
         && let Some(body) = stats.body(install_id(&dir), view)
     {
@@ -433,6 +449,119 @@ impl SessionStats {
     }
 }
 
+/// The UTC date of a Unix time, as `2026-12-01`.
+fn utc_day(unix: u64) -> String {
+    // Days to a civil date (Howard Hinnant's algorithm), for dates after 1970.
+    let z = unix / 86400 + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// What the `daily` file says: the last day the count was sent, and the day the stored seconds belong to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DailyState {
+    sent: String,
+    day: String,
+    seconds: u64,
+}
+
+impl DailyState {
+    fn read(dir: &Path) -> Self {
+        let mut state = Self::default();
+        let text = std::fs::read_to_string(dir.join(DAILY)).unwrap_or_default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("sent", v)) => state.sent = cap(v, 10),
+                Some(("day", v)) => state.day = cap(v, 10),
+                Some(("seconds", v)) => state.seconds = v.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        state
+    }
+
+    fn write(&self, dir: &Path) {
+        if std::fs::create_dir_all(dir).is_ok() {
+            let text = format!(
+                "sent={}\nday={}\nseconds={}\n",
+                self.sent, self.day, self.seconds
+            );
+            let _ = std::fs::write(dir.join(DAILY), text);
+        }
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+struct Played {
+    day: String,
+    minutes: u64,
+}
+
+/// The daily player count: no install id, only the day and, for an earlier day, the minutes in a world.
+#[derive(Debug, Serialize, PartialEq)]
+struct DailyBody {
+    v: u8,
+    version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    day: String,
+    played: Option<Played>,
+}
+
+/// On the first start of a UTC day, queues that day's count with the minutes played on the last day stored.
+fn count_day(dir: &Path, today: &str) {
+    let mut state = DailyState::read(dir);
+    if state.sent == today {
+        return;
+    }
+    let minutes = (state.seconds / 60).min(MAX_DAY_MINUTES);
+    let played =
+        (!state.day.is_empty() && state.day.as_str() < today && minutes > 0).then(|| Played {
+            day: state.day.clone(),
+            minutes,
+        });
+    queue_at(
+        &dir.join(OUTBOX),
+        "daily",
+        &DailyBody {
+            v: 1,
+            version: VERSION,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            day: today.to_owned(),
+            played,
+        },
+    );
+    state = DailyState {
+        sent: today.to_owned(),
+        day: today.to_owned(),
+        seconds: 0,
+    };
+    state.write(dir);
+}
+
+/// Adds a session's seconds in a world to today's total, sent with the first count of a later day.
+fn add_played(dir: &Path, today: &str, seconds: u64) {
+    let mut state = DailyState::read(dir);
+    if state.day != today {
+        // The game ran past midnight: the seconds count for the new day.
+        state.day = today.to_owned();
+        state.seconds = 0;
+    }
+    state.seconds = state
+        .seconds
+        .saturating_add(seconds)
+        .min(MAX_DAY_MINUTES * 60);
+    state.write(dir);
+}
+
 fn round(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
@@ -495,7 +624,7 @@ fn entries(outbox: &Path) -> Vec<PathBuf> {
 
 fn kind_of(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
-    ["crash", "session"]
+    ["crash", "session", "daily"]
         .into_iter()
         .find(|kind| name.starts_with(&format!("{kind}-")))
 }
@@ -672,6 +801,7 @@ mod tests {
             Consent {
                 analytics: false,
                 crash_reports: true,
+                daily_count: false,
             },
         );
         assert!(!dir.path().join(INSTALL_ID).exists());
@@ -685,6 +815,7 @@ mod tests {
         let consent = Consent {
             analytics: false,
             crash_reports: true,
+            daily_count: false,
         };
         prepare(dir.path(), consent);
         assert!(entries(&dir.path().join(OUTBOX)).is_empty());
@@ -730,6 +861,7 @@ mod tests {
         let consent = Consent {
             analytics: false,
             crash_reports: true,
+            daily_count: false,
         };
         let note = Note {
             version: "0.1.0+0123456789ab".into(),
@@ -764,6 +896,7 @@ mod tests {
         let consent = Consent {
             analytics: false,
             crash_reports: true,
+            daily_count: false,
         };
         std::fs::write(dir.path().join(MARKER), "started=5\n").unwrap();
         std::fs::write(dir.path().join(LAST_EXIT), "exit=stopped\n").unwrap();
@@ -777,10 +910,12 @@ mod tests {
         let off = Consent {
             analytics: false,
             crash_reports: false,
+            daily_count: false,
         };
         let on = Consent {
             analytics: false,
             crash_reports: true,
+            daily_count: false,
         };
         prepare(dir.path(), off);
         assert!(!dir.path().join(MARKER).exists());
@@ -859,5 +994,72 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["/v1/crash", "/v1/session"]);
         assert!(entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn utc_days_are_civil_dates() {
+        assert_eq!(utc_day(0), "1970-01-01");
+        assert_eq!(utc_day(951_782_400), "2000-02-29");
+        assert_eq!(utc_day(1_796_083_199), "2026-11-30");
+        assert_eq!(utc_day(1_796_083_200), "2026-12-01");
+    }
+
+    #[test]
+    fn the_daily_count_goes_once_a_day_with_the_last_days_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = dir.path().join(OUTBOX);
+        let read = |path: &PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+
+        count_day(dir.path(), "2026-11-30");
+        count_day(dir.path(), "2026-11-30");
+        let queued = entries(&outbox);
+        assert_eq!(queued.len(), 1);
+        let first = read(&queued[0]);
+        assert_eq!(first["day"], "2026-11-30");
+        assert!(first["played"].is_null());
+        assert!(first.get("install").is_none());
+
+        add_played(dir.path(), "2026-11-30", 1500);
+        add_played(dir.path(), "2026-11-30", 1320);
+        std::fs::remove_file(&queued[0]).unwrap();
+        count_day(dir.path(), "2026-12-01");
+        let queued = entries(&outbox);
+        assert_eq!(queued.len(), 1);
+        let second = read(&queued[0]);
+        assert_eq!(second["day"], "2026-12-01");
+        assert_eq!(
+            second["played"],
+            serde_json::json!({"day": "2026-11-30", "minutes": 47})
+        );
+
+        // Under a minute in a world is not reported.
+        std::fs::remove_file(&queued[0]).unwrap();
+        add_played(dir.path(), "2026-12-01", 59);
+        count_day(dir.path(), "2026-12-02");
+        assert!(read(&entries(&outbox)[0])["played"].is_null());
+    }
+
+    #[test]
+    fn turning_the_daily_count_off_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = Consent {
+            analytics: false,
+            crash_reports: false,
+            daily_count: true,
+        };
+        prepare(dir.path(), on);
+        assert!(dir.path().join(DAILY).exists());
+        assert_eq!(entries(&dir.path().join(OUTBOX)).len(), 1);
+        prepare(
+            dir.path(),
+            Consent {
+                daily_count: false,
+                ..on
+            },
+        );
+        assert!(!dir.path().join(DAILY).exists());
+        assert!(entries(&dir.path().join(OUTBOX)).is_empty());
     }
 }

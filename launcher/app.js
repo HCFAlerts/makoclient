@@ -64,6 +64,7 @@ const defaults = {
   enabled_mods: [],
   analytics: null,
   crash_reports: true,
+  daily_count: true,
   graphics_api: null,
   start_server: null,
   keep_open: false,
@@ -199,6 +200,7 @@ function fillSettings(includeName = true) {
   $("#instance-vsync").checked = preferences.vertical_sync ?? true;
   $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
+  $("#daily-count").checked = preferences.daily_count ?? true;
   $("#analytics").checked = preferences.analytics === true;
   $("#graphics-api").value = preferences.graphics_api ?? "";
   fillLaunchSettings();
@@ -1902,6 +1904,7 @@ const settings = {
   "instance-vsync": ["vertical_sync", "vertical sync"],
   "auto-update": ["auto_update", "automatic updates"],
   "crash-reports": ["crash_reports", "crash reports"],
+  "daily-count": ["daily_count", "the player count"],
   analytics: ["analytics", "usage statistics and benchmark results"],
 };
 for (const [id, [key, label]] of Object.entries(settings)) {
