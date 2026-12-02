@@ -3474,7 +3474,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let title_wallpaper = if matches!(
         scene.name,
-        Some("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode")
+        Some(
+            "title"
+                | "title-hover"
+                | "title-sakura"
+                | "title-autumn"
+                | "title-import"
+                | "title-safe-mode"
+        )
     ) || (scene.name == Some("title-panorama") && !panorama_ready)
     {
         load_wallpaper(
@@ -3698,10 +3705,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode"
-        | "servers" | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
-        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
-        | "accounts-remove" | "accounts-adding" | "accounts-code"),
+        name @ ("title" | "title-hover" | "title-sakura" | "title-autumn" | "title-import"
+        | "title-safe-mode" | "servers" | "servers-drag" | "servers-hover" | "servers-long"
+        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
+        | "worlds-delete" | "accounts" | "accounts-remove" | "accounts-adding"
+        | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -3713,6 +3721,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ));
         }
         title.set_safe_mode_notice(name == "title-safe-mode");
+        if name == "title-hover"
+            && let Some((x, y)) =
+                title.button_center((width as f32 / scale, height as f32 / scale), "Mods")
+        {
+            title.set_cursor(x, y);
+        }
         if name.starts_with("accounts") {
             accounts_scene(
                 &mut title,
