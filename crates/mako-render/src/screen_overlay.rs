@@ -364,6 +364,12 @@ impl ScreenOverlay {
         if !self.is_active() {
             return;
         }
+        log::warn!(
+            "DEBUG overlay layers {:?} vignette={:?} tex={}",
+            LAYERS.map(|l| self.shows(l)),
+            self.view.vignette,
+            self.vignette.is_some()
+        );
         let mut vertices = [Vertex::zeroed(); MAX_VERTICES];
         if let (Some((_, frames)), Some(view)) = (&self.fire, self.view.fire) {
             let quads = fire_quads(projection, view, *frames);
