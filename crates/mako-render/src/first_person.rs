@@ -691,7 +691,7 @@ mod tests {
         let portal = nausea_warp(0.5, 10.0, false);
         let nausea = nausea_warp(0.5, 10.0, true);
         assert_ne!(portal, nausea);
-        let slowed = nausea_warp(0.5, 10.0 * 20.0 / 7.0, false);
+        let slowed = nausea_warp(0.5, 10.0 * 7.0 / 20.0, false);
         assert!((slowed - nausea).abs_diff_eq(Mat4::ZERO, 1e-4));
     }
 
