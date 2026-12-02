@@ -1120,7 +1120,6 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let mut config = ModConfig::default();
-        config.button_style = ButtonStyle::Modern;
         config.hud_editor.blur = false;
         config.hud_editor.snap = false;
         config.hud_editor.guides = false;
