@@ -6,10 +6,15 @@ import { quickServers, serverFormError } from "./servers-ui.js";
 import {
   actionFor,
   actionLabel,
+  allMods,
   catalogNote,
+  categoriesOf,
+  countText,
+  filterMods,
   isPackageName,
-  matches,
-  permissionNames,
+  sortMods,
+  stateText,
+  tagsOf,
 } from "./mods-ui.js";
 import {
   changedIds,
@@ -1619,9 +1624,11 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 
-const modGrid = $("#mod-grid");
-const modInstalled = $("#mods-installed");
+const modList = $("#mod-list");
 const modSearch = $("#mod-search");
+const modState = $("#mod-state");
+const modCategory = $("#mod-category");
+const modSort = $("#mod-sort");
 const modFile = $("#mod-file");
 const modDrop = $("#mods-drop");
 const modIcons = new Map();
@@ -1665,54 +1672,67 @@ function modIcon(mod) {
   return tile;
 }
 
-function modCard(mod) {
+function modRow(mod) {
   const item = document.createElement("li");
-  item.className = "mod-card";
+  item.className = "mod-row";
   item.dataset.id = mod.id;
   item.dataset.local = String(mod.local);
-  const head = span("mod-head");
   const title = document.createElement("h3");
   title.textContent = mod.name;
   const by = span("mod-by", mod.local ? "Your mod" : mod.author ? `by ${mod.author}` : "");
-  const names = span("mod-names");
-  names.append(title, by);
-  head.append(modIcon(mod), names);
-  item.append(head);
-  if (mod.summary) {
-    const text = document.createElement("p");
-    text.textContent = mod.summary;
-    item.append(text);
-  }
-  const foot = span("mod-foot");
+  const top = span("mod-top");
+  top.append(title, by);
+  const body = span("mod-body");
+  body.append(top);
+  if (mod.summary) body.append(span("mod-summary", mod.summary));
   const tags = span("mod-tags");
-  for (const [name, meaning] of permissionNames(mod.permissions)) {
-    const tag = span("mod-tag", name);
-    tag.title = meaning;
+  for (const { label, title, category } of tagsOf(mod)) {
+    const tag = span(category ? "mod-tag category" : "mod-tag", label);
+    if (title) tag.title = title;
     tags.append(tag);
   }
+  if (tags.childElementCount) body.append(tags);
   const action = actionFor(mod);
+  const side = span("mod-side");
+  const status = stateText(mod);
+  if (status) {
+    const line = span("mod-state", status);
+    line.dataset.state = action === "update" ? "update" : mod.installed ? "installed" : "available";
+    side.append(line);
+  }
   const button = document.createElement("button");
   button.type = "button";
   button.className = `btn mod-action${action === "install" || action === "update" ? " accent" : ""}`;
   button.dataset.action = action;
   button.textContent = actionLabel(action, gameVersion());
   button.disabled = action === "none";
-  foot.append(tags, button);
-  item.append(foot);
+  side.append(button);
+  item.append(modIcon(mod), body, side);
   return item;
+}
+
+function renderCategories(all) {
+  const names = categoriesOf(all);
+  const current = names.includes(modCategory.value) ? modCategory.value : "all";
+  modCategory.replaceChildren(
+    new Option("All categories", "all"),
+    ...names.map((name) => new Option(name, name)),
+  );
+  modCategory.value = current;
+  $("#mod-category-wrap").hidden = !names.length;
 }
 
 function renderMods() {
   if (!mods) return;
-  const query = modSearch.value;
-  const installed = mods.installed.filter((mod) => matches(mod, query));
-  const catalog = mods.catalog.filter((mod) => matches(mod, query));
-  $("#mods-installed-section").hidden = !installed.length;
-  $("#mods-installed-count").textContent = installed.length;
-  $("#mods-catalog-count").textContent = mods.catalog.length || "";
-  modInstalled.replaceChildren(...installed.map(modCard));
-  modGrid.replaceChildren(...catalog.map(modCard));
-  const note = catalogNote(mods, catalog.length);
+  const all = allMods(mods);
+  renderCategories(all);
+  const shown = sortMods(
+    filterMods(all, { query: modSearch.value, state: modState.value, category: modCategory.value }),
+    modSort.value,
+  );
+  modList.replaceChildren(...shown.map(modRow));
+  $("#mods-count").textContent = countText(shown.length, all.length);
+  const note = catalogNote(mods, shown.length, all.length);
   $("#mods-empty").hidden = !note;
   $("#mods-empty").textContent = note ?? "";
 }
@@ -1784,14 +1804,14 @@ async function modAction(card, action) {
   }
 }
 
-for (const list of [modGrid, modInstalled]) {
-  list.addEventListener("click", (event) => {
-    const button = event.target.closest(".mod-action");
-    if (!button || button.disabled) return;
-    modAction(button.closest(".mod-card"), button.dataset.action);
-  });
+modList.addEventListener("click", (event) => {
+  const button = event.target.closest(".mod-action");
+  if (!button || button.disabled) return;
+  modAction(button.closest(".mod-row"), button.dataset.action);
+});
+for (const control of [modSearch, modState, modCategory, modSort]) {
+  control.addEventListener("input", renderMods);
 }
-modSearch.addEventListener("input", renderMods);
 $("#mod-add").addEventListener("click", () => modFile.click());
 modFile.addEventListener("change", () => {
   addOwnMod(modFile.files?.[0]);
