@@ -191,6 +191,11 @@ impl ContainerUi {
         self.shift = down;
     }
 
+    #[cfg(test)]
+    pub fn shift_down(&self) -> bool {
+        self.shift
+    }
+
     pub fn set_ctrl(&mut self, down: bool) {
         self.ctrl = down;
     }

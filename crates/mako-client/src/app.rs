@@ -49,7 +49,7 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::ambient::{Ambient, AmbientSound};
@@ -2745,6 +2745,7 @@ impl App {
         }
         self.container_shown = open;
         if open {
+            self.containers.set_shift(self.shift);
             self.set_grab(false);
         } else if self.game_focused() && self.in_game {
             self.set_grab(true);
@@ -2809,7 +2810,6 @@ impl App {
                 };
                 let pressed = event.state == ElementState::Pressed;
                 match code {
-                    KeyCode::ShiftLeft | KeyCode::ShiftRight => self.containers.set_shift(pressed),
                     KeyCode::ControlLeft | KeyCode::ControlRight => {
                         self.containers.set_ctrl(pressed);
                     }
@@ -4420,7 +4420,23 @@ impl App {
         true
     }
 
+    fn sync_modifiers(&mut self, state: ModifiersState) {
+        self.shift = state.shift_key();
+        self.ctrl = state.control_key() && !state.alt_key();
+        self.containers.set_shift(self.shift);
+    }
+
+    fn release_held_input(&mut self) {
+        self.mods.sneak.release();
+        self.attack_held = false;
+        self.use_held = false;
+        self.input.clear();
+    }
+
     fn focus_lost(&mut self) {
+        self.sync_modifiers(ModifiersState::empty());
+        self.containers.set_ctrl(false);
+        self.release_held_input();
         self.held_codes.clear();
         self.mod_menu.cancel_capture();
         if let Some(menu) = &mut self.pack_menu {
@@ -7193,7 +7209,7 @@ impl App {
         if !grab {
             self.cinematic_mouse = [0.0; 2];
             self.mods.zoom.cancel();
-            self.mods.sneak.release();
+            self.release_held_input();
         }
         let Some(gfx) = &self.gfx else { return };
         if self.quick_setup() {
@@ -7229,11 +7245,8 @@ impl App {
             self.grabbed = false;
             self.mods.freelook.end();
             self.clicks = 0;
-            self.attack_held = false;
             self.use_clicks = 0;
-            self.use_held = false;
             self.drops = 0;
-            self.input.clear();
         }
     }
 
@@ -8487,6 +8500,9 @@ impl ApplicationHandler for App {
                 crate::benchmark::Gate::Pass => {}
             }
         }
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.sync_modifiers(modifiers.state());
+        }
         if matches!(
             event,
             WindowEvent::Focused(false) | WindowEvent::CloseRequested
@@ -8534,11 +8550,7 @@ impl ApplicationHandler for App {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                let state = modifiers.state();
-                self.shift = state.shift_key();
-                self.ctrl = state.control_key() && !state.alt_key();
-            }
+            WindowEvent::ModifiersChanged(_) => {}
             WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
@@ -10034,6 +10046,75 @@ mod tests {
         assert!(app.playing_bind(shift, false, false, false));
         app.sim.player.abilities.flying = false;
         assert!(!app.sneak_input(false));
+    }
+
+    #[test]
+    fn sneak_ends_when_focus_is_lost_while_the_cursor_is_not_grabbed() {
+        let mut app = zoom_app();
+        let shift = LookTrigger::Key(KeyCode::ShiftLeft);
+        app.grabbed = false;
+        assert!(app.playing_bind(shift, true, false, false));
+        assert!(app.input.physics().sneak);
+        app.focus_lost();
+        assert!(!app.input.physics().sneak);
+        assert!(!app.sneak_input(false));
+    }
+
+    #[test]
+    fn toggle_sneak_ends_when_focus_is_lost() {
+        let mut app = zoom_app();
+        let shift = LookTrigger::Key(KeyCode::ShiftLeft);
+        app.mods.toggle(mako_mods::TOGGLE_SNEAK);
+        assert!(app.playing_bind(shift, true, false, false));
+        assert!(app.playing_bind(shift, false, false, false));
+        assert!(app.mods.sneak.is_latched());
+        app.focus_lost();
+        assert!(!app.mods.sneak.is_latched());
+        assert!(!app.sneak_input(false));
+    }
+
+    #[test]
+    fn container_shift_follows_the_physical_modifier_state() {
+        let mut app = zoom_app();
+        app.sync_modifiers(ModifiersState::SHIFT);
+        app.open_container();
+        assert!(app.containers.is_open());
+        assert!(app.containers.shift_down());
+        app.sync_modifiers(ModifiersState::empty());
+        assert!(!app.containers.shift_down());
+    }
+
+    #[test]
+    fn container_opened_after_shift_was_released_is_not_shifted() {
+        let mut app = zoom_app();
+        app.sync_modifiers(ModifiersState::SHIFT);
+        app.sync_modifiers(ModifiersState::empty());
+        app.open_container();
+        assert!(!app.containers.shift_down());
+    }
+
+    #[test]
+    fn focus_loss_inside_a_container_clears_shift() {
+        let mut app = zoom_app();
+        app.sync_modifiers(ModifiersState::SHIFT);
+        app.open_container();
+        assert!(app.containers.shift_down());
+        app.focus_lost();
+        assert!(!app.containers.shift_down());
+        assert!(!app.shift);
+    }
+
+    #[test]
+    fn toggle_sneak_never_makes_container_clicks_shifted() {
+        let mut app = zoom_app();
+        let shift = LookTrigger::Key(KeyCode::ShiftLeft);
+        app.mods.toggle(mako_mods::TOGGLE_SNEAK);
+        assert!(app.playing_bind(shift, true, false, false));
+        app.sync_modifiers(ModifiersState::SHIFT);
+        assert!(app.playing_bind(shift, false, false, false));
+        app.sync_modifiers(ModifiersState::empty());
+        app.open_container();
+        assert!(!app.containers.shift_down());
     }
 
     #[test]
