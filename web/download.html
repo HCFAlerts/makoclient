@@ -96,15 +96,17 @@
       <button type="button" data-arch="arm64" aria-pressed="false">ARM64 <small>Snapdragon, Raspberry Pi</small></button>
     </div>
 
-    <div class="out glass" id="arm" hidden>
-      <h3>ARM64 is not ready yet.</h3>
-      <p>Mako has x64 builds for now. Follow the <a href="https://github.com/Jan1k1/makoclient/releases" rel="noopener noreferrer">releases</a> to see when ARM64 arrives.</p>
-    </div>
-
     <div class="out glass" id="win" hidden>
       <h3>Windows installer</h3>
       <p>Windows 10 and 11, 64-bit. The launcher updates itself.</p>
       <a class="btn big" href="/download/windows"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download for Windows</a>
+      <p class="note">If Windows SmartScreen says it protected your PC, click <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code-signed yet.</p>
+    </div>
+
+    <div class="out glass" id="winarm" hidden>
+      <h3>Windows on ARM installer</h3>
+      <p>Windows 11 on ARM64, like Snapdragon laptops. This build does not update itself yet: install new versions from here.</p>
+      <a class="btn big" href="/download/windows-arm64"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download for Windows on ARM</a>
       <p class="note">If Windows SmartScreen says it protected your PC, click <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code-signed yet.</p>
     </div>
 
@@ -127,7 +129,7 @@
         <div class="code"><code id="line">curl -fsSL https://makoclient.com/install.sh | sh</code><button class="copy" type="button" id="copy">Copy</button></div>
         <p class="note" id="need"></p>
         <p class="note">No root needed. It downloads the newest AppImage from GitHub, checks its SHA-256 and adds Mako Launcher to your app menu. Run it again to update. You can <a href="https://github.com/Jan1k1/makoclient/blob/main/web/install.sh" rel="noopener noreferrer">read the script</a> first.</p>
-        <a class="btn ghost" href="/download/linux"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Or download the AppImage</a>
+        <a class="btn ghost" id="appimage" href="/download/linux"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Or download the AppImage</a>
       </div>
     </div>
 
@@ -197,9 +199,10 @@
       press(all("[data-arch]"), "arch", state.arch);
       press(all("[data-distro]"), "distro", state.distro);
       const arm = state.arch === "arm64";
-      $("#arm").hidden = !state.os || !arm;
       $("#win").hidden = state.os !== "windows" || arm;
-      $("#lin").hidden = state.os !== "linux" || arm;
+      $("#winarm").hidden = state.os !== "windows" || !arm;
+      $("#lin").hidden = state.os !== "linux";
+      $("#appimage").href = arm ? "/download/linux-arm64" : "/download/linux";
       const pick = all("[data-distro]").find((b) => b.dataset.distro === state.distro);
       $("#cmd").hidden = !pick;
       if (pick) $("#need").textContent = NEED[pick.dataset.pm] || NEED.other;
