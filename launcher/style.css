@@ -192,9 +192,6 @@ svg {
 [data-art="ocean"] {
   background-image: url("assets/ocean.png");
 }
-[data-art="breach"] {
-  background-image: url("assets/breach.png");
-}
 [data-art="isle"] {
   background-image: url("assets/isle.png");
 }
