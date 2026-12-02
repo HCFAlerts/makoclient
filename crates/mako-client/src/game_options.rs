@@ -400,6 +400,7 @@ pub struct GameOptions {
     pub chunk_cache_mib: u32,
     pub vsync: bool,
     pub low_latency: bool,
+    pub perf_record: bool,
     pub inactivity_fps: InactivityFps,
     pub gui_scale: u8,
     pub fullscreen: bool,
@@ -452,6 +453,7 @@ impl Default for GameOptions {
             chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
             low_latency: true,
+            perf_record: false,
             inactivity_fps: InactivityFps::default(),
             gui_scale: 0,
             fullscreen: false,
@@ -723,6 +725,10 @@ impl GameOptions {
 
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
+    }
+
+    pub fn perf_record_label(&self) -> String {
+        format!("Record Performance: {}", on_off(self.perf_record))
     }
 
     pub fn low_latency_label(&self) -> String {
@@ -1057,6 +1063,11 @@ impl GameOptions {
                     self.vsync = v;
                 }
             }
+            "makoPerfRecord" => {
+                if let Some(v) = parse_bool(value) {
+                    self.perf_record = v;
+                }
+            }
             "makoLowLatency" => {
                 if let Some(v) = parse_bool(value) {
                     self.low_latency = v;
@@ -1270,6 +1281,7 @@ impl GameOptions {
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
         line("makoLowLatency", self.low_latency.to_string());
+        line("makoPerfRecord", self.perf_record.to_string());
         line(
             "makoInactivityFps",
             self.inactivity_fps.as_str().to_string(),
@@ -2067,6 +2079,19 @@ mod resource_pack_tests {
         assert_eq!(bad.fullscreen_mode, FullscreenMode::Borderless);
         options.cycle_fullscreen_mode();
         assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
+    }
+
+    #[test]
+    fn performance_recording_is_off_by_default_and_round_trips() {
+        let mut options = GameOptions::default();
+        assert!(!options.perf_record);
+        assert_eq!(options.perf_record_label(), "Record Performance: OFF");
+        options.perf_record = true;
+        assert_eq!(options.perf_record_label(), "Record Performance: ON");
+        let text = options.to_text();
+        assert!(text.contains("makoPerfRecord:true\n"));
+        assert!(GameOptions::parse(&text).perf_record);
+        assert!(!GameOptions::parse("makoPerfRecord:maybe").perf_record);
     }
 }
 

@@ -343,6 +343,7 @@ pub struct NetSession {
     entity_id: i32,
     dimension: i32,
     stats: NetStats,
+    packets: crate::perfrec::PacketCounter,
     channels: crate::plugin_channels::PluginChannels,
     pose: Pose,
     recording: Option<std::path::PathBuf>,
@@ -377,6 +378,7 @@ impl NetSession {
             entity_id: 0,
             dimension: 0,
             stats: NetStats::default(),
+            packets: Default::default(),
             channels: Default::default(),
             pose: Pose::default(),
             recording,
@@ -432,6 +434,10 @@ impl NetSession {
         Ok(self.connection.set_client_settings(settings)?)
     }
 
+    pub fn packets_mut(&mut self) -> &mut crate::perfrec::PacketCounter {
+        &mut self.packets
+    }
+
     pub fn stats(&self) -> NetStats {
         self.stats
     }
@@ -472,6 +478,7 @@ impl NetSession {
                     break;
                 }
             };
+            self.packets.count(&event);
             self.handle(event, world, &mut changes)?;
             if changes.disconnected.is_some() {
                 break;
