@@ -927,9 +927,7 @@ main {
 }
 .version-list[hidden],
 .version-detail[hidden],
-.version-exact[hidden],
-.version-settings[hidden],
-.option-row[hidden] {
+.version-exact[hidden] {
   display: none;
 }
 .version-detail {
@@ -949,11 +947,14 @@ main {
   overflow: hidden;
   border-radius: 12px;
 }
+.version-detail:has(.version-exact[hidden]):has(.version-note[hidden]) {
+  grid-template-columns: minmax(14rem, 26rem);
+  justify-content: center;
+}
 .version-poster.soon {
   filter: grayscale(1) brightness(0.55);
 }
-.version-exact,
-.version-settings {
+.version-exact {
   grid-column: 2;
 }
 .version-exact {
@@ -973,54 +974,6 @@ main {
 }
 .version-note[hidden] {
   display: none;
-}
-.version-settings {
-  display: grid;
-  align-content: start;
-}
-.version-settings h3 {
-  margin: 0 0 0.75rem;
-  font-size: 1.125rem;
-  font-weight: 600;
-}
-.option-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2rem;
-  min-height: 4.25rem;
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.option-row small {
-  display: block;
-  color: var(--muted);
-  font-size: 0.875rem;
-  font-weight: 400;
-}
-.option-row select {
-  max-width: 16rem;
-  height: 2.75rem;
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--soft);
-  font: inherit;
-  text-align: right;
-  text-align-last: right;
-  cursor: pointer;
-  transition: color 0.16s;
-}
-.option-row:hover select {
-  color: var(--accent-bright);
-}
-.option-row option {
-  background: var(--surface-3);
-  color: var(--text);
-}
-.option-row select:focus-visible {
-  outline: 2px solid var(--accent-bright);
 }
 .version-card {
   --art-h: max(12rem, min(100cqi, 48vh));
@@ -2207,18 +2160,6 @@ dialog::backdrop {
 .dialog-subtitle {
   color: var(--muted);
   font-size: 0.8125rem;
-}
-.instance-feedback {
-  min-height: 1.25rem;
-  margin-top: 0.75rem;
-  color: var(--soft);
-  font-size: 0.8125rem;
-}
-.instance-feedback[data-tone="saved"] {
-  color: var(--good);
-}
-.instance-feedback[data-tone="error"] {
-  color: var(--bad);
 }
 .live-dot {
   display: inline-block;
