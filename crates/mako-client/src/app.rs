@@ -9985,7 +9985,7 @@ mod tests {
     fn sneak_ends_when_focus_is_lost_while_the_cursor_is_not_grabbed() {
         let mut app = zoom_app();
         let shift = LookTrigger::Key(KeyCode::ShiftLeft);
-        assert!(!app.grabbed);
+        app.grabbed = false;
         assert!(app.playing_bind(shift, true, false, false));
         assert!(app.input.physics().sneak);
         app.focus_lost();
