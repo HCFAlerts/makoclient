@@ -44,8 +44,8 @@ static MAKO_BETA: CapeInfo = CapeInfo {
 
 static CONTRIBUTOR: CapeInfo = CapeInfo {
     label: "Contributor",
-    hint: "For people whose pull request was merged",
-    locked: "Get a code when your pull request is merged",
+    hint: "For people with 100 merged commits",
+    locked: "Get 100 commits merged into Mako to earn it",
     item: "mako_contributor",
     key: "contributor",
     png: include_bytes!("../assets/capes/contributor.png"),
@@ -135,9 +135,13 @@ fn hd_index(choice: CapeChoice) -> Option<u16> {
         .filter(|&index| index < mako_render::HD_CAPES)
 }
 
-pub fn hd_slot(choice: CapeChoice) -> Option<u16> {
+pub fn hd_face(choice: CapeChoice) -> Option<u16> {
     let index = hd_index(choice)?;
-    (HD_READY.load(Ordering::Relaxed) & (1 << index) != 0).then(|| mako_render::hd_cape_slot(index))
+    (HD_READY.load(Ordering::Relaxed) & (1 << index) != 0).then_some(index)
+}
+
+pub fn hd_slot(choice: CapeChoice) -> Option<u16> {
+    hd_face(choice).map(mako_render::hd_cape_slot)
 }
 
 pub fn install_hd(renderer: &mut mako_render::Renderer) {

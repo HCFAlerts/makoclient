@@ -13,6 +13,7 @@ struct Screen {
 @group(0) @binding(7) var icons: texture_2d<f32>;
 @group(0) @binding(8) var glint: texture_2d<f32>;
 @group(0) @binding(9) var repeat_sampler: sampler;
+@group(0) @binding(10) var capes: texture_2d<f32>;
 
 const GLINT_TILE: f32 = 16.0;
 
@@ -79,7 +80,7 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     if (any(v.clip.xy < v.bounds.xy) || any(v.clip.xy > v.bounds.zw)) {
         discard;
     }
-    if (v.shape.y > 5.5) {
+    if (v.shape.y > 5.5 && v.shape.y < 6.5) {
         let mask = textureSampleLevel(gui, glyph_sampler, v.uv, 0.0).a;
         if (mask < 0.1) {
             discard;
@@ -91,6 +92,9 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
 }
 
 fn shade(v: VertexOut) -> vec4<f32> {
+    if (v.shape.y > 6.5) {
+        return textureSampleLevel(capes, linear_sampler, v.uv, 0.0) * v.color;
+    }
     if (v.shape.y > 4.5) {
         let texel = textureSampleLevel(icons, glyph_sampler, v.uv, 0.0);
         return texel * v.color;

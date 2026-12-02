@@ -4689,7 +4689,7 @@ impl ModMenu {
         let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
         let subtitle = fit(
             ui,
-            "Codes come from the Mako team, for example for a bug report or a merged pull request.",
+            "Codes come from the Mako team, for example for a bug report or 100 merged commits.",
             5.2,
             Weight::Regular,
             body.w,
@@ -4943,23 +4943,7 @@ impl ModMenu {
             );
             return;
         };
-        let scale = ui.scale().max(1.0);
-        let unit = (((well.h - 8.0) * scale / crate::store::CAPE_H as f32).floor() / scale)
-            .max(1.0 / scale);
-        let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
-        let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
-        let snap = |v: f32| (v * scale).round() / scale;
-        for &(px, py, span, color) in crate::store::cape_back(cape) {
-            let size = unit * f32::from(span);
-            ui.rect(
-                snap(left + f32::from(px) * unit),
-                snap(top + f32::from(py) * unit),
-                size,
-                size,
-                rgb(color),
-                0.0,
-            );
-        }
+        locker::cape_art(ui, cape, center, well.h - 8.0, 1.0);
     }
 
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
