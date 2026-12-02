@@ -324,6 +324,13 @@ pub struct EntityMesh {
     armour_hurt: bool,
     ghost: bool,
     hd_capes: u8,
+    /// 3D skin layers per skin slot, classic and slim (`skin_mesh`).
+    skin_meshes:
+        std::collections::HashMap<u16, [Option<std::sync::Arc<crate::skin_mesh::SkinMesh>>; 2]>,
+    /// The camera, for the distance at which skin meshes give way to the flat layer; `None` draws them at any range.
+    eye: Option<Vec3>,
+    /// Whether the player drawn now is close enough for its skin mesh.
+    mesh_here: bool,
 }
 
 impl Default for EntityMesh {
@@ -338,6 +345,9 @@ impl Default for EntityMesh {
             armour_hurt: false,
             ghost: false,
             hd_capes: 0,
+            skin_meshes: std::collections::HashMap::new(),
+            eye: None,
+            mesh_here: true,
         }
     }
 }
@@ -360,6 +370,28 @@ pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
 impl EntityMesh {
     pub fn lamp_rgb(&self) -> [f32; 3] {
         self.lamp
+    }
+
+    /// Sets the 3D skin layers of a skin slot (classic, slim); `None` for both clears them.
+    pub fn set_skin_mesh(
+        &mut self,
+        slot: u16,
+        meshes: [Option<std::sync::Arc<crate::skin_mesh::SkinMesh>>; 2],
+    ) {
+        if meshes.iter().all(Option::is_none) {
+            self.skin_meshes.remove(&slot);
+        } else {
+            self.skin_meshes.insert(slot, meshes);
+        }
+    }
+
+    pub fn clear_skin_meshes(&mut self) {
+        self.skin_meshes.clear();
+    }
+
+    /// The camera position this frame, so far players show the flat outer layer.
+    pub fn set_eye(&mut self, eye: Vec3) {
+        self.eye = Some(eye);
     }
 
     pub fn set_glint_time(&mut self, seconds: f32) {
@@ -580,7 +612,11 @@ impl EntityMesh {
         };
         let root = corpse_root_matrix(feet, player.body_yaw, sneaking, player.death);
         let cape_root = corpse_root_matrix(feet, player.body_yaw, false, player.death);
+        self.mesh_here = self.eye.is_none_or(|eye| {
+            eye.distance_squared(feet) <= crate::skin_mesh::MESH_DISTANCE.powi(2)
+        });
         self.model(player, root, cape_root, Mat3::IDENTITY, held, head);
+        self.mesh_here = true;
     }
 
     pub fn player_sleeping(
@@ -702,12 +738,33 @@ impl EntityMesh {
         if self.ghost {
             base[3] *= GHOST_ALPHA;
         }
+        let mesh = player
+            .skin
+            .filter(|_| textured && self.mesh_here)
+            .and_then(|slot| self.skin_meshes.get(&slot))
+            .and_then(|m| m[usize::from(player.model == SkinModel::Slim)].clone());
         for b in skin_boxes(player.model) {
-            if b.outer && (!textured || player.layers & layer_bit(b.part) == 0) {
+            if b.outer
+                && (!textured
+                    || player.layers & layer_bit(b.part) == 0
+                    || mesh.as_ref().is_some_and(|m| m.covers(b.part)))
+            {
                 continue;
             }
             let m: Mat4 = root * skeleton.joint(b.part).matrix();
             self.skin_box(&b, m, light, origin, base, extra);
+        }
+        if let Some(mesh) = &mesh {
+            self.skin_mesh(
+                mesh,
+                player.layers,
+                &skeleton,
+                root,
+                light,
+                origin,
+                base,
+                extra,
+            );
         }
         if let Some(cape) = player.cape {
             let m = cape_matrix(cape_root, cape.swing, player.pose.sneaking);
@@ -897,6 +954,50 @@ impl EntityMesh {
         };
         for b in [head, hat] {
             self.skin_box(&b, matrix, Mat3::IDENTITY, origin, [1.0; 4], [1.0, 0.0]);
+        }
+    }
+
+    /// Draws the faces of a 3D skin layer mesh, each showing its one skin pixel.
+    #[allow(clippy::too_many_arguments)]
+    fn skin_mesh(
+        &mut self,
+        mesh: &crate::skin_mesh::SkinMesh,
+        layers: u8,
+        skeleton: &Skeleton,
+        root: Mat4,
+        light: Mat3,
+        origin: (u32, u32),
+        base: Color,
+        extra: [f32; 2],
+    ) {
+        let mut part = None;
+        let mut m = Mat4::IDENTITY;
+        for face in mesh.faces() {
+            if layers & layer_bit(face.part) == 0 {
+                continue;
+            }
+            if part != Some(face.part) {
+                part = Some(face.part);
+                m = root * skeleton.joint(face.part).matrix();
+            }
+            let normal = m.transform_vector3(face.normal).normalize_or_zero();
+            let shade = entity_shade(light * normal);
+            let color = [
+                base[0] * shade * self.lamp[0],
+                base[1] * shade * self.lamp[1],
+                base[2] * shade * self.lamp[2],
+                base[3],
+            ];
+            let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
+            // The middle of the pixel, so filtering never reaches a neighbour.
+            let (u, v) = (f32::from(face.texel[0]), f32::from(face.texel[1]));
+            let uv = [
+                sheet_uv(origin, u + 0.25, v + 0.25),
+                sheet_uv(origin, u + 0.75, v + 0.25),
+                sheet_uv(origin, u + 0.75, v + 0.75),
+                sheet_uv(origin, u + 0.25, v + 0.75),
+            ];
+            self.quad(Layer::Model, corners, uv, color, extra);
         }
     }
 

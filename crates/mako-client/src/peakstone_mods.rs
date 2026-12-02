@@ -436,6 +436,8 @@ pub struct PeakstoneMods {
     areas: Vec<Area>,
     drawn: Vec<usize>,
     rects: Vec<(&'static str, Rect, f32)>,
+    /// Counts reloads, so a skin mesh built by an older load of the same mod is rebuilt.
+    loads: u64,
 }
 
 fn load_settings(file: &PathBuf) -> BTreeMap<String, String> {
@@ -469,6 +471,7 @@ impl PeakstoneMods {
             areas: Vec::new(),
             drawn: Vec::new(),
             rects: Vec::new(),
+            loads: 0,
         }
     }
 
@@ -485,6 +488,7 @@ impl PeakstoneMods {
             }
         }
         self.slots.clear();
+        self.loads += 1;
         let Some(folders) = self.folders.clone() else {
             return;
         };
@@ -555,6 +559,52 @@ impl PeakstoneMods {
             self.messages.push(message);
         }
         slot
+    }
+
+    /// The mod that builds 3D skin layers now (the first running, allowed mod with `player_skin_mesh`), as its id
+    /// and load count. When it changes, every skin's mesh must be built again.
+    pub fn skin_mesher(&self, allows: &dyn Fn(&str) -> bool) -> Option<(String, u64)> {
+        self.slots
+            .iter()
+            .find(|s| {
+                s.running()
+                    && allows(s.element)
+                    && s.module.as_ref().is_some_and(Mod::builds_skin_meshes)
+            })
+            .map(|s| (s.status.id.clone(), self.loads))
+    }
+
+    /// Asks the skin mesher for the boxes of one 64 x 64 skin, for the classic and the slim model. The mod gets
+    /// the pixels only, never whose skin it is.
+    pub fn build_skin_mesh(
+        &mut self,
+        rgba: &[u8],
+        allows: &dyn Fn(&str) -> bool,
+    ) -> [Vec<peakstone_host::SkinBox>; 2] {
+        let Some(slot) = self.slots.iter_mut().find(|s| {
+            s.running()
+                && allows(s.element)
+                && s.module.as_ref().is_some_and(Mod::builds_skin_meshes)
+        }) else {
+            return [Vec::new(), Vec::new()];
+        };
+        let mut out = [Vec::new(), Vec::new()];
+        for (i, slim) in [false, true].into_iter().enumerate() {
+            let skin = peakstone_host::Skin {
+                slim,
+                pixels: rgba.to_vec(),
+            };
+            let mut boxes = Vec::new();
+            if let Some(message) = slot.call(|m| {
+                boxes = m.build_skin_mesh(&skin)?;
+                Ok(())
+            }) {
+                self.messages.push(message);
+                break;
+            }
+            out[i] = boxes;
+        }
+        out
     }
 
     pub fn statuses(&self) -> Vec<Status> {
@@ -1240,6 +1290,33 @@ mod tests {
       (func (export "on-event") (param i32 i32 i32))
     )"#;
 
+    const MESH_MOD: &str = r#"(module
+      (import "peakstone:mods/skin-mesh@1.0.0" "add-box"
+        (func $add_box (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+      (memory (export "memory") 2)
+      (global $heap (mut i32) (i32.const 65536))
+      (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+        (local $p i32)
+        (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                               (i32.sub (i32.const 0) (local.get 2))))
+        (global.set $heap (i32.add (local.get $p) (local.get 3)))
+        (local.get $p))
+      (func (export "init") (result i32) (i32.const 16))
+      (func (export "tick"))
+      (func (export "render"))
+      (func (export "on-event") (param i32 i32 i32))
+      (func (export "build-skin-mesh") (param $slim i32) (param $ptr i32) (param $len i32)
+        ;; One box whose texel column is the first pixel's red value, one box the host must ignore (part 9),
+        ;; and for the slim model a second box.
+        (call $add_box (i32.const 0) (i32.const 0) (i32.const -128) (i32.const -72)
+          (i32.const 16) (i32.const 16) (i32.const 8) (i32.load8_u (local.get $ptr)) (i32.const 8))
+        (call $add_box (i32.const 9) (i32.const 0) (i32.const 0) (i32.const 0)
+          (i32.const 16) (i32.const 16) (i32.const 16) (i32.const 0) (i32.const 0))
+        (if (local.get $slim)
+          (then (call $add_box (i32.const 1) (i32.const 0) (i32.const 0) (i32.const -40)
+            (i32.const 16) (i32.const 16) (i32.const 8) (i32.const 20) (i32.const 20)))))
+    )"#;
+
     const BIND_MOD: &str = r#"(module
       (import "peakstone:mods/input@1.0.0" "register-bind"
         (func $register_bind (param i32 i32 i32 i32 i32 i32 i32 i32)))
@@ -1294,6 +1371,44 @@ mod tests {
             zip.write_all(&data).expect("zip data");
         }
         zip.finish().expect("zip").into_inner()
+    }
+
+    #[test]
+    fn a_skin_mesh_mod_gets_only_the_pixels_and_returns_its_boxes() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let wasm = wat::parse_str(MESH_MOD).expect("wat");
+        let folders = Folders::at(tmp.path());
+        fs::create_dir_all(&folders.drop).expect("drop folder");
+        fs::write(
+            folders.drop.join("mesh.mpk"),
+            package_with("mesh-mod", &wasm, &["player_skin_mesh"]),
+        )
+        .expect("write");
+        let mut mods = PeakstoneMods::new(Some(tmp.path().to_path_buf()));
+        mods.reload(&BitmapFont::from_atlas(&[]));
+        assert_eq!(mods.statuses()[0].problem, None);
+        assert_eq!(
+            mods.skin_mesher(&|_| true),
+            Some(("mesh-mod".to_owned(), 1))
+        );
+        // The server turned the mod off: no mesher.
+        assert_eq!(mods.skin_mesher(&|_| false), None);
+        let mut skin = vec![0; peakstone_host::Skin::BYTES];
+        skin[0] = 42;
+        let [classic, slim] = mods.build_skin_mesh(&skin, &|_| true);
+        assert_eq!(classic.len(), 1);
+        assert_eq!(
+            (classic[0].part, classic[0].u, classic[0].v),
+            (peakstone_host::BodyPart::Head, 42, 8)
+        );
+        assert_eq!(slim.len(), 2);
+        // A wrong size is not handed to the mod.
+        assert_eq!(
+            mods.build_skin_mesh(&[0; 16], &|_| true),
+            [Vec::new(), Vec::new()]
+        );
+        mods.set_enabled("mesh-mod", false);
+        assert_eq!(mods.skin_mesher(&|_| true), None);
     }
 
     #[test]

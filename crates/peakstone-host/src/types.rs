@@ -226,15 +226,18 @@ pub enum Permission {
     PlayerState,
     /// `config`: the mod's own settings.
     Config,
+    /// `player_skin_mesh`: build 3D geometry from a player skin's pixels, once per skin.
+    PlayerSkinMesh,
 }
 
 impl Permission {
     /// Every permission of `peakstone:mods@1.0.0`, in manifest order.
-    pub const ALL: [Permission; 4] = [
+    pub const ALL: [Permission; 5] = [
         Permission::Hud,
         Permission::Input,
         Permission::PlayerState,
         Permission::Config,
+        Permission::PlayerSkinMesh,
     ];
 
     /// The manifest id. Example: `Permission::PlayerState.id()` is `"player_state"`.
@@ -244,6 +247,7 @@ impl Permission {
             Permission::Input => "input",
             Permission::PlayerState => "player_state",
             Permission::Config => "config",
+            Permission::PlayerSkinMesh => "player_skin_mesh",
         }
     }
 
@@ -254,6 +258,7 @@ impl Permission {
             Permission::Input => "input",
             Permission::PlayerState => "player-state",
             Permission::Config => "config",
+            Permission::PlayerSkinMesh => "skin-mesh",
         }
     }
 
@@ -274,4 +279,77 @@ impl fmt::Display for Permission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.id())
     }
+}
+
+/// A part of the player model. Example: `BodyPart::Head`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BodyPart {
+    /// The head (8 x 8 x 8 skin pixels).
+    Head,
+    /// The body (8 x 12 x 4).
+    Body,
+    /// The right arm (4 or, slim, 3 x 12 x 4).
+    RightArm,
+    /// The left arm.
+    LeftArm,
+    /// The right leg (4 x 12 x 4).
+    RightLeg,
+    /// The left leg.
+    LeftLeg,
+}
+
+impl BodyPart {
+    /// Every part, in WIT enum order.
+    pub const ALL: [BodyPart; 6] = [
+        BodyPart::Head,
+        BodyPart::Body,
+        BodyPart::RightArm,
+        BodyPart::LeftArm,
+        BodyPart::RightLeg,
+        BodyPart::LeftLeg,
+    ];
+}
+
+/// One box a mod adds to a skin mesh, from `skin-mesh.add-box`.
+///
+/// Position and size are in sixteenths of a skin pixel, in the part's own model space (the same space as the
+/// part's base box; y grows down). `u` and `v` name the skin pixel whose colour the box shows on every face.
+/// Example: a 1 x 1 x 0.5 pixel box on the head's front face is
+/// `SkinBox { part: BodyPart::Head, x: 0, y: -128, z: -72, width: 16, height: 16, depth: 8, u: 40, v: 8 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkinBox {
+    /// The part the box moves with.
+    pub part: BodyPart,
+    /// Minimum corner, sixteenths of a pixel.
+    pub x: i32,
+    /// Minimum corner, sixteenths of a pixel.
+    pub y: i32,
+    /// Minimum corner, sixteenths of a pixel.
+    pub z: i32,
+    /// Size, sixteenths of a pixel, at least 1.
+    pub width: u32,
+    /// Size, sixteenths of a pixel, at least 1.
+    pub height: u32,
+    /// Size, sixteenths of a pixel, at least 1.
+    pub depth: u32,
+    /// The skin pixel's column, 0 to 63.
+    pub u: u32,
+    /// The skin pixel's row, 0 to 63.
+    pub v: u32,
+}
+
+/// A 64 x 64 player skin, as the host gives it to `build-skin-mesh`. Example: `Skin { slim: false, pixels }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skin {
+    /// The slim (3 pixel arm) model.
+    pub slim: bool,
+    /// 64 x 64 RGBA pixels, row by row: 16 384 bytes.
+    pub pixels: Vec<u8>,
+}
+
+impl Skin {
+    /// Side of a skin in pixels.
+    pub const SIZE: usize = 64;
+    /// Bytes in [`Skin::pixels`].
+    pub const BYTES: usize = Self::SIZE * Self::SIZE * 4;
 }
