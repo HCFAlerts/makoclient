@@ -223,7 +223,7 @@ fn main() -> Result<()> {
     };
     if session.is_none() && OFFLINE_ALLOWED && benchmark.is_none() {
         log::warn!(
-            "No Minecraft account: this development build plays offline as {}. Online servers will refuse to let you in; start the client from Mako Launcher (cargo run --release -p mako-launcher) and sign in to play on them.",
+            "No Minecraft account: this development build plays offline as {}. Online servers will refuse to let you in; start the client from Mako Launcher (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher) and sign in to play on them.",
             value("--name").unwrap_or("MakoDev")
         );
     }
@@ -308,7 +308,7 @@ fn main() -> Result<()> {
         || mako_assets::MinecraftDir::locate().is_ok_and(|dir| dir.has_game_files());
     if OFFLINE_ALLOWED && !has_game_files {
         log::warn!(
-            "The Minecraft 1.8.9 files were not found, so blocks show placeholder textures. Run Mako Launcher once (cargo run --release -p mako-launcher), sign in and press Play: it downloads them from Mojang."
+            "The Minecraft 1.8.9 files were not found, so blocks show placeholder textures. Run Mako Launcher once (cargo build --release -p mako-client -p mako-launcher, then ./target/release/mako-launcher), sign in and press Play: it downloads them from Mojang."
         );
     }
     if !OFFLINE_ALLOWED && !has_game_files {
