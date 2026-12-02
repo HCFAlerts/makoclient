@@ -1236,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_glass_is_culled_but_leaves_are_not() {
+    fn glass_glass_is_culled_but_leaves_share_one_face() {
         let mut w = world();
         w.set_block(3, 3, 3, GLASS);
         w.set_block(4, 3, 3, GLASS);
@@ -1247,7 +1247,7 @@ mod tests {
         let mut w = world();
         w.set_block(3, 3, 3, LEAVES);
         w.set_block(4, 3, 3, LEAVES);
-        assert_eq!(mesh(&w, 0, 0, 0).quad_count(), 12);
+        assert_eq!(mesh(&w, 0, 0, 0).quad_count(), 11);
     }
 
     #[test]
