@@ -5870,7 +5870,11 @@ impl ModMenu {
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
         let (label, hint) = row.text();
         let entry = match row {
-            Row::ThemeEntry(n) => self.theme_share.files().get(n).cloned(),
+            Row::ThemeEntry(n) => self
+                .theme_share
+                .files()
+                .get(n)
+                .map(|file| file.stem.clone()),
             _ => None,
         };
         let label = match &entry {

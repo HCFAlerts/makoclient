@@ -21,16 +21,21 @@ pub(super) enum ThemeHit {
     Apply(usize),
 }
 
+pub(super) struct ThemeFile {
+    pub(super) stem: String,
+    name: std::ffi::OsString,
+}
+
 #[derive(Default)]
 pub(super) struct ThemeShare {
-    files: Vec<String>,
+    files: Vec<ThemeFile>,
     scanned: Option<Instant>,
     notice: Option<(String, bool)>,
     request: Option<ClipboardRequest>,
 }
 
 impl ThemeShare {
-    pub(super) fn files(&self) -> &[String] {
+    pub(super) fn files(&self) -> &[ThemeFile] {
         &self.files
     }
 
@@ -52,11 +57,11 @@ fn file_path(dir: &std::path::Path, stem: &str) -> PathBuf {
     dir.join(format!("{stem}.{THEME_FILE_EXTENSION}"))
 }
 
-fn scan(dir: &std::path::Path) -> Vec<String> {
+fn scan(dir: &std::path::Path) -> Vec<ThemeFile> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut stems: Vec<String> = entries
+    let mut files: Vec<ThemeFile> = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| {
@@ -66,13 +71,18 @@ fn scan(dir: &std::path::Path) -> Vec<String> {
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(THEME_FILE_EXTENSION));
             matches
-                .then(|| path.file_stem()?.to_str().map(str::to_string))
+                .then(|| {
+                    Some(ThemeFile {
+                        stem: path.file_stem()?.to_str()?.to_string(),
+                        name: path.file_name()?.to_owned(),
+                    })
+                })
                 .flatten()
         })
         .collect();
-    stems.sort_by_key(|stem| stem.to_lowercase());
-    stems.truncate(MAX_FILES);
-    stems
+    files.sort_by_key(|file| file.stem.to_lowercase());
+    files.truncate(MAX_FILES);
+    files
 }
 
 fn free_stem(dir: &std::path::Path) -> String {
@@ -180,10 +190,15 @@ impl ModMenu {
             self.theme_share.notice = Some((NO_FOLDER.into(), true));
             return;
         };
-        let Some(stem) = self.theme_share.files.get(index).cloned() else {
+        let Some(name) = self
+            .theme_share
+            .files
+            .get(index)
+            .map(|file| file.name.clone())
+        else {
             return;
         };
-        match Theme::load_file(&file_path(&dir, &stem)) {
+        match Theme::load_file(&dir.join(name)) {
             Ok(theme) => self.apply_theme(&theme, mods),
             Err(error) => self.theme_share.notice = Some((error.to_string(), true)),
         }
@@ -272,7 +287,13 @@ mod tests {
         assert!(themes.join("My theme.makotheme").exists());
         assert!(themes.join("My theme 2.makotheme").exists());
         menu.theme_sync(&mods);
-        assert_eq!(menu.theme_share.files(), ["My theme", "My theme 2"]);
+        let stems: Vec<&str> = menu
+            .theme_share
+            .files()
+            .iter()
+            .map(|file| file.stem.as_str())
+            .collect();
+        assert_eq!(stems, ["My theme", "My theme 2"]);
         mods.config.accent = 0x654321;
         menu.theme_action(ThemeHit::Apply(1), &mut mods);
         assert_eq!(mods.config.accent, 0x123456);
@@ -284,5 +305,25 @@ mod tests {
         let mut mods = Mods::paused();
         menu.theme_action(ThemeHit::Export, &mut mods);
         assert!(matches!(menu.theme_share.notice, Some((_, true))));
+    }
+
+    #[test]
+    fn a_file_with_a_capital_extension_is_opened_by_its_real_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut menu, mut mods) = menu_and_mods(dir.path());
+        mods.config.accent = 0x123456;
+        menu.theme_action(ThemeHit::Export, &mut mods);
+        let themes = dir.path().join("mods").join("themes");
+        std::fs::rename(
+            themes.join("My theme.makotheme"),
+            themes.join("Shared.MAKOTHEME"),
+        )
+        .unwrap();
+        menu.theme_share.scanned = None;
+        menu.theme_sync(&mods);
+        assert_eq!(menu.theme_share.files().len(), 1);
+        mods.config.accent = 0x654321;
+        menu.theme_action(ThemeHit::Apply(0), &mut mods);
+        assert_eq!(mods.config.accent, 0x123456);
     }
 }

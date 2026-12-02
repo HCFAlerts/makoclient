@@ -70,7 +70,7 @@ pub struct Theme {
     pub wallpaper: Option<Wallpaper>,
     pub accent: Option<u32>,
     pub panel_opacity: Option<f32>,
-    pub crosshair: Option<CrosshairPixels>,
+    pub crosshair: Option<Option<CrosshairPixels>>,
     pub hud: Option<BTreeMap<String, Placement>>,
 }
 
@@ -132,7 +132,7 @@ impl Theme {
             wallpaper: Some(config.wallpaper),
             accent: Some(config.accent & 0xff_ffff),
             panel_opacity: Some(config.panel_opacity),
-            crosshair: config.crosshair_pixels(),
+            crosshair: Some(config.crosshair_pixels()),
             hud: Some(placed.chain(peakstone).collect()),
         }
     }
@@ -151,7 +151,7 @@ impl Theme {
             config.panel_opacity = opacity.clamp(0.0, 1.0);
         }
         if let Some(pixels) = self.crosshair {
-            config.set_crosshair_pixels(Some(pixels));
+            config.set_crosshair_pixels(pixels);
         }
         if let Some(hud) = &self.hud {
             for info in BUILTIN.iter().filter(|info| info.movable_hud()) {
@@ -188,8 +188,14 @@ impl Theme {
         {
             root.insert("panel_opacity".into(), Value::Number(number));
         }
-        if let Some(pixels) = self.crosshair {
-            root.insert("crosshair".into(), Value::from(pixels.rows().as_slice()));
+        match self.crosshair {
+            Some(Some(pixels)) => {
+                root.insert("crosshair".into(), Value::from(pixels.rows().as_slice()));
+            }
+            Some(None) => {
+                root.insert("crosshair".into(), Value::from("shape"));
+            }
+            None => {}
         }
         if let Some(hud) = &self.hud {
             let placed: Map<String, Value> = hud
@@ -260,9 +266,13 @@ impl Theme {
             .transpose()?;
         let crosshair = section(root, "crosshair")
             .map(|value| {
+                if value.as_str() == Some("shape") {
+                    return Ok(None);
+                }
                 serde_json::from_value::<[u16; CROSSHAIR_GRID]>(value.clone())
                     .ok()
                     .and_then(CrosshairPixels::from_rows)
+                    .map(Some)
                     .ok_or(ThemeError::Invalid("crosshair"))
             })
             .transpose()?;
@@ -675,6 +685,29 @@ mod tests {
             Theme::from_json(&long.to_string()),
             Err(ThemeError::BadName)
         ));
+    }
+
+    #[test]
+    fn shape_mode_clears_the_recipients_pixel_grid() {
+        let sender = ModConfig::default();
+        let theme = Theme::from_config(&sender, "Shape");
+        assert_eq!(theme.crosshair, Some(None));
+        let read = Theme::from_code(&theme.to_code().unwrap()).unwrap();
+        assert_eq!(read.crosshair, Some(None));
+        let mut recipient = styled();
+        assert!(recipient.crosshair_pixels().is_some());
+        read.apply(&mut recipient);
+        assert_eq!(recipient.crosshair_pixels(), None);
+    }
+
+    #[test]
+    fn an_old_theme_without_a_crosshair_section_leaves_the_crosshair_alone() {
+        let theme = Theme::from_json(&with(json!({ "accent": "#112233" }))).unwrap();
+        assert_eq!(theme.crosshair, None);
+        let mut config = styled();
+        let before = config.crosshair_pixels();
+        theme.apply(&mut config);
+        assert_eq!(config.crosshair_pixels(), before);
     }
 
     #[test]
