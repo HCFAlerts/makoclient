@@ -1,13 +1,13 @@
 #!/bin/sh
 # Installs or updates Mako Client on Linux for the current user (no root):
 #   curl -fsSL https://makoclient.com/install.sh | sh
-# Downloads the newest AppImage from https://github.com/Jan1k1/makoclient/releases, checks its
+# Downloads the newest AppImage from https://github.com/makoclient/makoclient/releases, checks its
 # SHA-256, unpacks it to ~/.local/share/mako-client (so FUSE is not needed) and adds Mako Launcher
 # to the application menu. Run it again to update. Remove: rm -rf ~/.local/share/mako-client
 # ~/.local/bin/mako-launcher ~/.local/share/applications/eu.makomc.launcher.desktop
 set -eu
 
-repo="Jan1k1/makoclient"
+repo="makoclient/makoclient"
 home_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
 dest="$home_dir/mako-client"
 bin="$HOME/.local/bin"

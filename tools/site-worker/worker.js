@@ -67,8 +67,8 @@ async function windowsInstaller() {
   return Response.redirect("https://makoclient.com/download", 302);
 }
 
-const RELEASES = "https://api.github.com/repos/Jan1k1/makoclient/releases?per_page=20";
-const RELEASE_FILES = "https://github.com/Jan1k1/makoclient/releases/download/";
+const RELEASES = "https://api.github.com/repos/makoclient/makoclient/releases?per_page=20";
+const RELEASE_FILES = "https://github.com/makoclient/makoclient/releases/download/";
 
 // The newest GitHub release file whose name matches `pattern` (releases come newest first).
 async function releaseFile(pattern) {

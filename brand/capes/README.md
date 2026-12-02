@@ -3,7 +3,7 @@
 | Cape | Intended recipient | In-game texture (64 × 32) | HD artwork |
 | --- | --- | --- | --- |
 | Mako Beta (bug reporter) | Players who report a bug (claim code) | [Beta](../../crates/mako-client/assets/capes/mako-beta.png) | [Waves, 600 × 960](bug-reporter/cape-waves.png), [animated](bug-reporter/cape-waves.gif) |
-| Contributor | People with at least 100 commits merged into Jan1k1/makoclient (claim code) | [Contributor](../../crates/mako-client/assets/capes/contributor.png) | [600 × 960](contributor/cape.png), [animated](contributor/cape.gif) |
+| Contributor | People with at least 100 commits merged into makoclient/makoclient (claim code) | [Contributor](../../crates/mako-client/assets/capes/contributor.png) | [600 × 960](contributor/cape.png), [animated](contributor/cape.gif) |
 
 ## Store capes (paid)
 
