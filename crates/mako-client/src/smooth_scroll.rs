@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use winit::event::MouseScrollDelta;
 
 const RATE: f32 = 14.0;
@@ -72,6 +74,49 @@ pub fn wheel_lines(delta: MouseScrollDelta) -> f32 {
     }
 }
 
+/// Turns wheel and touchpad deltas into whole list steps. Touchpads and smooth-scrolling mice send many
+/// small deltas (a few pixels or a fraction of a line each); rounding each one on its own drops them all,
+/// so the rest is carried over to the next event. A pause or a change of direction starts over.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WheelSteps {
+    rest: f32,
+    last: Option<Instant>,
+}
+
+impl WheelSteps {
+    pub const fn new() -> Self {
+        Self {
+            rest: 0.0,
+            last: None,
+        }
+    }
+
+    const IDLE: Duration = Duration::from_millis(500);
+
+    pub fn notches(&mut self, delta: MouseScrollDelta, now: Instant) -> i32 {
+        let lines = wheel_lines(delta);
+        if !lines.is_finite() {
+            return 0;
+        }
+        let idle = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) > Self::IDLE);
+        if idle || lines * self.rest < 0.0 {
+            self.rest = 0.0;
+        }
+        self.last = Some(now);
+        // A full mouse-wheel click is one line; keep it exactly one step.
+        if lines.abs() >= 1.0 && lines.fract() == 0.0 {
+            self.rest = 0.0;
+            return lines as i32;
+        }
+        self.rest += lines;
+        let whole = self.rest.trunc();
+        self.rest -= whole;
+        whole as i32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +182,34 @@ mod tests {
         assert_eq!(wheel_lines(MouseScrollDelta::LineDelta(0.0, 0.25)), 0.25);
         let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 20.0));
         assert_eq!(wheel_lines(pixels), 0.5);
+    }
+
+    #[test]
+    fn small_deltas_add_up_to_steps() {
+        let mut wheel = WheelSteps::default();
+        let t = Instant::now();
+        let touchpad = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 15.0));
+        let steps: i32 = (0..8)
+            .map(|i| wheel.notches(touchpad, t + Duration::from_millis(i * 10)))
+            .sum();
+        assert_eq!(steps, 3);
+        let hires = MouseScrollDelta::LineDelta(0.0, -0.25);
+        let later = t + Duration::from_millis(100);
+        let steps: i32 = (0..8).map(|_| wheel.notches(hires, later)).sum();
+        assert_eq!(steps, -2);
+    }
+
+    #[test]
+    fn wheel_clicks_stay_one_step_and_pauses_reset() {
+        let mut wheel = WheelSteps::default();
+        let t = Instant::now();
+        assert_eq!(wheel.notches(MouseScrollDelta::LineDelta(0.0, 1.0), t), 1);
+        assert_eq!(wheel.notches(MouseScrollDelta::LineDelta(0.0, -2.0), t), -2);
+        assert_eq!(wheel.notches(MouseScrollDelta::LineDelta(0.0, 0.75), t), 0);
+        let later = t + Duration::from_secs(1);
+        assert_eq!(
+            wheel.notches(MouseScrollDelta::LineDelta(0.0, 0.5), later),
+            0
+        );
     }
 }

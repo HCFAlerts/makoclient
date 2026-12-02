@@ -110,7 +110,7 @@ use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
 use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
-use crate::smooth_scroll::wheel_lines;
+use crate::smooth_scroll::{WheelSteps, wheel_lines};
 use crate::sound::Sounds;
 use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
@@ -364,6 +364,7 @@ pub struct App {
     leave_bed: bool,
     shift: bool,
     ctrl: bool,
+    alt: bool,
     perspective: Perspective,
     self_model: SelfModel,
     player_name: String,
@@ -462,15 +463,18 @@ fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
+thread_local! {
+    static WHEEL: std::cell::Cell<WheelSteps> = const { std::cell::Cell::new(WheelSteps::new()) };
+}
+
+/// Whole list or hotbar steps for a wheel event; small touchpad deltas add up across events.
 fn wheel_notches(delta: MouseScrollDelta) -> i32 {
-    let lines = wheel_lines(delta);
-    if lines >= 0.5 {
-        1
-    } else if lines <= -0.5 {
-        -1
-    } else {
-        0
-    }
+    WHEEL.with(|wheel| {
+        let mut steps = wheel.get();
+        let n = steps.notches(delta, Instant::now());
+        wheel.set(steps);
+        n
+    })
 }
 
 fn version(packs: Vec<ResourcePack>) -> mako_assets::Result<VersionJar> {
@@ -1247,6 +1251,7 @@ impl App {
             leave_bed: false,
             shift: false,
             ctrl: false,
+            alt: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
@@ -4423,6 +4428,7 @@ impl App {
     fn sync_modifiers(&mut self, state: ModifiersState) {
         self.shift = state.shift_key();
         self.ctrl = state.control_key() && !state.alt_key();
+        self.alt = state.alt_key();
         self.containers.set_shift(self.shift);
     }
 
@@ -7631,6 +7637,7 @@ impl App {
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
+        self.hud.frames.push(elapsed);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
@@ -8777,6 +8784,14 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::F3 if first => {
                                 self.hud.debug = !self.hud.debug;
+                                // As in 1.8.9: holding Alt while opening F3 adds the frame-time graph.
+                                self.hud.lagometer = self.hud.debug && self.alt;
+                                return;
+                            }
+                            // KDE takes Alt+F3 for its window menu, so F3 held + Alt works too.
+                            KeyCode::AltLeft | KeyCode::AltRight if first && self.f3_held => {
+                                self.hud.debug = true;
+                                self.hud.lagometer = !self.hud.lagometer;
                                 return;
                             }
                             KeyCode::KeyB if first && self.f3_held => {
@@ -8819,12 +8834,8 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. }
                 if matches!(self.hud.screen, Screen::Achievements | Screen::Statistics) =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let notches = if lines > 0.0 { 1 } else { -1 };
+                let notches = wheel_notches(delta).clamp(-1, 1);
+                if notches != 0 {
                     if self.hud.screen == Screen::Achievements {
                         self.hud.achievements.zoom(notches);
                     } else if let Some(gfx) = &mut self.gfx {
