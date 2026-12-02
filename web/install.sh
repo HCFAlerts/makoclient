@@ -39,7 +39,7 @@ command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is needed (coreutils)."
 say "Looking for the newest Mako Client release..."
 releases="$(get "https://api.github.com/repos/$repo/releases?per_page=20")" || fail "cannot reach GitHub."
 appimage_url="$(printf '%s\n' "$releases" | grep -o "\"browser_download_url\": *\"https://github.com/$repo/releases/download/[^\"]*-linux-$arch\.AppImage\"" | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
-[ -n "$appimage_url" ] || fail "no Linux $arch build is published yet. See https://github.com/$repo/releases"
+[ -n "$appimage_url" ] || fail "no Linux $arch build found. A new version may be building right now: try again in a few minutes. Releases: https://github.com/$repo/releases"
 sums_url="${appimage_url%/*}/$sums"
 file="${appimage_url##*/}"
 
