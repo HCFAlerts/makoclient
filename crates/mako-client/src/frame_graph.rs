@@ -3,6 +3,8 @@
 
 use mako_render::{Color, Ui, rgba};
 
+pub const MAX_HEIGHT_PX: f32 = MAX_HEIGHT;
+
 pub const FRAMES: usize = 240;
 /// GUI pixels per millisecond.
 const SCALE: f32 = 2.0;
@@ -71,15 +73,21 @@ impl FrameGraph {
         })
     }
 
-    /// Draws the graph with its bottom-left corner at `(x, bottom)`; returns the top edge.
-    pub fn draw(&self, ui: &mut Ui, x: f32, bottom: f32) -> f32 {
+    /// Draws the newest frames that fit in `max_width` GUI pixels (one per pixel, at most `FRAMES`) with
+    /// the bottom-left corner at `(x, bottom)`; returns the width used.
+    pub fn draw(&self, ui: &mut Ui, x: f32, bottom: f32, max_width: f32) -> f32 {
+        let width = (max_width.floor().max(0.0) as usize).min(FRAMES);
+        if width == 0 {
+            return 0.0;
+        }
         let top = bottom - MAX_HEIGHT;
-        ui.rect(x, top, FRAMES as f32, MAX_HEIGHT, rgba(0x000000, 0.45), 0.0);
-        let offset = FRAMES - self.len;
-        for (i, ms) in self.frames().enumerate() {
+        ui.rect(x, top, width as f32, MAX_HEIGHT, rgba(0x000000, 0.45), 0.0);
+        let shown = self.len.min(width);
+        let skip = self.len - shown;
+        for (i, ms) in self.frames().skip(skip).enumerate() {
             let h = bar_height(ms);
             ui.rect(
-                x + (offset + i) as f32,
+                x + (width - shown + i) as f32,
                 bottom - h,
                 1.0,
                 h,
@@ -87,11 +95,17 @@ impl FrameGraph {
                 0.0,
             );
         }
-        for ms in [GOOD_MS, BAD_MS] {
-            let y = bottom - bar_height(ms);
-            ui.rect(x, y, FRAMES as f32, 1.0, rgba(0xffffff, 0.35), 0.0);
+        for (offset, _) in guide_lines() {
+            ui.rect(
+                x,
+                bottom - offset,
+                width as f32,
+                1.0,
+                rgba(0xffffff, 0.35),
+                0.0,
+            );
         }
-        top
+        width as f32
     }
 }
 

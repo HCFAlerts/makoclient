@@ -1145,17 +1145,21 @@ impl Hud {
         }
     }
 
-    fn frame_graph(&self, ui: &mut Ui, (_, h): (f32, f32)) {
+    fn frame_graph(&self, ui: &mut Ui, (w, h): (f32, f32)) {
+        // Keep left of the hotbar (182 wide, centred) so the graph never covers it.
         let (x, bottom) = (2.0, h - 2.0);
-        let top = self.frames.draw(ui, x, bottom);
-        let graph_width = crate::frame_graph::FRAMES as f32;
+        let room = (w - 182.0) / 2.0 - x - 2.0;
+        let width = self.frames.draw(ui, x, bottom, room);
+        if width <= 0.0 {
+            return;
+        }
         for (offset, label) in crate::frame_graph::guide_lines() {
-            let y = bottom - offset - LINE / 2.0;
+            let y = bottom - offset - LINE + 1.0;
             self.font
-                .draw_flat(ui, x + graph_width + 3.0, y, label, rgb(0xe0e0e0));
+                .draw_flat(ui, x + 2.0, y, label, rgba(0xe0e0e0, 0.8));
         }
         if let Some(line) = self.frames.summary_line() {
-            let y = top - LINE;
+            let y = bottom - crate::frame_graph::MAX_HEIGHT_PX - LINE;
             ui.rect(
                 x - 1.0,
                 y - 1.0,
