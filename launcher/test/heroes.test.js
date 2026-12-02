@@ -25,7 +25,6 @@ test("the ocean picture is the default and every hero has a style", () => {
 
 test("an unknown hero falls back to the default", () => {
   assert.equal(heroById("missing").id, DEFAULT_HERO);
-  assert.equal(heroById("breach").id, DEFAULT_HERO);
   assert.equal(heroById("grid").id, "grid");
 });
 

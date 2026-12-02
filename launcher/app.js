@@ -101,7 +101,6 @@ applyHero(
 
 const ART = {
   ocean: [480, 270],
-  breach: [240, 135],
   isle: [240, 135],
   dusk: [240, 135],
   storm: [240, 135],
@@ -636,7 +635,7 @@ $("#version-back").addEventListener("click", () => {
 });
 
 const VERSION_ART = {
-  1.8: ["breach", "128,62"],
+  1.8: ["peaks", "120,70"],
   26: ["storm", "120,70"],
   1.21: ["isle", "124,70"],
 };
