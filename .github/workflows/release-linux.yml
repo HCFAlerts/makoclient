@@ -8,7 +8,15 @@ on:
       tag:
         description: Release tag to attach the AppImages to, for example v0.1.14 (built from the branch you run this on). Empty keeps them as workflow artifacts only, for testing.
         required: false
-        default: 
+        default:
+      v3:
+        description: Also ship the x86-64-v3 (AVX2) client in the x86_64 AppImage. Releases use the repository variable MAKO_RELEASE_V3 instead.
+        type: boolean
+        default: false
+      pgo:
+        description: Build the client with profile-guided optimization (x86_64 only). Releases use the repository variable MAKO_RELEASE_PGO instead.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,6 +38,8 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
       CARGO_INCREMENTAL: '0'
+      FAST_V3: ${{ matrix.runner == 'ubuntu-22.04' && (github.event_name == 'workflow_dispatch' && format('{0}', inputs.v3) || vars.MAKO_RELEASE_V3) || '' }}
+      FAST_PGO: ${{ matrix.runner == 'ubuntu-22.04' && (github.event_name == 'workflow_dispatch' && format('{0}', inputs.pgo) || vars.MAKO_RELEASE_PGO) || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,8 +55,29 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2
+      - name: Training libraries and cargo-pgo
+        if: env.FAST_PGO == 'true'
+        run: |
+          sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 jq
+          rustup component add llvm-tools-preview
+          command -v cargo-pgo >/dev/null || cargo install cargo-pgo --locked
+      - name: Minecraft files (from Mojang, never committed)
+        if: env.FAST_PGO == 'true'
+        run: |
+          bash tools/fetch-minecraft-files.sh "$RUNNER_TEMP/minecraft"
+          echo "MAKO_MINECRAFT_DIR=$RUNNER_TEMP/minecraft" >> "$GITHUB_ENV"
       - name: Build the AppImage
-        run: bash tools/package-launcher-linux.sh --unsigned
+        env:
+          MAKO_PGO_BACKEND: vulkan
+        run: |
+          flags=()
+          [ "$FAST_V3" = true ] && flags+=(--v3)
+          [ "$FAST_PGO" = true ] && flags+=(--pgo)
+          if [ "$FAST_PGO" = true ]; then
+            xvfb-run -a -s "-screen 0 1280x720x24" bash tools/package-launcher-linux.sh --unsigned "${flags[@]}"
+          else
+            bash tools/package-launcher-linux.sh --unsigned "${flags[@]}"
+          fi
       - name: Keep as a workflow artifact
         uses: actions/upload-artifact@v7
         with:

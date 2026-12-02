@@ -8,14 +8,21 @@
 #           tools/test-launcher-updates.py, which builds against a local http server).
 #           --unsigned  build a plain AppImage without updater signing or self-update (CI builds for
 #           GitHub Releases; the signing key never leaves the founder's machine). Needs no environment.
+#           --v3  also ship an x86-64-v3 (AVX2) client; the launcher uses it on CPUs that support it (x86-64 only).
+#           --pgo  build the client with profile-guided optimization (needs cargo-pgo, the Minecraft files and a GPU or
+#           software Vulkan, see tools/build-client-fast.py).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 extra=""
 skip_manifest=0
 unsigned=0
+v3=0
+pgo=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --v3) v3=1; shift ;;
+    --pgo) pgo=1; shift ;;
     --config-extra) extra="${2:?--config-extra needs a file}"; shift 2 ;;
     --skip-manifest) skip_manifest=1; shift ;;
     --unsigned) unsigned=1; skip_manifest=1; shift ;;
@@ -60,14 +67,27 @@ work="$root/.local/release-work"
 rm -rf "$out" "$work"
 mkdir -p "$out" "$work"
 
-cargo build --release -p mako-client
-client="$target/release/mako-client"
-python3 - "$client" "$work/tauri.linux.json" "$unsigned" <<'PY'
+if [ "$v3" = 1 ] || [ "$pgo" = 1 ]; then
+  fast=(--out "$work/client-fast")
+  [ "$v3" = 1 ] && fast+=(--v3)
+  [ "$pgo" = 1 ] && fast+=(--pgo)
+  python3 "$root/tools/build-client-fast.py" "${fast[@]}"
+  client="$work/client-fast/mako-client"
+  client_v3="$work/client-fast/mako-client-v3"
+else
+  cargo build --release -p mako-client
+  client="$target/release/mako-client"
+  client_v3=""
+fi
+python3 - "$client" "$work/tauri.linux.json" "$unsigned" "$client_v3" <<'PY'
 import json, os, sys
 signed = sys.argv[3] == "0"
+resources = {sys.argv[1]: "mako-client"}
+if sys.argv[4]:
+    resources[sys.argv[4]] = "mako-client-v3"
 config = {
     "bundle": {"active": True, "targets": ["appimage"], "createUpdaterArtifacts": signed,
-               "resources": {sys.argv[1]: "mako-client"}},
+               "resources": resources},
 }
 if signed:
     config["plugins"] = {"updater": {"pubkey": os.environ["MAKO_UPDATE_PUBKEY"], "requireSignedVersion": True}}
