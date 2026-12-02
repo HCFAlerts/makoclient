@@ -20,6 +20,7 @@ mod paths;
 mod sneak;
 mod sprint;
 mod stopwatch;
+mod theme;
 mod waypoints;
 mod zoom;
 
@@ -54,6 +55,10 @@ pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
+pub use theme::{
+    MAX_CODE_CHARS, MAX_FILE_BYTES, MAX_THEME_BYTES, THEME_CODE_PREFIX, THEME_FILE_EXTENSION,
+    THEME_VERSION, Theme, ThemeError,
+};
 pub use waypoints::{
     MAX_PER_WORLD, MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint, WaypointError, WaypointStore,
     clean_name as clean_waypoint_name, server_key as waypoint_server_key,

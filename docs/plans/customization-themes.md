@@ -97,3 +97,8 @@ The founder wants Mako to grow into an ecosystem like Steam, not only a launcher
 - **Sharing**: themes, HUD layouts and crosshairs can be published to a profile and installed by others in one click.
 - **Friends**: online status, current server (only if the friend allows it), party invites.
 - **Peakstone**: the marketplace for mods and themes, like a workshop.
+
+## Built so far
+
+- Theme format in `crates/mako-mods/src/theme.rs`: `theme_version` 1, share code `MAKO1.` plus base64url of deflated JSON, and a `.makotheme` zip with `theme.json`. It covers menu theme, wallpaper, accent, panel opacity, crosshair pixels and HUD layout. Assets by hash come in a later change.
+- In-game Themes page: Copy code, Paste code, Export file, Folder and Apply for files in the `themes` folder next to the mod settings.
