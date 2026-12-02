@@ -3476,6 +3476,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         scene.name,
         Some(
             "title"
+                | "title-modern"
                 | "title-hover"
                 | "title-sakura"
                 | "title-autumn"
@@ -3705,16 +3706,19 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-hover" | "title-sakura" | "title-autumn" | "title-import"
-        | "title-safe-mode" | "servers" | "servers-drag" | "servers-hover" | "servers-long"
-        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
-        | "worlds-delete" | "accounts" | "accounts-remove" | "accounts-adding"
-        | "accounts-code"),
+        name @ ("title" | "title-modern" | "title-hover" | "title-sakura" | "title-autumn"
+        | "title-import" | "title-safe-mode" | "servers" | "servers-drag" | "servers-hover"
+        | "servers-long" | "title-panorama" | "servers-panorama" | "worlds"
+        | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
+        | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
         title.set_panorama(panorama_ready);
+        if name == "title-modern" {
+            title.set_button_style(mako_mods::ButtonStyle::Modern);
+        }
         if name == "title-import" {
             title.set_import_offer(Some(
                 crate::importer::OFFER.replace("{label}", "Lunar Client"),

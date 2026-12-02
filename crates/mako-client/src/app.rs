@@ -7781,6 +7781,7 @@ impl App {
                     .as_secs_f64(),
             );
             self.menu.set_panorama(panorama);
+            self.menu.set_button_style(self.mods.config.button_style);
         }
         self.update_weather(dt);
         if self.frame_stats.is_some() || self.perf.is_some() {
