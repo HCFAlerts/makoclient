@@ -320,3 +320,4 @@ Add every new decision here, with the date.
 | 2026-12-02 | The shark breach picture is removed from the launcher and the art generator; the default background is `ocean` | Founder dislikes the picture |  |
 | 2026-12-02 | Game settings (Start in, Graphics API, Launcher while playing, Vertical sync) live on the launcher Settings page, not in the version dialog | Founder: settings belong in Settings |  |
 | 2026-12-02 | With VSync off on DirectX 12 the present mode order is Immediate, Mailbox, Fifo. Vulkan and OpenGL keep Mailbox, Immediate, Fifo. VSync on is unchanged | DX12 Mailbox capped Unlimited FPS at the monitor refresh in fullscreen (240 on a 240 Hz monitor) | |
+| 2026-12-02 | A third menu theme, Autumn, with the founder's autumn wallpaper | The founder provided a new wallpaper; Autumn is added next to Default and Sakura | [images/wallpapers/README.md](images/wallpapers/README.md) |
