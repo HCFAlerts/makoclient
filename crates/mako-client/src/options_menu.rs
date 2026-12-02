@@ -1261,14 +1261,14 @@ mod tests {
         menu.open(false, None);
         click(&mut menu, &mut options, Id::Video);
         let list = OptionsMenu::video_list(SIZE);
-        assert_eq!(list.max_scroll(), 78.0);
+        assert_eq!(list.max_scroll(), 103.0);
         let before = find(&menu, &options, Id::Vsync);
         menu.wheel(-1, SIZE);
         assert_eq!(menu.scroll, 12.0);
         menu.wheel(-7, SIZE);
-        assert_eq!(menu.scroll, 78.0);
+        assert_eq!(menu.scroll, 103.0);
         let after = find(&menu, &options, Id::Vsync);
-        assert_eq!(before.y - after.y, 78.0);
+        assert_eq!(before.y - after.y, 103.0);
         let hidden = find(&menu, &options, Id::Slider(Slider::RenderDistance));
         assert!(hidden.y + hidden.h < list.top);
         let volumes = Volumes::default();
