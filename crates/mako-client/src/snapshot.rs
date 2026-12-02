@@ -738,6 +738,145 @@ const SCENE_POTIONS: [PotionLine; 3] = [
 
 const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},{"id":"coordinates","reason":"Coordinates are hidden during UHC."}]}"#;
 
+fn peakstone_scene_mod(
+    id: &str,
+    name: &str,
+    author: &str,
+    summary: &str,
+    categories: &[&str],
+    (version, installed): (Option<&str>, Option<&str>),
+    has_icon: bool,
+) -> mako_peakstone::mods::ModView {
+    mako_peakstone::mods::ModView {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+        author: author.to_owned(),
+        categories: categories.iter().map(|c| (*c).to_owned()).collect(),
+        permissions: Vec::new(),
+        version: version.map(str::to_owned),
+        installed: installed.map(str::to_owned),
+        local: false,
+        has_icon,
+    }
+}
+
+fn peakstone_scene_catalog() -> Vec<mako_peakstone::mods::ModView> {
+    vec![
+        peakstone_scene_mod(
+            "nether-coords",
+            "Nether Coords",
+            "Peakstone",
+            "Shows your Nether position next to your Overworld one.",
+            &["HUD", "utility", "Hud"],
+            (Some("1.2.0"), None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "combo-sounds",
+            "Combo Sounds",
+            "mako_dev",
+            "A soft click sound for every hit in a combo.",
+            &["Audio", "PvP"],
+            (Some("1.0.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "potion-timer",
+            "Potion Timer",
+            "Peakstone",
+            "Counts down every active potion effect, with a warning colour when it is about to run out and a sound.",
+            &["HUD", "PvP", "Utility", "Extra"],
+            (Some("1.1.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "zoom-plus",
+            "Zoom Plus",
+            "Peakstone",
+            "Smooth zoom with the scroll wheel.",
+            &["Camera"],
+            (Some("0.9.0"), None),
+            false,
+        ),
+        peakstone_scene_mod(
+            "old-radar",
+            "Old Radar",
+            "someone",
+            "Made for another Minecraft version.",
+            &["HUD"],
+            (None, None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "bare",
+            "Bare Minimum",
+            "",
+            "",
+            &[],
+            (Some("1.0.0"), None),
+            false,
+        ),
+    ]
+}
+
+fn peakstone_scene_icons() -> Vec<(String, mako_assets::Image)> {
+    let size = mako_render::ui::ICON_SIZE;
+    let tint = |base: [u8; 3], top: [u8; 3]| {
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let centre = size as i32 / 2;
+                let diamond =
+                    (x as i32 - centre).abs() + (y as i32 - centre).abs() < size as i32 / 4;
+                let colour = if diamond { top } else { base };
+                let fade = 255 - (y * 70 / size) as u8;
+                rgba.extend_from_slice(&[
+                    (u16::from(colour[0]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[1]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[2]) * u16::from(fade) / 255) as u8,
+                    255,
+                ]);
+            }
+        }
+        mako_assets::Image {
+            width: size,
+            height: size,
+            rgba,
+        }
+    };
+    vec![
+        (
+            "nether-coords".to_owned(),
+            tint([0x8e, 0x2b, 0x2b], [0xf5, 0xb0, 0x5a]),
+        ),
+        (
+            "combo-sounds".to_owned(),
+            tint([0x2b, 0x4e, 0x8e], [0x7d, 0xd3, 0xfc]),
+        ),
+        (
+            "potion-timer".to_owned(),
+            tint([0x3b, 0x7a, 0x3b], [0xd9, 0xf2, 0x9a]),
+        ),
+    ]
+}
+
+fn peakstone_scene_menu(menu: &mut ModMenu) {
+    let view = menu.peakstone_view();
+    view.reach = Some(mako_peakstone::mods::Reach::Fresh);
+    view.catalog = peakstone_scene_catalog();
+    view.installed = vec![crate::peakstone_mods::Status {
+        id: "peakstone:combo-sounds".to_owned(),
+        name: "Combo Sounds".to_owned(),
+        version: "1.0.0".to_owned(),
+        local: false,
+        enabled: true,
+        permissions: Vec::new(),
+        problem: None,
+        binds: Vec::new(),
+    }];
+}
+
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let (name, help) = match name.strip_suffix("-help") {
@@ -746,6 +885,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
+        "peakstone-catalog" => Some(ModPage::Peakstone),
         "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
         | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
@@ -905,6 +1045,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open_locker();
         } else {
             menu.open(page);
+        }
+        if name == "peakstone-catalog" {
+            peakstone_scene_menu(&mut menu);
         }
         menu.pin_sidebar(name == "mods-sidebar");
         menu.set_crosshair_editor(name == "crosshair-editor");
@@ -3304,6 +3447,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         doll: false,
         sample: false,
     };
+    if let Some((_, Some(menu))) = &mut mod_scene
+        && scene.name == Some("peakstone-catalog")
+    {
+        for (id, image) in peakstone_scene_icons() {
+            menu.peakstone_view().icons.place(&renderer, id, &image);
+        }
+    }
     if let Some((mods, Some(menu))) = &mut mod_scene {
         menu.set_wallpaper(load_wallpaper(
             &mut renderer,

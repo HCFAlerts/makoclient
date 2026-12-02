@@ -2325,6 +2325,7 @@ impl ModMenu {
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
+        self.peakstone.icons.pump(renderer);
         if let Some(importer) = &mut self.importer {
             importer.pump_icons(renderer);
         }
