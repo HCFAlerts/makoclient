@@ -96,6 +96,7 @@ pub const MOTION_BLUR: &str = "motion_blur";
 pub const PARTICLE_CHANGER: &str = "particle_changer";
 pub const MENU_BLUR: &str = "menu_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const SMOOTH_SWAP: &str = "smooth_swap";
 pub const WAYPOINTS: &str = "waypoints";
 pub const PACK_DISPLAY: &str = "pack_display";
 pub const FULLBRIGHT: &str = "fullbright";

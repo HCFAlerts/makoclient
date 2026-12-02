@@ -6901,6 +6901,7 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
+        self.hand.set_swap(self.mods.visual.swap);
         let pose = hand::pose(
             &self.hand,
             sample.swing,
