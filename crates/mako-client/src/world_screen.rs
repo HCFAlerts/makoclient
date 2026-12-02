@@ -121,7 +121,7 @@ impl WorldScreen {
         self.uploads.clear();
         let mut next = 0u16;
         for entry in self.entries.iter().filter(|e| e.meta.is_ok()) {
-            if next >= crate::importer::ICON_SLOT_BASE {
+            if next >= crate::importer::PEAKSTONE_ICON_BASE {
                 break;
             }
             let Some(icon) = self

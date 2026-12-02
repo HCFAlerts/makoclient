@@ -331,7 +331,7 @@ impl Icons {
         } else {
             favicon::decode(key)
         }?;
-        if self.next >= crate::importer::ICON_SLOT_BASE {
+        if self.next >= crate::importer::PEAKSTONE_ICON_BASE {
             return None;
         }
         let slot = self.next;
@@ -356,7 +356,7 @@ impl Icons {
     }
 
     fn full(&self) -> bool {
-        self.next >= crate::importer::ICON_SLOT_BASE
+        self.next >= crate::importer::PEAKSTONE_ICON_BASE
     }
 
     fn clear(&mut self) {

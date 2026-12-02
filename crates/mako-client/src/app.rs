@@ -2924,9 +2924,14 @@ impl App {
             self.mod_menu.peakstone_view().busy = None;
             match done {
                 Done::Catalog(Ok(catalog)) => {
+                    let folders = self.peakstone.folders().cloned();
                     let view = self.mod_menu.peakstone_view();
                     view.reach = Some(catalog.reach);
                     view.catalog = catalog.catalog;
+                    if let Some(folders) = folders {
+                        let ids = view.catalog.iter().filter(|m| m.has_icon);
+                        view.icons.request(&folders, ids.map(|m| m.id.as_str()));
+                    }
                 }
                 Done::Catalog(Err(_)) => {
                     self.mod_menu.peakstone_view().reach =
