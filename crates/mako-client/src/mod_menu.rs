@@ -79,6 +79,7 @@ const STORE_TILE_H: f32 = 112.0;
 const STORE_SIDE_W: f32 = 190.0;
 const STORE_CLAIM_W: f32 = 240.0;
 const STORE_BUTTON_H: f32 = 17.0;
+const STORE_CLAIM_H: f32 = 12.0;
 const CLAIM_ERROR: u32 = 0xf0_7a_7a;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
@@ -1425,6 +1426,7 @@ struct TextBox<'a> {
     hint: &'static str,
     hovered: bool,
     left: f32,
+    caret: bool,
 }
 
 impl TextBox<'_> {
@@ -1457,8 +1459,10 @@ impl TextBox<'_> {
             ui.rect(x + start, ty, end - start, line, fill, 1.0);
         }
         ui.text(x, ty, self.text, size, Weight::Regular, rgb(TEXT));
-        let caret = x + prefix(ui, self.text, self.edit.cursor());
-        ui.rect(caret, ty, 0.8, line, palette.accent, 0.0);
+        if self.caret {
+            let caret = x + prefix(ui, self.text, self.edit.cursor());
+            ui.rect(caret, ty, 0.8, line, palette.accent, 0.0);
+        }
     }
 }
 
@@ -4564,6 +4568,7 @@ impl ModMenu {
             hint,
             hovered: self.is_hovered(Hit::Search),
             left: 22.0,
+            caret: true,
         }
         .draw(ui, search, &self.palette);
         search_icon(
@@ -4682,15 +4687,15 @@ impl ModMenu {
             body.x + 1.0,
             body.y,
             "Redeem a code",
-            8.0,
+            6.4,
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
+        let subtitle_y = body.y + ui.line_height(6.4);
         let subtitle = fit(
             ui,
-            "Codes come from the Mako team, for example for a bug report or 100 merged commits.",
-            5.2,
+            "Codes come from the Mako team.",
+            4.6,
             Weight::Regular,
             body.w,
         );
@@ -4698,14 +4703,14 @@ impl ModMenu {
             body.x + 1.0,
             subtitle_y,
             &subtitle,
-            5.2,
+            4.6,
             Weight::Regular,
             self.palette.muted,
         );
         let claim_w = body.w.min(STORE_CLAIM_W);
-        let claim_y = subtitle_y + ui.line_height(5.2) + GAP;
-        let claim = Rect::new(body.x, claim_y, claim_w, STORE_BUTTON_H);
-        let top = self.draw_claim(ui, claim) + GAP;
+        let claim_y = subtitle_y + ui.line_height(4.6) + 3.0;
+        let claim = Rect::new(body.x, claim_y, claim_w, STORE_CLAIM_H);
+        let top = self.draw_claim(ui, claim) + 6.0;
         let picked = self.store_pick.filter(|&i| i < items.len());
         let grid_w = if picked.is_some() {
             (body.w - STORE_SIDE_W - GAP).max(STORE_TILE_W)
@@ -4736,7 +4741,7 @@ impl ModMenu {
     fn draw_claim(&mut self, ui: &mut Ui, row: Rect) -> f32 {
         let state = crate::cosmetics::claim();
         let busy = matches!(state, Claim::Requested(_) | Claim::Sending);
-        let button_w = 44.0;
+        let button_w = 36.0;
         let field = Rect::new(row.x, row.y, row.w - button_w - 4.0, row.h);
         self.set_clip(ui, Some(field));
         TextBox {
@@ -4745,6 +4750,7 @@ impl ModMenu {
             hint: "Have a code? Type it here",
             hovered: self.is_hovered(Hit::ClaimField),
             left: 6.0,
+            caret: !self.claim.is_empty(),
         }
         .draw(ui, field, &self.palette);
         self.set_clip(ui, None);
@@ -4817,14 +4823,6 @@ impl ModMenu {
         let (name_size, state_size) = (5.6, 4.8);
         let info_h = ui.line_height(name_size) + ui.line_height(state_size) + 3.0;
         let well = Rect::new(x + pad, y + pad, w - 2.0 * pad, h - 2.0 * pad - info_h);
-        ui.rect(
-            well.x,
-            well.y,
-            well.w,
-            well.h,
-            self.palette.well,
-            CARD_RADIUS - 2.0,
-        );
         self.draw_store_preview(ui, well, item);
         let text_y = well.y + well.h + 3.0;
         let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
@@ -4894,14 +4892,6 @@ impl ModMenu {
         let about_h = about_lines.len() as f32 * ui.line_height(5.2);
         let well_h = (foot - 8.0 - about_h - 8.0 - at).clamp(30.0, 130.0);
         let well = Rect::new(x + pad, at, text_w, well_h);
-        ui.rect(
-            well.x,
-            well.y,
-            well.w,
-            well.h,
-            self.palette.well,
-            CARD_RADIUS - 2.0,
-        );
         self.draw_store_preview(ui, well, item);
         at += well_h + 8.0;
         for line in &about_lines {
