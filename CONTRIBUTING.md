@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
-Open an [issue](https://github.com/Jan1k1/makoclient/issues) with:
+Open an [issue](https://github.com/makoclient/makoclient/issues) with:
 
 - what you did, what you expected and what happened;
 - your OS, the Mako version (bottom left of the launcher) and the server, if any;
@@ -12,7 +12,7 @@ Open an [issue](https://github.com/Jan1k1/makoclient/issues) with:
 
 Anticheat flags are the most useful reports: name the server and the anticheat, and what you were doing.
 
-Security problems: use [private vulnerability reporting](https://github.com/Jan1k1/makoclient/security/advisories/new), not a public issue.
+Security problems: use [private vulnerability reporting](https://github.com/makoclient/makoclient/security/advisories/new), not a public issue.
 
 ## Pull requests
 
