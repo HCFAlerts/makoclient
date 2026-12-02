@@ -531,9 +531,19 @@ fn with_preferred(preferred: wgpu::Backends, rest: Vec<wgpu::Backends>) -> Vec<w
     order
 }
 
-fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
+fn choose_present_mode(
+    available: &[wgpu::PresentMode],
+    vsync: bool,
+    backend: wgpu::Backend,
+) -> wgpu::PresentMode {
     let wanted: &[wgpu::PresentMode] = if vsync {
         &[wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo]
+    } else if backend == wgpu::Backend::Dx12 {
+        &[
+            wgpu::PresentMode::Immediate,
+            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Fifo,
+        ]
     } else {
         &[
             wgpu::PresentMode::Mailbox,
@@ -710,7 +720,8 @@ impl Renderer {
         if let Some(format) = choose_surface_format(&capabilities.formats) {
             config.format = format;
         }
-        config.present_mode = choose_present_mode(&capabilities.present_modes, vsync);
+        config.present_mode =
+            choose_present_mode(&capabilities.present_modes, vsync, adapter_info.backend);
         log::info!(
             "present mode {:?} (the surface offers {:?})",
             config.present_mode,
@@ -1012,7 +1023,8 @@ impl Renderer {
             return;
         }
         self.vsync = vsync;
-        self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
+        self.config.present_mode =
+            choose_present_mode(&self.present_modes, vsync, self.adapter_info.backend);
         log::info!("present mode {:?}", self.config.present_mode);
         self.config.desired_maximum_frame_latency =
             frame_latency(self.config.present_mode, self.low_latency);
@@ -2511,6 +2523,7 @@ mod tests {
     }
 
     use super::*;
+    use wgpu::Backend;
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
     #[test]
@@ -2522,19 +2535,59 @@ mod tests {
     #[test]
     fn no_vsync_prefers_mailbox_then_immediate_then_fifo() {
         assert_eq!(
-            choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], false),
+            choose_present_mode(
+                &[Immediate, Mailbox, Fifo, FifoRelaxed],
+                false,
+                Backend::Vulkan
+            ),
             Mailbox
         );
         assert_eq!(
-            choose_present_mode(&[Mailbox, Fifo, Immediate], false),
+            choose_present_mode(&[Mailbox, Fifo, Immediate], false, Backend::Vulkan),
             Mailbox
         );
         assert_eq!(
-            choose_present_mode(&[Immediate, Fifo, FifoRelaxed], false),
+            choose_present_mode(&[Immediate, Fifo, FifoRelaxed], false, Backend::Vulkan),
             Immediate
         );
-        assert_eq!(choose_present_mode(&[Mailbox, Fifo], false), Mailbox);
-        assert_eq!(choose_present_mode(&[Fifo], false), Fifo);
+        assert_eq!(
+            choose_present_mode(&[Mailbox, Fifo], false, Backend::Vulkan),
+            Mailbox
+        );
+        assert_eq!(choose_present_mode(&[Fifo], false, Backend::Vulkan), Fifo);
+    }
+
+    #[test]
+    fn dx12_no_vsync_prefers_immediate_because_mailbox_waits_for_the_display() {
+        let all = [Immediate, Mailbox, Fifo, FifoRelaxed];
+        assert_eq!(choose_present_mode(&all, false, Backend::Dx12), Immediate);
+        assert_eq!(
+            choose_present_mode(&[Mailbox, Fifo], false, Backend::Dx12),
+            Mailbox
+        );
+        assert_eq!(choose_present_mode(&[Fifo], false, Backend::Dx12), Fifo);
+        assert_eq!(choose_present_mode(&[], false, Backend::Dx12), Fifo);
+    }
+
+    #[test]
+    fn vsync_choice_is_the_same_on_every_backend() {
+        let all = [Immediate, Mailbox, Fifo, FifoRelaxed];
+        for backend in [Backend::Dx12, Backend::Vulkan, Backend::Gl] {
+            assert_eq!(choose_present_mode(&all, true, backend), FifoRelaxed);
+            assert_eq!(choose_present_mode(&[Mailbox, Fifo], true, backend), Fifo);
+        }
+    }
+
+    #[test]
+    fn vulkan_and_gl_no_vsync_keep_mailbox_first() {
+        let all = [Immediate, Mailbox, Fifo, FifoRelaxed];
+        for backend in [Backend::Vulkan, Backend::Gl] {
+            assert_eq!(choose_present_mode(&all, false, backend), Mailbox);
+            assert_eq!(
+                choose_present_mode(&[Immediate, Fifo], false, backend),
+                Immediate
+            );
+        }
     }
 
     #[test]
@@ -2571,10 +2624,17 @@ mod tests {
     #[test]
     fn vsync_prefers_fifo_relaxed_then_fifo() {
         assert_eq!(
-            choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], true),
+            choose_present_mode(
+                &[Immediate, Mailbox, Fifo, FifoRelaxed],
+                true,
+                Backend::Vulkan
+            ),
             FifoRelaxed
         );
-        assert_eq!(choose_present_mode(&[Mailbox, Fifo], true), Fifo);
+        assert_eq!(
+            choose_present_mode(&[Mailbox, Fifo], true, Backend::Vulkan),
+            Fifo
+        );
     }
 
     #[test]
@@ -2611,8 +2671,8 @@ mod tests {
 
     #[test]
     fn an_empty_list_falls_back_to_fifo() {
-        assert_eq!(choose_present_mode(&[], false), Fifo);
-        assert_eq!(choose_present_mode(&[], true), Fifo);
+        assert_eq!(choose_present_mode(&[], false, Backend::Vulkan), Fifo);
+        assert_eq!(choose_present_mode(&[], true, Backend::Vulkan), Fifo);
     }
 
     #[test]
