@@ -7,7 +7,7 @@
 <p align="center">
   A free, open-source PvP client for Minecraft: Java Edition 1.8.9, written in Rust from scratch.<br>
   <a href="https://makoclient.com">Website</a> ·
-  <a href="https://github.com/Jan1k1/makoclient/releases">Download</a> ·
+  <a href="https://github.com/makoclient/makoclient/releases">Download</a> ·
   <a href="https://discord.gg/nRaSdfs26F">Discord</a> ·
   <a href="LICENSE">GPL-3.0</a>
 </p>
@@ -18,7 +18,7 @@
 
 Mako is its own engine, not a mod for the Java game. It joins 1.8.9 servers (offline mode and Microsoft accounts), has a singleplayer world built into the client, and comes with its own launcher. Game assets are read at run time from your own Minecraft install; none are in this repository.
 
-It is a beta. Expect bugs, and please [report them](https://github.com/Jan1k1/makoclient/issues).
+It is a beta. Expect bugs, and please [report them](https://github.com/makoclient/makoclient/issues).
 
 ## Showcase
 
@@ -36,7 +36,7 @@ It is a beta. Expect bugs, and please [report them](https://github.com/Jan1k1/ma
 
 ## Download
 
-Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/Jan1k1/makoclient/releases). The launcher updates itself.
+Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/makoclient/makoclient/releases). The launcher updates itself.
 
 Linux (x86_64, any distro): run this to install or update:
 
@@ -78,7 +78,7 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## Contributors
 
-Everyone who helped is in the [contributors list](https://github.com/Jan1k1/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
+Everyone who helped is in the [contributors list](https://github.com/makoclient/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
 
 ## License
 

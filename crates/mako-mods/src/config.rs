@@ -153,15 +153,17 @@ pub enum MenuTheme {
     #[default]
     Default,
     Sakura,
+    Autumn,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 2] = [Self::Default, Self::Sakura];
+    pub const ALL: [Self; 3] = [Self::Default, Self::Sakura, Self::Autumn];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Sakura => "Sakura",
+            Self::Autumn => "Autumn",
         }
     }
 
@@ -169,11 +171,16 @@ impl MenuTheme {
         match self {
             Self::Default => "graphite",
             Self::Sakura => "sakura",
+            Self::Autumn => "autumn",
         }
     }
 }
 
-pub const WALLPAPERS: [(&str, &str); 2] = [("graphite", "Graphite"), ("sakura", "Sakura")];
+pub const WALLPAPERS: [(&str, &str); 3] = [
+    ("graphite", "Graphite"),
+    ("sakura", "Sakura"),
+    ("autumn", "Autumn"),
+];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Wallpaper {
@@ -978,16 +985,17 @@ mod tests {
             Some("graphite")
         );
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Autumn), Some("autumn"));
         assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
         let graphite = Wallpaper::from_key("graphite").unwrap();
         assert_eq!(graphite.picture(MenuTheme::Sakura), Some("graphite"));
         assert_eq!(graphite.label(), "Graphite");
         assert_eq!(
             Wallpaper::from_index(Wallpaper::COUNT - 1),
-            Wallpaper::Picture(1)
+            Wallpaper::Picture(2)
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Picture(1).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::Picture(2).index(), Wallpaper::COUNT - 1);
         for removed in ["aurora", "obsidian", "moonless-coast"] {
             let text = format!("{{\"wallpaper\": \"{removed}\"}}");
             let config = ModConfig::from_json(&text).unwrap();
