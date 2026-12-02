@@ -227,7 +227,7 @@ enum Filter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Glyph {
+pub(crate) enum Glyph {
     All,
     Heart,
     Check,
@@ -243,6 +243,10 @@ enum Glyph {
     Locker,
     Cart,
     Peak,
+    Person,
+    People,
+    Brush,
+    Power,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -1009,6 +1013,7 @@ pub struct ModMenu {
     themes_only: bool,
     locker_only: bool,
     locker_from_editor: bool,
+    store_from_title: bool,
     wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
@@ -1541,7 +1546,7 @@ fn mods_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     }
 }
 
-fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Color) {
+pub(crate) fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Color) {
     let w = (r * 0.2).max(0.9);
     let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
     let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
@@ -1632,7 +1637,36 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
             ui.line(p(-0.95, 0.9), p(0.95, 0.9), w, color);
             ui.line(p(0.95, 0.9), p(0.95, 0.2), w, color);
         }
+        Glyph::Person => person_icon(ui, (cx, cy), r, w, color),
+        Glyph::People => {
+            person_icon(ui, p(0.45, -0.1), r * 0.7, w, color);
+            person_icon(ui, p(-0.3, 0.05), r * 0.9, w, color);
+        }
+        Glyph::Brush => {
+            ui.line(p(0.9, -0.9), p(0.05, 0.05), w * 1.4, color);
+            let tip = [p(0.05, 0.05), p(0.25, 0.25), p(-0.3, 0.9), p(-0.9, 0.9)];
+            poly(ui, &tip, w, color);
+        }
+        Glyph::Power => {
+            ring(
+                ui,
+                (cx, cy + r * 0.1),
+                r * 0.85,
+                w,
+                -PI * 0.3,
+                PI * 1.3,
+                color,
+            );
+            ui.line(p(0.0, -1.0), p(0.0, 0.05), w, color);
+        }
     }
+}
+
+fn person_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, w: f32, color: Color) {
+    ring(ui, (cx, cy - r * 0.4), r * 0.4, w, 0.0, TAU, color);
+    let base = cy + r * 0.95;
+    ring(ui, (cx, base), r * 0.8, w, PI, TAU, color);
+    ui.line((cx - r * 0.8, base), (cx + r * 0.8, base), w, color);
 }
 
 fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
@@ -2135,6 +2169,7 @@ impl ModMenu {
             themes_only: false,
             locker_only: false,
             locker_from_editor: false,
+            store_from_title: false,
             wallpaper: None,
             page: Page::Mods,
             filter: 0,
@@ -2632,6 +2667,7 @@ impl ModMenu {
         self.themes_only = false;
         self.locker_only = false;
         self.locker_from_editor = false;
+        self.store_from_title = false;
         self.search.clear();
         self.refresh_mod_search();
         self.settings_search.clear();
@@ -2653,6 +2689,12 @@ impl ModMenu {
         self.open(Page::Locker);
         self.locker_only = true;
         self.locker_from_editor = from_editor;
+        self.center_cursor = false;
+    }
+
+    pub fn open_store(&mut self) {
+        self.open(Page::Store);
+        self.store_from_title = true;
         self.center_cursor = false;
     }
 
@@ -2786,6 +2828,9 @@ impl ModMenu {
         }
         if !matches!(page, Page::Mod(_)) {
             self.from_editor = false;
+        }
+        if page != Page::Store {
+            self.store_from_title = false;
         }
         self.page = page;
         self.search_target = None;
@@ -3358,6 +3403,13 @@ impl ModMenu {
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
             Page::Mod(_) if self.from_settings_search => self.show(Page::Settings),
+            Page::Store if self.store_from_title => {
+                self.close();
+                return Outcome {
+                    closed: true,
+                    ..Outcome::default()
+                };
+            }
             Page::Store => self.show(Page::HudEditor),
             Page::Mod(_) | Page::Settings | Page::Locker | Page::Peakstone => self.show(Page::Mods),
         }
@@ -4050,7 +4102,7 @@ impl ModMenu {
                 self.page == Page::Settings,
                 settings,
             ),
-            // Shown only on the Store page (opened from the cart in the HUD editor), so the page has a name.
+            // Shown only on the Store page (opened from the cart in the HUD editor or the title screen), so the page has a name.
             (
                 Hit::TabStore,
                 "Store",
@@ -8536,6 +8588,23 @@ mod tests {
         menu.show(Page::Store);
         assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert_eq!(menu.page, Page::Locker);
+    }
+
+    #[test]
+    fn the_store_opened_from_the_title_screen_closes_on_escape() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open_store();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.page, Page::Store);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::TabStore));
+        assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert!(!menu.is_open());
+        menu.open(Page::HudEditor);
+        menu.show(Page::Store);
+        assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert_eq!(menu.page, Page::HudEditor);
     }
 
     #[test]
