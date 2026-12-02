@@ -7,7 +7,7 @@
 <p align="center">
   A free, open-source PvP client for Minecraft: Java Edition 1.8.9, written in Rust from scratch.<br>
   <a href="https://makoclient.com">Website</a> ·
-  <a href="https://github.com/Jan1k1/makoclient/releases">Download</a> ·
+  <a href="https://github.com/makoclient/makoclient/releases">Download</a> ·
   <a href="https://discord.gg/nRaSdfs26F">Discord</a> ·
   <a href="LICENSE">GPL-3.0</a>
 </p>
@@ -18,7 +18,7 @@
 
 Mako is its own engine, not a mod for the Java game. It joins 1.8.9 servers (offline mode and Microsoft accounts), has a singleplayer world built into the client, and comes with its own launcher. Game assets are read at run time from your own Minecraft install; none are in this repository.
 
-It is a beta. Expect bugs, and please [report them](https://github.com/Jan1k1/makoclient/issues).
+It is a beta. Expect bugs, and please [report them](https://github.com/makoclient/makoclient/issues).
 
 ## Showcase
 
@@ -36,7 +36,7 @@ It is a beta. Expect bugs, and please [report them](https://github.com/Jan1k1/ma
 
 ## Download
 
-Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/Jan1k1/makoclient/releases). The launcher updates itself.
+Windows 10 and 11: get the installer from [makoclient.com/download](https://makoclient.com/download) or [Releases](https://github.com/makoclient/makoclient/releases). The launcher updates itself.
 
 Linux (x86_64, any distro): run this to install or update:
 
@@ -63,10 +63,21 @@ It downloads the newest AppImage from Releases, checks its SHA-256 and adds Mako
 
 Rust stable (`rust-toolchain.toml`). On Linux you need `libxkbcommon`, `wayland`, ALSA, GTK 3, WebKitGTK 4.1 and OpenSSL development packages (Fedora: `libxkbcommon-devel wayland-devel alsa-lib-devel gtk3-devel webkit2gtk4.1-devel openssl-devel`).
 
+To play, build both programs in release mode and start the launcher (it looks for `mako-client` next to itself, so build the client too):
+
+```
+cargo build --release -p mako-client -p mako-launcher
+./target/release/mako-launcher
+```
+
+Sign in and press Play once: the launcher downloads the Minecraft 1.8.9 files from Mojang and starts the client with your account. A plain `cargo run` is a development build. It is much slower, and started without the launcher it has no account (online servers refuse it) and, until the launcher has run once, no Minecraft textures.
+
+For development:
+
 ```
 cargo build -p mako-client -p mako-launcher
 cargo run -p mako-launcher                                 # the launcher
-cargo run -p mako-client                                   # the client alone, title screen
+cargo run -p mako-client                                   # the client alone, offline, title screen
 cargo run -p mako-client -- --connect localhost:25565 --name Steve
 ```
 
@@ -78,7 +89,7 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## Contributors
 
-Everyone who helped is in the [contributors list](https://github.com/Jan1k1/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
+Everyone who helped is in the [contributors list](https://github.com/makoclient/makoclient/graphs/contributors). Mako is built by one developer with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests before it lands.
 
 ## License
 

@@ -61,7 +61,7 @@ pub const ITEMS: [Item; 2] = [
     ),
     cape(
         "Contributor cape",
-        "For people who help build Mako. Get at least 100 commits merged into Jan1k1/makoclient and you earn a code for this cape.",
+        "For people who help build Mako. Get at least 100 commits merged into makoclient/makoclient and you earn a code for this cape.",
         Offer::Code,
         CapeChoice::Contributor,
         "mako_contributor",

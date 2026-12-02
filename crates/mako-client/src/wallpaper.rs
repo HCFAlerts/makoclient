@@ -7,7 +7,7 @@ const BLURRED_WIDTH: u32 = 480;
 const BLUR_RADIUS: usize = 4;
 const FADE: Duration = Duration::from_millis(350);
 
-const FILES: [(&str, &[u8]); 2] = [
+const FILES: [(&str, &[u8]); 3] = [
     (
         "graphite",
         include_bytes!("../../../docs/images/wallpapers/graphite.webp"),
@@ -15,6 +15,10 @@ const FILES: [(&str, &[u8]); 2] = [
     (
         "sakura",
         include_bytes!("../../../docs/images/wallpapers/sakura.webp"),
+    ),
+    (
+        "autumn",
+        include_bytes!("../../../docs/images/wallpapers/autumn.webp"),
     ),
 ];
 
@@ -234,6 +238,7 @@ mod tests {
                 mako_mods::Wallpaper::Theme,
                 mako_mods::Wallpaper::Picture(0),
                 mako_mods::Wallpaper::Picture(1),
+                mako_mods::Wallpaper::Picture(2),
             ] {
                 let key = mode.picture(theme).unwrap();
                 assert!(decode(key).is_some(), "{key}");
