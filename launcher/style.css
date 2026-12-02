@@ -1513,10 +1513,13 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem 1rem;
+  min-height: 6.5rem;
   padding: 1rem 1.25rem;
   background:
-    radial-gradient(60rem 12rem at 0% 0%, rgba(45, 79, 216, 0.28), transparent 70%),
-    var(--surface);
+    linear-gradient(90deg, rgba(6, 10, 19, 0.92) 0%, rgba(6, 10, 19, 0.55) 45%, rgba(6, 10, 19, 0.2) 100%),
+    url("assets/peakstone/summit-night.png") center bottom / cover no-repeat,
+    #060a13;
+  image-rendering: pixelated;
   border: 1px solid var(--edge);
   border-radius: var(--radius-lg);
 }
