@@ -73,7 +73,7 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
 }
 
 const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 8192.0);
-const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4160.0);
+const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4416.0);
 
 @fragment
 fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {

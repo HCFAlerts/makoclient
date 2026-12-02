@@ -21,7 +21,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
 pub use backend::{
-    BackendConfig, Equipped, MAX_CODE_CHARS, MAX_LOOKUP, Me, PlayerCosmetics, Redeem,
+    BackendConfig, Equipped, MAX_CODE_CHARS, MAX_LOOKUP, Me, PlayerCosmetics, Redeem, StoreOffer,
 };
 pub use browser::BrowserSignIn;
 pub use certificates::PlayerCertificates;

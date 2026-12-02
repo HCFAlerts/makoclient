@@ -19,6 +19,10 @@ const MAX_KNOWN: usize = 4096;
 const NO_SESSION: &str = "Sign in with your Minecraft account to claim a code.";
 const NO_SERVER: &str = "The Mako server did not answer. Try again later.";
 const OWNED_EVERY: Duration = Duration::from_secs(5 * 60);
+/// After a Buy click, owned items are read this often for a while, so the cape appears soon after payment.
+const BUYING_EVERY: Duration = Duration::from_secs(10);
+const BUYING_FOR: Duration = Duration::from_secs(10 * 60);
+const OFFERS_EVERY: Duration = Duration::from_secs(30 * 60);
 
 static BADGE_GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -31,12 +35,14 @@ enum Job {
     Lookup(Vec<u128>),
     Refresh,
     Redeem(String),
+    Offers,
 }
 
 enum Answer {
     Capes(Found),
     Owned(Owned),
     Claim(Claim),
+    Offers(Vec<mako_auth::StoreOffer>),
 }
 
 impl From<Found> for Answer {
@@ -66,6 +72,8 @@ pub struct CosmeticsSync {
     next_refresh: Option<Instant>,
     owned: Option<Owned>,
     badge_generation: u64,
+    next_offers: Option<Instant>,
+    buying_until: Option<Instant>,
 }
 
 impl CosmeticsSync {
@@ -80,6 +88,8 @@ impl CosmeticsSync {
             next_refresh: None,
             owned: None,
             badge_generation: next_badge_generation(),
+            next_offers: None,
+            buying_until: None,
         }
     }
 
@@ -144,8 +154,15 @@ impl CosmeticsSync {
         {
             crate::cosmetics::set_claim(Claim::Failed(NO_SERVER));
         }
+        if let Some(item) = crate::cosmetics::take_buy() {
+            self.open_checkout(&item, own_uuid, now);
+        }
         if self.next_refresh.is_none_or(|at| now >= at) && jobs.send(Job::Refresh).is_ok() {
-            self.next_refresh = Some(now + OWNED_EVERY);
+            let buying = self.buying_until.is_some_and(|until| now < until);
+            self.next_refresh = Some(now + if buying { BUYING_EVERY } else { OWNED_EVERY });
+        }
+        if self.next_offers.is_none_or(|at| now >= at) && jobs.send(Job::Offers).is_ok() {
+            self.next_offers = Some(now + OFFERS_EVERY);
         }
         if let Some(owned) = self.owned {
             let own = if unlocked_in(choice, Some(owned)) {
@@ -169,6 +186,22 @@ impl CosmeticsSync {
             self.pending.extend(batch);
         }
         self.trim(now);
+    }
+
+    /// Opens the Stripe checkout for `item` with the player's uuid as `client_reference_id`, so the payment is
+    /// given to this account, and reads owned items often until the purchase shows up.
+    fn open_checkout(&mut self, item: &str, own_uuid: Option<u128>, now: Instant) {
+        let (Some(base), Some(uuid)) = (crate::cosmetics::checkout_url(item), own_uuid) else {
+            return;
+        };
+        let url = checkout_link(&base, uuid);
+        match crate::links::open(&url) {
+            Ok(()) => {
+                self.buying_until = Some(now + BUYING_FOR);
+                self.next_refresh = Some(now + BUYING_EVERY);
+            }
+            Err(error) => log::warn!("cannot open the checkout: {error}"),
+        }
     }
 
     fn stale(
@@ -210,6 +243,7 @@ impl CosmeticsSync {
                     }
                     self.owned = Some(owned);
                 }
+                Ok(Answer::Offers(offers)) => crate::cosmetics::set_offers(offers),
                 Ok(Answer::Claim(claim)) => {
                     if matches!(claim, Claim::Done(_)) {
                         self.next_refresh = Some(now);
@@ -322,6 +356,14 @@ fn worker(
                     return;
                 }
             }
+            Job::Offers => match auth.backend_store() {
+                Ok(offers) => {
+                    if outbox.send(Answer::Offers(offers)).is_err() {
+                        return;
+                    }
+                }
+                Err(error) => log::info!("cannot read the Store offers: {error}"),
+            },
             Job::Lookup(asked) => {
                 let players = lookup(&auth, &asked);
                 if outbox.send(Found { asked, players }.into()).is_err() {
@@ -330,6 +372,11 @@ fn worker(
             }
         }
     }
+}
+
+/// The payment link with the buyer's uuid (32 hex digits), which the account server's webhook reads.
+fn checkout_link(base: &str, uuid: u128) -> String {
+    format!("{base}?client_reference_id={uuid:032x}")
 }
 
 fn claim_text(answer: Result<Redeem, AuthError>) -> Claim {
@@ -413,7 +460,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Lookup(uuids) => Some(uuids),
-                Job::Equip(_) | Job::Refresh | Job::Redeem(_) => None,
+                Job::Equip(_) | Job::Refresh | Job::Redeem(_) | Job::Offers => None,
             })
             .collect()
     }
@@ -439,8 +486,9 @@ mod tests {
         sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
         sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
         let jobs: Vec<Job> = inbox.try_iter().collect();
-        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs.len(), 2);
         assert!(matches!(jobs.first(), Some(Job::Refresh)));
+        assert!(matches!(jobs.get(1), Some(Job::Offers)));
         sync.tick(
             now + OWNED_EVERY,
             CapeChoice::MakoBeta,
@@ -464,7 +512,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Equip(cape) => Some(cape),
-                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
+                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) | Job::Offers => None,
             })
             .collect();
         assert_eq!(equips, [CapeChoice::None]);
@@ -481,7 +529,7 @@ mod tests {
             .try_iter()
             .filter_map(|job| match job {
                 Job::Equip(cape) => Some(cape),
-                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
+                Job::Lookup(_) | Job::Refresh | Job::Redeem(_) | Job::Offers => None,
             })
             .collect();
         assert_eq!(equips, [CapeChoice::MakoBeta, CapeChoice::None]);
@@ -658,5 +706,13 @@ mod tests {
         let mut players: Vec<u128> = sync.mako_players(Some(7)).collect();
         players.sort_unstable();
         assert_eq!(players, [1, 7]);
+    }
+
+    #[test]
+    fn the_checkout_link_carries_the_uuid_as_32_hex_digits() {
+        assert_eq!(
+            checkout_link("https://buy.stripe.com/abc", 0x0a1b),
+            "https://buy.stripe.com/abc?client_reference_id=00000000000000000000000000000a1b"
+        );
     }
 }
