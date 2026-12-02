@@ -64,17 +64,30 @@ fn cape_unit(ui: &Ui, height: f32) -> f32 {
 
 pub(super) fn cape_art(
     ui: &mut Ui,
-    pixels: &[crate::store::Pixel],
+    choice: CapeChoice,
     center: (f32, f32),
     height: f32,
     opacity: f32,
 ) {
     let scale = ui.scale().max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    if let Some(slot) = cosmetics::hd_face(choice) {
+        let face_h = (height * scale).floor() / scale;
+        let face_w = face_h * CAPE_W as f32 / CAPE_H as f32;
+        ui.cape_face(
+            snap(center.0 - face_w / 2.0),
+            snap(center.1 - face_h / 2.0),
+            face_w,
+            face_h,
+            slot,
+            rgba(0xffffff, opacity),
+        );
+        return;
+    }
     let unit = cape_unit(ui, height);
     let left = center.0 - unit * CAPE_W as f32 / 2.0;
     let top = center.1 - unit * CAPE_H as f32 / 2.0;
-    let snap = |v: f32| (v * scale).round() / scale;
-    for &(px, py, span, color) in pixels {
+    for &(px, py, span, color) in choice.thumbnail() {
         let size = unit * f32::from(span);
         ui.rect(
             snap(left + f32::from(px) * unit),
@@ -217,11 +230,10 @@ impl ModMenu {
             (tile.h - 3.0 * TILE_PAD - text_h).max(0.0),
         );
         let middle = (art.x + art.w / 2.0, art.y + art.h / 2.0);
-        let pixels = choice.thumbnail();
-        if pixels.is_empty() {
+        if cosmetics::hd_face(choice).is_none() && choice.thumbnail().is_empty() {
             cosmetics_icon(ui, middle, (art.h * 0.16).max(3.0), muted);
         } else {
-            cape_art(ui, pixels, middle, art.h, if open { 1.0 } else { 0.4 });
+            cape_art(ui, choice, middle, art.h, if open { 1.0 } else { 0.4 });
         }
         if !open {
             lock_icon(ui, (art.x + art.w - 3.0, art.y + 3.0), 2.2, muted);

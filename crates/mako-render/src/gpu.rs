@@ -1417,6 +1417,9 @@ impl Renderer {
         {
             return false;
         }
+        if let Some(face) = faces.first() {
+            self.ui_renderer.set_cape_face(&self.queue, index, face);
+        }
         self.hd_capes.retain(|(known, _)| *known != index);
         self.hd_capes.push((
             index,

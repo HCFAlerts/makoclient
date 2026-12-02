@@ -61,7 +61,7 @@ pub const ITEMS: [Item; 2] = [
     ),
     cape(
         "Contributor cape",
-        "For everyone who helps build Mako. When your pull request is merged into Jan1k1/makoclient, you get a code for this cape.",
+        "For people who help build Mako. Get at least 100 commits merged into Jan1k1/makoclient and you earn a code for this cape.",
         Offer::Code,
         CapeChoice::Contributor,
         "mako_contributor",
@@ -86,9 +86,6 @@ pub fn cape_back(choice: CapeChoice) -> &'static [Pixel] {
 }
 
 fn back_pixels(choice: CapeChoice) -> Option<Pixels> {
-    if let Some(hd) = choice.hd() {
-        return hd_pixels(&mako_assets::decode_png(hd.frames).ok()?);
-    }
     let (_, bytes) = choice.texture()?;
     let image = mako_assets::player_cape(bytes).ok()?;
     let mut pixels = Vec::with_capacity(BACK_W * BACK_H);
@@ -114,36 +111,6 @@ fn rgb_of(texel: &[u8]) -> u32 {
     u32::from(texel[0]) << 16 | u32::from(texel[1]) << 8 | u32::from(texel[2])
 }
 
-fn hd_pixels(frames: &mako_assets::Image) -> Option<Pixels> {
-    let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
-    let (block_w, block_h) = (front_w as usize / CAPE_W, front_h as usize / CAPE_H);
-    let width = frames.width as usize;
-    if frames.width < front_w || frames.height < front_h || block_w == 0 || block_h == 0 {
-        return None;
-    }
-    let mut pixels = Vec::with_capacity(CAPE_W * CAPE_H);
-    for y in 0..CAPE_H {
-        for x in 0..CAPE_W {
-            let mut sum = [0u32; 4];
-            for dy in 0..block_h {
-                for dx in 0..block_w {
-                    let at = ((y * block_h + dy) * width + x * block_w + dx) * 4;
-                    let texel = frames.rgba.get(at..at + 4)?;
-                    for (total, &value) in sum.iter_mut().zip(texel) {
-                        *total += u32::from(value);
-                    }
-                }
-            }
-            let count = (block_w * block_h) as u32;
-            let mean = sum.map(|total| (total / count) as u8);
-            if mean[3] >= 128 {
-                pixels.push((x as u8, y as u8, 1, rgb_of(&mean)));
-            }
-        }
-    }
-    Some(pixels)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,7 +118,7 @@ mod tests {
     #[test]
     fn the_cape_preview_has_pixels() {
         for choice in CapeChoice::ALL.into_iter().skip(1) {
-            assert!(cape_back(choice).len() > CAPE_W * CAPE_H / 2, "{choice:?}");
+            assert!(cape_back(choice).len() > BACK_W * BACK_H / 2, "{choice:?}");
         }
         assert!(cape_back(CapeChoice::None).is_empty());
     }

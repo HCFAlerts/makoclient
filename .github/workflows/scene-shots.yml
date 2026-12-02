@@ -78,6 +78,16 @@ jobs:
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
           echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
       - run: cargo build --release -p mako-client --features mako-client/dev
+      - name: Minecraft 1.8.9 client jar from Mojang (textures are read at runtime; never committed)
+        run: |
+          set -euo pipefail
+          dir="$HOME/.minecraft/versions/1.8.9"
+          mkdir -p "$dir"
+          meta="$(curl -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r '.versions[] | select(.id == "1.8.9") | .url')"
+          curl -fsSL "$meta" -o "$dir/1.8.9.json"
+          read -r url sha < <(jq -r '.downloads.client | "\(.url) \(.sha1)"' "$dir/1.8.9.json")
+          curl -fsSL "$url" -o "$dir/1.8.9.jar"
+          echo "$sha  $dir/1.8.9.jar" | sha1sum -c -
       - name: Render scenes
         shell: bash
         env:

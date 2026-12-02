@@ -14,6 +14,8 @@ pub const ICON_SIZE: u32 = 64;
 const ICON_COLS: u32 = 8;
 const ICON_ROWS: u32 = 9;
 pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
+const CAPE_FACE: (u32, u32) = crate::entities::HD_CAPE_FRONT;
+const CAPE_SLOTS: u32 = crate::entities::HD_CAPES as u32;
 const GLINT_SIZE: u32 = mako_assets::GLINT_SIZE;
 const ICON_SHEET: (u32, u32) = (ICON_COLS * ICON_SIZE, ICON_ROWS * ICON_SIZE);
 const GLYPH_PADDING: u32 = 1;
@@ -494,6 +496,37 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn cape_face(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || u32::from(slot) >= CAPE_SLOTS {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let (face_w, face_h) = (CAPE_FACE.0 as f32, CAPE_FACE.1 as f32);
+        let sheet_h = face_h * CAPE_SLOTS as f32;
+        let (u0, u1) = (0.5 / face_w, 1.0 - 0.5 / face_w);
+        let top = f32::from(slot) * face_h;
+        let (v0, v1) = ((top + 0.5) / sheet_h, (top + face_h - 0.5) / sheet_h);
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 7.0],
+                clip: self.clip,
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4], tint: Color) {
         if tint[3] <= 0.0 {
             return;
@@ -786,6 +819,8 @@ pub struct UiRenderer {
     theme: wgpu::TextureView,
     icons: wgpu::Texture,
     icons_view: wgpu::TextureView,
+    capes: wgpu::Texture,
+    capes_view: wgpu::TextureView,
     glint: wgpu::Texture,
     glint_view: wgpu::TextureView,
     repeat: wgpu::Sampler,
@@ -892,6 +927,26 @@ impl UiRenderer {
             &vec![0; (ICON_SHEET.0 * ICON_SHEET.1 * 4) as usize],
         );
         let icons_view = icons.create_view(&Default::default());
+        let capes = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ui cape faces"),
+                size: wgpu::Extent3d {
+                    width: CAPE_FACE.0,
+                    height: CAPE_FACE.1 * CAPE_SLOTS,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0; (CAPE_FACE.0 * CAPE_FACE.1 * CAPE_SLOTS * 4) as usize],
+        );
+        let capes_view = capes.create_view(&Default::default());
         let glint = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -967,6 +1022,7 @@ impl UiRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture_entry(10),
             ],
         });
         let bind_group = Self::make_bind_group(
@@ -982,6 +1038,7 @@ impl UiRenderer {
             &icons_view,
             &glint_view,
             &repeat,
+            &capes_view,
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui"),
@@ -1069,6 +1126,8 @@ impl UiRenderer {
             theme,
             icons,
             icons_view,
+            capes,
+            capes_view,
             glint,
             glint_view,
             repeat,
@@ -1135,6 +1194,7 @@ impl UiRenderer {
         icons: &wgpu::TextureView,
         glint: &wgpu::TextureView,
         repeat: &wgpu::Sampler,
+        capes: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui"),
@@ -1184,6 +1244,10 @@ impl UiRenderer {
                     binding: 9,
                     resource: wgpu::BindingResource::Sampler(repeat),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(capes),
+                },
             ],
         })
     }
@@ -1202,6 +1266,7 @@ impl UiRenderer {
             &self.icons_view,
             &self.glint_view,
             &self.repeat,
+            &self.capes_view,
         );
     }
 
@@ -1317,6 +1382,36 @@ impl UiRenderer {
             wgpu::Extent3d {
                 width: GLINT_SIZE,
                 height: GLINT_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn set_cape_face(&self, queue: &GatedQueue, slot: u16, rgba: &[u8]) -> bool {
+        if u32::from(slot) >= CAPE_SLOTS || rgba.len() != (CAPE_FACE.0 * CAPE_FACE.1 * 4) as usize {
+            return false;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.capes,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: u32::from(slot) * CAPE_FACE.1,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(CAPE_FACE.0 * 4),
+                rows_per_image: Some(CAPE_FACE.1),
+            },
+            wgpu::Extent3d {
+                width: CAPE_FACE.0,
+                height: CAPE_FACE.1,
                 depth_or_array_layers: 1,
             },
         );
