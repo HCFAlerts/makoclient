@@ -12,7 +12,13 @@ export default {
       return windowsInstaller();
     }
     if (url.pathname === "/download/linux") {
-      return linuxAppImage();
+      return releaseFile(/-linux-x86_64\.AppImage$/);
+    }
+    if (url.pathname === "/download/linux-arm64") {
+      return releaseFile(/-linux-aarch64\.AppImage$/);
+    }
+    if (url.pathname === "/download/windows-arm64") {
+      return releaseFile(/-windows-arm64-setup\.exe$/);
     }
     if (/^\/google[0-9a-f]+\.html$/.test(url.pathname)) {
       url.pathname = url.pathname.slice(0, -".html".length);
@@ -64,7 +70,8 @@ async function windowsInstaller() {
 const RELEASES = "https://api.github.com/repos/Jan1k1/makoclient/releases?per_page=20";
 const RELEASE_FILES = "https://github.com/Jan1k1/makoclient/releases/download/";
 
-async function linuxAppImage() {
+// The newest GitHub release file whose name matches `pattern` (releases come newest first).
+async function releaseFile(pattern) {
   try {
     const response = await fetch(RELEASES, {
       headers: { "User-Agent": "mako-site", Accept: "application/vnd.github+json" },
@@ -73,7 +80,7 @@ async function linuxAppImage() {
     if (response.ok) {
       const releases = await response.json();
       for (const release of Array.isArray(releases) ? releases : []) {
-        const asset = (release?.assets ?? []).find((a) => /-linux-x86_64\.AppImage$/.test(a?.name ?? ""));
+        const asset = (release?.assets ?? []).find((a) => pattern.test(a?.name ?? ""));
         const target = typeof asset?.browser_download_url === "string" ? asset.browser_download_url : "";
         if (target.startsWith(RELEASE_FILES)) {
           return new Response(null, { status: 302, headers: { Location: target, "Cache-Control": "no-store" } });
