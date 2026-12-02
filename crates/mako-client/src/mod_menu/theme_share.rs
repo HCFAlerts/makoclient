@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use mako_mods::{THEME_FILE_EXTENSION, Theme};
 use mako_render::{Ui, Weight, rgb};
 
-use super::{ClipboardRequest, DANGER, Hit, ModMenu, wrap};
+use super::{ClipboardRequest, DANGER, ModMenu, wrap};
 use crate::mods::Mods;
 use crate::widgets::Rect;
 
