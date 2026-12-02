@@ -92,6 +92,7 @@ mod safe_mode;
 mod sandbox;
 mod saves;
 mod scoreboard_ui;
+mod screen_effects;
 mod screenshot;
 mod screenshot_actions;
 mod screenshot_panel;

@@ -11,7 +11,16 @@ const FIRE_YAW_DEGREES: f32 = 10.0;
 const FIRE_HALF: f32 = 0.5;
 const QUAD_VERTICES: usize = 6;
 const FIRE_VERTICES: usize = 2 * QUAD_VERTICES;
-const MAX_VERTICES: usize = FIRE_VERTICES + QUAD_VERTICES;
+const PUMPKIN_START: usize = FIRE_VERTICES;
+const BLOCK_START: usize = PUMPKIN_START + QUAD_VERTICES;
+const VIGNETTE_START: usize = BLOCK_START + QUAD_VERTICES;
+const PORTAL_START: usize = VIGNETTE_START + QUAD_VERTICES;
+const MAX_VERTICES: usize = PORTAL_START + QUAD_VERTICES;
+const BLOCK_TINT: f32 = 0.1;
+const BLOCK_ALPHA: f32 = 0.5;
+const BLOCK_DEPTH: f32 = -0.5;
+const PORTAL_FLOOR: f32 = 0.2;
+const PORTAL_RANGE: f32 = 0.8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FireView {
@@ -20,10 +29,28 @@ pub struct FireView {
     pub alpha: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PortalView {
+    pub frame: u64,
+    pub alpha: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OverlayView {
     pub fire: Option<FireView>,
     pub pumpkin: bool,
+    pub block: Option<[f32; 4]>,
+    pub vignette: Option<f32>,
+    pub portal: Option<PortalView>,
+}
+
+pub fn portal_alpha(progress: f32) -> f32 {
+    if progress < 1.0 {
+        let square = progress * progress;
+        square * square * PORTAL_RANGE + PORTAL_FLOOR
+    } else {
+        progress
+    }
 }
 
 #[repr(C)]
@@ -32,21 +59,32 @@ struct Vertex {
     clip: [f32; 4],
     uv: [f32; 2],
     alpha: f32,
-    pad: f32,
+    tint: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layer {
+    Block,
     Fire,
+    Vignette,
     Pumpkin,
+    Portal,
 }
 
-fn quad(corners: [Vec4; 4], uv: [[f32; 2]; 4], alpha: f32) -> [Vertex; QUAD_VERTICES] {
+const LAYERS: [Layer; 5] = [
+    Layer::Block,
+    Layer::Fire,
+    Layer::Vignette,
+    Layer::Pumpkin,
+    Layer::Portal,
+];
+
+fn quad(corners: [Vec4; 4], uv: [[f32; 2]; 4], alpha: f32, tint: f32) -> [Vertex; QUAD_VERTICES] {
     [0, 1, 2, 0, 2, 3].map(|i: usize| Vertex {
         clip: corners[i].to_array(),
         uv: uv[i],
         alpha,
-        pad: 0.0,
+        tint,
     })
 }
 
@@ -75,11 +113,28 @@ fn fire_quads(projection: &Mat4, view: FireView, frames: u64) -> [[Vertex; QUAD_
             ],
             [[1.0, bottom], [0.0, bottom], [0.0, top], [1.0, top]],
             view.alpha,
+            1.0,
         )
     })
 }
 
-fn full_screen(alpha: f32) -> [Vertex; QUAD_VERTICES] {
+fn block_quad(projection: &Mat4, rect: [f32; 4]) -> [Vertex; QUAD_VERTICES] {
+    let [u0, v0, u1, v1] = rect;
+    let corner = |x: f32, y: f32| *projection * Vec4::new(x, y, BLOCK_DEPTH, 1.0);
+    quad(
+        [
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ],
+        [[u1, v1], [u0, v1], [u0, v0], [u1, v0]],
+        BLOCK_ALPHA,
+        BLOCK_TINT,
+    )
+}
+
+fn full_screen(alpha: f32, tint: f32, rows: (f32, f32)) -> [Vertex; QUAD_VERTICES] {
     let corner = |x: f32, y: f32| Vec4::new(x, y, 0.0, 1.0);
     quad(
         [
@@ -88,8 +143,9 @@ fn full_screen(alpha: f32) -> [Vertex; QUAD_VERTICES] {
             corner(1.0, 1.0),
             corner(-1.0, 1.0),
         ],
-        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        [[0.0, rows.1], [1.0, rows.1], [1.0, rows.0], [0.0, rows.0]],
         alpha,
+        tint,
     )
 }
 
@@ -98,9 +154,13 @@ pub struct ScreenOverlay {
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
     blend: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     fire: Option<(wgpu::BindGroup, u64)>,
     pumpkin: Option<wgpu::BindGroup>,
+    portal: Option<(wgpu::BindGroup, u64)>,
+    vignette: Option<wgpu::BindGroup>,
+    atlas: Option<wgpu::BindGroup>,
     view: OverlayView,
 }
 
@@ -137,45 +197,58 @@ impl ScreenOverlay {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("screen_overlay.wgsl"));
-        let blend = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("screen overlay"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4,
-                        1 => Float32x2,
-                        2 => Float32,
-                    ],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |label: &'static str, fragment: &'static str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4,
+                            1 => Float32x2,
+                            2 => Float32,
+                            3 => Float32,
+                        ],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::COLOR,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let blend = pipeline(
+            "screen overlay",
+            "fs_main",
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
+        let shade = pipeline(
+            "screen overlay vignette",
+            "fs_vignette",
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
         let sampler = |filter: wgpu::FilterMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("screen overlay"),
@@ -186,6 +259,7 @@ impl ScreenOverlay {
         };
         Self {
             blend,
+            shade,
             nearest: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
             vertices: device.create_buffer(&wgpu::BufferDescriptor {
@@ -197,8 +271,33 @@ impl ScreenOverlay {
             layout,
             fire: None,
             pumpkin: None,
+            portal: None,
+            vignette: None,
+            atlas: None,
             view: OverlayView::default(),
         }
+    }
+
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        texture: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("screen overlay"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(texture),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
     }
 
     fn group(
@@ -209,38 +308,38 @@ impl ScreenOverlay {
         sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
         let texture = body_texture(device, queue, "screen overlay", image);
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("screen overlay"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&texture),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        })
+        self.bind(device, &texture, sampler)
+    }
+
+    fn strip_frames(image: Option<&Image>) -> Option<(&Image, u64)> {
+        let image = image
+            .filter(|image| valid_image(image, 1, 1) && image.height.is_multiple_of(image.width))?;
+        Some((image, u64::from(image.height / image.width)))
     }
 
     pub fn set_textures(
         &mut self,
         device: &wgpu::Device,
         queue: &GatedQueue,
-        fire: Option<&Image>,
-        pumpkin: Option<&Image>,
+        images: &[Option<Image>; 4],
     ) {
-        if let Some(fire) =
-            fire.filter(|fire| valid_image(fire, 1, 1) && fire.height.is_multiple_of(fire.width))
-        {
-            let frames = u64::from(fire.height / fire.width);
+        let [fire, pumpkin, portal, vignette] = images;
+        if let Some((fire, frames)) = Self::strip_frames(fire.as_ref()) {
             self.fire = Some((self.group(device, queue, fire, &self.nearest), frames));
         }
-        if let Some(pumpkin) = pumpkin.filter(|pumpkin| valid_image(pumpkin, 1, 1)) {
+        if let Some((portal, frames)) = Self::strip_frames(portal.as_ref()) {
+            self.portal = Some((self.group(device, queue, portal, &self.nearest), frames));
+        }
+        if let Some(pumpkin) = pumpkin.as_ref().filter(|image| valid_image(image, 1, 1)) {
             self.pumpkin = Some(self.group(device, queue, pumpkin, &self.linear));
         }
+        if let Some(vignette) = vignette.as_ref().filter(|image| valid_image(image, 1, 1)) {
+            self.vignette = Some(self.group(device, queue, vignette, &self.linear));
+        }
+    }
+
+    pub fn set_atlas(&mut self, device: &wgpu::Device, atlas: &wgpu::TextureView) {
+        self.atlas = Some(self.bind(device, atlas, &self.nearest));
     }
 
     pub fn set_view(&mut self, view: OverlayView) {
@@ -249,15 +348,16 @@ impl ScreenOverlay {
 
     fn shows(&self, layer: Layer) -> bool {
         match layer {
+            Layer::Block => self.atlas.is_some() && self.view.block.is_some(),
             Layer::Fire => self.fire.is_some() && self.view.fire.is_some(),
+            Layer::Vignette => self.vignette.is_some() && self.view.vignette.is_some(),
             Layer::Pumpkin => self.pumpkin.is_some() && self.view.pumpkin,
+            Layer::Portal => self.portal.is_some() && self.view.portal.is_some(),
         }
     }
 
     pub fn is_active(&self) -> bool {
-        [Layer::Fire, Layer::Pumpkin]
-            .into_iter()
-            .any(|layer| self.shows(layer))
+        LAYERS.into_iter().any(|layer| self.shows(layer))
     }
 
     pub fn prepare(&self, queue: &GatedQueue, projection: &Mat4) {
@@ -270,30 +370,67 @@ impl ScreenOverlay {
             vertices[..QUAD_VERTICES].copy_from_slice(&quads[0]);
             vertices[QUAD_VERTICES..FIRE_VERTICES].copy_from_slice(&quads[1]);
         }
-        vertices[FIRE_VERTICES..].copy_from_slice(&full_screen(1.0));
+        vertices[PUMPKIN_START..BLOCK_START].copy_from_slice(&full_screen(1.0, 1.0, (0.0, 1.0)));
+        if let Some(rect) = self.view.block {
+            vertices[BLOCK_START..VIGNETTE_START].copy_from_slice(&block_quad(projection, rect));
+        }
+        if let Some(brightness) = self.view.vignette {
+            vertices[VIGNETTE_START..PORTAL_START].copy_from_slice(&full_screen(
+                1.0,
+                brightness,
+                (0.0, 1.0),
+            ));
+        }
+        if let (Some((_, frames)), Some(view)) = (&self.portal, self.view.portal) {
+            let rows = portal_rows(view.frame, *frames);
+            vertices[PORTAL_START..].copy_from_slice(&full_screen(view.alpha, 1.0, rows));
+        }
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&vertices));
     }
 
     fn layer(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
         group: &wgpu::BindGroup,
         vertices: std::ops::Range<usize>,
     ) {
-        pass.set_pipeline(&self.blend);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.draw(vertices.start as u32..vertices.end as u32, 0..1);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(group) = self.atlas.as_ref().filter(|_| self.shows(Layer::Block)) {
+            self.layer(pass, &self.blend, group, BLOCK_START..VIGNETTE_START);
+        }
         if let Some((group, _)) = self.fire.as_ref().filter(|_| self.shows(Layer::Fire)) {
-            self.layer(pass, group, 0..FIRE_VERTICES);
+            self.layer(pass, &self.blend, group, 0..FIRE_VERTICES);
+        }
+        if let Some(group) = self
+            .vignette
+            .as_ref()
+            .filter(|_| self.shows(Layer::Vignette))
+        {
+            self.layer(pass, &self.shade, group, VIGNETTE_START..PORTAL_START);
         }
         if let Some(group) = self.pumpkin.as_ref().filter(|_| self.shows(Layer::Pumpkin)) {
-            self.layer(pass, group, FIRE_VERTICES..MAX_VERTICES);
+            self.layer(pass, &self.blend, group, PUMPKIN_START..BLOCK_START);
+        }
+        if let Some((group, _)) = self.portal.as_ref().filter(|_| self.shows(Layer::Portal)) {
+            self.layer(pass, &self.blend, group, PORTAL_START..MAX_VERTICES);
         }
     }
+}
+
+fn portal_rows(frame: u64, frames: u64) -> (f32, f32) {
+    let frames = frames.max(1);
+    let index = frame % frames;
+    (
+        index as f32 / frames as f32,
+        (index + 1) as f32 / frames as f32,
+    )
 }
 
 #[cfg(test)]
@@ -358,5 +495,47 @@ mod tests {
             assert_eq!((a.clip[0], a.uv, a.alpha), (b.clip[0], b.uv, 0.5));
             assert!((a.clip[1] - b.clip[1] - 0.25).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn the_portal_overlay_starts_faint_and_reaches_full_strength() {
+        assert!((portal_alpha(0.0) - 0.2).abs() < 1e-6);
+        assert!((portal_alpha(0.5) - (0.0625 * 0.8 + 0.2)).abs() < 1e-6);
+        assert!((portal_alpha(0.999) - 1.0).abs() < 0.01);
+        assert_eq!(portal_alpha(1.0), 1.0);
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let alpha = portal_alpha(i as f32 / 100.0);
+            assert!(alpha >= last);
+            last = alpha;
+        }
+    }
+
+    #[test]
+    fn the_block_overlay_is_dark_half_transparent_and_zoomed_into_the_tile() {
+        let projection = hand_projection_fov(16.0 / 9.0, 70.0);
+        let quad = block_quad(&projection, [0.25, 0.5, 0.3125, 0.5625]);
+        assert!(quad.iter().all(|v| v.alpha == 0.5 && v.tint == 0.1));
+        assert!(
+            quad.iter().all(|v| {
+                (0.25..=0.3125).contains(&v.uv[0]) && (0.5..=0.5625).contains(&v.uv[1])
+            })
+        );
+        assert!(quad.iter().all(|v| (v.clip[0] / v.clip[3]).abs() > 1.0));
+        assert!(quad.iter().all(|v| (v.clip[1] / v.clip[3]).abs() > 1.0));
+    }
+
+    #[test]
+    fn full_screen_layers_carry_their_strength_and_frame_rows() {
+        let quad = full_screen(0.6, 0.3, (0.25, 0.5));
+        assert!(quad.iter().all(|v| v.alpha == 0.6 && v.tint == 0.3));
+        assert!(quad.iter().all(|v| v.uv[1] == 0.25 || v.uv[1] == 0.5));
+    }
+
+    #[test]
+    fn portal_frames_wrap_over_the_strip() {
+        assert_eq!(portal_rows(0, 32), (0.0, 1.0 / 32.0));
+        assert_eq!(portal_rows(33, 32), portal_rows(1, 32));
+        assert_eq!(portal_rows(5, 0), (0.0, 1.0));
     }
 }

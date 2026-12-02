@@ -5,6 +5,7 @@ struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) alpha: f32,
+    @location(2) tint: f32,
 };
 
 @vertex
@@ -12,16 +13,24 @@ fn vs_main(
     @location(0) clip: vec4<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) alpha: f32,
+    @location(3) tint: f32,
 ) -> VertexOut {
     var out: VertexOut;
     out.clip = vec4<f32>(clip.xy, 0.0, clip.w);
     out.uv = uv;
     out.alpha = alpha;
+    out.tint = tint;
     return out;
 }
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(sheet, sheet_sampler, v.uv);
-    return vec4<f32>(texel.rgb, texel.a * v.alpha);
+    return vec4<f32>(texel.rgb * v.tint, texel.a * v.alpha);
+}
+
+@fragment
+fn fs_vignette(v: VertexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(sheet, sheet_sampler, v.uv);
+    return vec4<f32>(0.0, 0.0, 0.0, clamp(texel.r * v.tint, 0.0, 1.0) * v.alpha);
 }

@@ -176,6 +176,7 @@ pub struct Renderer {
     view_bobbing: bool,
     view_bob: Bobbing,
     view_roll: f32,
+    view_warp: Mat4,
     hand_fov_scale: f32,
     hand_offset: Mat4,
     panorama: PanoramaRenderer,
@@ -917,6 +918,8 @@ impl Renderer {
         });
         let mut particles = particles;
         particles.set_atlas(&device, world.atlas_view());
+        let mut screen_overlay = screen_overlay;
+        screen_overlay.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
         let mut lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
         lod.set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
@@ -964,6 +967,7 @@ impl Renderer {
             view_bobbing: true,
             view_bob: Bobbing::default(),
             view_roll: 0.0,
+            view_warp: Mat4::IDENTITY,
             hand_fov_scale: 1.0,
             hand_offset: Mat4::IDENTITY,
             panorama,
@@ -1147,6 +1151,8 @@ impl Renderer {
         self.world.set_terrain_settings(settings);
         self.particles
             .set_atlas(&self.device, self.world.atlas_view());
+        self.screen_overlay
+            .set_atlas(&self.device, self.world.atlas_view());
     }
 
     pub fn set_gpu_timing(&mut self, enabled: bool) {
@@ -1207,6 +1213,8 @@ impl Renderer {
         self.lod
             .set_palette(Some(Arc::new(LodPalette::from_atlas(atlas))));
         self.particles
+            .set_atlas(&self.device, self.world.atlas_view());
+        self.screen_overlay
             .set_atlas(&self.device, self.world.atlas_view());
         self.cracks = CrackRenderer::new(
             &self.device,
@@ -1295,9 +1303,9 @@ impl Renderer {
             .set_texture(&self.device, &self.queue, image)
     }
 
-    pub fn set_screen_overlay_textures(&mut self, fire: Option<&Image>, pumpkin: Option<&Image>) {
+    pub fn set_screen_overlay_textures(&mut self, images: &[Option<Image>; 4]) {
         self.screen_overlay
-            .set_textures(&self.device, &self.queue, fire, pumpkin);
+            .set_textures(&self.device, &self.queue, images);
     }
 
     pub fn set_screen_overlay(&mut self, view: OverlayView) {
@@ -1342,6 +1350,10 @@ impl Renderer {
 
     pub fn set_view_roll(&mut self, degrees: f32) {
         self.view_roll = degrees;
+    }
+
+    pub fn set_view_warp(&mut self, warp: Mat4) {
+        self.view_warp = warp;
     }
 
     pub fn set_view_bob(&mut self, bobbing: Bobbing) {
@@ -1703,7 +1715,9 @@ impl Renderer {
             (None, None) => view,
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let bob = view_roll(self.view_roll) * camera_bob(self.view_bobbing, self.view_bob);
+        let bob = view_roll(self.view_roll)
+            * camera_bob(self.view_bobbing, self.view_bob)
+            * self.view_warp;
         let far = world_far(self.world.render_distance());
         let cull_view_proj = camera.view_proj_reaching(aspect, bob, far);
         let view_proj = camera.relative_view_proj_reaching(aspect, bob, far);
