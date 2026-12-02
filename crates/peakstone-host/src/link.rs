@@ -837,8 +837,11 @@ mod tests {
 
     #[test]
     fn skin_boxes_are_checked() {
-        let ok = skin_box(0, 0, -128, -72, 16, 16, 8, 40, 8).expect("valid");
-        assert_eq!((ok.part, ok.width, ok.u), (BodyPart::Head, 16, 40));
+        let ok = skin_box(0, 0, -128, -72, 16, 16, 8, 40, 8);
+        assert_eq!(
+            ok.map(|b| (b.part, b.width, b.u)),
+            Some((BodyPart::Head, 16, 40))
+        );
         assert_eq!(skin_box(6, 0, 0, 0, 16, 16, 16, 0, 0), None, "part");
         assert_eq!(skin_box(-1, 0, 0, 0, 16, 16, 16, 0, 0), None, "part");
         assert_eq!(skin_box(0, 0, 0, 0, 0, 16, 16, 0, 0), None, "empty");
