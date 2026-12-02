@@ -1,6 +1,6 @@
 # Open-source release: audit and plan
 
-Status: 2026-11-29. Founder decisions made: GPL-3.0, history kept, backend private, the public repo `Jan1k1/makoclient` becomes the main repo. Preparation is merged on the private `main` (#615, #618, #620). **No announcement yet:** the repo goes public and the website is deployed together on launch day, chosen by the founder.
+Status: 2026-11-29. Founder decisions made: GPL-3.0, history kept, backend private, the public repo `makoclient/makoclient` becomes the main repo. Preparation is merged on the private `main` (#615, #618, #620). **No announcement yet:** the repo goes public and the website is deployed together on launch day, chosen by the founder.
 
 Goal: release Mako Client for free under GPL-3.0, with no waitlist and no payment.
 
@@ -74,7 +74,7 @@ Done on 2026-11-29: edaontop agreed to GPL-3.0 (through the founder). "Gero Rabe
    - strip `services/`, the Feather files and the moved internal docs from all history;
    - rewrite author emails with a mailmap;
    - replace the LAN address.
-2. Create `Jan1k1/makoclient` (public) and push `main`. Then set the repository up:
+2. Create `makoclient/makoclient` (public) and push `main`. Then set the repository up:
    - require approval for workflow runs from outside contributors;
    - allow auto-merge;
    - protect `main`.
