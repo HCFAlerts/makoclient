@@ -245,7 +245,7 @@ pub(crate) enum Glyph {
     Peak,
     Person,
     People,
-    Brush,
+    Palette,
     Power,
 }
 
@@ -1642,10 +1642,12 @@ pub(crate) fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32
             person_icon(ui, p(0.45, -0.1), r * 0.7, w, color);
             person_icon(ui, p(-0.3, 0.05), r * 0.9, w, color);
         }
-        Glyph::Brush => {
-            ui.line(p(0.9, -0.9), p(0.05, 0.05), w * 1.4, color);
-            let tip = [p(0.05, 0.05), p(0.25, 0.25), p(-0.3, 0.9), p(-0.9, 0.9)];
-            poly(ui, &tip, w, color);
+        Glyph::Palette => {
+            ring(ui, (cx, cy), r, w, PI * 0.35, PI * 2.05, color);
+            ring(ui, p(0.75, 0.55), r * 0.45, w, PI * 0.73, PI * 1.67, color);
+            for (x, y) in [(-0.45, -0.35), (0.05, -0.55), (-0.5, 0.25)] {
+                dot(ui, p(x, y), r * 0.16);
+            }
         }
         Glyph::Power => {
             ring(

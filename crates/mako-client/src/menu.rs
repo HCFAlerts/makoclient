@@ -2586,7 +2586,7 @@ fn main_glyph(id: Action) -> Option<Glyph> {
         Action::Singleplayer => Some(Glyph::Person),
         Action::Multiplayer => Some(Glyph::People),
         Action::Store => Some(Glyph::Cart),
-        Action::Themes => Some(Glyph::Brush),
+        Action::Themes => Some(Glyph::Palette),
         _ => None,
     }
 }
