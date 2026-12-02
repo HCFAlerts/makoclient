@@ -141,6 +141,7 @@ pub struct ModConfig {
     nick_text: String,
     pub hud_editor: HudEditorSettings,
     pub menu_theme: MenuTheme,
+    pub button_style: ButtonStyle,
     pub wallpaper: Wallpaper,
     pub accent: u32,
     pub panel_opacity: f32,
@@ -172,6 +173,24 @@ impl MenuTheme {
             Self::Default => "graphite",
             Self::Sakura => "sakura",
             Self::Autumn => "autumn",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    #[default]
+    Vanilla,
+    Modern,
+}
+
+impl ButtonStyle {
+    pub const ALL: [Self; 2] = [Self::Vanilla, Self::Modern];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Vanilla => "Vanilla",
+            Self::Modern => "Modern",
         }
     }
 }
@@ -277,6 +296,7 @@ impl Default for ModConfig {
             nick_text: DEFAULT_NICK.to_string(),
             hud_editor: HudEditorSettings::default(),
             menu_theme: MenuTheme::default(),
+            button_style: ButtonStyle::default(),
             wallpaper: Wallpaper::default(),
             accent: DEFAULT_ACCENT,
             panel_opacity: 0.0,
@@ -424,6 +444,12 @@ impl ModConfig {
                 .find(|preset| preset.name() == theme)
                 .unwrap_or_default();
         }
+        if let Some(style) = root.get("button_style").and_then(Value::as_str) {
+            config.button_style = ButtonStyle::ALL
+                .into_iter()
+                .find(|preset| preset.name() == style)
+                .unwrap_or_default();
+        }
         if let Some(key) = root.get("wallpaper").and_then(Value::as_str) {
             config.wallpaper = Wallpaper::from_key(key).unwrap_or_default();
         }
@@ -547,6 +573,7 @@ impl ModConfig {
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
         root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
+        root.insert("button_style".into(), Value::from(self.button_style.name()));
         root.insert("wallpaper".into(), Value::from(self.wallpaper.key()));
         root.insert(
             "accent".into(),
@@ -1070,6 +1097,24 @@ mod tests {
         }
         let config = ModConfig::from_json("{\"menu_theme\": \"Sakura\"}").unwrap();
         assert_eq!(config.menu_theme, MenuTheme::Sakura);
+    }
+
+    #[test]
+    fn button_style_defaults_to_vanilla_and_rejects_unknown_names() {
+        assert_eq!(ModConfig::default().button_style, ButtonStyle::Vanilla);
+        let modern = ModConfig::from_json("{\"button_style\": \"Modern\"}").unwrap();
+        assert_eq!(modern.button_style, ButtonStyle::Modern);
+        for text in [
+            "{\"button_style\": \"Glass\"}",
+            "{\"button_style\": 3}",
+            "{}",
+        ] {
+            let config = ModConfig::from_json(text).unwrap();
+            assert_eq!(config.button_style, ButtonStyle::Vanilla, "{text}");
+        }
+        let text = modern.to_json();
+        assert!(text.contains("\"button_style\": \"Modern\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), modern);
     }
 
     #[test]

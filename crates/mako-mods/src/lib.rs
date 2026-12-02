@@ -30,7 +30,7 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use combo::Combo;
 pub use config::{
-    ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig,
+    ButtonStyle, ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig,
     PEAKSTONE_PREFIX, Placement, SettingValue, WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};

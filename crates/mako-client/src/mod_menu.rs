@@ -4,9 +4,9 @@ use std::time::Instant;
 use mako_import::HintState;
 use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_mods::{
-    BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
-    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
-    SettingValue, Wallpaper, codes_to_ampersand,
+    BUILTIN, ButtonStyle, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels,
+    KeyBind, KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS,
+    SettingKind, SettingValue, Wallpaper, codes_to_ampersand,
 };
 use mako_render::{Color, Renderer, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -432,6 +432,7 @@ enum Row {
     Wallpaper,
     Accent,
     PanelOpacity,
+    ButtonStyle,
     Blur,
     Guides,
     Snap,
@@ -451,6 +452,9 @@ impl Row {
             }
             Self::Accent => "The color of switches, sliders and highlights in the Mako menus.",
             Self::PanelOpacity => "How dark the menu window is. Lower shows more of the picture.",
+            Self::ButtonStyle => {
+                "Vanilla draws the title screen buttons like Minecraft. Modern draws rounded dark buttons."
+            }
             Self::Blur => "Softens the game behind open menus so the text is easier to read.",
             Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
             Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
@@ -533,6 +537,7 @@ impl Row {
             Self::Wallpaper => ("Wallpaper", "Blurred picture, or the title panorama"),
             Self::Accent => ("Accent color", "Color of switches and highlights"),
             Self::PanelOpacity => ("Panel opacity", "0 % shows only the picture"),
+            Self::ButtonStyle => ("Button style", "Title screen buttons"),
             Self::Blur => ("Blur behind menus", "Blur the game while a menu is open"),
             Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
             Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
@@ -580,14 +585,15 @@ impl Row {
     }
 }
 
-const GENERAL_ROWS: [Row; 5] = [
+const GENERAL_ROWS: [Row; 6] = [
     Row::Theme,
     Row::Wallpaper,
     Row::Accent,
     Row::PanelOpacity,
+    Row::ButtonStyle,
     Row::Blur,
 ];
-const APPEARANCE_ROWS: usize = 4;
+const APPEARANCE_ROWS: usize = 5;
 
 fn section_rows(section: Section) -> &'static [Row] {
     match section {
@@ -654,6 +660,7 @@ enum Hit {
     PeakstoneBind(usize, usize),
     Theme(MenuTheme),
     WallpaperMode(Wallpaper),
+    ButtonStyle(ButtonStyle),
     Preset(ColorTarget, usize),
     Swatch(ColorTarget),
     Slider(SliderTarget),
@@ -739,6 +746,7 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::Slider(SliderTarget::PanelOpacity) => Some(Help::Row(Row::PanelOpacity)),
         Hit::Theme(_) => Some(Help::Row(Row::Theme)),
         Hit::WallpaperMode(_) => Some(Help::Row(Row::Wallpaper)),
+        Hit::ButtonStyle(_) => Some(Help::Row(Row::ButtonStyle)),
         Hit::Preset(ColorTarget::Accent, _) | Hit::Swatch(ColorTarget::Accent) => {
             Some(Help::Row(Row::Accent))
         }
@@ -809,6 +817,7 @@ impl Hit {
                 | Self::Cape(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
+                | Self::ButtonStyle(_)
                 | Self::Preset(..)
                 | Self::Swatch(_)
                 | Self::KeyChip(..)
@@ -3710,6 +3719,10 @@ impl ModMenu {
                 mods.config.wallpaper = mode;
                 mods.save();
             }
+            Hit::ButtonStyle(style) => {
+                mods.config.button_style = style;
+                mods.save();
+            }
             Hit::Preset(target, n) => {
                 let color = ACCENTS[n.min(ACCENTS.len() - 1)];
                 let alpha = target.get(mods) & 0xff;
@@ -5909,6 +5922,17 @@ impl ModMenu {
                 let text = format!("{:.0}%", mods.config.panel_opacity * 100.0);
                 let value = self.slider_value(SliderTarget::PanelOpacity, mods);
                 self.slider(ui, track, SliderTarget::PanelOpacity, value, &text);
+            }
+            Row::ButtonStyle => {
+                let seg = Self::right_control(rect, 110.0, 14.0);
+                let styles = ButtonStyle::ALL.map(|style| {
+                    (
+                        Hit::ButtonStyle(style),
+                        style.name(),
+                        mods.config.button_style == style,
+                    )
+                });
+                self.segmented(ui, seg, &styles);
             }
             Row::Blur | Row::Guides | Row::Snap => {
                 let (hit, on) = match row {

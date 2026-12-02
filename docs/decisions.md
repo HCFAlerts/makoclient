@@ -324,3 +324,4 @@ Add every new decision here, with the date.
 | 2026-12-02 | A third menu theme, Autumn, with the founder's autumn wallpaper | The founder provided a new wallpaper; Autumn is added next to Default and Sakura | [images/wallpapers/README.md](images/wallpapers/README.md) |
 | 2026-12-02 | The repository moved from the founder's personal account to the GitHub organization `makoclient` (`makoclient/makoclient`). Old links redirect | Mako has many repositories (client, Peakstone, website, bot, later the backend) and should not depend on one personal account | |
 | 2026-12-02 | Title screen: Singleplayer, Multiplayer, Store \| Themes, bottom icon bar; readable UI font | Founder: more readable, Lunar-like layout | [15-in-game-ui.md](15-in-game-ui.md) |
+| 2026-12-02 | Title screen buttons are vanilla style by default; Modern is an option on the Themes page | Founder: keep vanilla buttons by default | [15-in-game-ui.md](15-in-game-ui.md) |

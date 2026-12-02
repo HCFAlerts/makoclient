@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use mako_assets::{Image, MinecraftDir};
 use mako_auth::channel::{AccountInfo, AddProgress, MAX_LISTED_ACCOUNTS};
 use mako_integrated_server::Saves;
+use mako_mods::ButtonStyle;
 use mako_render::{Renderer, Ui, Weight, rgb, rgba};
 use mako_world::SkinModel;
 use serde::{Deserialize, Serialize};
@@ -68,12 +69,7 @@ const CROSS: i32 = 7;
 const YES_NO_W: f32 = 150.0;
 const YELLOW: u32 = 0xffff55;
 const PROFILE_GAP: f32 = 6.0;
-const MAIN_W: f32 = 230.0;
-const MAIN_H: f32 = 26.0;
-const MAIN_GAP: f32 = 6.0;
 const MAIN_RADIUS: f32 = 5.0;
-const ICON_BUTTON: f32 = 24.0;
-const ICON_GAP: f32 = 8.0;
 const BAR_MARGIN: f32 = 12.0;
 const LOGO_SIZE: f32 = 26.0;
 const LOGO_GAP: f32 = 16.0;
@@ -87,6 +83,31 @@ const BAR: [(&str, Action); 4] = [
     ("Options", Action::Options),
     ("Quit Game", Action::Quit),
 ];
+
+#[derive(Debug, Clone, Copy)]
+struct TitleMetrics {
+    width: f32,
+    height: f32,
+    gap: f32,
+    icon: f32,
+    icon_gap: f32,
+}
+
+const MODERN_METRICS: TitleMetrics = TitleMetrics {
+    width: 230.0,
+    height: 26.0,
+    gap: 6.0,
+    icon: 24.0,
+    icon_gap: 8.0,
+};
+
+const VANILLA_METRICS: TitleMetrics = TitleMetrics {
+    width: 200.0,
+    height: BUTTON_H,
+    gap: 4.0,
+    icon: BUTTON_H,
+    icon_gap: 4.0,
+};
 
 struct TitleLayout {
     width: f32,
@@ -330,6 +351,7 @@ pub struct Menu {
     import_offer: Option<String>,
     safe_mode_notice: bool,
     accounts_available: bool,
+    button_style: ButtonStyle,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -524,6 +546,7 @@ impl Menu {
             import_offer: None,
             safe_mode_notice: false,
             accounts_available: false,
+            button_style: ButtonStyle::default(),
         }
     }
 
@@ -602,6 +625,17 @@ impl Menu {
 
     pub fn set_panorama(&mut self, active: bool) {
         self.panorama = active;
+    }
+
+    pub fn set_button_style(&mut self, style: ButtonStyle) {
+        self.button_style = style;
+    }
+
+    fn metrics(&self) -> TitleMetrics {
+        match self.button_style {
+            ButtonStyle::Vanilla => VANILLA_METRICS,
+            ButtonStyle::Modern => MODERN_METRICS,
+        }
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -962,10 +996,11 @@ impl Menu {
                 let layout = self.title_layout((w, h));
                 let width = layout.width;
                 let left = cx - width / 2.0;
-                let half = (width - MAIN_GAP) / 2.0;
-                let row = |i: f32| layout.buttons_top + i * (MAIN_H + MAIN_GAP);
+                let metrics = self.metrics();
+                let half = (width - metrics.gap) / 2.0;
+                let row = |i: f32| layout.buttons_top + i * (metrics.height + metrics.gap);
                 let big = |x: f32, y: f32, width: f32, label: &'static str, id| Item {
-                    rect: Rect::new(x, y, width, MAIN_H),
+                    rect: Rect::new(x, y, width, metrics.height),
                     label: Cow::Borrowed(label),
                     enabled: true,
                     id,
@@ -982,14 +1017,15 @@ impl Menu {
                         Action::Themes,
                     ),
                 ];
-                let bar_w = BAR.len() as f32 * ICON_BUTTON + (BAR.len() - 1) as f32 * ICON_GAP;
+                let bar_w =
+                    BAR.len() as f32 * metrics.icon + (BAR.len() - 1) as f32 * metrics.icon_gap;
                 for (i, (label, id)) in BAR.into_iter().enumerate() {
                     items.push(Item {
                         rect: Rect::new(
-                            cx - bar_w / 2.0 + i as f32 * (ICON_BUTTON + ICON_GAP),
+                            cx - bar_w / 2.0 + i as f32 * (metrics.icon + metrics.icon_gap),
                             layout.bar_top,
-                            ICON_BUTTON,
-                            ICON_BUTTON,
+                            metrics.icon,
+                            metrics.icon,
                         ),
                         label: Cow::Borrowed(label),
                         enabled: true,
@@ -1350,9 +1386,10 @@ impl Menu {
         } else {
             self.profile_top()
         };
-        let bar_top = h - BAR_MARGIN - ICON_BUTTON;
+        let metrics = self.metrics();
+        let bar_top = h - BAR_MARGIN - metrics.icon;
         let bottom = bar_top - 8.0;
-        let buttons = 3.0 * MAIN_H + 2.0 * MAIN_GAP;
+        let buttons = 3.0 * metrics.height + 2.0 * metrics.gap;
         let room = bottom - top - buttons;
         let fitted = ((room - LOGO_GAP - 8.0) / mako_render::ui::LINE_HEIGHT).min(LOGO_SIZE);
         let logo_size = if fitted >= 8.0 { fitted } else { 0.0 };
@@ -1363,7 +1400,7 @@ impl Menu {
         };
         let start = top + ((room - logo) * 0.45).max(0.0);
         TitleLayout {
-            width: (w - 24.0).clamp(0.0, MAIN_W),
+            width: (w - 24.0).clamp(0.0, metrics.width),
             logo_top: start,
             logo_size,
             buttons_top: (start + logo).floor(),
@@ -2312,10 +2349,22 @@ impl Menu {
             }
         }
         let mut tip = None;
+        let vanilla = self.button_style == ButtonStyle::Vanilla;
         for item in self.items(size) {
             let hover = item.rect.contains(self.cursor);
             if title && item.id == Action::Accounts {
                 profile_chip::draw(ui, font, item.rect, &self.profile, self.cursor);
+            } else if title
+                && vanilla
+                && let Some(glyph) = bar_glyph(item.id)
+            {
+                widgets::button(ui, font, item.rect, "", true, self.cursor);
+                vanilla_bar_icon(ui, item.rect, glyph, hover);
+                if hover {
+                    tip = Some((item.rect, item.label));
+                }
+            } else if title && vanilla && main_glyph(item.id).is_some() {
+                widgets::button(ui, font, item.rect, &item.label, item.enabled, self.cursor);
             } else if title && let Some(glyph) = main_glyph(item.id) {
                 main_button(ui, item.rect, glyph, &item.label, hover);
             } else if title && let Some(glyph) = bar_glyph(item.id) {
@@ -2345,7 +2394,16 @@ impl Menu {
             }
         }
         if let Some((rect, label)) = tip {
-            bar_tooltip(ui, rect, &label);
+            if vanilla {
+                let spans = [Span {
+                    text: label.to_string(),
+                    color: rgb(WHITE),
+                    format: Default::default(),
+                }];
+                draw_tooltip(ui, font, &spans, self.cursor);
+            } else {
+                bar_tooltip(ui, rect, &label);
+            }
         }
     }
 
@@ -2645,6 +2703,12 @@ fn bar_button(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool, danger: bool) 
         glass(ui, rect, hover);
     }
     let color = rgba(WHITE, if hover { 1.0 } else { 0.85 });
+    let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    glyph_icon(ui, glyph, center, rect.w * 0.25, color);
+}
+
+fn vanilla_bar_icon(ui: &mut Ui, rect: Rect, glyph: Glyph, hover: bool) {
+    let color = rgb(if hover { 0xffffa0 } else { 0xe0e0e0 });
     let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     glyph_icon(ui, glyph, center, rect.w * 0.25, color);
 }
@@ -3333,6 +3397,18 @@ mod tests {
     }
 
     #[test]
+    fn title_buttons_are_vanilla_sized_by_default_and_bigger_in_the_modern_style() {
+        let size = (427.0, 240.0);
+        let mut m = menu();
+        assert_eq!(m.button_style, ButtonStyle::Vanilla);
+        let sing = m.items(size).remove(0).rect;
+        assert_eq!((sing.w, sing.h), (200.0, BUTTON_H));
+        m.set_button_style(ButtonStyle::Modern);
+        let sing = m.items(size).remove(0).rect;
+        assert_eq!((sing.w, sing.h), (230.0, 26.0));
+    }
+
+    #[test]
     fn title_has_big_buttons_a_store_and_themes_row_and_a_bottom_icon_bar() {
         let lang = Arc::new(Translations::default());
         for size in [
@@ -3341,8 +3417,14 @@ mod tests {
             (480.0, 270.0),
             (854.0, 480.0),
         ] {
-            for accounts in [false, true] {
+            for (accounts, style) in [
+                (false, ButtonStyle::Vanilla),
+                (true, ButtonStyle::Vanilla),
+                (false, ButtonStyle::Modern),
+                (true, ButtonStyle::Modern),
+            ] {
                 let mut m = menu();
+                m.set_button_style(style);
                 m.set_accounts_available(accounts);
                 let items = m.items(size);
                 let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
@@ -3360,7 +3442,8 @@ mod tests {
                     ]
                 );
                 let r: Vec<Rect> = items.iter().map(|i| i.rect).collect();
-                assert_eq!(r[1].y - r[0].y, MAIN_H + MAIN_GAP);
+                let metrics = m.metrics();
+                assert_eq!(r[1].y - r[0].y, metrics.height + metrics.gap);
                 assert_eq!(r[2].y, r[3].y);
                 assert_eq!(r[2].x, r[0].x);
                 assert_eq!(r[3].x + r[3].w, r[0].x + r[0].w);
