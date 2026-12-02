@@ -185,9 +185,7 @@ function page(name) {
 }
 
 function settingInputs() {
-  return document.querySelectorAll(
-    "#settings-form input, #version-settings input, #version-settings select",
-  );
+  return document.querySelectorAll("#settings-form input, #settings-form select");
 }
 
 function fillSettings(includeName = true) {
@@ -195,7 +193,6 @@ function fillSettings(includeName = true) {
   const preferences = state.preferences;
   if (includeName) $("#player-name").value = preferences.player_name;
   $("#checker").checked = preferences.checker;
-  $("#instance-checker").checked = preferences.checker;
   $("#instance-vsync").checked = preferences.vertical_sync ?? true;
   $("#auto-update").checked = preferences.auto_update;
   $("#crash-reports").checked = preferences.crash_reports ?? true;
@@ -218,14 +215,7 @@ function fillSelect(select, choices, value) {
 }
 
 function fillLaunchSettings() {
-  const { graphics_api, start_server, keep_open } = state.preferences;
-  const apis = state.catalogue.graphics_apis;
-  $("#version-graphics-api-row").hidden = apis.length === 0;
-  fillSelect(
-    $("#version-graphics-api"),
-    [["", "Auto"], ...apis.map((api) => [api, API_NAMES[api]])],
-    graphics_api ?? "",
-  );
+  const { start_server, keep_open } = state.preferences;
   const servers = savedServers.map(({ name, address }) => [
     address,
     name || address,
@@ -251,7 +241,7 @@ function syncStateLabels() {
 }
 
 function settingsFeedback(message, tone = "") {
-  for (const feedback of [$("#settings-feedback"), $("#instance-feedback")]) {
+  for (const feedback of [$("#settings-feedback")]) {
     feedback.textContent = message;
     feedback.dataset.tone = tone;
   }
@@ -398,7 +388,7 @@ function updateSession() {
   maybeShowCrash();
   renderUpdate();
   for (const input of settingInputs()) {
-    const devOnly = ["player-name", "checker", "instance-checker"].includes(
+    const devOnly = ["player-name", "checker"].includes(
       input.id,
     );
     input.disabled =
@@ -624,9 +614,6 @@ $("#game-version").addEventListener("click", () => {
   versionDialog.showModal();
   $("#version-list [aria-current=true]")?.focus();
 });
-$("#version-settings").addEventListener("submit", (event) =>
-  event.preventDefault(),
-);
 $("#close-versions").addEventListener("click", () => versionDialog.close());
 $("#version-back").addEventListener("click", () => {
   const line = $("#version-exact").dataset.line;
@@ -758,7 +745,6 @@ function showVersionLine(line) {
   poster.classList.toggle("soon", !ready);
   fitArt(poster);
   exact.hidden = versions.length === 1;
-  $("#version-settings").hidden = !ready;
   $("#version-detail").classList.toggle("upcoming", !ready);
   $("#version-note").hidden = ready;
   exact.dataset.line = line;
@@ -962,7 +948,6 @@ function renderAccount() {
   const busy =
     pending === "sign_in" || ["starting", "checking"].includes(current.phase);
   $("#checker-setting").hidden = !current.dev_build;
-  $("#instance-checker-setting").hidden = !current.dev_build;
   $("#player-name-setting").hidden = !current.dev_build;
 
   const button = $("#account-button");
@@ -1620,10 +1605,7 @@ $("#crash-open").addEventListener("click", async () => {
 });
 $("#close-crash").addEventListener("click", () => crashDialog.close());
 
-$("#instance-settings").addEventListener("click", () => {
-  showVersionLine(versionLine(state.preferences.game_version));
-  versionDialog.showModal();
-});
+$("#instance-settings").addEventListener("click", () => page("settings"));
 
 for (const dialog of document.querySelectorAll("dialog")) {
   if (
@@ -1927,7 +1909,6 @@ $("#send-nothing").addEventListener("click", () =>
 
 const settings = {
   checker: ["checker", "checker textures"],
-  "instance-checker": ["checker", "checker textures"],
   "instance-vsync": ["vertical_sync", "vertical sync"],
   "auto-update": ["auto_update", "automatic updates"],
   "crash-reports": ["crash_reports", "crash reports"],
@@ -1942,7 +1923,6 @@ for (const [id, [key, label]] of Object.entries(settings)) {
   });
 }
 for (const [id, key, label, read] of [
-  ["version-graphics-api", "graphics_api", "the graphics API", (v) => v || null],
   ["start-server", "start_server", "where PLAY starts", (v) => v || null],
   ["keep-open", "keep_open", "the launcher window", (v) => v === "keep"],
 ]) {

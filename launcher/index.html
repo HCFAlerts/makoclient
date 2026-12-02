@@ -209,7 +209,7 @@
               <span data-icon="log"></span><span>Client Log</span>
             </button>
             <button id="instance-settings" class="hero-pill" type="button">
-              <span data-icon="sliders"></span><span>Instance Settings</span>
+              <span data-icon="sliders"></span><span>Game Settings</span>
             </button>
           </div>
         </div>
@@ -362,6 +362,35 @@
               >
             </div>
           </fieldset>
+          <h2 class="settings-group" id="game-heading">Game</h2>
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="start-server">Start in<button class="info-tip" type="button" aria-label="More about Start in" aria-expanded="false" data-info="Choose where the PLAY button takes you: the main menu, or straight into a saved server."><span data-icon="info"></span></button></label>
+              <small>Where PLAY takes you</small>
+            </div>
+            <select id="start-server" class="select"></select>
+          </div>
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="keep-open">Launcher while playing<button class="info-tip" type="button" aria-label="More about the launcher window" aria-expanded="false" data-info="Hide closes the launcher window while the game runs and brings it back when the game closes. Keep open leaves it on screen."><span data-icon="info"></span></button></label>
+              <small>Comes back when the game closes</small>
+            </div>
+            <select id="keep-open" class="select">
+              <option value="hide">Hide</option>
+              <option value="keep">Keep open</option>
+            </select>
+          </div>
+          <label class="setting-card" for="instance-vsync">
+            <div class="setting-head">
+              <span>Vertical sync<button class="info-tip" type="button" aria-label="More about vertical sync" aria-expanded="false" data-info="Locks the frame rate to your monitor refresh rate. This stops screen tearing and saves power, but caps your FPS and can add a little input delay. Turn it off for the highest FPS."><span data-icon="info"></span></button></span>
+              <small>Match the frame rate to your monitor</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="instance-vsync" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
           <h2 class="settings-group" id="video-heading">Video</h2>
           <div class="setting-card quick-setup-card">
             <div class="setting-head">
@@ -817,40 +846,6 @@
           role="listbox"
           aria-label="Exact Minecraft version"
         ></ul>
-        <form class="version-settings" id="version-settings">
-          <h3>Game settings</h3>
-          <label class="option-row" for="start-server">
-            <span>Start in<button class="info-tip" type="button" aria-label="More about Start in" aria-expanded="false" data-info="Choose where the PLAY button takes you: the main menu, or straight into a saved server."><span data-icon="info"></span></button><small>Where PLAY takes you</small></span>
-            <select id="start-server"></select>
-          </label>
-          <label class="option-row" for="version-graphics-api" id="version-graphics-api-row">
-            <span>Graphics API<button class="info-tip" type="button" aria-label="More about the graphics API" aria-expanded="false" data-info="The way the game talks to your graphics card. Automatic tries a safe order. If the game crashes or looks wrong, try another one. The choices depend on your system."><span data-icon="info"></span></button><small>Auto suits most computers</small></span>
-            <select id="version-graphics-api"></select>
-          </label>
-          <label class="option-row" for="keep-open">
-            <span
-              >Launcher while playing<button class="info-tip" type="button" aria-label="More about the launcher window" aria-expanded="false" data-info="Hide closes the launcher window while the game runs and brings it back when the game closes. Keep open leaves it on screen."><span data-icon="info"></span></button><small>Comes back when the game closes</small></span
-            >
-            <select id="keep-open">
-              <option value="hide">Hide</option>
-              <option value="keep">Keep open</option>
-            </select>
-          </label>
-          <label class="option-row" for="instance-vsync">
-            <span>Vertical sync<button class="info-tip" type="button" aria-label="More about vertical sync" aria-expanded="false" data-info="Locks the frame rate to your monitor refresh rate. This stops screen tearing and saves power, but caps your FPS and can add a little input delay. Turn it off for the highest FPS."><span data-icon="info"></span></button><small>Match the frame rate to your monitor</small></span>
-            <input type="checkbox" id="instance-vsync" />
-          </label>
-          <label
-            class="option-row"
-            for="instance-checker"
-            id="instance-checker-setting"
-            hidden
-          >
-            <span>Checker textures<small>Test textures instead of the Minecraft ones</small></span>
-            <input type="checkbox" id="instance-checker" />
-          </label>
-          <p class="instance-feedback" id="instance-feedback" role="status"></p>
-        </form>
       </div>
     </dialog>
     <dialog id="log-dialog" class="drawer" aria-labelledby="log-title">
