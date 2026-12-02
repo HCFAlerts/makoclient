@@ -43,6 +43,38 @@ pub struct PlayerCosmetics {
     pub cape: Option<String>,
 }
 
+/// Something the in-game Store can sell: the item, the price as display text and the Stripe payment link address.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StoreOffer {
+    pub item: String,
+    pub price: String,
+    pub url: String,
+}
+
+const MAX_OFFERS: usize = 32;
+const MAX_PRICE_LEN: usize = 16;
+const CHECKOUT: &str = "https://buy.stripe.com/";
+
+impl StoreOffer {
+    fn valid(&self) -> bool {
+        valid_item(&self.item)
+            && (1..=MAX_PRICE_LEN).contains(&self.price.chars().count())
+            && !self.price.chars().any(char::is_control)
+            && self.url.len() <= 256
+            && self.url.strip_prefix(CHECKOUT).is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            })
+    }
+}
+
+#[derive(Deserialize)]
+struct StoreReply {
+    offers: Vec<StoreOffer>,
+}
+
 #[derive(Deserialize)]
 struct EquipReply {
     equipped: Equipped,
@@ -233,6 +265,19 @@ impl Auth {
             },
             status => Err(status_error(status)),
         }
+    }
+
+    /// The Store's offers (`GET /v1/store`). Offers that are not a plain Stripe payment link are dropped.
+    pub fn backend_store(&self) -> Result<Vec<StoreOffer>, AuthError> {
+        let url = format!("{}/v1/store", self.endpoints().backend);
+        let reply = self.send(self.http().get(url))?;
+        if !reply.status.is_success() {
+            return Err(status_error(reply.status.as_u16()));
+        }
+        let StoreReply { mut offers } = reply.json(BACKEND)?;
+        offers.truncate(MAX_OFFERS);
+        offers.retain(StoreOffer::valid);
+        Ok(offers)
     }
 
     pub fn backend_lookup(&self, uuids: &[String]) -> Result<Vec<PlayerCosmetics>, AuthError> {
@@ -598,5 +643,28 @@ mod tests {
             auth(&server).backend_lookup(&[UUID.to_string()]),
             Err(AuthError::RateLimited)
         );
+    }
+    #[test]
+    fn store_offers_keep_only_stripe_payment_links() {
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({"offers": [
+                    {"item": "mako_storm", "price": "€2.99", "url": "https://buy.stripe.com/abc_123"},
+                    {"item": "mako_koi", "price": "€2.99", "url": "https://evil.example/pay"},
+                    {"item": "Bad Item", "price": "€2.99", "url": "https://buy.stripe.com/x"},
+                    {"item": "mako_abyss", "price": "", "url": "https://buy.stripe.com/y"}
+                ]}),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_store(),
+            Ok(vec![StoreOffer {
+                item: "mako_storm".into(),
+                price: "€2.99".into(),
+                url: "https://buy.stripe.com/abc_123".into(),
+            }])
+        );
+        assert_eq!(server.paths(), ["GET /v1/store"]);
     }
 }
