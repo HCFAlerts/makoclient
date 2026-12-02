@@ -21,10 +21,10 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
+use mako_render::first_person::{Bobbing, HandUse, camera_bob, nausea_warp, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
-use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView};
+use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView, PortalView, portal_alpha};
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
     FrameContent, Frustum, HandArm, INVENTORY_MODEL_SCALE, LabelStyle, Lighting, MapCard,
@@ -98,6 +98,10 @@ use crate::pickup::Flights;
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, SaveFlush, WorldSave};
+use crate::screen_effects::{
+    NAUSEA_EFFECT, PortalTimer, VIGNETTE_START, inside_block, touches_portal, vignette_probe_y,
+    vignette_step,
+};
 use crate::screenshot;
 use crate::screenshot_actions::{self, ScreenshotActions};
 use crate::screenshot_panel::{Outcome, ScreenshotPanel};
@@ -286,6 +290,8 @@ pub struct App {
     own_burning: bool,
     chat_style: ChatStyle,
     fire_ticks: f64,
+    portal: PortalTimer,
+    vignette: f32,
     input: Input,
     grabbed: bool,
     clicker: Clicker,
@@ -695,7 +701,7 @@ struct ClientAssets {
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     underwater: Option<Image>,
-    overlays: [Option<Image>; 2],
+    overlays: [Option<Image>; 4],
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
 }
@@ -791,8 +797,7 @@ impl ClientAssets {
         {
             log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
         }
-        let [fire, pumpkin] = &self.overlays;
-        renderer.set_screen_overlay_textures(fire.as_ref(), pumpkin.as_ref());
+        renderer.set_screen_overlay_textures(&self.overlays);
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
         {
@@ -1164,6 +1169,8 @@ impl App {
             own_burning: false,
             chat_style: ChatStyle::default(),
             fire_ticks: 0.0,
+            portal: PortalTimer::default(),
+            vignette: VIGNETTE_START,
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
@@ -2181,6 +2188,8 @@ impl App {
         self.self_model.clear();
         self.view_bob.reset();
         self.view_hurt.reset();
+        self.portal.reset();
+        self.vignette = VIGNETTE_START;
         self.day = DayClock::default();
         self.server_day = None;
         self.dimension = Dimension::default();
@@ -3108,6 +3117,7 @@ impl App {
         let hand = &mut self.hand;
         let view_bob = &mut self.view_bob;
         let view_hurt = &mut self.view_hurt;
+        let portal = &mut self.portal;
         let needles = &mut self.needles;
         let overworld = self.dimension == Dimension::Overworld;
         let riding = self.sim.ride.is_some();
@@ -3135,6 +3145,15 @@ impl App {
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
                     world.effects.tick();
+                    portal.tick(
+                        touches_portal([player.x, player.y, player.z], |x, y, z| {
+                            world.block(x, y, z).id()
+                        }),
+                        world
+                            .effects
+                            .get(NAUSEA_EFFECT)
+                            .map(|effect| effect.duration),
+                    );
                     world.inventory.tick_pop();
                     needles.tick(&NeedleView {
                         x: player.x,
@@ -3798,10 +3817,55 @@ impl App {
             .world
             .inventory
             .slot(mako_world::inventory::ARMOR_START);
+        let block = (first && self.gamemode != 3)
+            .then(|| {
+                let eye = self.camera.position.to_array().map(f64::from);
+                inside_block(
+                    eye,
+                    |x, y, z| self.world.block(x, y, z).id(),
+                    mako_physics::is_opaque_cube,
+                )
+            })
+            .flatten()
+            .and_then(|[x, y, z]| self.particles.block_rect(self.world.block(x, y, z)));
+        let gui = !self.hud.hidden;
+        let vignette = if gui && self.game_options.fancy_graphics {
+            let [x, y, z] = self.own_position();
+            let light = self.brightness_at([
+                x.floor() as i32,
+                vignette_probe_y(y).floor() as i32,
+                z.floor() as i32,
+            ]);
+            self.vignette = vignette_step(self.vignette, light);
+            Some(self.vignette)
+        } else {
+            None
+        };
+        let nausea = self.world.effects.get(NAUSEA_EFFECT).is_some();
+        let progress = self.portal.sample(self.sim.alpha() as f32);
+        let portal = (gui && !nausea && progress > 0.0).then(|| PortalView {
+            frame: self.fire_ticks as u64,
+            alpha: portal_alpha(progress),
+        });
         OverlayView {
             fire,
-            pumpkin: first && !self.hud.hidden && helmet.is_some_and(|stack| stack.item == PUMPKIN),
+            pumpkin: first && gui && helmet.is_some_and(|stack| stack.item == PUMPKIN),
+            block,
+            vignette,
+            portal,
         }
+    }
+
+    fn view_warp_sample(&self) -> Mat4 {
+        if !(self.in_game && self.physics_active()) {
+            return Mat4::IDENTITY;
+        }
+        let nausea = self.world.effects.get(NAUSEA_EFFECT).is_some();
+        nausea_warp(
+            self.portal.sample(self.sim.alpha() as f32),
+            (self.fire_ticks % 360.0) as f32,
+            nausea,
+        )
     }
 
     fn water_view(&self, sky: &SkyState) -> Option<mako_render::water_overlay::WaterView> {
@@ -5058,7 +5122,8 @@ impl App {
             w as f32 / h.max(1) as f32
         });
         let eye = view_roll(self.view_roll_sample())
-            * camera_bob(self.game_options.view_bobbing, self.view_bob_sample());
+            * camera_bob(self.game_options.view_bobbing, self.view_bob_sample())
+            * self.view_warp_sample();
         camera.view_proj_with(aspect, eye)
     }
 
@@ -7760,6 +7825,7 @@ impl App {
         self.push_shadows(&mut shadows, render_camera.position);
         let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
+        let warp = self.view_warp_sample();
         let hand_fov_scale = if self.in_game && self.sim.is_active() {
             self.view_fov_scale()
         } else {
@@ -7822,6 +7888,7 @@ impl App {
         *gfx.renderer.shadows_mut() = shadows;
         gfx.renderer.set_view_bob(bobbing);
         gfx.renderer.set_view_roll(roll);
+        gfx.renderer.set_view_warp(warp);
         gfx.renderer.set_hand_fov_scale(hand_fov_scale);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);

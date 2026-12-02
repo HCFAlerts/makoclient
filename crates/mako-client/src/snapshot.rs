@@ -646,6 +646,66 @@ fn sky_extras(name: Option<&str>) -> SkyState {
     state
 }
 
+const OVERLAY_SCENES: [&str; 6] = [
+    "overlay-fire",
+    "overlay-pumpkin",
+    "overlay-block",
+    "overlay-vignette",
+    "overlay-portal",
+    "overlay-nausea",
+];
+const OVERLAY_FIRE_FRAME: u64 = 3;
+const OVERLAY_PORTAL_FRAME: u64 = 5;
+const OVERLAY_PORTAL_PROGRESS: f32 = 0.6;
+const OVERLAY_NAUSEA_PROGRESS: f32 = 1.0;
+const OVERLAY_WARP_TICKS: f32 = 14.0;
+const OVERLAY_VIGNETTE: f32 = 0.9;
+const STONE: u16 = 1;
+
+fn overlay_scene(renderer: &mut Renderer, atlas: &mako_assets::BlockAtlas, name: &str) {
+    use mako_render::first_person::nausea_warp;
+    use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView, PortalView};
+    let images = mako_assets::MinecraftDir::locate()
+        .and_then(|dir| dir.version("1.8.9"))
+        .map(|mut jar| jar.screen_overlay_textures());
+    match images {
+        Ok(images) => renderer.set_screen_overlay_textures(&images),
+        Err(error) => log::warn!("cannot load the overlay textures: {error}"),
+    }
+    let mut view = OverlayView::default();
+    match name {
+        "overlay-fire" => {
+            view.fire = Some(FireView {
+                frame: OVERLAY_FIRE_FRAME,
+                drop: 0.0,
+                alpha: FIRE_ALPHA,
+            })
+        }
+        "overlay-pumpkin" => view.pumpkin = true,
+        "overlay-block" => {
+            view.block = mako_render::BlockTiles::new(atlas).rect(BlockState::new(STONE, 0))
+        }
+        "overlay-vignette" => view.vignette = Some(OVERLAY_VIGNETTE),
+        "overlay-portal" => {
+            view.portal = Some(PortalView {
+                frame: OVERLAY_PORTAL_FRAME,
+                alpha: mako_render::screen_overlay::portal_alpha(OVERLAY_PORTAL_PROGRESS),
+            });
+            renderer.set_view_warp(nausea_warp(
+                OVERLAY_PORTAL_PROGRESS,
+                OVERLAY_WARP_TICKS,
+                false,
+            ));
+        }
+        _ => renderer.set_view_warp(nausea_warp(
+            OVERLAY_NAUSEA_PROGRESS,
+            OVERLAY_WARP_TICKS,
+            true,
+        )),
+    }
+    renderer.set_screen_overlay(view);
+}
+
 fn biome_scene(name: Option<&str>) -> Option<u8> {
     match name? {
         "biome-desert" => Some(2),
@@ -2868,6 +2928,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_rain_columns(&columns, FANCY_RADIUS);
         renderer.set_bolts(state.bolts());
         renderer.set_weather(state.view());
+    }
+    if let Some(name) = scene.name.filter(|name| OVERLAY_SCENES.contains(name)) {
+        overlay_scene(&mut renderer, &atlas, name);
     }
     if let Some(cloud) = cloud_scene(scene.name) {
         renderer.set_sky_state(SkyState {

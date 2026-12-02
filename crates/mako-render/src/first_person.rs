@@ -110,6 +110,32 @@ pub fn view_roll(degrees: f32) -> Mat4 {
     }
 }
 
+const WARP_PORTAL_SPIN: f32 = 20.0;
+const WARP_NAUSEA_SPIN: f32 = 7.0;
+const WARP_BASE: f32 = 5.0;
+const WARP_SHRINK: f32 = 0.04;
+
+pub fn warp_squash(strength: f32) -> f32 {
+    let squash = WARP_BASE / (strength * strength + WARP_BASE) - strength * WARP_SHRINK;
+    squash * squash
+}
+
+pub fn nausea_warp(strength: f32, ticks: f32, nausea: bool) -> Mat4 {
+    if strength <= 0.0 {
+        return Mat4::IDENTITY;
+    }
+    let spin = if nausea {
+        WARP_NAUSEA_SPIN
+    } else {
+        WARP_PORTAL_SPIN
+    };
+    let axis = Vec3::new(0.0, 1.0, 1.0).normalize();
+    let angle = (ticks * spin).to_radians();
+    Mat4::from_axis_angle(axis, angle)
+        * Mat4::from_scale(Vec3::new(1.0 / warp_squash(strength), 1.0, 1.0))
+        * Mat4::from_axis_angle(axis, -angle)
+}
+
 pub fn camera_bob(enabled: bool, bobbing: Bobbing) -> Mat4 {
     if enabled {
         bob_matrix(bobbing)
@@ -644,6 +670,29 @@ mod tests {
         let turned = view_roll(90.0).transform_point3(Vec3::X);
         assert!((turned - Vec3::Y).length() < 1e-5, "{turned}");
         assert!((view_roll(30.0).transform_point3(Vec3::Z) - Vec3::Z).length() < 1e-6);
+    }
+
+    #[test]
+    fn the_warp_is_off_at_zero_and_stretches_the_view_sideways_as_it_grows() {
+        assert_eq!(nausea_warp(0.0, 12.0, true), Mat4::IDENTITY);
+        assert!((warp_squash(0.0) - 1.0).abs() < 1e-6);
+        let full = warp_squash(1.0);
+        assert!((full - (5.0f32 / 6.0 - 0.04).powi(2)).abs() < 1e-6);
+        assert!(warp_squash(0.5) > full);
+        let along = nausea_warp(1.0, 0.0, false).transform_vector3(Vec3::X);
+        assert!((along.x - 1.0 / full).abs() < 1e-5, "{along}");
+        let spun = nausea_warp(1.0, 3.0, false);
+        assert!((spun.determinant() - 1.0 / full).abs() < 1e-4);
+        assert!(spun.transform_vector3(Vec3::new(0.0, 1.0, -1.0)).length() > 0.0);
+    }
+
+    #[test]
+    fn nausea_spins_slower_than_the_portal() {
+        let portal = nausea_warp(0.5, 10.0, false);
+        let nausea = nausea_warp(0.5, 10.0, true);
+        assert_ne!(portal, nausea);
+        let slowed = nausea_warp(0.5, 10.0 * 20.0 / 7.0, false);
+        assert!((slowed - nausea).abs_diff_eq(Mat4::ZERO, 1e-4));
     }
 
     #[test]

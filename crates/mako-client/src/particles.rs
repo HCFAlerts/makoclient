@@ -457,6 +457,10 @@ impl Particles {
         self.tiles = Some(tiles);
     }
 
+    pub fn block_rect(&self, state: mako_world::BlockState) -> Option<[f32; 4]> {
+        self.tiles.as_ref()?.rect(state)
+    }
+
     pub fn set_option(&mut self, option: u8) {
         self.system.setting = Setting::from_option(option);
     }
