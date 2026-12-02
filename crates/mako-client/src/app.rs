@@ -414,6 +414,9 @@ pub struct App {
     background: bool,
     loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
+    perf: Option<crate::perfrec::Recorder>,
+    perf_env: bool,
+    perf_failed: bool,
     turn_trace: Option<crate::turn_trace::TurnTrace>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -1313,6 +1316,9 @@ impl App {
                     )
                 })
                 .or_else(crate::framestats::FrameStats::from_env),
+            perf: None,
+            perf_env: crate::perfrec::env_enabled(),
+            perf_failed: false,
             world_start: None,
             difficulty: None,
             server_reduced_debug: false,
@@ -7482,11 +7488,34 @@ impl App {
             )
     }
 
+    fn sync_perf(&mut self, now: Instant) {
+        let wanted = (self.game_options.perf_record || self.perf_env)
+            && self.frame_stats.is_none()
+            && self.options.benchmark.is_none();
+        if !wanted {
+            self.perf = None;
+            self.perf_failed = false;
+        } else if self.perf.is_none() && !self.perf_failed {
+            self.perf =
+                crate::perfrec::dir().and_then(|dir| crate::perfrec::Recorder::start(dir, now));
+            self.perf_failed = self.perf.is_none();
+        }
+        let on = self.perf.is_some();
+        if let Some(net) = &mut self.net {
+            net.packets_mut().set_enabled(on);
+        }
+    }
+
     fn step_logic(&mut self, now: Instant) -> (bool, bool) {
         let elapsed = now.duration_since(self.last_logic).as_secs_f32();
         self.last_logic = now;
         if self.in_game {
-            if let Err(error) = self.update_network() {
+            let net_started = self.perf.as_ref().map(|_| Instant::now());
+            let net_result = self.update_network();
+            if let (Some(perf), Some(started)) = (self.perf.as_mut(), net_started) {
+                perf.network(started.elapsed());
+            }
+            if let Err(error) = net_result {
                 let reason = format!("{error:#}");
                 let reason = reason
                     .strip_prefix("disconnected: ")
@@ -7644,8 +7673,12 @@ impl App {
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
+        self.sync_perf(now);
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);
+        }
+        if let Some(p) = &mut self.perf {
+            p.begin(now);
         }
         self.drive_stats_scene(now);
         let mut t_phase = now;
@@ -7737,8 +7770,14 @@ impl App {
             self.menu.set_panorama(panorama);
         }
         self.update_weather(dt);
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(0, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(0, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(0, spent);
+            }
             t_phase = Instant::now();
         }
         self.update_audio();
@@ -7894,8 +7933,14 @@ impl App {
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(1, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(1, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(1, spent);
+            }
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
@@ -8160,8 +8205,14 @@ impl App {
         if let Some(look) = backdrop {
             gfx.renderer.set_background_look(look);
         }
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(2, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(2, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(2, spent);
+            }
             t_phase = Instant::now();
         }
         let glass = self.in_game
@@ -8246,9 +8297,9 @@ impl App {
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]
-        let timed = self.frame_stats.is_some() || self.latency_log.is_some();
+        let timed = self.frame_stats.is_some() || self.latency_log.is_some() || self.perf.is_some();
         #[cfg(not(feature = "frame-log"))]
-        let timed = self.frame_stats.is_some();
+        let timed = self.frame_stats.is_some() || self.perf.is_some();
         let before_render = if timed {
             t_phase.elapsed()
         } else {
@@ -8342,6 +8393,18 @@ impl App {
                 }
             });
         }
+        if let Some(p) = &mut self.perf {
+            p.stage(3, before_render + pumped);
+            let t = gfx.renderer.last_timings();
+            p.stage(4, t.acquire);
+            p.stage(5, t.prepare);
+            p.stage(6, t.encode);
+            p.stage(7, t.submit);
+            p.stage(8, t.present);
+            p.stage(9, t.wait);
+            p.stage(12, t.finish);
+            t_phase = Instant::now();
+        }
         if let Some(s) = &mut self.frame_stats {
             s.phase(3, before_render + pumped);
             let t = gfx.renderer.last_timings();
@@ -8418,6 +8481,48 @@ impl App {
             self.fps_frames = 0;
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
+        }
+        if self.perf.is_some() {
+            let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+            let options = &self.game_options;
+            let context = crate::perfrec::Context {
+                in_game: self.in_game,
+                unfocused: self.window_activity.state().unfocused,
+                gui_open: self.in_game && !self.grabbed,
+                vsync: options.vsync,
+                fullscreen: match (options.fullscreen, options.fullscreen_mode) {
+                    (false, _) => 0,
+                    (true, crate::game_options::FullscreenMode::Borderless) => 1,
+                    (true, crate::game_options::FullscreenMode::Exclusive) => 2,
+                },
+                render_distance: if self.sandbox.is_some() {
+                    options.singleplayer_view()
+                } else {
+                    options.render_distance
+                },
+                fps_limit: options.fps_limit().unwrap_or(0),
+                entities: count(self.world.entities.len()),
+                players: 0,
+                chunks_loaded: count(self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded)),
+                mesh_pending: count(self.mesh_queue.len()),
+            };
+            let meshes = u32::try_from(self.chunk_updates).unwrap_or(u32::MAX);
+            let packets = self.net.as_mut().map(|net| net.packets_mut());
+            if let Some(p) = &mut self.perf {
+                p.stage(10, t_phase.elapsed());
+                if p.end(Instant::now(), context, meshes, packets) {
+                    let players = self
+                        .world
+                        .entities
+                        .iter()
+                        .filter(|(_, entity)| {
+                            matches!(entity.kind, mako_world::EntityKind::Player { .. })
+                        })
+                        .count();
+                    let draw_calls = gfx.renderer.world().stats().draw_calls;
+                    p.set_slow(u32::try_from(players).unwrap_or(u32::MAX), draw_calls);
+                }
+            }
         }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());

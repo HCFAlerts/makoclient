@@ -42,6 +42,7 @@ enum Id {
     GuiScale,
     Vsync,
     LowLatency,
+    PerfRecord,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -86,6 +87,7 @@ enum VideoItem {
     GuiScale,
     Vsync,
     LowLatency,
+    PerfRecord,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -101,7 +103,7 @@ enum VideoItem {
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 20] = [
+const VIDEO: [VideoItem; 21] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -122,6 +124,7 @@ const VIDEO: [VideoItem; 20] = [
     VideoItem::ExactDistance,
     VideoItem::FullscreenMode,
     VideoItem::InactivityFps,
+    VideoItem::PerfRecord,
 ];
 
 type Cell = (Id, &'static str);
@@ -412,6 +415,9 @@ impl OptionsMenu {
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
                         VideoItem::LowLatency => {
                             (Id::LowLatency, options.low_latency_label(), true)
+                        }
+                        VideoItem::PerfRecord => {
+                            (Id::PerfRecord, options.perf_record_label(), true)
                         }
                         VideoItem::InactivityFps => {
                             (Id::InactivityFps, options.inactivity_fps_label(), true)
@@ -760,6 +766,7 @@ impl OptionsMenu {
                 outcome.video = true;
             }
             Id::InactivityFps => options.cycle_inactivity_fps(),
+            Id::PerfRecord => options.perf_record = !options.perf_record,
             Id::Fullscreen => {
                 options.fullscreen = !options.fullscreen;
                 outcome.video = true;
