@@ -349,6 +349,9 @@ pub struct App {
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Arc<Skins>,
+    /// The Peakstone mod that builds 3D skin layers now, and the skins still waiting for their mesh.
+    skin_mesher: Option<(String, u64)>,
+    skin_mesh_queue: VecDeque<(u16, mako_assets::Image)>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -1239,6 +1242,8 @@ impl App {
             needles: Needles::default(),
             spawn_point: None,
             skins: Arc::new(Skins::new(cache_dir())),
+            skin_mesher: None,
+            skin_mesh_queue: VecDeque::new(),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -5698,6 +5703,55 @@ impl App {
         }
     }
 
+    /// Builds 3D skin layers with the Peakstone mod that has `player_skin_mesh`: once per skin slot, at most two
+    /// skins a frame, and all of them again when that mod changes (enabled, disabled, reloaded or turned off by
+    /// the server).
+    fn update_skin_meshes(&mut self) {
+        const PER_FRAME: usize = 2;
+        let Some(gfx) = &mut self.gfx else { return };
+        let policy = &self.mods.policy;
+        let allows = |id: &str| policy.allows(id);
+        let mesher = self.peakstone.skin_mesher(&allows);
+        let uploads = self.skins.take_uploads();
+        if mesher != self.skin_mesher {
+            self.skin_mesher = mesher.clone();
+            gfx.renderer.entities_mut().clear_skin_meshes();
+            self.skin_mesh_queue.clear();
+            if mesher.is_some() {
+                self.skin_mesh_queue.extend(self.skins.skin_images());
+            }
+        }
+        for (slot, image) in uploads {
+            gfx.renderer
+                .entities_mut()
+                .set_skin_mesh(slot, [None, None]);
+            self.skin_mesh_queue.retain(|(s, _)| *s != slot);
+            if let Some(image) = image
+                && mesher.is_some()
+            {
+                self.skin_mesh_queue.push_back((slot, image));
+            }
+        }
+        for _ in 0..PER_FRAME {
+            let Some((slot, image)) = self.skin_mesh_queue.pop_front() else {
+                break;
+            };
+            let [classic, slim] = self.peakstone.build_skin_mesh(&image.rgba, &allows);
+            let mesh = |model, boxes: Vec<peakstone_host::SkinBox>| {
+                let boxes: Vec<_> = boxes.iter().map(skin_mesh_box).collect();
+                let mesh = mako_render::skin_mesh::SkinMesh::new(model, &boxes);
+                (!mesh.is_empty()).then(|| Arc::new(mesh))
+            };
+            gfx.renderer.entities_mut().set_skin_mesh(
+                slot,
+                [
+                    mesh(mako_world::SkinModel::Classic, classic),
+                    mesh(mako_world::SkinModel::Slim, slim),
+                ],
+            );
+        }
+    }
+
     fn finish_deaths(&mut self) {
         let own = self.net.as_ref().map(NetSession::entity_id);
         for id in self.animator.take_dead() {
@@ -7865,6 +7919,7 @@ impl App {
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
+        figures.set_eye(self.camera.position);
         figures.set_glint_tint(self.mods.visual.glint.tint);
         let old = self.mods.visual.old;
         figures.set_old_look(old.third_person_item, old.armour_tint);
@@ -8284,6 +8339,8 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        self.update_skin_meshes();
+        let Some(gfx) = &mut self.gfx else { return };
         let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
         let allowed = self.mods.cosmetics_allowed();
         self.cosmetics_sync.tick(
@@ -11095,5 +11152,24 @@ mod tests {
         assert!(app.mods.crosshair.is_some());
         assert_eq!(app.mods.nick(), Some("MaskedName"));
         server.join().unwrap();
+    }
+}
+
+fn skin_mesh_box(b: &peakstone_host::SkinBox) -> mako_render::skin_mesh::MeshBox {
+    use mako_render::player_model::PartKind;
+    use peakstone_host::BodyPart;
+    let part = match b.part {
+        BodyPart::Head => PartKind::Head,
+        BodyPart::Body => PartKind::Body,
+        BodyPart::RightArm => PartKind::RightArm,
+        BodyPart::LeftArm => PartKind::LeftArm,
+        BodyPart::RightLeg => PartKind::RightLeg,
+        BodyPart::LeftLeg => PartKind::LeftLeg,
+    };
+    mako_render::skin_mesh::MeshBox {
+        part,
+        min: [b.x, b.y, b.z],
+        size: [b.width, b.height, b.depth],
+        texel: [b.u as u8, b.v as u8],
     }
 }

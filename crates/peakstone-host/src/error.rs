@@ -55,6 +55,8 @@ pub enum Phase {
     Tick,
     Render,
     Event,
+    /// `build-skin-mesh`, for the `player_skin_mesh` permission.
+    SkinMesh,
 }
 
 impl Phase {
@@ -65,6 +67,7 @@ impl Phase {
             Phase::Tick => "tick",
             Phase::Render => "render",
             Phase::Event => "on-event",
+            Phase::SkinMesh => "build-skin-mesh",
         }
     }
 }

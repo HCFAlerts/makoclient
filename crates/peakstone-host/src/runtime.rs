@@ -12,7 +12,7 @@ use crate::error::{CallError, LoadError, Phase, StopReason, Stopped};
 use crate::host::Host;
 use crate::limits::Limits;
 use crate::link::{self, AbiError, State};
-use crate::types::{Bind, Event, Permission, Size};
+use crate::types::{Bind, Event, Permission, Size, Skin, SkinBox};
 
 const WASM_PAGE: u64 = 64 * 1024;
 
@@ -113,6 +113,8 @@ impl Runtime {
             binds: Vec::new(),
             memory: None,
             realloc: None,
+            skin_boxes: Vec::new(),
+            skin_box_cap: self.limits.skin_boxes,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
@@ -159,6 +161,7 @@ impl Runtime {
                 tick: self.limits.tick_fuel,
                 render: self.limits.render_fuel,
                 event: self.limits.event_fuel,
+                skin_mesh: self.limits.skin_mesh_fuel,
             },
             last_fuel: 0,
         })
@@ -172,6 +175,7 @@ struct Exports {
     render: TypedFunc<(), ()>,
     on_event: TypedFunc<(i32, i32, i32), ()>,
     post_init: Option<TypedFunc<i32, ()>>,
+    build_skin_mesh: Option<TypedFunc<(i32, i32, i32), ()>>,
 }
 
 impl Exports {
@@ -189,6 +193,10 @@ impl Exports {
             render: func("render")?.typed(store)?,
             on_event: func("on-event")?.typed(store)?,
             post_init: match i.get_func(store, "cabi_post_init") {
+                Some(f) => Some(f.typed(store)?),
+                None => None,
+            },
+            build_skin_mesh: match i.get_func(store, "build-skin-mesh") {
                 Some(f) => Some(f.typed(store)?),
                 None => None,
             },
@@ -292,6 +300,54 @@ impl<H: Host + 'static> Mod<H> {
         self.run(Phase::Event, fuel, |store| f.call(store, args))
     }
 
+    /// Whether [`build_skin_mesh`](Mod::build_skin_mesh) does anything: the mod declares `player_skin_mesh` and
+    /// exports `build-skin-mesh`.
+    pub fn builds_skin_meshes(&self) -> bool {
+        self.permissions.contains(&Permission::PlayerSkinMesh)
+            && self.exports.build_skin_mesh.is_some()
+    }
+
+    /// Runs `build-skin-mesh` for one skin and returns the boxes the mod added (at most
+    /// [`Limits::skin_boxes`](crate::Limits::skin_boxes)). Call it once per skin and cache the result; the mod gets
+    /// only the pixels and the model, never whose skin it is. Returns no boxes when
+    /// [`builds_skin_meshes`](Mod::builds_skin_meshes) is false or `pixels` is not 64 x 64 RGBA.
+    pub fn build_skin_mesh(&mut self, skin: &Skin) -> Result<Vec<SkinBox>, CallError> {
+        self.active()?;
+        let Some(f) = self
+            .exports
+            .build_skin_mesh
+            .filter(|_| self.permissions.contains(&Permission::PlayerSkinMesh))
+        else {
+            return Ok(Vec::new());
+        };
+        if skin.pixels.len() != Skin::BYTES {
+            return Ok(Vec::new());
+        }
+        let realloc = self.store.data().realloc;
+        let memory = self.exports.memory;
+        let slim = i32::from(skin.slim);
+        let fuel = self.fuel.skin_mesh;
+        self.store.data_mut().skin_boxes.clear();
+        self.run(Phase::SkinMesh, fuel, |store| {
+            let realloc = realloc.ok_or_else(|| {
+                wasmi::Error::host(AbiError(
+                    "the mod does not export `cabi_realloc`".to_owned(),
+                ))
+            })?;
+            let len = Skin::BYTES as i32;
+            let ptr = realloc.call(&mut *store, (0, 0, 1, len))?;
+            memory
+                .write(&mut *store, ptr as u32 as usize, &skin.pixels)
+                .map_err(|_| {
+                    wasmi::Error::host(AbiError(format!(
+                        "cabi_realloc returned {ptr}, which has no room for the skin"
+                    )))
+                })?;
+            f.call(&mut *store, (slim, ptr, len))
+        })?;
+        Ok(std::mem::take(&mut self.store.data_mut().skin_boxes))
+    }
+
     fn active(&self) -> Result<(), CallError> {
         match &self.status {
             Status::Active => Ok(()),
@@ -370,6 +426,7 @@ struct Fuel {
     tick: u64,
     render: u64,
     event: u64,
+    skin_mesh: u64,
 }
 
 /// `init` returns a pointer to a `result<_, string>`: case byte at 0, string pointer at 4, length at 8.
