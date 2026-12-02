@@ -25,8 +25,7 @@ use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
-// Skins (64 x 64 slots) on top, two bands of HD capes at the bottom.
-const SKIN_AREA_HEIGHT: u32 = 1280;
+const SKIN_AREA_HEIGHT: u32 = 1024;
 const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
 pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
@@ -41,17 +40,14 @@ const BANNER_BAND_HEIGHT: u32 = GUI_WINDOWS_TOP - GUI_GALACTIC.y;
 const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
 const _: () = assert!(SHEET_HEIGHT <= 8192);
-/// Own HD capes: three per band (each 330 px wide on the 1024 px sheet), two bands.
-pub const HD_CAPES: u16 = 6;
-const HD_CAPES_PER_BAND: u16 = 3;
-const HD_CAPE_BANDS: u32 = HD_CAPES.div_ceil(HD_CAPES_PER_BAND) as u32;
+pub const HD_CAPES: u16 = 3;
 pub const HD_CAPE_SCALE: u32 = 15;
 pub const HD_CAPE_WIDTH: u32 = 22 * HD_CAPE_SCALE;
 pub const HD_CAPE_HEIGHT: u32 = 17 * HD_CAPE_SCALE;
 pub const HD_CAPE_FRONT: (u32, u32) = (10 * HD_CAPE_SCALE, 16 * HD_CAPE_SCALE);
 const HD_CAPE_ROWS: u32 = HD_CAPE_HEIGHT.div_ceil(SKIN_SIZE);
-const HD_CAPE_TOP: u32 = SKIN_AREA_HEIGHT - HD_CAPE_BANDS * HD_CAPE_ROWS * SKIN_SIZE;
-const _: () = assert!(HD_CAPES_PER_BAND as u32 * HD_CAPE_WIDTH <= SHEET_WIDTH);
+const HD_CAPE_TOP: u32 = SKIN_AREA_HEIGHT - HD_CAPE_ROWS * SKIN_SIZE;
+const _: () = assert!(HD_CAPES as u32 * HD_CAPE_WIDTH <= SHEET_WIDTH);
 
 pub const fn hd_cape_slot(index: u16) -> u16 {
     u16::MAX - index
@@ -62,14 +58,9 @@ fn hd_cape_index(slot: u16) -> Option<u16> {
 }
 
 fn hd_cape_origin(index: u16) -> (u32, u32) {
-    let band = u32::from(index / HD_CAPES_PER_BAND);
-    (
-        u32::from(index % HD_CAPES_PER_BAND) * HD_CAPE_WIDTH,
-        HD_CAPE_TOP + band * HD_CAPE_ROWS * SKIN_SIZE,
-    )
+    (u32::from(index) * HD_CAPE_WIDTH, HD_CAPE_TOP)
 }
-// 25 rows of 8; the 256 px this saved against 216 went to the second HD cape band.
-pub const MAP_SLOTS: u16 = 200;
+pub const MAP_SLOTS: u16 = 216;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
@@ -90,9 +81,8 @@ const TOP_SLOT_COLUMN: u32 = 4;
 const TOP_SLOT_ROWS: u32 = 2;
 const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
-pub const SKIN_SLOTS: u16 = (TOP_SLOTS
-    + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS - HD_CAPE_BANDS * HD_CAPE_ROWS))
-    as u16;
+pub const SKIN_SLOTS: u16 =
+    (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS - HD_CAPE_ROWS)) as u16;
 
 fn map_slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot);
@@ -2802,30 +2792,6 @@ mod tests {
             assert_eq!(hd_cape_index(hd_cape_slot(index)), Some(index));
         }
         assert_eq!(hd_cape_index(u16::MAX - HD_CAPES), None);
-    }
-
-    #[test]
-    fn hd_capes_fill_two_bands_inside_the_skin_area_without_overlap() {
-        let cells: Vec<_> = (0..HD_CAPES).map(hd_cape_origin).collect();
-        for (i, &(x, y)) in cells.iter().enumerate() {
-            assert!(
-                x + HD_CAPE_WIDTH <= SHEET_WIDTH && y >= HD_CAPE_TOP,
-                "cape {i} at {x},{y}"
-            );
-            assert!(
-                y + HD_CAPE_HEIGHT <= SKIN_AREA_HEIGHT,
-                "cape {i} at {x},{y}"
-            );
-            for &(ox, oy) in &cells[..i] {
-                let apart = x >= ox + HD_CAPE_WIDTH
-                    || ox >= x + HD_CAPE_WIDTH
-                    || y >= oy + HD_CAPE_HEIGHT
-                    || oy >= y + HD_CAPE_HEIGHT;
-                assert!(apart, "cape {i} overlaps another");
-            }
-        }
-        assert_eq!(SKIN_SLOTS, 184);
-        const { assert!(ARMOUR_TOP >= SKIN_AREA_HEIGHT) };
     }
 
     #[test]

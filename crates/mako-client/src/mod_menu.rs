@@ -678,7 +678,6 @@ enum Hit {
     CapeButton(CapeChoice),
     Cape(CapeChoice),
     StoreEquip(usize),
-    StoreBuy(usize),
     StoreCard(usize),
     StoreClose,
     ClaimField,
@@ -798,7 +797,6 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::StoreEquip(_)
-                | Self::StoreBuy(_)
                 | Self::StoreCard(_)
                 | Self::StoreClose
                 | Self::ClaimSend
@@ -1020,8 +1018,6 @@ pub struct ModMenu {
     claim_text: String,
     /// The store item whose side panel is open.
     store_pick: Option<usize>,
-    /// The paid item whose checkout was opened in the browser; the panel waits for the purchase.
-    store_buying: Option<usize>,
     search_text: String,
     query: String,
     settings_search: settings_search::Search,
@@ -2147,7 +2143,6 @@ impl ModMenu {
             claim: TextEdit::new(mako_auth::MAX_CODE_CHARS),
             claim_text: String::new(),
             store_pick: None,
-            store_buying: None,
             search_text: String::new(),
             query: String::new(),
             settings_search: settings_search::Search::new(),
@@ -3614,16 +3609,6 @@ impl ModMenu {
                     locker::CapeAction::Nothing => {}
                 }
             }
-            Hit::StoreBuy(i) => {
-                if let Some(item) = crate::store::ITEMS
-                    .get(i)
-                    .filter(|item| !item.owned() && item.offer == crate::store::Offer::Buy)
-                    && crate::cosmetics::price(item.grant).is_some()
-                {
-                    crate::cosmetics::request_buy(item.grant);
-                    self.store_buying = Some(i);
-                }
-            }
             Hit::StoreEquip(i) => {
                 if let Some(cape) = crate::store::ITEMS
                     .get(i)
@@ -4794,12 +4779,12 @@ impl ModMenu {
     }
 
     /// What the store says about an item: Equipped, Owned or how to get it, with its colour.
-    fn store_state(&self, item: &StoreItem) -> (String, Color) {
+    fn store_state(&self, item: &StoreItem) -> (&'static str, Color) {
         let owned = item.owned();
         let equipped = owned && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
         match (equipped, owned) {
-            (true, _) => ("Equipped".into(), self.palette.accent),
-            (_, true) => ("Owned".into(), self.palette.accent),
+            (true, _) => ("Equipped", self.palette.accent),
+            (_, true) => ("Owned", self.palette.accent),
             _ => (item.note(), self.palette.muted),
         }
     }
@@ -4850,7 +4835,7 @@ impl ModMenu {
             rgb(TEXT),
         );
         let (state, color) = self.store_state(item);
-        let state = fit(ui, &state, state_size, Weight::SemiBold, w - 2.0 * pad);
+        let state = fit(ui, state, state_size, Weight::SemiBold, w - 2.0 * pad);
         ui.text(
             x + pad,
             text_y + ui.line_height(name_size),
@@ -4898,7 +4883,7 @@ impl ModMenu {
         ui.text(x + pad, at, &name, 7.4, Weight::SemiBold, rgb(TEXT));
         at += ui.line_height(7.4);
         let (state, state_color) = self.store_state(item);
-        ui.text(x + pad, at, &state, 5.2, Weight::SemiBold, state_color);
+        ui.text(x + pad, at, state, 5.2, Weight::SemiBold, state_color);
         at += ui.line_height(5.2) + 6.0;
 
         let button_h = STORE_BUTTON_H;
@@ -4923,27 +4908,6 @@ impl ModMenu {
         if owned && item.cape.is_some() {
             let label = if equipped { "Take off" } else { "Equip" };
             self.button(ui, button, Hit::StoreEquip(index), label, !equipped);
-        } else if item.offer == crate::store::Offer::Buy {
-            match crate::cosmetics::price(item.grant) {
-                Some(_) if self.store_buying == Some(index) => {
-                    let hint = fit(
-                        ui,
-                        "Finish the payment in your browser. The cape shows up here soon after.",
-                        5.0,
-                        Weight::Regular,
-                        text_w,
-                    );
-                    centered_text(ui, button, &hint, 5.0, Weight::Regular, self.palette.muted);
-                }
-                Some(price) => {
-                    let label = format!("Buy for {price}");
-                    self.button(ui, button, Hit::StoreBuy(index), &label, true);
-                }
-                None => {
-                    let hint = fit(ui, "Not on sale yet.", 5.0, Weight::Regular, text_w);
-                    centered_text(ui, button, &hint, 5.0, Weight::Regular, self.palette.muted);
-                }
-            }
         } else {
             let hint = fit(
                 ui,
