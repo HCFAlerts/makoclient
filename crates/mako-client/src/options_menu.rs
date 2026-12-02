@@ -1265,7 +1265,7 @@ mod tests {
         let before = find(&menu, &options, Id::Vsync);
         menu.wheel(-1, SIZE);
         assert_eq!(menu.scroll, 12.0);
-        menu.wheel(-7, SIZE);
+        menu.wheel(-8, SIZE);
         assert_eq!(menu.scroll, 103.0);
         let after = find(&menu, &options, Id::Vsync);
         assert_eq!(before.y - after.y, 103.0);
