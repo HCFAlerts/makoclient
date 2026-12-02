@@ -5837,12 +5837,13 @@ impl ModMenu {
         let editor = mods.config.hud_editor;
         match row {
             Row::Theme => {
-                let seg = Self::right_control(rect, 144.0, 14.0);
+                let seg = Self::right_control(rect, 176.0, 14.0);
                 let themes = MenuTheme::ALL.map(|theme| {
                     let label = match theme {
                         MenuTheme::Default => "Mako",
                         MenuTheme::Sakura => "Sakura",
                         MenuTheme::Autumn => "Autumn",
+                        MenuTheme::Winter => "Winter",
                     };
                     (Hit::Theme(theme), label, mods.config.menu_theme == theme)
                 });

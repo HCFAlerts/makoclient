@@ -154,16 +154,18 @@ pub enum MenuTheme {
     Default,
     Sakura,
     Autumn,
+    Winter,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 3] = [Self::Default, Self::Sakura, Self::Autumn];
+    pub const ALL: [Self; 4] = [Self::Default, Self::Sakura, Self::Autumn, Self::Winter];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Sakura => "Sakura",
             Self::Autumn => "Autumn",
+            Self::Winter => "Winter",
         }
     }
 
@@ -172,14 +174,16 @@ impl MenuTheme {
             Self::Default => "graphite",
             Self::Sakura => "sakura",
             Self::Autumn => "autumn",
+            Self::Winter => "winter",
         }
     }
 }
 
-pub const WALLPAPERS: [(&str, &str); 3] = [
+pub const WALLPAPERS: [(&str, &str); 4] = [
     ("graphite", "Graphite"),
     ("sakura", "Sakura"),
     ("autumn", "Autumn"),
+    ("winter", "Winter"),
 ];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -980,16 +984,17 @@ mod tests {
         );
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Autumn), Some("autumn"));
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Winter), Some("winter"));
         assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
         let graphite = Wallpaper::from_key("graphite").unwrap();
         assert_eq!(graphite.picture(MenuTheme::Sakura), Some("graphite"));
         assert_eq!(graphite.label(), "Graphite");
         assert_eq!(
             Wallpaper::from_index(Wallpaper::COUNT - 1),
-            Wallpaper::Picture(2)
+            Wallpaper::Picture(3)
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Picture(2).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::Picture(3).index(), Wallpaper::COUNT - 1);
         for removed in ["aurora", "obsidian", "moonless-coast"] {
             let text = format!("{{\"wallpaper\": \"{removed}\"}}");
             let config = ModConfig::from_json(&text).unwrap();

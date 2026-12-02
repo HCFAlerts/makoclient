@@ -3315,6 +3315,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let title_theme = match scene.name {
         Some("title-sakura") => mako_mods::MenuTheme::Sakura,
         Some("title-autumn") => mako_mods::MenuTheme::Autumn,
+        Some("title-winter") => mako_mods::MenuTheme::Winter,
         _ => mako_mods::MenuTheme::default(),
     };
     let panorama_scene = matches!(scene.name, Some("title-panorama" | "servers-panorama"));
@@ -3324,7 +3325,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let title_wallpaper = if matches!(
         scene.name,
-        Some("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode")
+        Some(
+            "title"
+                | "title-sakura"
+                | "title-autumn"
+                | "title-winter"
+                | "title-import"
+                | "title-safe-mode"
+        )
     ) || (scene.name == Some("title-panorama") && !panorama_ready)
     {
         load_wallpaper(
@@ -3548,10 +3556,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode"
-        | "servers" | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
-        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
-        | "accounts-remove" | "accounts-adding" | "accounts-code"),
+        name @ ("title" | "title-sakura" | "title-autumn" | "title-winter" | "title-import"
+        | "title-safe-mode" | "servers" | "servers-drag" | "servers-hover" | "servers-long"
+        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
+        | "worlds-delete" | "accounts" | "accounts-remove" | "accounts-adding"
+        | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
