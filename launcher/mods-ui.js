@@ -1,5 +1,4 @@
-// The Mods page lists only third-party mods: the Peakstone catalog and mods the player adds from disk. Built-in mods
-// live in the game (Right Shift).
+// The Mods page lists only third-party mods: the Peakstone catalog and mods the player adds from disk.
 
 // A short tag for each permission, and the plain sentence shown when the player points at it.
 export const PERMISSION_NAMES = {
@@ -39,9 +38,61 @@ export function actionLabel(action, gameVersion) {
   }[action];
 }
 
-export function catalogNote(result, shown) {
+export function allMods(result) {
+  const own = result.installed.filter(
+    (mod) => mod.local || !result.catalog.some((entry) => entry.id === mod.id),
+  );
+  return [...result.catalog, ...own];
+}
+
+export function categoriesOf(list) {
+  return [...new Set(list.flatMap((mod) => mod.categories ?? []))].sort((a, b) => a.localeCompare(b));
+}
+
+export function stateOf(mod) {
+  if (!mod.installed) return "not-installed";
+  return actionFor(mod) === "update" ? "updates" : "installed";
+}
+
+export function filterMods(list, { query = "", state = "all", category = "all" } = {}) {
+  return list.filter((mod) => {
+    if (!matches(mod, query)) return false;
+    if (category !== "all" && !(mod.categories ?? []).includes(category)) return false;
+    if (state === "all") return true;
+    const current = stateOf(mod);
+    return state === "installed" ? current !== "not-installed" : current === state;
+  });
+}
+
+export function sortMods(list, sort = "catalog") {
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const sorted = [...list];
+  if (sort === "name") sorted.sort(byName);
+  else if (sort === "name-desc") sorted.sort((a, b) => byName(b, a));
+  else if (sort === "author") {
+    sorted.sort((a, b) => (a.author || "￿").localeCompare(b.author || "￿") || byName(a, b));
+  } else if (sort === "installed") {
+    sorted.sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
+  }
+  return sorted;
+}
+
+export function stateText(mod) {
+  if (mod.local) return `Your mod ${mod.installed ?? ""}`.trim();
+  if (!mod.installed) return mod.version ? `Version ${mod.version}` : "";
+  if (actionFor(mod) === "update") return `Installed ${mod.installed}, update to ${mod.version}`;
+  return `Installed ${mod.installed}`;
+}
+
+export function countText(shown, total) {
+  if (!total) return "";
+  const noun = (n) => `${n} ${n === 1 ? "mod" : "mods"}`;
+  return shown === total ? noun(total) : `${shown} of ${noun(total)}`;
+}
+
+export function catalogNote(result, shown, total = result.catalog.length) {
   if (result.reach === "unavailable") return "Peakstone is offline. Your own mods still work.";
-  if (!result.catalog.length) return "No mods yet.";
+  if (!total) return "No mods yet.";
   if (!shown) return "No matches.";
   return null;
 }

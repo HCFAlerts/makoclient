@@ -254,9 +254,12 @@
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="page-strip" aria-hidden="true"><div class="banner-art" data-art="peaks" data-focus="150,38"></div></div>
-        <div class="page-head">
-          <h1 id="mods-heading">Mods</h1>
+        <div class="peakstone-banner">
+          <img class="peakstone-mark" src="assets/peakstone.svg" alt="" width="56" height="56" />
+          <div class="peakstone-text">
+            <h1 id="mods-heading">Peakstone</h1>
+            <p>The mod marketplace for Mako Client.</p>
+          </div>
           <div class="page-actions">
             <button class="btn accent" id="mod-add" type="button">
               <span data-icon="plus"></span><span>Add mod</span>
@@ -275,17 +278,33 @@
               spellcheck="false"
             />
           </label>
-          <p class="mods-hint">Built-in mods: <kbd>Right Shift</kbd> in game</p>
+          <label class="mods-filter">
+            <span>Show</span>
+            <select class="select" id="mod-state">
+              <option value="all">All mods</option>
+              <option value="installed">Installed</option>
+              <option value="not-installed">Not installed</option>
+              <option value="updates">Updates available</option>
+            </select>
+          </label>
+          <label class="mods-filter" id="mod-category-wrap" hidden>
+            <span>Category</span>
+            <select class="select" id="mod-category"></select>
+          </label>
+          <label class="mods-filter">
+            <span>Sort by</span>
+            <select class="select" id="mod-sort">
+              <option value="catalog">Peakstone order</option>
+              <option value="name">Name A to Z</option>
+              <option value="name-desc">Name Z to A</option>
+              <option value="author">Author</option>
+              <option value="installed">Installed first</option>
+            </select>
+          </label>
         </div>
-        <section class="mods-section" id="mods-installed-section" aria-labelledby="mods-installed-heading" hidden>
-          <h2 id="mods-installed-heading">Installed <span id="mods-installed-count"></span></h2>
-          <ul class="mod-grid" id="mods-installed"></ul>
-        </section>
-        <section class="mods-section" aria-labelledby="mods-catalog-heading">
-          <h2 id="mods-catalog-heading">Peakstone <span id="mods-catalog-count"></span></h2>
-          <p class="mods-empty" id="mods-empty" hidden></p>
-          <ul class="mod-grid" id="mod-grid"></ul>
-        </section>
+        <p class="mods-count" id="mods-count" aria-live="polite"></p>
+        <p class="mods-empty" id="mods-empty">Loading mods...</p>
+        <ul class="mod-list" id="mod-list"></ul>
         <div class="mods-drop" id="mods-drop" hidden>
           <p>Drop a <code>.mpk</code> to add it</p>
         </div>
