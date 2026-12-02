@@ -44,6 +44,9 @@ const FACE_OFFSETS: [isize; 6] = [
     -1,
 ];
 
+/// Up, south (+z) and east (+x): the face a block shows towards its neighbour with the higher coordinate.
+const POSITIVE_FACES: [bool; 6] = [true, false, false, true, true, false];
+
 const FACE_CORNERS: [[[u32; 3]; 4]; 6] = [
     [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
@@ -809,6 +812,7 @@ impl Mesher {
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
                         let n = i.wrapping_add_signed(*offset);
                         let neighbour = padded[n];
+                        let mut shared_leaf_face = false;
                         if neighbour.0 >= 16 {
                             let nf = flags[usize::from(neighbour.0)];
                             let neighbour_occludes = nf & FLAG_OCCLUDES != 0
@@ -817,6 +821,16 @@ impl Mesher {
                                 || (info.group != 0 && u32::from(info.group) == nf >> GROUP_SHIFT)
                             {
                                 continue;
+                            }
+                            // Fancy leaves keep the faces between two leaf blocks, but both blocks
+                            // would draw one on the same plane. The cutout pass draws both sides,
+                            // so the two copies fight over depth and flicker as the camera moves.
+                            // Draw the shared face once (from the lower block) and always draw it.
+                            if state_flags & FLAG_LEAVES != 0 && nf & FLAG_LEAVES != 0 {
+                                if !POSITIVE_FACES[face] {
+                                    continue;
+                                }
+                                shared_leaf_face = true;
                             }
                         }
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
@@ -833,8 +847,13 @@ impl Mesher {
                             );
                             continue;
                         }
+                        let slot = if shared_leaf_face {
+                            FACE_CROSS as usize
+                        } else {
+                            face_slot(face, &tops)
+                        };
                         emit_face(
-                            &mut lists[face_slot(face, &tops)],
+                            &mut lists[slot],
                             info,
                             face,
                             origin,
@@ -2022,8 +2041,11 @@ mod tests {
                 ..TerrainSettings::default()
             },
         );
-        assert_eq!(fancy.quad_count(), 12);
-        assert_eq!(fancy.counts, [0, 48, 0]);
+        // The face between the two leaves is drawn once, in the slot that is always drawn.
+        assert_eq!(fancy.quad_count(), 11);
+        assert_eq!(fancy.counts, [0, 44, 0]);
+        assert_eq!(fancy.face_counts[PASS_CUTOUT][FACE_CROSS as usize], 4);
+        assert_eq!(fancy.face_counts[PASS_CUTOUT][5], 4);
         assert_eq!(fast.quad_count(), 10);
         assert_eq!(fast.counts, [40, 0, 0]);
     }

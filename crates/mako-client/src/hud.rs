@@ -235,6 +235,9 @@ pub struct HudInfo {
 pub struct Hud {
     pub screen: Screen,
     pub debug: bool,
+    /// Frame-time graph under the debug screen (Alt+F3).
+    pub lagometer: bool,
+    pub frames: crate::frame_graph::FrameGraph,
     pub hidden: bool,
     pub covered: bool,
     pub crosshair_context: CrosshairContext,
@@ -320,6 +323,8 @@ impl Hud {
         Self {
             screen: Screen::Playing,
             debug: false,
+            lagometer: false,
+            frames: crate::frame_graph::FrameGraph::default(),
             hidden: false,
             covered: false,
             crosshair_context: CrosshairContext::default(),
@@ -803,6 +808,9 @@ impl Hud {
         }
         if self.debug {
             self.debug_screen(ui, size, info);
+            if self.lagometer {
+                self.frame_graph(ui, size);
+            }
         }
         self.draw_chat(ui, size, now);
         self.server_ui
@@ -1134,6 +1142,29 @@ impl Hud {
             let lw = crate::text::spans_width(&self.font, &spans);
             ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
             crate::text::draw_spans(&self.font, ui, (w - lw - 2.0, y), &spans, 1.0, false);
+        }
+    }
+
+    fn frame_graph(&self, ui: &mut Ui, (_, h): (f32, f32)) {
+        let (x, bottom) = (2.0, h - 2.0);
+        let top = self.frames.draw(ui, x, bottom);
+        let graph_width = crate::frame_graph::FRAMES as f32;
+        for (offset, label) in crate::frame_graph::guide_lines() {
+            let y = bottom - offset - LINE / 2.0;
+            self.font
+                .draw_flat(ui, x + graph_width + 3.0, y, label, rgb(0xe0e0e0));
+        }
+        if let Some(line) = self.frames.summary_line() {
+            let y = top - LINE;
+            ui.rect(
+                x - 1.0,
+                y - 1.0,
+                self.font.width(&line) + 2.0,
+                LINE,
+                rgba(0x505050, 0.56),
+                0.0,
+            );
+            self.font.draw_flat(ui, x, y, &line, rgb(0xe0e0e0));
         }
     }
 
