@@ -28,3 +28,9 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(sheet, sheet_sampler, v.uv);
     return vec4<f32>(texel.rgb * v.tint, texel.a * v.alpha);
 }
+
+@fragment
+fn fs_vignette(v: VertexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(sheet, sheet_sampler, v.uv);
+    return vec4<f32>(0.0, 0.0, 0.0, clamp(texel.r * v.tint, 0.0, 1.0) * v.alpha);
+}

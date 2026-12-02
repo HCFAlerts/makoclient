@@ -154,7 +154,7 @@ pub struct ScreenOverlay {
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
     blend: wgpu::RenderPipeline,
-    multiply: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     fire: Option<(wgpu::BindGroup, u64)>,
     pumpkin: Option<wgpu::BindGroup>,
@@ -197,7 +197,7 @@ impl ScreenOverlay {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("screen_overlay.wgsl"));
-        let pipeline = |label: &'static str, blend: wgpu::BlendState| {
+        let pipeline = |label: &'static str, fragment: &'static str, blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -227,7 +227,7 @@ impl ScreenOverlay {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: color_format,
@@ -239,17 +239,15 @@ impl ScreenOverlay {
                 cache: None,
             })
         };
-        let blend = pipeline("screen overlay", wgpu::BlendState::ALPHA_BLENDING);
-        let multiply = pipeline(
+        let blend = pipeline(
+            "screen overlay",
+            "fs_main",
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
+        let shade = pipeline(
             "screen overlay vignette",
-            wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent::REPLACE,
-            },
+            "fs_vignette",
+            wgpu::BlendState::ALPHA_BLENDING,
         );
         let sampler = |filter: wgpu::FilterMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -261,7 +259,7 @@ impl ScreenOverlay {
         };
         Self {
             blend,
-            multiply,
+            shade,
             nearest: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
             vertices: device.create_buffer(&wgpu::BufferDescriptor {
@@ -415,7 +413,7 @@ impl ScreenOverlay {
             .as_ref()
             .filter(|_| self.shows(Layer::Vignette))
         {
-            self.layer(pass, &self.multiply, group, VIGNETTE_START..PORTAL_START);
+            self.layer(pass, &self.shade, group, VIGNETTE_START..PORTAL_START);
         }
         if let Some(group) = self.pumpkin.as_ref().filter(|_| self.shows(Layer::Pumpkin)) {
             self.layer(pass, &self.blend, group, PUMPKIN_START..BLOCK_START);
