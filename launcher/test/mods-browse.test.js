@@ -9,6 +9,8 @@ import {
   sortMods,
   stateOf,
   stateText,
+  tagsOf,
+  uniqueLabels,
 } from "../mods-ui.js";
 
 const hud = { id: "a", name: "Zeta HUD", author: "Bob", categories: ["hud"], version: "1.0.0", installed: "1.0.0" };
@@ -54,6 +56,18 @@ test("sorting", () => {
   assert.deepEqual(ids("author"), ["c", "a", "b"]);
   assert.deepEqual(ids("installed"), ["a", "c", "b"]);
   assert.deepEqual(list.map((mod) => mod.id), ["a", "b", "c"]);
+});
+
+test("each tag shows once, ignoring case, keeping the capitalised form", () => {
+  assert.deepEqual(uniqueLabels(["hud", "HUD", "Utility", "utility"]), ["HUD", "Utility"]);
+  const travel = { categories: ["hud"], permissions: ["hud", "player_state"] };
+  assert.deepEqual(
+    tagsOf(travel).map((tag) => tag.label),
+    ["HUD", "Position"],
+  );
+  assert.equal(tagsOf(travel)[0].title, "Draws on screen");
+  assert.deepEqual(categoriesOf([{ categories: ["hud"] }, { categories: ["HUD", "Utility"] }]), ["HUD", "Utility"]);
+  assert.equal(filterMods([{ name: "x", categories: ["hud"] }], { category: "HUD" }).length, 1);
 });
 
 test("state and count text", () => {

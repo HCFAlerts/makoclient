@@ -12,9 +12,9 @@ import {
   countText,
   filterMods,
   isPackageName,
-  permissionNames,
   sortMods,
   stateText,
+  tagsOf,
 } from "./mods-ui.js";
 import {
   changedIds,
@@ -1686,10 +1686,9 @@ function modRow(mod) {
   body.append(top);
   if (mod.summary) body.append(span("mod-summary", mod.summary));
   const tags = span("mod-tags");
-  for (const category of mod.categories ?? []) tags.append(span("mod-tag category", category));
-  for (const [name, meaning] of permissionNames(mod.permissions)) {
-    const tag = span("mod-tag", name);
-    tag.title = meaning;
+  for (const { label, title, category } of tagsOf(mod)) {
+    const tag = span(category ? "mod-tag category" : "mod-tag", label);
+    if (title) tag.title = title;
     tags.append(tag);
   }
   if (tags.childElementCount) body.append(tags);

@@ -45,8 +45,28 @@ export function allMods(result) {
   return [...result.catalog, ...own];
 }
 
+export function uniqueLabels(labels) {
+  const best = new Map();
+  for (const label of labels) {
+    const key = label.toLowerCase();
+    const kept = best.get(key);
+    if (kept === undefined || (kept === key && label !== key)) best.set(key, label);
+  }
+  return [...best.values()];
+}
+
 export function categoriesOf(list) {
-  return [...new Set(list.flatMap((mod) => mod.categories ?? []))].sort((a, b) => a.localeCompare(b));
+  return uniqueLabels(list.flatMap((mod) => mod.categories ?? [])).sort((a, b) => a.localeCompare(b));
+}
+
+export function tagsOf(mod) {
+  const permissions = permissionNames(mod.permissions);
+  const labels = uniqueLabels([...(mod.categories ?? []), ...permissions.map(([name]) => name)]);
+  return labels.map((label) => {
+    const permission = permissions.find(([name]) => name.toLowerCase() === label.toLowerCase());
+    const category = (mod.categories ?? []).some((c) => c.toLowerCase() === label.toLowerCase());
+    return { label, title: permission?.[1] ?? "", category: category && !permission };
+  });
 }
 
 export function stateOf(mod) {
@@ -57,7 +77,9 @@ export function stateOf(mod) {
 export function filterMods(list, { query = "", state = "all", category = "all" } = {}) {
   return list.filter((mod) => {
     if (!matches(mod, query)) return false;
-    if (category !== "all" && !(mod.categories ?? []).includes(category)) return false;
+    if (category !== "all" && !(mod.categories ?? []).some((c) => c.toLowerCase() === category.toLowerCase())) {
+      return false;
+    }
     if (state === "all") return true;
     const current = stateOf(mod);
     return state === "installed" ? current !== "not-installed" : current === state;
