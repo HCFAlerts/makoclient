@@ -207,12 +207,21 @@ mod tests {
 
     #[test]
     fn drawn_ranges_contain_every_front_facing_quad() {
+        check_front_facing_quads(false);
+    }
+
+    #[test]
+    fn back_face_culled_passes_may_use_the_box_of_their_faces() {
+        check_front_facing_quads(true);
+    }
+
+    fn check_front_facing_quads(tight: bool) {
         let world = terrain_world();
         let pos = SectionPos { x: 0, y: 0, z: 0 };
         let mesh = Mesher::new().mesh_section(&world, pos);
         assert!(mesh.quad_count() > 50);
-        let min = Vec3::ZERO;
-        let max = Vec3::splat(16.0);
+        assert_eq!(mesh.bounds, [[0, 0, 0], [16, 11, 16]]);
+        let [lo, hi] = mesh.bounds.map(|b| Vec3::from(b.map(f32::from)));
         let mut eyes = vec![
             Vec3::new(8.0, 200.0, 8.0),
             Vec3::new(-300.0, 6.0, 8.0),
@@ -226,9 +235,15 @@ mod tests {
             eyes.push(Vec3::new(f(1), f(2), f(3)));
         }
         for eye in eyes {
-            let mask = facing_mask(eye, min, max);
+            let section = facing_mask(eye, Vec3::ZERO, Vec3::splat(16.0));
+            let faces = facing_mask(eye, lo, hi);
             for pass in [PASS_OPAQUE, PASS_CUTOUT, PASS_TRANSLUCENT] {
                 let counts = mesh.face_counts[pass];
+                let mask = if tight && pass != PASS_CUTOUT {
+                    faces
+                } else {
+                    section
+                };
                 let mask = layout_mask(pass, mask);
                 let pass_start: usize = mesh.counts[..pass].iter().sum::<u32>() as usize;
                 let mut drawn = vec![false; mesh.vertices.len()];

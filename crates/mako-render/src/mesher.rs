@@ -413,7 +413,10 @@ pub struct SectionMesh {
     pub face_counts: [[u32; FACE_SLOTS]; 3],
     pub connectivity: Connectivity,
     pub tints: [u32; PALETTE_SIZE],
+    pub bounds: [[i8; 3]; 2],
 }
+
+pub const SECTION_BOUNDS: [[i8; 3]; 2] = [[0; 3], [16; 3]];
 
 impl Default for SectionMesh {
     fn default() -> Self {
@@ -423,6 +426,7 @@ impl Default for SectionMesh {
             face_counts: [[0; FACE_SLOTS]; 3],
             connectivity: Connectivity::OPEN,
             tints: [WHITE_TINT; PALETTE_SIZE],
+            bounds: SECTION_BOUNDS,
         }
     }
 }
@@ -876,6 +880,7 @@ impl Mesher {
             };
         };
         SectionMesh {
+            bounds: vertex_bounds(&vertices),
             vertices,
             counts,
             face_counts,
@@ -909,6 +914,26 @@ pub(crate) fn pack_lists(lists: &[[Vec<PackedVertex>; FACE_SLOTS]; 3]) -> Option
         }
     }
     Some((vertices, counts, face_counts))
+}
+
+pub(crate) fn vertex_bounds(vertices: &[PackedVertex]) -> [[i8; 3]; 2] {
+    if vertices.is_empty() {
+        return SECTION_BOUNDS;
+    }
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for v in vertices {
+        let p = if v.is_model() {
+            v.model_position()
+        } else {
+            v.local_position()
+        };
+        for ((lo, hi), p) in lo.iter_mut().zip(&mut hi).zip(p) {
+            *lo = lo.min(p);
+            *hi = hi.max(p);
+        }
+    }
+    [lo.map(|v| v.floor() as i8), hi.map(|v| v.ceil() as i8)]
 }
 
 fn face_slot(face: usize, tops: &[[u32; 2]; 2]) -> usize {
@@ -1230,6 +1255,28 @@ mod tests {
         let m = mesh(&w, 0, 0, 0);
         assert_eq!(m.quad_count(), 6);
         assert_eq!(m.counts, [24, 0, 0]);
+        assert_eq!(m.bounds, [[3, 3, 3], [4, 4, 4]]);
+    }
+
+    #[test]
+    fn bounds_hold_every_vertex_including_models() {
+        let mut w = world();
+        w.set_block(2, 5, 9, STONE);
+        w.set_block(12, 1, 4, POPPY);
+        w.set_block(7, 14, 0, BlockState::new(50, 5));
+        let m = mesh(&w, 0, 0, 0);
+        assert!(m.bounds[0].iter().zip(&m.bounds[1]).all(|(lo, hi)| lo < hi));
+        for v in &m.vertices {
+            let p = if v.is_model() {
+                v.model_position()
+            } else {
+                v.local_position()
+            };
+            for ((lo, hi), p) in m.bounds[0].iter().zip(&m.bounds[1]).zip(p) {
+                assert!(f32::from(*lo) <= p && p <= f32::from(*hi));
+            }
+        }
+        assert_eq!(mesh(&world(), 0, 0, 0).bounds, SECTION_BOUNDS);
     }
 
     #[test]

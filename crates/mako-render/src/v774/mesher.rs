@@ -2,7 +2,7 @@ use mako_world::SectionPos;
 use mako_world_v774::{AIR, BlockRegistry, BlockState, Column, Section, World};
 
 use crate::mesher::{
-    FACE_SLOTS, PALETTE_SIZE, PASS_OPAQUE, SectionMesh, TerrainSettings, pack_lists,
+    FACE_SLOTS, PALETTE_SIZE, PASS_OPAQUE, SectionMesh, TerrainSettings, pack_lists, vertex_bounds,
 };
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex};
@@ -513,6 +513,7 @@ impl MesherV774 {
         tints[2] = FOLIAGE_TINT;
         tints[3] = WATER_TINT;
         SectionMesh {
+            bounds: vertex_bounds(&vertices),
             vertices,
             counts,
             face_counts,

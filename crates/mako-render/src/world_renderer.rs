@@ -22,6 +22,7 @@ use crate::visibility::{facing_mask, for_each_run, layout_mask};
 
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 18;
+const CUTOUT: usize = 1;
 const TRANSLUCENT: usize = 2;
 const PALETTE_ENTRIES: u32 = 1 << 23;
 pub const PAGE_VERTICES: u32 = 1 << 22;
@@ -212,6 +213,7 @@ struct Page {
 struct GpuSection {
     pos: SectionPos,
     min: Vec3,
+    bounds: [[i8; 3]; 2],
     page: u32,
     offset: u32,
     len: u32,
@@ -226,6 +228,43 @@ struct Visible {
     slot: u32,
     page: u32,
     faces: u8,
+    cutout_faces: u8,
+}
+
+impl Visible {
+    fn mask(&self, kind: usize) -> u8 {
+        if kind == CUTOUT {
+            self.cutout_faces
+        } else {
+            self.faces
+        }
+    }
+}
+
+impl GpuSection {
+    fn tight_box(&self) -> (Vec3, Vec3) {
+        let [lo, hi] = self.bounds.map(|b| self.min + Vec3::from(b.map(f32::from)));
+        (lo, hi)
+    }
+
+    fn visible(&self, slot: u32, eye: Vec3) -> Visible {
+        let max = self.min + Vec3::splat(SECTION_EXTENT);
+        let center = self.min + Vec3::splat(SECTION_EXTENT * 0.5);
+        let (lo, hi) = self.tight_box();
+        Visible {
+            dist: (center - eye).length_squared(),
+            slot,
+            page: self.page,
+            faces: facing_mask(eye, lo, hi),
+            cutout_faces: facing_mask(eye, self.min, max),
+        }
+    }
+}
+
+fn pack_bounds(bounds: [i8; 3]) -> u32 {
+    bounds.iter().enumerate().fold(0, |word, (axis, &b)| {
+        word | (u32::from((b as u8).wrapping_add(16)) << (8 * axis))
+    })
 }
 
 pub struct WorldRenderer {
@@ -905,6 +944,7 @@ impl WorldRenderer {
         self.slots[slot as usize] = Some(GpuSection {
             pos,
             min,
+            bounds: mesh.bounds,
             page: page as u32,
             offset,
             len,
@@ -1093,7 +1133,8 @@ impl WorldRenderer {
             offset: s.offset,
             counts: s.counts,
             faces,
-            pad: [0; 3],
+            bounds: s.bounds.map(pack_bounds),
+            pad: 0,
         }
     }
 
@@ -1354,19 +1395,14 @@ impl WorldRenderer {
                 let Some(s) = &self.slots[slot as usize] else {
                     continue;
                 };
+                let (lo, hi) = s.tight_box();
                 if !within_render_distance(s.pos, eye, self.render_distance)
-                    || !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT))
+                    || !frustum.intersects_aabb(lo, hi)
                     || reached.is_some_and(|r| !r.contains(s.pos))
                 {
                     continue;
                 }
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot,
-                    page: s.page,
-                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-                });
+                self.visible.push(s.visible(slot, eye));
             }
             if occlusion_active && self.occlusion.is_stale() {
                 self.prepared = None;
@@ -1406,20 +1442,15 @@ impl WorldRenderer {
                 {
                     continue;
                 }
-                if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                let (lo, hi) = s.tight_box();
+                if !frustum.intersects_aabb(lo, hi) {
                     continue;
                 }
                 if reached.is_some_and(|r| !r.contains(s.pos)) {
                     occluded += 1;
                     continue;
                 }
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot,
-                    page: s.page,
-                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-                });
+                self.visible.push(s.visible(slot, eye));
             }
         }
         if occlusion_active && self.occlusion.is_stale() {
@@ -1495,6 +1526,7 @@ impl WorldRenderer {
                 slot: 0,
                 page: 0,
                 faces: 0,
+                cutout_faces: 0,
             },
         );
         for v in &self.visible {
@@ -1537,7 +1569,7 @@ impl WorldRenderer {
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
                 for (kind, counts) in s.face_counts.iter().enumerate() {
-                    let mask = layout_mask(kind, v.faces);
+                    let mask = layout_mask(kind, v.mask(kind));
                     for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
@@ -1566,7 +1598,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = layout_mask(kind, v.faces);
+        let mask = layout_mask(kind, v.mask(kind));
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -1671,7 +1703,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = layout_mask(kind, v.faces);
+                let mask = layout_mask(kind, v.mask(kind));
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -1845,6 +1877,7 @@ mod tests {
                 face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
                 connectivity: Connectivity::OPEN,
                 tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
+                bounds: crate::mesher::SECTION_BOUNDS,
             },
         );
         assert_eq!(r.section_count(), 1);
@@ -1867,6 +1900,7 @@ mod tests {
             face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
             connectivity: Connectivity::OPEN,
             tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
+            bounds: crate::mesher::SECTION_BOUNDS,
         }
     }
 

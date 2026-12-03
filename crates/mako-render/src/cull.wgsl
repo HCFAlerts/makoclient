@@ -14,7 +14,8 @@ struct Record {
     offset: u32,
     counts: array<u32, 3>,
     faces: array<u32, 21>,
-    pad: array<u32, 3>,
+    bounds: array<u32, 2>,
+    pad: u32,
 };
 
 struct Page {
@@ -129,6 +130,19 @@ fn facing(eye: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>) -> u32 {
     return mask;
 }
 
+fn bound(slot: u32, side: u32) -> vec3<f32> {
+    let word = records[slot].bounds[side];
+    let local = vec3<u32>(word & 0xFFu, (word >> 8u) & 0xFFu, (word >> 16u) & 0xFFu);
+    return records[slot].min + vec3<f32>(local) - vec3<f32>(16.0);
+}
+
+fn masks(slot: u32) -> vec2<u32> {
+    let mn = records[slot].min;
+    let eye = params.eye.xyz;
+    let tight = facing(eye, bound(slot, 0u), bound(slot, 1u));
+    return vec2<u32>(tight, facing(eye, mn, mn + vec3<f32>(16.0)));
+}
+
 fn shown_at(kind: u32, mask: u32, position: u32) -> bool {
     let order = select(0x6543210u, 0x3560241u, kind == 0u);
     let slot = (order >> (4u * position)) & 0xFu;
@@ -204,9 +218,9 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     if entry_page(block, i) != NO_PAGE {
         let slot = entries[i].x;
         if records[slot].counts[0] + records[slot].counts[1] != 0u {
-            let mn = records[slot].min;
-            let mx = mn + vec3<f32>(16.0);
-            let inside = in_distance(mn) && in_frustum(mn, mx);
+            let mn = bound(slot, 0u);
+            let mx = bound(slot, 1u);
+            let inside = in_distance(records[slot].min) && in_frustum(mn, mx);
             var draw = false;
             if phase == 0u {
                 draw = inside && visible[slot] != 0u;
@@ -221,8 +235,8 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 visible[slot] = select(0u, 1u, seen);
             }
             if draw {
-                let mask = facing(params.eye.xyz, mn, mx);
-                want = runs(slot, 0u, mask) | (runs(slot, 1u, mask) << 16u) | 0x80000000u;
+                let mask = masks(slot);
+                want = runs(slot, 0u, mask.x) | (runs(slot, 1u, mask.y) << 16u) | 0x80000000u;
             }
         }
     }
@@ -281,14 +295,13 @@ fn write(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
     let slot = entry.x;
     let info = pages[page];
     let base = phase * params.pages.z;
-    let mn = records[slot].min;
-    let mask = facing(params.eye.xyz, mn, mn + vec3<f32>(16.0));
+    let mask = masks(slot);
     let start0 = base + info.commands.x;
     let start1 = base + info.commands.z;
     let run = i / RUN * RUN;
     let local = vec2<u32>(entry.z & 0xFFFFu, entry.z >> 16u);
-    var quads = write_runs(slot, 0u, mask, start0 + entries[run].w + local.x, start0 + info.commands.y);
-    quads += write_runs(slot, 1u, mask, start1 + entries[run + 1u].w + local.y, start1 + info.commands.w);
+    var quads = write_runs(slot, 0u, mask.x, start0 + entries[run].w + local.x, start0 + info.commands.y);
+    quads += write_runs(slot, 1u, mask.y, start1 + entries[run + 1u].w + local.y, start1 + info.commands.w);
     atomicAdd(&counts[STAT_VISIBLE], 1u);
     atomicAdd(&counts[STAT_DRAWS], (entry.y & 0xFFFFu) + ((entry.y >> 16u) & 0x7FFFu));
     atomicAdd(&counts[STAT_QUADS], quads);

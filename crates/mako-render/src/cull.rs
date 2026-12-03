@@ -62,7 +62,8 @@ pub struct Record {
     pub offset: u32,
     pub counts: [u32; 3],
     pub faces: [u32; 21],
-    pub pad: [u32; 3],
+    pub bounds: [u32; 2],
+    pub pad: u32,
 }
 
 #[repr(C)]
