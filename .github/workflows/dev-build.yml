@@ -71,9 +71,10 @@ jobs:
       - name: Build the Dev installer
         shell: pwsh
         run: |
-          $flags = @()
-          if ('${{ inputs.v3 }}' -eq 'true') { $flags += '-V3' }
-          if ('${{ inputs.pgo }}' -eq 'true') { $flags += '-Pgo' }
+          # Splat a hashtable: splatting an array of '-V3' strings passes them as positional values.
+          $flags = @{}
+          if ('${{ inputs.v3 }}' -eq 'true') { $flags.V3 = $true }
+          if ('${{ inputs.pgo }}' -eq 'true') { $flags.Pgo = $true }
           ./tools/package-launcher-windows.ps1 -Installer -Dev @flags
       - uses: actions/upload-artifact@v7
         with:
