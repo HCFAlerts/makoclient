@@ -294,6 +294,7 @@ pub struct App {
     fire_ticks: f64,
     portal: PortalTimer,
     vignette: f32,
+    vignette_ticks: f64,
     input: Input,
     grabbed: bool,
     clicker: Clicker,
@@ -1183,6 +1184,7 @@ impl App {
             fire_ticks: 0.0,
             portal: PortalTimer::default(),
             vignette: VIGNETTE_START,
+            vignette_ticks: 0.0,
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
@@ -2211,6 +2213,7 @@ impl App {
         self.view_hurt.reset();
         self.portal.reset();
         self.vignette = VIGNETTE_START;
+        self.vignette_ticks = 0.0;
         self.day = DayClock::default();
         self.server_day = None;
         self.dimension = Dimension::default();
@@ -3906,7 +3909,11 @@ impl App {
                 vignette_probe_y(y).floor() as i32,
                 z.floor() as i32,
             ]);
-            self.vignette = vignette_step(self.vignette, light);
+            self.vignette_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
+            while self.vignette_ticks >= 1.0 {
+                self.vignette_ticks -= 1.0;
+                self.vignette = vignette_step(self.vignette, light);
+            }
             Some(self.vignette)
         } else {
             None
