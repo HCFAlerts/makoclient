@@ -200,6 +200,22 @@ impl ContainerUi {
         self.ctrl = down;
     }
 
+    #[cfg(test)]
+    pub fn ctrl_down(&self) -> bool {
+        self.ctrl
+    }
+
+    #[cfg(test)]
+    pub fn hover_slot(&mut self, slot: usize) {
+        let window = self.session.window();
+        let spec = &window.layout.slots[slot];
+        let (x, y) = (
+            window.origin.0 + i32::from(spec.x) + 8,
+            window.origin.1 + i32::from(spec.y) + 8,
+        );
+        self.mouse = (x, y);
+    }
+
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
