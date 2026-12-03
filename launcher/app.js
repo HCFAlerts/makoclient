@@ -17,6 +17,18 @@ import {
   tagsOf,
 } from "./mods-ui.js";
 import {
+  actionFor as packAction,
+  actionLabel as packActionLabel,
+  cardsFor as packCards,
+  countText as packCountText,
+  downloadsText,
+  emptyNote as packEmptyNote,
+  installedText as packInstalledText,
+  licenseText,
+  pageInfo as packPageInfo,
+  pageText as packPageText,
+} from "./packs-ui.js";
+import {
   changedIds,
   importErrorMessage,
   groupSummary,
@@ -36,7 +48,7 @@ const invoke = window.__TAURI__?.core?.invoke;
 const preview = !invoke;
 const previewOptions = new URLSearchParams(location.search);
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
-const PAGES = ["play", "mods", "settings"];
+const PAGES = ["play", "mods", "packs", "settings"];
 const LOG_POLL = 1000;
 const STATE_POLL = 1500;
 const IMPORT_WAIT = 4000;
@@ -185,6 +197,7 @@ function page(name) {
   document.body.dataset.page = name;
   if (name === "servers" && state) loadServers();
   if (name === "mods") loadMods();
+  if (name === "packs" && !packs) loadPacks();
   renderUpdate();
   $("main").scrollTo(0, 0);
 }
@@ -1838,6 +1851,173 @@ modsPage.addEventListener("drop", (event) => {
   dragDepth = 0;
   modDrop.hidden = true;
   addOwnMod(event.dataTransfer?.files?.[0]);
+});
+
+// ---- Packs (resource packs from Modrinth; every request goes through the launcher's Rust side) ----
+
+const packList = $("#pack-list");
+const packSearch = $("#pack-search");
+const packShow = $("#pack-show");
+const packSort = $("#pack-sort");
+const packIcons = new Map();
+let packs = null;
+let packsBusy = false;
+let packOffset = 0;
+let packRequest = 0;
+let packSearchTimer;
+
+const previewPacks = {
+  reach: "fresh",
+  message: null,
+  packs: [
+    { id: "faithful", title: "Faithful 32x", author: "faithful", description: "A higher-resolution take on the default look.", downloads: 2_400_000, license: "All rights reserved", license_id: "LicenseRef-All-Rights-Reserved", icon_url: null, installed: "Faithful 32x.zip" },
+    { id: "clean-pvp", title: "Clean PvP", author: "someone", description: "Short swords and clear particles.", downloads: 18_200, license: "CC BY-NC-SA 4.0", license_id: "CC-BY-NC-SA-4.0", icon_url: null, installed: null },
+  ],
+  total: 42,
+  offset: 0,
+  limit: 20,
+  installed: [{ id: "faithful", title: "Faithful 32x", file: "Faithful 32x.zip", version: "1.8.9", dir: "", license: "All rights reserved", license_id: "LicenseRef-All-Rights-Reserved" }],
+};
+
+function packIcon(pack) {
+  const tile = span("mod-icon");
+  tile.textContent = [...(pack.title || "?")][0]?.toUpperCase() ?? "?";
+  if (preview || !pack.icon_url) return tile;
+  if (!packIcons.has(pack.icon_url)) {
+    packIcons.set(pack.icon_url, invoke("pack_icon", { url: pack.icon_url }).catch(() => null));
+  }
+  packIcons.get(pack.icon_url).then((url) => {
+    if (!url) return;
+    tile.textContent = "";
+    tile.classList.add("photo");
+    tile.style.setProperty("--photo", `url("${url}")`);
+  });
+  return tile;
+}
+
+function packRow(pack) {
+  const item = document.createElement("li");
+  item.className = "mod-row";
+  item.dataset.id = pack.id;
+  item.dataset.license = pack.license_id ?? "";
+  const title = document.createElement("h3");
+  title.textContent = pack.title;
+  const top = span("mod-top");
+  top.append(title);
+  if (pack.author) top.append(span("mod-by", `by ${pack.author}`));
+  const body = span("mod-body");
+  body.append(top);
+  if (pack.description) body.append(span("mod-summary", pack.description));
+  const tags = span("mod-tags");
+  {
+    const license = span("mod-tag pack-license", licenseText(pack));
+    if (pack.license_id) license.title = pack.license_id;
+    tags.append(license);
+  }
+  if (pack.downloads != null) tags.append(span("mod-tag", downloadsText(pack.downloads)));
+  if (tags.childElementCount) body.append(tags);
+  const action = packAction(pack);
+  const side = span("mod-side");
+  const status = packInstalledText(pack);
+  if (status) {
+    const line = span("mod-state", status);
+    line.dataset.state = "installed";
+    side.append(line);
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `btn mod-action pack-action${action === "install" ? " accent" : ""}`;
+  button.dataset.action = action;
+  button.textContent = packActionLabel(action);
+  side.append(button);
+  item.append(packIcon(pack), body, side);
+  return item;
+}
+
+function renderPacks() {
+  if (!packs) return;
+  const show = packShow.value;
+  const cards = packCards(packs, show);
+  packList.replaceChildren(...cards.map(packRow));
+  $("#packs-count").textContent = packCountText(packs, show);
+  const note = packEmptyNote(packs, show, packSearch.value);
+  $("#packs-empty").hidden = !note;
+  $("#packs-empty").textContent = note ?? "";
+  $("#pack-sort-wrap").hidden = show === "installed";
+  packSearch.disabled = show === "installed";
+  const info = packPageInfo(packs);
+  $("#packs-pager").hidden = show === "installed" || info.pages <= 1;
+  $("#packs-page").textContent = packPageText(packs);
+  $("#packs-prev").disabled = !info.hasPrev;
+  $("#packs-next").disabled = !info.hasNext;
+}
+
+async function loadPacks(offset = packOffset) {
+  packOffset = offset;
+  const request = ++packRequest;
+  if (preview) {
+    packs = structuredClone(previewPacks);
+    renderPacks();
+    return;
+  }
+  let result;
+  try {
+    result = await invoke("pack_search", { query: packSearch.value, sort: packSort.value, offset });
+  } catch (error) {
+    result = { reach: "unavailable", message: String(error), packs: [], total: 0, offset, limit: 20, installed: packs?.installed ?? [] };
+  }
+  if (request !== packRequest) return;
+  packs = result;
+  renderPacks();
+}
+
+async function packTask(work, done) {
+  if (packsBusy) return;
+  packsBusy = true;
+  document.body.classList.add("packs-busy");
+  try {
+    notify(done(await work()));
+    await loadPacks();
+  } catch (error) {
+    notify(String(error), 6000);
+  } finally {
+    packsBusy = false;
+    document.body.classList.remove("packs-busy");
+  }
+}
+
+packList.addEventListener("click", (event) => {
+  const button = event.target.closest(".pack-action");
+  if (!button || button.disabled) return;
+  const card = button.closest(".mod-row");
+  const id = card.dataset.id;
+  const license = card.dataset.license ?? "";
+  const title = card.querySelector("h3").textContent;
+  if (preview) {
+    notify(`${title}: ${button.dataset.action} in the real launcher.`);
+    return;
+  }
+  if (button.dataset.action === "remove") {
+    packTask(() => invoke("remove_pack", { id }), () => `${title} removed.`);
+  } else {
+    button.textContent = "Installing...";
+    packTask(
+      () => invoke("install_pack", { id, title, license }),
+      (file) => `${file} installed. Turn it on in the game under Options, Resource Packs.`,
+    );
+  }
+});
+packSearch.addEventListener("input", () => {
+  clearTimeout(packSearchTimer);
+  packSearchTimer = setTimeout(() => loadPacks(0), 350);
+});
+packSort.addEventListener("input", () => loadPacks(0));
+packShow.addEventListener("input", renderPacks);
+$("#packs-prev").addEventListener("click", () => {
+  if (packs) loadPacks(packPageInfo(packs).prevOffset);
+});
+$("#packs-next").addEventListener("click", () => {
+  if (packs) loadPacks(packPageInfo(packs).nextOffset);
 });
 
 document.querySelectorAll("[data-page]").forEach((button) => {

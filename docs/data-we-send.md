@@ -53,6 +53,14 @@ These go straight from your computer to the company. We are not in the middle.
 | 17 | Skins and capes | `textures.minecraft.net`, `sessionserver.mojang.com` (`/session/minecraft/profile/<uuid>`) | The texture address (from a server or from your profile); your own UUID to read your own profile. | When a player skin or cape is needed, when your own skin is shown, and for your head picture in the launcher. | None. | `crates/mako-auth/src/skin.rs:33`, `:46`, `crates/mako-client/src/skins.rs:156`, `:320`, `crates/mako-launcher/src/account.rs:328` |
 | 18 | Game files | `piston-meta.mojang.com`, `piston-data.mojang.com`, `launchermeta.mojang.com`, `launcher.mojang.com`, `resources.download.minecraft.net` | A download request. User agent `MakoLauncher/<version>`. No account data. | Only when the launcher has to download Minecraft 1.8.9 files because no install is found. | None. | `crates/mako-launcher/src/download.rs:16`, `:306` |
 
+## What goes to Modrinth
+
+Resource packs on the launcher's Packs page come from Modrinth's public API. The launcher's own Rust code sends these requests; the launcher page never contacts Modrinth.
+
+| # | What | Host | What is sent | When | Your choice | Code |
+| --- | --- | --- | --- | --- | --- | --- |
+| 18b | Resource pack search, downloads and icons | `api.modrinth.com` (`/v2/search`, `/v2/project/<id>/version`), `cdn.modrinth.com` | The search words you type, the sort order and page, the pack you install. User agent `MakoLauncher/<version> (+https://makoclient.com)`. No account data, no name, no install ID. Modrinth sees your IP address, like any web host. | Only while the Packs page is open: when it loads, when you search, sort or page, and when you press Install. | You choose. Nothing is sent unless you open the Packs page. | `crates/mako-launcher/src/packs.rs` |
+
 ## What goes to servers you choose
 
 | # | What | Host | What is sent | When | Your choice | Code |

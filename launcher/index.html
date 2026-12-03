@@ -42,6 +42,7 @@
           Play
         </button>
         <button class="nav-item" data-page="mods">Mods</button>
+        <button class="nav-item" data-page="packs">Packs</button>
         <button class="nav-item" data-page="servers" hidden>Servers</button>
         <button class="nav-item settings-nav" data-page="settings">
           Settings
@@ -308,6 +309,59 @@
         <div class="mods-drop" id="mods-drop" hidden>
           <p>Drop a <code>.mpk</code> to add it</p>
         </div>
+      </section>
+      <section
+        id="page-packs"
+        class="page mods-page packs-page"
+        aria-labelledby="packs-heading"
+        hidden
+      >
+        <div class="page-head">
+          <div>
+            <h1 id="packs-heading">Resource packs</h1>
+            <p class="page-lede">Packs for 1.8.9 from Modrinth. Turn them on in the game under Options, Resource Packs.</p>
+          </div>
+        </div>
+        <div class="mods-bar">
+          <label class="mods-search">
+            <span data-icon="search"></span>
+            <input
+              type="search"
+              id="pack-search"
+              placeholder="Search packs"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <label class="mods-filter">
+            <span>Show</span>
+            <select class="select" id="pack-show">
+              <option value="all">All packs</option>
+              <option value="installed">Installed</option>
+            </select>
+          </label>
+          <label class="mods-filter" id="pack-sort-wrap">
+            <span>Sort by</span>
+            <select class="select" id="pack-sort">
+              <option value="relevance">Best match</option>
+              <option value="downloads">Most downloads</option>
+              <option value="follows">Most follows</option>
+              <option value="newest">Newest</option>
+              <option value="updated">Recently updated</option>
+            </select>
+          </label>
+        </div>
+        <p class="mods-count" id="packs-count" aria-live="polite"></p>
+        <p class="mods-empty" id="packs-empty">Loading packs...</p>
+        <ul class="mod-list" id="pack-list"></ul>
+        <div class="packs-pager" id="packs-pager" hidden>
+          <button class="btn" id="packs-prev" type="button">Previous</button>
+          <span id="packs-page"></span>
+          <button class="btn" id="packs-next" type="button">Next</button>
+        </div>
+        <p class="page-note">
+          Packs come from Modrinth and belong to their authors. Check each pack's license before you share it.
+        </p>
       </section>
       <section
         id="page-settings"
