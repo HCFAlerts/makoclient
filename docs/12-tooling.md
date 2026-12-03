@@ -55,9 +55,11 @@ Sources: [Rust 2026 fast builds roadmap](https://rust-lang.github.io/rust-projec
 | Step | Gain | Notes |
 | --- | --- | --- |
 | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` | Smaller, faster binary | Release profile only |
-| `-C target-cpu=x86-64-v3` build + `x86-64-v2` fallback | AVX2 on modern CPUs | Launcher picks the build for the player's CPU |
-| PGO with [`cargo-pgo`](https://github.com/Kobzol/cargo-pgo) | Often 5–15 % | Train on our benchmark flight path; check every scene, PGO can slow some paths |
+| `-C target-cpu=x86-64-v3` build + normal x86-64 fallback | AVX2 on modern CPUs | **Done (code), not yet measured.** `tools/build-client-fast.py --v3` writes `mako-client-v3` next to `mako-client`; the launcher (`crates/mako-launcher/src/client_binary.rs`) starts it when the CPU has every v3 feature (AVX2, BMI1/2, FMA, F16C, LZCNT, MOVBE and the v2 set), else the normal one. Both files ship in the Windows installer, the delta update list and the Linux AppImage. ARM builds are unchanged. Rust never fuses `a * b + c` on its own, so game maths stays bit for bit; run `mako-difftest` on a v3 build before the first release |
+| PGO with [`cargo-pgo`](https://github.com/Kobzol/cargo-pgo) | Often 5–15 % | **Done (workflow), training untested.** `tools/build-client-fast.py --pgo` builds an instrumented client, trains it with two `--benchmark` runs (render distance 8 fast and 16 fancy), then builds the final files from the merged profile. CI has no GPU: Linux trains on lavapipe under Xvfb, Windows on the runner software D3D12 adapter. Neither was run yet, the first `Dev build` run decides. The profile covers singleplayer rendering and the integrated server, not network packet decode. Check every scene, PGO can slow some paths |
 | BOLT (Linux) | Extra few % | After PGO; experimental |
+
+Switches: the `Dev build` workflow (`v3` and `pgo` inputs, both on by default) builds the Windows Dev installer and a Linux AppImage. `tools/package-launcher-windows.ps1` takes `-V3` and `-Pgo`, `tools/package-launcher-linux.sh` takes `--v3` and `--pgo` (both off by default). `release-linux.yml` reads its inputs, or for a published release the repository variables `MAKO_RELEASE_V3` and `MAKO_RELEASE_PGO`, so an official release gets them only after the founder confirms the Dev build.
 
 ## Code rules for speed
 

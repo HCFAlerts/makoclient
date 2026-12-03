@@ -4,6 +4,7 @@ mod account;
 #[cfg(test)]
 mod acl_tests;
 mod beta;
+mod client_binary;
 mod client_log;
 mod crash;
 mod delta;
@@ -973,10 +974,11 @@ fn main() -> Result<()> {
                     let file_name = format!("mako-client{}", std::env::consts::EXE_SUFFIX);
                     let beside = std::env::current_exe()?.with_file_name(&file_name);
                     let bundled = app.path().resource_dir().map(|dir| dir.join(&file_name));
-                    match bundled {
+                    let base = match bundled {
                         Ok(bundled) if !beside.is_file() && bundled.is_file() => bundled,
                         _ => beside,
-                    }
+                    };
+                    client_binary::choose(base, client_binary::cpu_supports_v3())
                 }
             };
             let minecraft_dir = config_path.with_file_name("minecraft");

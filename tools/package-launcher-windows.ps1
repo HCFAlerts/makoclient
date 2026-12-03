@@ -2,6 +2,8 @@ param(
   [switch]$Installer,
   [switch]$Release,
   [switch]$Dev,
+  [switch]$V3,
+  [switch]$Pgo,
   [ValidateSet("stable", "experimental")]
   [string]$Channel = "stable"
 )
@@ -65,14 +67,26 @@ try {
   $target = $metadata.target_directory
   Invoke-Checked cargo $buildArgs
   $buildDir = Join-Path $target "release"
+  $clientBinaries = @{ "mako-client.exe" = (Join-Path $buildDir "mako-client.exe") }
+
+  if ($V3 -or $Pgo) {
+    if ($V3 -and $winFileArch -ne "windows-x64") { throw "-V3 only works on x64." }
+    $fastDir = Join-Path $out "client-fast"
+    if (Test-Path $fastDir) { Remove-Item $fastDir -Recurse -Force }
+    $fastArgs = @((Join-Path $root "tools\build-client-fast.py"), "--out", $fastDir)
+    if ($V3) { $fastArgs += "--v3" }
+    if ($Pgo) { $fastArgs += "--pgo" }
+    if ($Dev) { $fastArgs += @("--features", "mako-client/dev") }
+    Invoke-Checked python $fastArgs
+    foreach ($file in Get-ChildItem $fastDir -File) { $clientBinaries[$file.Name] = $file.FullName }
+  }
 
   $stage = Join-Path $out $name
   $zip = Join-Path $out "$name.zip"
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   New-Item -ItemType Directory -Force $stage | Out-Null
-  foreach ($binary in @("mako-launcher.exe", "mako-client.exe")) {
-    Copy-Item (Join-Path $buildDir $binary) $stage
-  }
+  Copy-Item (Join-Path $buildDir "mako-launcher.exe") $stage
+  foreach ($entry in $clientBinaries.GetEnumerator()) { Copy-Item $entry.Value (Join-Path $stage $entry.Key) }
   $loader = Join-Path $buildDir "WebView2Loader.dll"
   if (Test-Path $loader) { Copy-Item $loader $stage }
   Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $stage
@@ -80,7 +94,7 @@ try {
   $objdump = Get-Command objdump -ErrorAction SilentlyContinue
   if ($objdump) {
     $system32 = Join-Path $env:SystemRoot "System32"
-    foreach ($binary in @("mako-launcher.exe", "mako-client.exe")) {
+    foreach ($binary in @("mako-launcher.exe") + @($clientBinaries.Keys)) {
       $imports = & $objdump.Source -p (Join-Path $stage $binary) |
         Select-String "DLL Name: (.+)" | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
       foreach ($dll in $imports | Sort-Object -Unique) {
@@ -99,12 +113,13 @@ try {
     if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
       throw "Install the Tauri CLI first: cargo install tauri-cli --version ^2 --locked"
     }
-    $client = (Join-Path $buildDir "mako-client.exe").Replace("\", "/")
+    $resources = @{}
+    foreach ($entry in $clientBinaries.GetEnumerator()) { $resources[$entry.Value.Replace("\", "/")] = $entry.Key }
     $override = Join-Path $out "tauri.windows.json"
     $bundle = @{
       active = $true
       targets = @("nsis")
-      resources = @{ $client = "mako-client.exe" }
+      resources = $resources
     }
     if ($Release) { $bundle.createUpdaterArtifacts = $true }
     $config = @{ bundle = $bundle }
@@ -146,7 +161,8 @@ try {
         "--endpoint", $channelEndpoint, "--out", $releaseDir,
         "--artifact", (Join-Path $releaseDir $updateName),
         "--platform", $winPlatform, "--platform", "$winPlatform-nsis")
-      $installed = @{ "mako-launcher.exe" = (Join-Path $buildDir "mako-launcher.exe"); "mako-client.exe" = (Join-Path $buildDir "mako-client.exe") }
+      $installed = @{ "mako-launcher.exe" = (Join-Path $buildDir "mako-launcher.exe") }
+      foreach ($entry in $clientBinaries.GetEnumerator()) { $installed[$entry.Key] = $entry.Value }
       if ($installed.Values | Where-Object { (Get-Item $_).Length -gt 25MB }) {
         Write-Host "A program file is larger than 25 MiB; this release has no delta update."
       } else {
