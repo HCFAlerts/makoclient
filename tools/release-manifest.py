@@ -30,13 +30,17 @@ def main():
     parser.add_argument('--platform', action='append', required=True)
     parser.add_argument('--files', type=Path)
     parser.add_argument('--notes', default='')
+    parser.add_argument('--url', help='artifact URL (default: <endpoint folder>/<version>/<file>)')
+    parser.add_argument('--name', default='latest.json', help='manifest file name in --out')
     args = parser.parse_args()
 
     signature_path = args.artifact.with_name(args.artifact.name + '.sig')
     if not args.artifact.is_file() or not signature_path.is_file():
         raise SystemExit(f'Missing {args.artifact.name} or its .sig file.')
     signature = signature_path.read_text().strip()
-    url = f'{base_url(args.endpoint)}/{args.version}/{args.artifact.name}'
+    url = args.url or f'{base_url(args.endpoint)}/{args.version}/{args.artifact.name}'
+    if not url.startswith('https://'):
+        raise SystemExit('The artifact URL must use https.')
     files = None
     if args.files:
         files_signature = args.files.with_name(args.files.name + '.sig')
@@ -47,7 +51,7 @@ def main():
             'url': f'{base_url(args.endpoint)}/{args.version}/{args.files.name}',
         }
 
-    manifest_path = args.out / 'latest.json'
+    manifest_path = args.out / args.name
     manifest = {}
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text())
@@ -63,7 +67,7 @@ def main():
             platforms[platform]['files'] = files
     args.out.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-    print(f'latest.json lists {sorted(platforms)} for version {args.version}', file=sys.stderr)
+    print(f'{args.name} lists {sorted(platforms)} for version {args.version}', file=sys.stderr)
 
 
 if __name__ == '__main__':

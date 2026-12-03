@@ -63,10 +63,21 @@ It downloads the newest AppImage from Releases, checks its SHA-256 and adds Mako
 
 Rust stable (`rust-toolchain.toml`). On Linux you need `libxkbcommon`, `wayland`, ALSA, GTK 3, WebKitGTK 4.1 and OpenSSL development packages (Fedora: `libxkbcommon-devel wayland-devel alsa-lib-devel gtk3-devel webkit2gtk4.1-devel openssl-devel`).
 
+To play, build both programs in release mode and start the launcher (it looks for `mako-client` next to itself, so build the client too):
+
+```
+cargo build --release -p mako-client -p mako-launcher
+./target/release/mako-launcher
+```
+
+Sign in and press Play once: the launcher downloads the Minecraft 1.8.9 files from Mojang and starts the client with your account. A plain `cargo run` is a development build. It is much slower, and started without the launcher it has no account (online servers refuse it) and, until the launcher has run once, no Minecraft textures.
+
+For development:
+
 ```
 cargo build -p mako-client -p mako-launcher
 cargo run -p mako-launcher                                 # the launcher
-cargo run -p mako-client                                   # the client alone, title screen
+cargo run -p mako-client                                   # the client alone, offline, title screen
 cargo run -p mako-client -- --connect localhost:25565 --name Steve
 ```
 

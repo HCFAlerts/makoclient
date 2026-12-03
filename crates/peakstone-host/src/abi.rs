@@ -68,6 +68,12 @@ pub(crate) const HOST_FUNCS: &[HostFunc] = &[
     f("config", "set", &[I32, I32, I32, I32, I32], &[]),
     f("config", "remove", &[I32, I32], &[]),
     f("config", "keys", &[I32], &[]),
+    f(
+        "skin-mesh",
+        "add-box",
+        &[I32, I32, I32, I32, I32, I32, I32, I32, I32],
+        &[],
+    ),
 ];
 
 /// The exports the host calls: name, core params, core results, required.
@@ -78,6 +84,7 @@ const GUEST_FUNCS: &[(&str, &[ValType], &[ValType], bool)] = &[
     ("on-event", &[I32, I32, I32], &[], true),
     ("cabi_realloc", &[I32, I32, I32, I32], &[I32], true),
     ("cabi_post_init", &[I32], &[], false),
+    ("build-skin-mesh", &[I32, I32, I32], &[], false),
 ];
 
 /// `peakstone:mods/hud@1.0.0` -> `hud`.
@@ -125,7 +132,7 @@ where
             return Err(LoadError::new(
                 "permission-unknown",
                 format!(
-                    "manifest.json declares the permission `{id}`, which peakstone:mods@{STANDARD_VERSION} does not define. Fix: use only hud, input, player_state and config"
+                    "manifest.json declares the permission `{id}`, which peakstone:mods@{STANDARD_VERSION} does not define. Fix: use only hud, input, player_state, config and player_skin_mesh"
                 ),
             ));
         };

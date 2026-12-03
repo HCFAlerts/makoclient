@@ -170,8 +170,12 @@ mod tests {
             let mut at = start;
             for face in 0..FACE_SLOTS {
                 let n = mesh.face_counts[pass][face] as usize;
-                for v in &mesh.vertices[at..at + n] {
-                    assert_eq!(v.unpack().face as usize, face);
+                // The last slot is always drawn and also holds faces that must show from both
+                // sides (shared leaf faces, uneven liquid tops), so any direction may be there.
+                if face + 1 < FACE_SLOTS {
+                    for v in &mesh.vertices[at..at + n] {
+                        assert_eq!(v.unpack().face as usize, face);
+                    }
                 }
                 at += n;
             }

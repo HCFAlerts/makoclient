@@ -738,6 +738,145 @@ const SCENE_POTIONS: [PotionLine; 3] = [
 
 const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},{"id":"coordinates","reason":"Coordinates are hidden during UHC."}]}"#;
 
+fn peakstone_scene_mod(
+    id: &str,
+    name: &str,
+    author: &str,
+    summary: &str,
+    categories: &[&str],
+    (version, installed): (Option<&str>, Option<&str>),
+    has_icon: bool,
+) -> mako_peakstone::mods::ModView {
+    mako_peakstone::mods::ModView {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+        author: author.to_owned(),
+        categories: categories.iter().map(|c| (*c).to_owned()).collect(),
+        permissions: Vec::new(),
+        version: version.map(str::to_owned),
+        installed: installed.map(str::to_owned),
+        local: false,
+        has_icon,
+    }
+}
+
+fn peakstone_scene_catalog() -> Vec<mako_peakstone::mods::ModView> {
+    vec![
+        peakstone_scene_mod(
+            "nether-coords",
+            "Nether Coords",
+            "Peakstone",
+            "Shows your Nether position next to your Overworld one.",
+            &["HUD", "utility", "Hud"],
+            (Some("1.2.0"), None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "combo-sounds",
+            "Combo Sounds",
+            "mako_dev",
+            "A soft click sound for every hit in a combo.",
+            &["Audio", "PvP"],
+            (Some("1.0.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "potion-timer",
+            "Potion Timer",
+            "Peakstone",
+            "Counts down every active potion effect, with a warning colour when it is about to run out and a sound.",
+            &["HUD", "PvP", "Utility", "Extra"],
+            (Some("1.1.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "zoom-plus",
+            "Zoom Plus",
+            "Peakstone",
+            "Smooth zoom with the scroll wheel.",
+            &["Camera"],
+            (Some("0.9.0"), None),
+            false,
+        ),
+        peakstone_scene_mod(
+            "old-radar",
+            "Old Radar",
+            "someone",
+            "Made for another Minecraft version.",
+            &["HUD"],
+            (None, None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "bare",
+            "Bare Minimum",
+            "",
+            "",
+            &[],
+            (Some("1.0.0"), None),
+            false,
+        ),
+    ]
+}
+
+fn peakstone_scene_icons() -> Vec<(String, mako_assets::Image)> {
+    let size = mako_render::ui::ICON_SIZE;
+    let tint = |base: [u8; 3], top: [u8; 3]| {
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let centre = size as i32 / 2;
+                let diamond =
+                    (x as i32 - centre).abs() + (y as i32 - centre).abs() < size as i32 / 4;
+                let colour = if diamond { top } else { base };
+                let fade = 255 - (y * 70 / size) as u8;
+                rgba.extend_from_slice(&[
+                    (u16::from(colour[0]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[1]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[2]) * u16::from(fade) / 255) as u8,
+                    255,
+                ]);
+            }
+        }
+        mako_assets::Image {
+            width: size,
+            height: size,
+            rgba,
+        }
+    };
+    vec![
+        (
+            "nether-coords".to_owned(),
+            tint([0x8e, 0x2b, 0x2b], [0xf5, 0xb0, 0x5a]),
+        ),
+        (
+            "combo-sounds".to_owned(),
+            tint([0x2b, 0x4e, 0x8e], [0x7d, 0xd3, 0xfc]),
+        ),
+        (
+            "potion-timer".to_owned(),
+            tint([0x3b, 0x7a, 0x3b], [0xd9, 0xf2, 0x9a]),
+        ),
+    ]
+}
+
+fn peakstone_scene_menu(menu: &mut ModMenu) {
+    let view = menu.peakstone_view();
+    view.reach = Some(mako_peakstone::mods::Reach::Fresh);
+    view.catalog = peakstone_scene_catalog();
+    view.installed = vec![crate::peakstone_mods::Status {
+        id: "peakstone:combo-sounds".to_owned(),
+        name: "Combo Sounds".to_owned(),
+        version: "1.0.0".to_owned(),
+        local: false,
+        enabled: true,
+        permissions: Vec::new(),
+        problem: None,
+        binds: Vec::new(),
+    }];
+}
+
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let (name, help) = match name.strip_suffix("-help") {
@@ -746,6 +885,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
+        "peakstone-catalog" => Some(ModPage::Peakstone),
         "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
         | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
@@ -905,6 +1045,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open_locker();
         } else {
             menu.open(page);
+        }
+        if name == "peakstone-catalog" {
+            peakstone_scene_menu(&mut menu);
         }
         menu.pin_sidebar(name == "mods-sidebar");
         menu.set_crosshair_editor(name == "crosshair-editor");
@@ -1269,7 +1412,7 @@ fn interaction_particles(
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
-fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
+fn load_custom(renderer: &mut Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
     let mut slots = (None, None);
     if let Some(path) = scene.skin {
         let bytes =
@@ -1278,6 +1421,9 @@ fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Optio
         slots.0 = renderer
             .set_skin_slot(SKIN_SLOT, &image)
             .then_some(SKIN_SLOT);
+        if let Some(mpk) = std::env::var_os("MAKO_SNAPSHOT_SKIN_MESH") {
+            skin_mesh_from_mod(renderer, Path::new(&mpk), &image)?;
+        }
     }
     if let Some(path) = scene.cape {
         let bytes =
@@ -1288,6 +1434,44 @@ fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Optio
             .then_some(CAPE_SLOT);
     }
     Ok(slots)
+}
+
+/// Dev check for 3D skin layer mods: loads the `.mpk` at `MAKO_SNAPSHOT_SKIN_MESH` like a dropped mod, builds the
+/// custom skin's meshes with it and gives them to the custom skin's slot. Example:
+/// `MAKO_SNAPSHOT_SKIN_MESH=3d-skin-layers-1.0.0.mpk mako-client --screenshot p.png --scene players --skin s.png`.
+fn skin_mesh_from_mod(
+    renderer: &mut Renderer,
+    mpk: &Path,
+    image: &mako_assets::Image,
+) -> Result<()> {
+    let root = std::env::temp_dir().join(format!("mako-skin-mesh-{}", std::process::id()));
+    let folders = mako_peakstone::mods::Folders::at(&root);
+    std::fs::create_dir_all(&folders.drop)?;
+    std::fs::copy(mpk, folders.drop.join("skin-mesh.mpk"))
+        .with_context(|| format!("cannot read {}", mpk.display()))?;
+    let mut mods = crate::peakstone_mods::PeakstoneMods::new(Some(root.clone()));
+    mods.reload(&BitmapFont::from_atlas(&[]));
+    for message in mods.take_messages() {
+        log::info!("skin mesh mod: {message}");
+    }
+    let [classic, slim] = mods.build_skin_mesh(&image.rgba, &|_| true);
+    log::info!(
+        "skin mesh mod: {} classic boxes, {} slim boxes",
+        classic.len(),
+        slim.len()
+    );
+    let mesh = |model, boxes: Vec<peakstone_host::SkinBox>| {
+        let boxes: Vec<_> = boxes.iter().map(crate::app::skin_mesh_box).collect();
+        let mesh = mako_render::skin_mesh::SkinMesh::new(model, &boxes);
+        (!mesh.is_empty()).then(|| Arc::new(mesh))
+    };
+    let meshes = [
+        mesh(SkinModel::Classic, classic),
+        mesh(SkinModel::Slim, slim),
+    ];
+    renderer.entities_mut().set_skin_mesh(SKIN_SLOT, meshes);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }
 
 fn snapshot_player(
@@ -3258,7 +3442,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             head_scene_entities(&mut renderer, &icons, textured);
         }
     }
-    let custom = load_custom(&renderer, scene)?;
+    let custom = load_custom(&mut renderer, scene)?;
     let mut mod_scene = mods_scene(scene);
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
@@ -3304,6 +3488,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         doll: false,
         sample: false,
     };
+    if let Some((_, Some(menu))) = &mut mod_scene
+        && scene.name == Some("peakstone-catalog")
+    {
+        for (id, image) in peakstone_scene_icons() {
+            menu.peakstone_view().icons.place(&renderer, id, &image);
+        }
+    }
     if let Some((mods, Some(menu))) = &mut mod_scene {
         menu.set_wallpaper(load_wallpaper(
             &mut renderer,
@@ -3327,6 +3518,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         scene.name,
         Some(
             "title"
+                | "title-modern"
+                | "title-hover"
                 | "title-sakura"
                 | "title-autumn"
                 | "title-winter"
@@ -3556,22 +3749,31 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "title-autumn" | "title-winter" | "title-import"
-        | "title-safe-mode" | "servers" | "servers-drag" | "servers-hover" | "servers-long"
-        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
-        | "worlds-delete" | "accounts" | "accounts-remove" | "accounts-adding"
-        | "accounts-code"),
+        name @ ("title" | "title-modern" | "title-hover" | "title-sakura" | "title-autumn"
+        | "title-winter" | "title-import" | "title-safe-mode" | "servers" | "servers-drag"
+        | "servers-hover" | "servers-long" | "title-panorama" | "servers-panorama" | "worlds"
+        | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
+        | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
         title.set_panorama(panorama_ready);
+        if name == "title-modern" {
+            title.set_button_style(mako_mods::ButtonStyle::Modern);
+        }
         if name == "title-import" {
             title.set_import_offer(Some(
                 crate::importer::OFFER.replace("{label}", "Lunar Client"),
             ));
         }
         title.set_safe_mode_notice(name == "title-safe-mode");
+        if name == "title-hover"
+            && let Some((x, y)) =
+                title.button_center((width as f32 / scale, height as f32 / scale), "Mods")
+        {
+            title.set_cursor(x, y);
+        }
         if name.starts_with("accounts") {
             accounts_scene(
                 &mut title,

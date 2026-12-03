@@ -110,7 +110,7 @@ use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
 use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
-use crate::smooth_scroll::wheel_lines;
+use crate::smooth_scroll::{WheelSteps, wheel_lines};
 use crate::sound::Sounds;
 use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
@@ -349,6 +349,9 @@ pub struct App {
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Arc<Skins>,
+    /// The Peakstone mod that builds 3D skin layers now, and the skins still waiting for their mesh.
+    skin_mesher: Option<(String, u64)>,
+    skin_mesh_queue: VecDeque<(u16, mako_assets::Image)>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -364,6 +367,7 @@ pub struct App {
     leave_bed: bool,
     shift: bool,
     ctrl: bool,
+    alt: bool,
     perspective: Perspective,
     self_model: SelfModel,
     player_name: String,
@@ -414,6 +418,9 @@ pub struct App {
     background: bool,
     loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
+    perf: Option<crate::perfrec::Recorder>,
+    perf_env: bool,
+    perf_failed: bool,
     turn_trace: Option<crate::turn_trace::TurnTrace>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -462,15 +469,18 @@ fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
+thread_local! {
+    static WHEEL: std::cell::Cell<WheelSteps> = const { std::cell::Cell::new(WheelSteps::new()) };
+}
+
+/// Whole list or hotbar steps for a wheel event; small touchpad deltas add up across events.
 fn wheel_notches(delta: MouseScrollDelta) -> i32 {
-    let lines = wheel_lines(delta);
-    if lines >= 0.5 {
-        1
-    } else if lines <= -0.5 {
-        -1
-    } else {
-        0
-    }
+    WHEEL.with(|wheel| {
+        let mut steps = wheel.get();
+        let n = steps.notches(delta, Instant::now());
+        wheel.set(steps);
+        n
+    })
 }
 
 fn version(packs: Vec<ResourcePack>) -> mako_assets::Result<VersionJar> {
@@ -1232,6 +1242,8 @@ impl App {
             needles: Needles::default(),
             spawn_point: None,
             skins: Arc::new(Skins::new(cache_dir())),
+            skin_mesher: None,
+            skin_mesh_queue: VecDeque::new(),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -1247,6 +1259,7 @@ impl App {
             leave_bed: false,
             shift: false,
             ctrl: false,
+            alt: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
@@ -1313,6 +1326,9 @@ impl App {
                     )
                 })
                 .or_else(crate::framestats::FrameStats::from_env),
+            perf: None,
+            perf_env: crate::perfrec::env_enabled(),
+            perf_failed: false,
             world_start: None,
             difficulty: None,
             server_reduced_debug: false,
@@ -2280,6 +2296,7 @@ impl App {
                 }
             }
             MenuEvent::Options => self.options_menu.open(false, None),
+            MenuEvent::Store => self.mod_menu.open_store(),
             MenuEvent::Themes => self.mod_menu.open_themes(),
             MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
             MenuEvent::Locker => self.mod_menu.open_locker(),
@@ -2933,9 +2950,14 @@ impl App {
             self.mod_menu.peakstone_view().busy = None;
             match done {
                 Done::Catalog(Ok(catalog)) => {
+                    let folders = self.peakstone.folders().cloned();
                     let view = self.mod_menu.peakstone_view();
                     view.reach = Some(catalog.reach);
                     view.catalog = catalog.catalog;
+                    if let Some(folders) = folders {
+                        let ids = view.catalog.iter().filter(|m| m.has_icon);
+                        view.icons.request(&folders, ids.map(|m| m.id.as_str()));
+                    }
                 }
                 Done::Catalog(Err(_)) => {
                     self.mod_menu.peakstone_view().reach =
@@ -4423,6 +4445,7 @@ impl App {
     fn sync_modifiers(&mut self, state: ModifiersState) {
         self.shift = state.shift_key();
         self.ctrl = state.control_key() && !state.alt_key();
+        self.alt = state.alt_key();
         self.containers.set_shift(self.shift);
     }
 
@@ -5077,6 +5100,11 @@ impl App {
                     .unwrap_or_default();
                 self.mod_menu.paste_profile_code(&text, &mut self.mods);
             }
+            Some(crate::mod_menu::ClipboardRequest::PasteTheme) => {
+                let text = mako_inventory::text_edit::Clipboard::get(&mut self.clipboard)
+                    .unwrap_or_default();
+                self.mod_menu.paste_theme_code(&text, &mut self.mods);
+            }
             None => {}
         }
         self.apply_mod_menu_options();
@@ -5676,6 +5704,55 @@ impl App {
                 *view - Vec3::new(half, 0.0, half),
                 *view + Vec3::new(half, height, half),
                 color,
+            );
+        }
+    }
+
+    /// Builds 3D skin layers with the Peakstone mod that has `player_skin_mesh`: once per skin slot, at most two
+    /// skins a frame, and all of them again when that mod changes (enabled, disabled, reloaded or turned off by
+    /// the server).
+    fn update_skin_meshes(&mut self) {
+        const PER_FRAME: usize = 2;
+        let Some(gfx) = &mut self.gfx else { return };
+        let policy = &self.mods.policy;
+        let allows = |id: &str| policy.allows(id);
+        let mesher = self.peakstone.skin_mesher(&allows);
+        let uploads = self.skins.take_uploads();
+        if mesher != self.skin_mesher {
+            self.skin_mesher = mesher.clone();
+            gfx.renderer.entities_mut().clear_skin_meshes();
+            self.skin_mesh_queue.clear();
+            if mesher.is_some() {
+                self.skin_mesh_queue.extend(self.skins.skin_images());
+            }
+        }
+        for (slot, image) in uploads {
+            gfx.renderer
+                .entities_mut()
+                .set_skin_mesh(slot, [None, None]);
+            self.skin_mesh_queue.retain(|(s, _)| *s != slot);
+            if let Some(image) = image
+                && mesher.is_some()
+            {
+                self.skin_mesh_queue.push_back((slot, image));
+            }
+        }
+        for _ in 0..PER_FRAME {
+            let Some((slot, image)) = self.skin_mesh_queue.pop_front() else {
+                break;
+            };
+            let [classic, slim] = self.peakstone.build_skin_mesh(&image.rgba, &allows);
+            let mesh = |model, boxes: Vec<peakstone_host::SkinBox>| {
+                let boxes: Vec<_> = boxes.iter().map(skin_mesh_box).collect();
+                let mesh = mako_render::skin_mesh::SkinMesh::new(model, &boxes);
+                (!mesh.is_empty()).then(|| Arc::new(mesh))
+            };
+            gfx.renderer.entities_mut().set_skin_mesh(
+                slot,
+                [
+                    mesh(mako_world::SkinModel::Classic, classic),
+                    mesh(mako_world::SkinModel::Slim, slim),
+                ],
             );
         }
     }
@@ -6829,6 +6906,7 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
+        self.hand.set_swap(self.mods.visual.swap);
         let pose = hand::pose(
             &self.hand,
             sample.swing,
@@ -7482,11 +7560,34 @@ impl App {
             )
     }
 
+    fn sync_perf(&mut self, now: Instant) {
+        let wanted = (self.game_options.perf_record || self.perf_env)
+            && self.frame_stats.is_none()
+            && self.options.benchmark.is_none();
+        if !wanted {
+            self.perf = None;
+            self.perf_failed = false;
+        } else if self.perf.is_none() && !self.perf_failed {
+            self.perf =
+                crate::perfrec::dir().and_then(|dir| crate::perfrec::Recorder::start(dir, now));
+            self.perf_failed = self.perf.is_none();
+        }
+        let on = self.perf.is_some();
+        if let Some(net) = &mut self.net {
+            net.packets_mut().set_enabled(on);
+        }
+    }
+
     fn step_logic(&mut self, now: Instant) -> (bool, bool) {
         let elapsed = now.duration_since(self.last_logic).as_secs_f32();
         self.last_logic = now;
         if self.in_game {
-            if let Err(error) = self.update_network() {
+            let net_started = self.perf.as_ref().map(|_| Instant::now());
+            let net_result = self.update_network();
+            if let (Some(perf), Some(started)) = (self.perf.as_mut(), net_started) {
+                perf.network(started.elapsed());
+            }
+            if let Err(error) = net_result {
                 let reason = format!("{error:#}");
                 let reason = reason
                     .strip_prefix("disconnected: ")
@@ -7631,6 +7732,7 @@ impl App {
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
+        self.hud.frames.push(elapsed);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
@@ -7644,8 +7746,12 @@ impl App {
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
+        self.sync_perf(now);
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);
+        }
+        if let Some(p) = &mut self.perf {
+            p.begin(now);
         }
         self.drive_stats_scene(now);
         let mut t_phase = now;
@@ -7735,10 +7841,17 @@ impl App {
                     .as_secs_f64(),
             );
             self.menu.set_panorama(panorama);
+            self.menu.set_button_style(self.mods.config.button_style);
         }
         self.update_weather(dt);
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(0, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(0, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(0, spent);
+            }
             t_phase = Instant::now();
         }
         self.update_audio();
@@ -7812,6 +7925,7 @@ impl App {
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
+        figures.set_eye(self.camera.position);
         figures.set_glint_tint(self.mods.visual.glint.tint);
         let old = self.mods.visual.old;
         figures.set_old_look(old.third_person_item, old.armour_tint);
@@ -7894,8 +8008,14 @@ impl App {
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(1, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(1, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(1, spent);
+            }
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
@@ -8160,8 +8280,14 @@ impl App {
         if let Some(look) = backdrop {
             gfx.renderer.set_background_look(look);
         }
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(2, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(2, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(2, spent);
+            }
             t_phase = Instant::now();
         }
         let glass = self.in_game
@@ -8219,6 +8345,8 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        self.update_skin_meshes();
+        let Some(gfx) = &mut self.gfx else { return };
         let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
         let allowed = self.mods.cosmetics_allowed();
         self.cosmetics_sync.tick(
@@ -8246,9 +8374,9 @@ impl App {
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]
-        let timed = self.frame_stats.is_some() || self.latency_log.is_some();
+        let timed = self.frame_stats.is_some() || self.latency_log.is_some() || self.perf.is_some();
         #[cfg(not(feature = "frame-log"))]
-        let timed = self.frame_stats.is_some();
+        let timed = self.frame_stats.is_some() || self.perf.is_some();
         let before_render = if timed {
             t_phase.elapsed()
         } else {
@@ -8342,6 +8470,18 @@ impl App {
                 }
             });
         }
+        if let Some(p) = &mut self.perf {
+            p.stage(3, before_render + pumped);
+            let t = gfx.renderer.last_timings();
+            p.stage(4, t.acquire);
+            p.stage(5, t.prepare);
+            p.stage(6, t.encode);
+            p.stage(7, t.submit);
+            p.stage(8, t.present);
+            p.stage(9, t.wait);
+            p.stage(12, t.finish);
+            t_phase = Instant::now();
+        }
         if let Some(s) = &mut self.frame_stats {
             s.phase(3, before_render + pumped);
             let t = gfx.renderer.last_timings();
@@ -8418,6 +8558,48 @@ impl App {
             self.fps_frames = 0;
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
+        }
+        if self.perf.is_some() {
+            let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+            let options = &self.game_options;
+            let context = crate::perfrec::Context {
+                in_game: self.in_game,
+                unfocused: self.window_activity.state().unfocused,
+                gui_open: self.in_game && !self.grabbed,
+                vsync: options.vsync,
+                fullscreen: match (options.fullscreen, options.fullscreen_mode) {
+                    (false, _) => 0,
+                    (true, crate::game_options::FullscreenMode::Borderless) => 1,
+                    (true, crate::game_options::FullscreenMode::Exclusive) => 2,
+                },
+                render_distance: if self.sandbox.is_some() {
+                    options.singleplayer_view()
+                } else {
+                    options.render_distance
+                },
+                fps_limit: options.fps_limit().unwrap_or(0),
+                entities: count(self.world.entities.len()),
+                players: 0,
+                chunks_loaded: count(self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded)),
+                mesh_pending: count(self.mesh_queue.len()),
+            };
+            let meshes = u32::try_from(self.chunk_updates).unwrap_or(u32::MAX);
+            let packets = self.net.as_mut().map(|net| net.packets_mut());
+            if let Some(p) = &mut self.perf {
+                p.stage(10, t_phase.elapsed());
+                if p.end(Instant::now(), context, meshes, packets) {
+                    let players = self
+                        .world
+                        .entities
+                        .iter()
+                        .filter(|(_, entity)| {
+                            matches!(entity.kind, mako_world::EntityKind::Player { .. })
+                        })
+                        .count();
+                    let draw_calls = gfx.renderer.world().stats().draw_calls;
+                    p.set_slow(u32::try_from(players).unwrap_or(u32::MAX), draw_calls);
+                }
+            }
         }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
@@ -8777,6 +8959,14 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::F3 if first => {
                                 self.hud.debug = !self.hud.debug;
+                                // As in 1.8.9: holding Alt while opening F3 adds the frame-time graph.
+                                self.hud.lagometer = self.hud.debug && self.alt;
+                                return;
+                            }
+                            // KDE takes Alt+F3 for its window menu, so F3 held + Alt works too.
+                            KeyCode::AltLeft | KeyCode::AltRight if first && self.f3_held => {
+                                self.hud.debug = true;
+                                self.hud.lagometer = !self.hud.lagometer;
                                 return;
                             }
                             KeyCode::KeyB if first && self.f3_held => {
@@ -8819,12 +9009,8 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. }
                 if matches!(self.hud.screen, Screen::Achievements | Screen::Statistics) =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let notches = if lines > 0.0 { 1 } else { -1 };
+                let notches = wheel_notches(delta).clamp(-1, 1);
+                if notches != 0 {
                     if self.hud.screen == Screen::Achievements {
                         self.hud.achievements.zoom(notches);
                     } else if let Some(gfx) = &mut self.gfx {
@@ -10972,5 +11158,24 @@ mod tests {
         assert!(app.mods.crosshair.is_some());
         assert_eq!(app.mods.nick(), Some("MaskedName"));
         server.join().unwrap();
+    }
+}
+
+pub(crate) fn skin_mesh_box(b: &peakstone_host::SkinBox) -> mako_render::skin_mesh::MeshBox {
+    use mako_render::player_model::PartKind;
+    use peakstone_host::BodyPart;
+    let part = match b.part {
+        BodyPart::Head => PartKind::Head,
+        BodyPart::Body => PartKind::Body,
+        BodyPart::RightArm => PartKind::RightArm,
+        BodyPart::LeftArm => PartKind::LeftArm,
+        BodyPart::RightLeg => PartKind::RightLeg,
+        BodyPart::LeftLeg => PartKind::LeftLeg,
+    };
+    mako_render::skin_mesh::MeshBox {
+        part,
+        min: [b.x, b.y, b.z],
+        size: [b.width, b.height, b.depth],
+        texel: [b.u as u8, b.v as u8],
     }
 }

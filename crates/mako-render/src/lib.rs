@@ -39,6 +39,7 @@ pub mod player_model;
 pub mod queue_gate;
 pub mod screen_overlay;
 pub mod shadows;
+pub mod skin_mesh;
 pub mod sky;
 pub mod tile_mesh;
 pub mod tiles;
