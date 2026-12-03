@@ -11,8 +11,6 @@ const PIXEL_SPAN: u8 = (CAPE_W / BACK_W) as u8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
     Code,
-    /// Sold for money through a Stripe payment link that the account server lists (`/v1/store`).
-    Buy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +28,9 @@ impl Item {
         crate::cosmetics::owned().is_some_and(|owned| owned.has(self.grant))
     }
 
-    pub fn note(&self) -> String {
+    pub fn note(&self) -> &'static str {
         match self.offer {
-            Offer::Code => "With a code".into(),
-            Offer::Buy => {
-                crate::cosmetics::price(self.grant).unwrap_or_else(|| "Coming soon".into())
-            }
+            Offer::Code => "With a code",
         }
     }
 }
@@ -56,7 +51,7 @@ const fn cape(
     }
 }
 
-pub const ITEMS: [Item; 6] = [
+pub const ITEMS: [Item; 2] = [
     cape(
         "Mako Beta cape",
         "The cape of the first Mako players. Found a bug? Report it on GitHub or in our Discord with the steps to see it, and we send you a code for this cape.",
@@ -70,34 +65,6 @@ pub const ITEMS: [Item; 6] = [
         Offer::Code,
         CapeChoice::Contributor,
         "mako_contributor",
-    ),
-    cape(
-        "Sakura cape",
-        "Pink blossoms drift down a dark plum cape, in a 4.5 second loop. Only how you look: it never changes the game.",
-        Offer::Buy,
-        CapeChoice::Sakura,
-        "mako_sakura",
-    ),
-    cape(
-        "Storm cape",
-        "Rain on a dark sky, and a shark that shows only when the lightning strikes. Only how you look: it never changes the game.",
-        Offer::Buy,
-        CapeChoice::Storm,
-        "mako_storm",
-    ),
-    cape(
-        "Abyss cape",
-        "The Mako shark glowing in the deep, with light rising around it. Only how you look: it never changes the game.",
-        Offer::Buy,
-        CapeChoice::Abyss,
-        "mako_abyss",
-    ),
-    cape(
-        "Supporter cape",
-        "A gold shark with a shine that sweeps across it. Buying it pays for Mako's servers and development. Only how you look: it never changes the game.",
-        Offer::Buy,
-        CapeChoice::Supporter,
-        "mako_supporter",
     ),
 ];
 

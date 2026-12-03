@@ -71,3 +71,4 @@ These go straight from your computer to the company. We are not in the middle.
 - Crash report file for you to read: `crash-reports` in the `mako-client` config folder. Row 2 is a separate, shorter copy.
 - Telemetry queue and install ID: `telemetry` in the `mako-client` config folder.
 - Benchmark result files: the `mako-client` config folder.
+- Performance recording (off by default): `perf` folder in the `mako-client` config folder, one `.jsonl` file per run. It holds frame timings and counters only. It has no server address, no chat, no player names and no account data. It stays on your computer and is never sent. Nothing reads it except you and `tools/perf-report.py`. How to use it: [performance-recording.md](performance-recording.md).

@@ -42,6 +42,7 @@ enum Id {
     GuiScale,
     Vsync,
     LowLatency,
+    PerfRecord,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -86,6 +87,7 @@ enum VideoItem {
     GuiScale,
     Vsync,
     LowLatency,
+    PerfRecord,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -101,7 +103,7 @@ enum VideoItem {
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 20] = [
+const VIDEO: [VideoItem; 21] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -122,6 +124,7 @@ const VIDEO: [VideoItem; 20] = [
     VideoItem::ExactDistance,
     VideoItem::FullscreenMode,
     VideoItem::InactivityFps,
+    VideoItem::PerfRecord,
 ];
 
 type Cell = (Id, &'static str);
@@ -412,6 +415,9 @@ impl OptionsMenu {
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
                         VideoItem::LowLatency => {
                             (Id::LowLatency, options.low_latency_label(), true)
+                        }
+                        VideoItem::PerfRecord => {
+                            (Id::PerfRecord, options.perf_record_label(), true)
                         }
                         VideoItem::InactivityFps => {
                             (Id::InactivityFps, options.inactivity_fps_label(), true)
@@ -760,6 +766,7 @@ impl OptionsMenu {
                 outcome.video = true;
             }
             Id::InactivityFps => options.cycle_inactivity_fps(),
+            Id::PerfRecord => options.perf_record = !options.perf_record,
             Id::Fullscreen => {
                 options.fullscreen = !options.fullscreen;
                 outcome.video = true;
@@ -1254,14 +1261,14 @@ mod tests {
         menu.open(false, None);
         click(&mut menu, &mut options, Id::Video);
         let list = OptionsMenu::video_list(SIZE);
-        assert_eq!(list.max_scroll(), 78.0);
+        assert_eq!(list.max_scroll(), 103.0);
         let before = find(&menu, &options, Id::Vsync);
         menu.wheel(-1, SIZE);
         assert_eq!(menu.scroll, 12.0);
-        menu.wheel(-7, SIZE);
-        assert_eq!(menu.scroll, 78.0);
+        menu.wheel(-8, SIZE);
+        assert_eq!(menu.scroll, 103.0);
         let after = find(&menu, &options, Id::Vsync);
-        assert_eq!(before.y - after.y, 78.0);
+        assert_eq!(before.y - after.y, 103.0);
         let hidden = find(&menu, &options, Id::Slider(Slider::RenderDistance));
         assert!(hidden.y + hidden.h < list.top);
         let volumes = Volumes::default();

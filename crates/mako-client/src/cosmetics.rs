@@ -8,10 +8,6 @@ use serde::{Deserialize, Serialize};
 pub enum CapeChoice {
     MakoBeta,
     Contributor,
-    Sakura,
-    Storm,
-    Abyss,
-    Supporter,
     #[default]
     #[serde(other)]
     None,
@@ -59,72 +55,14 @@ static CONTRIBUTOR: CapeInfo = CapeInfo {
     }),
 };
 
-macro_rules! store_cape {
-    ($name:ident, $label:literal, $hint:literal, $item:literal, $key:literal) => {
-        static $name: CapeInfo = CapeInfo {
-            label: $label,
-            hint: $hint,
-            locked: "Buy it in the Store",
-            item: $item,
-            key: $key,
-            png: include_bytes!(concat!("../assets/capes/", $key, ".png")),
-            hd: Some(HdArt {
-                frames: include_bytes!(concat!("../assets/capes/", $key, "-hd.png")),
-                frame: std::time::Duration::from_millis(125),
-            }),
-        };
-    };
-}
-
-store_cape!(
-    SAKURA,
-    "Sakura",
-    "Blossoms falling in the wind",
-    "mako_sakura",
-    "sakura"
-);
-store_cape!(
-    STORM,
-    "Storm",
-    "Rain, and a shark in the lightning",
-    "mako_storm",
-    "storm"
-);
-store_cape!(
-    ABYSS,
-    "Abyss",
-    "A shark glowing in the deep",
-    "mako_abyss",
-    "abyss"
-);
-store_cape!(
-    SUPPORTER,
-    "Supporter",
-    "For players who fund Mako",
-    "mako_supporter",
-    "supporter"
-);
-
 impl CapeChoice {
-    pub const ALL: [Self; 7] = [
-        Self::None,
-        Self::MakoBeta,
-        Self::Contributor,
-        Self::Sakura,
-        Self::Storm,
-        Self::Abyss,
-        Self::Supporter,
-    ];
+    pub const ALL: [Self; 3] = [Self::None, Self::MakoBeta, Self::Contributor];
 
     fn info(self) -> Option<&'static CapeInfo> {
         match self {
             Self::None => None,
             Self::MakoBeta => Some(&MAKO_BETA),
             Self::Contributor => Some(&CONTRIBUTOR),
-            Self::Sakura => Some(&SAKURA),
-            Self::Storm => Some(&STORM),
-            Self::Abyss => Some(&ABYSS),
-            Self::Supporter => Some(&SUPPORTER),
         }
     }
 
@@ -315,42 +253,6 @@ pub fn take_claim() -> Option<String> {
         Claim::Requested(code) => Some(code),
         _ => None,
     }
-}
-
-/// The Store's paid offers, as the account server lists them (`/v1/store`): item, price text, checkout address.
-static OFFERS: Mutex<Vec<mako_auth::StoreOffer>> = Mutex::new(Vec::new());
-/// A Buy click waiting for the cosmetics thread, which adds the player's uuid and opens the checkout.
-static BUY: Mutex<Option<String>> = Mutex::new(None);
-
-pub fn set_offers(offers: Vec<mako_auth::StoreOffer>) {
-    *OFFERS.lock().unwrap_or_else(PoisonError::into_inner) = offers;
-}
-
-/// The price text of an item on sale, or `None` when the server does not sell it (yet).
-pub fn price(item: &str) -> Option<String> {
-    OFFERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|offer| offer.item == item)
-        .map(|offer| offer.price.clone())
-}
-
-pub fn checkout_url(item: &str) -> Option<String> {
-    OFFERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|offer| offer.item == item)
-        .map(|offer| offer.url.clone())
-}
-
-pub fn request_buy(item: &str) {
-    *BUY.lock().unwrap_or_else(PoisonError::into_inner) = Some(item.to_string());
-}
-
-pub fn take_buy() -> Option<String> {
-    BUY.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 pub fn item_label(item: &str) -> Option<&'static str> {

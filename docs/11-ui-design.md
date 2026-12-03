@@ -56,10 +56,11 @@ In game, panels sit on a blurred, dimmed world.
 
 ### Title screen (in game)
 
-- Blurred world background, logo + "MAKO CLIENT" centered.
-- Vertical buttons: **Multiplayer, Cosmetics, Screenshots, Settings**, then **Store** in accent, **Quit** in danger text.
-- Left edge: favourite servers as small icons with an online dot (one click to join).
-- Top right: account chip, mod menu, friends, settings.
+- Theme wallpaper, large brand lockup centred above the buttons.
+- Big **Singleplayer** and **Multiplayer** buttons, then a row of two: **Store** and **Themes**. Each has an icon and a label in the UI font.
+- Bottom centre: small square icon buttons for **Mods, Locker, Options, Quit** with tooltips. Quit turns red on hover.
+- Top right: account chip. Bottom corners: version and "Not affiliated with Mojang or Microsoft" in small grey text.
+- Later: favourite servers as small icons with an online dot (one click to join).
 
 ### Mod menu (Right Shift)
 

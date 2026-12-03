@@ -11,6 +11,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
 | [anticheat-testing.md](anticheat-testing.md) | Grim test run results and missing bot scenarios |
 | [packet-recorder.md](packet-recorder.md) | Record what a server sends and replay it locally (founder guide) |
+| [performance-recording.md](performance-recording.md) | Record frame timings while you play and find what slows the game (local only) |
 | [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
 | [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
 | [open-source-release.md](open-source-release.md) | Audit and plan for releasing the client under GPL-3.0 |

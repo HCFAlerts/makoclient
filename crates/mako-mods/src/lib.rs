@@ -20,6 +20,7 @@ mod paths;
 mod sneak;
 mod sprint;
 mod stopwatch;
+mod theme;
 mod waypoints;
 mod zoom;
 
@@ -30,7 +31,7 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use combo::Combo;
 pub use config::{
-    ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig,
+    ButtonStyle, ConfigError, DEFAULT_ACCENT, GuiHeight, MAX_CONFIG_BYTES, MenuTheme, ModConfig,
     PEAKSTONE_PREFIX, Placement, SettingValue, WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
@@ -54,6 +55,10 @@ pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use stopwatch::Stopwatch;
+pub use theme::{
+    MAX_CODE_CHARS, MAX_FILE_BYTES, MAX_THEME_BYTES, THEME_CODE_PREFIX, THEME_FILE_EXTENSION,
+    THEME_VERSION, Theme, ThemeError,
+};
 pub use waypoints::{
     MAX_PER_WORLD, MAX_WAYPOINT_NAME, WAYPOINT_COLORS, Waypoint, WaypointError, WaypointStore,
     clean_name as clean_waypoint_name, server_key as waypoint_server_key,
@@ -96,6 +101,7 @@ pub const MOTION_BLUR: &str = "motion_blur";
 pub const PARTICLE_CHANGER: &str = "particle_changer";
 pub const MENU_BLUR: &str = "menu_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const SMOOTH_SWAP: &str = "smooth_swap";
 pub const WAYPOINTS: &str = "waypoints";
 pub const PACK_DISPLAY: &str = "pack_display";
 pub const FULLBRIGHT: &str = "fullbright";
