@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -148,6 +148,10 @@ pub struct GpuCull {
     frame: u64,
     stat_slots: Vec<StatSlot>,
     stats: CullStats,
+    changes: AtomicU64,
+    pending: Option<(Params, u64)>,
+    culled: Option<(Params, u64)>,
+    run: bool,
 }
 
 fn storage(
@@ -381,6 +385,10 @@ impl GpuCull {
             frame: 0,
             stat_slots,
             stats: CullStats::default(),
+            changes: AtomicU64::new(0),
+            pending: None,
+            culled: None,
+            run: true,
         };
         cull.grow_pages(MIN_PAGES);
         cull.grow_slots(MIN_SLOTS);
@@ -391,7 +399,12 @@ impl GpuCull {
         slots > self.slot_cap
     }
 
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn grow_slots(&mut self, slots: u32) {
+        self.changed();
         let cap = slots.max(MIN_SLOTS).next_power_of_two();
         self.slot_cap = cap;
         self.records = storage(
@@ -414,6 +427,8 @@ impl GpuCull {
         if cap <= self.page_cap {
             return;
         }
+        self.changed();
+        self.info.clear();
         self.page_cap = cap;
         self.sections.resize(cap as usize, [0; 2]);
         self.lists.resize_with(cap as usize, Vec::new);
@@ -442,6 +457,7 @@ impl GpuCull {
     }
 
     pub fn write_record(&self, queue: &GatedQueue, slot: u32, record: &Record) {
+        self.changed();
         queue.write_buffer(
             &self.records,
             u64::from(slot) * RECORD_BYTES,
@@ -460,6 +476,7 @@ impl GpuCull {
         if counts[0] + counts[1] == 0 {
             return;
         }
+        self.changed();
         self.grow_pages(page + 1);
         let entry = &mut self.sections[page as usize];
         for (kind, sections) in entry.iter_mut().enumerate() {
@@ -494,6 +511,7 @@ impl GpuCull {
         if counts[0] + counts[1] == 0 {
             return;
         }
+        self.changed();
         let entry = &mut self.sections[page as usize];
         for (kind, sections) in entry.iter_mut().enumerate() {
             if counts[kind] != 0 {
@@ -519,6 +537,7 @@ impl GpuCull {
     }
 
     fn write_entry(&self, queue: &GatedQueue, at: u32, slot: u32) {
+        self.changed();
         queue.write_buffer(
             &self.entries,
             u64::from(at) * ENTRY_BYTES,
@@ -542,6 +561,7 @@ impl GpuCull {
         }
         self.sort_now = false;
         self.sorted_at = Instant::now();
+        self.changed();
         let key_eye = self.sort_eye;
         let mins = &self.mins;
         self.lists
@@ -580,6 +600,7 @@ impl GpuCull {
         let cap = self.page_cap as usize;
         if self.place_dirty {
             self.place_dirty = false;
+            self.changed();
             let mut base = 0u32;
             for kind in 0..2 {
                 for page in 0..cap {
@@ -606,6 +627,7 @@ impl GpuCull {
         }
         if self.list_dirty {
             self.list_dirty = false;
+            self.changed();
             let mut start = 0u32;
             for (page, list) in self.lists.iter().enumerate() {
                 let room = if list.is_empty() {
@@ -643,7 +665,7 @@ impl GpuCull {
             self.unsorted.fill(true);
             self.sort_now = true;
         }
-        self.info.clear();
+        let before = self.info.len();
         for page in 0..self.pages as usize {
             let [start, _] = self.list_place[page];
             let [base0, room0] = self.place[page];
@@ -659,12 +681,18 @@ impl GpuCull {
                 room1,
             ]);
         }
-        if !self.info.is_empty() {
-            queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.info));
+        let (old, new) = self.info.split_at(before);
+        if old != new {
+            self.changed();
+            if !new.is_empty() {
+                queue.write_buffer(&self.places, 0, bytemuck::cast_slice(new));
+            }
         }
+        self.info.drain(..before);
     }
 
     pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
+        self.changed();
         let sizes = hiz_level_sizes((width, height));
         let levels = sizes.len() as u32;
         let size = sizes.first().copied().unwrap_or((1, 1));
@@ -764,6 +792,7 @@ impl GpuCull {
             return;
         };
         if self.bind_group.is_none() {
+            self.changed();
             self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cull"),
                 layout: &self.layout,
@@ -807,6 +836,20 @@ impl GpuCull {
             levels: pack_level_sizes(&hiz.sizes),
         };
         uniforms.set(Slot::Cull, bytemuck::bytes_of(&params));
+        let key = (params, self.changes.load(Ordering::Relaxed));
+        self.run = self.culled.is_none_or(|(p, c)| {
+            c != key.1 || bytemuck::bytes_of(&p) != bytemuck::bytes_of(&params)
+        });
+        self.pending = Some(key);
+    }
+
+    pub fn runs(&self) -> bool {
+        self.run
+    }
+
+    pub fn forget(&mut self) {
+        self.culled = None;
+        self.run = true;
     }
 
     fn select(&self, pass: &mut wgpu::ComputePass<'_>, phase: usize) {
@@ -826,7 +869,7 @@ impl GpuCull {
     }
 
     pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.bind_group.is_none() {
+        if self.bind_group.is_none() || !self.run {
             return;
         }
         encoder.clear_buffer(&self.counts, 0, None);
@@ -841,6 +884,10 @@ impl GpuCull {
         let (Some(_), Some(hiz)) = (&self.bind_group, &self.hiz) else {
             return None;
         };
+        if !self.run {
+            return None;
+        }
+        self.culled = self.pending.take();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cull late"),

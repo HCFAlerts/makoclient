@@ -1951,7 +1951,8 @@ impl Renderer {
             b: f64::from(environment.fog[2]),
             a: 1.0,
         };
-        let split = self.world.culls_on_gpu();
+        let gpu_culled = self.world.culls_on_gpu();
+        let split = self.world.culls_this_frame();
         if split {
             self.world.cull_early(&mut encoder);
             timer.mark_encoder(&mut encoder, Section::Cull);
@@ -2024,6 +2025,9 @@ impl Renderer {
                     timestamp_writes: timer.pass_writes(Section::World),
                     ..Default::default()
                 });
+                self.world.draw_late(&mut pass);
+                timer.mark(&mut pass, Section::TerrainCutout);
+            } else if gpu_culled {
                 self.world.draw_late(&mut pass);
                 timer.mark(&mut pass, Section::TerrainCutout);
             }

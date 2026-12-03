@@ -1206,6 +1206,10 @@ impl WorldRenderer {
         self.culling_now
     }
 
+    pub fn culls_this_frame(&self) -> bool {
+        self.culling_now && self.cull.as_ref().is_some_and(GpuCull::runs)
+    }
+
     pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
         if let (true, Some(cull)) = (self.culling_now, &self.cull) {
             cull.cull_early(encoder);
@@ -1354,6 +1358,9 @@ impl WorldRenderer {
         let frustum = Frustum::from_view_proj(view_proj);
         self.culling_now = gpu_culling_for(self.gpu_culling, self.integrated, self.render_distance)
             && self.cull.as_ref().is_some_and(GpuCull::has_depth);
+        if let (false, Some(cull)) = (self.culling_now, &mut self.cull) {
+            cull.forget();
+        }
         if let (true, Some(cull)) = (self.culling_now, &mut self.cull) {
             cull.prepare(
                 &self.queue,
@@ -1947,6 +1954,12 @@ mod tests {
         r.cull_early(&mut encoder);
         let _ = r.cull_late(&mut encoder);
         r.queue.raw().submit([encoder.finish()]);
+        r.prepare(&mut uniforms, &view, eye);
+        assert!(r.culls_on_gpu());
+        assert!(!r.culls_this_frame());
+        let moved = eye + Vec3::new(0.5, 0.0, 0.0);
+        r.prepare(&mut uniforms, &view, moved);
+        assert!(r.culls_this_frame());
         let listed = |r: &WorldRenderer| {
             r.cull.as_ref().map(|c| {
                 let mut slots = c.listed(0).to_vec();
