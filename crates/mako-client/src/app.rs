@@ -19,7 +19,9 @@ use mako_physics::{
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
-use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
+use mako_protocol::play::{
+    ClientPacket, clientbound::ResourcePackSend, serverbound::ResourcePackResult,
+};
 use mako_render::crack::Crack;
 use mako_render::first_person::{Bobbing, HandUse, camera_bob, nausea_warp, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
@@ -2763,13 +2765,14 @@ impl App {
         self.container_shown = open;
         if open {
             self.containers.set_shift(self.shift);
+            self.containers.set_ctrl(self.ctrl);
             self.set_grab(false);
         } else if self.game_focused() && self.in_game {
             self.set_grab(true);
         }
     }
 
-    fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
+    fn send_window_packets(&mut self, packets: Vec<ClientPacket>) {
         if let Some(survival) = self.survival.as_mut() {
             self.local_windows.client_packets(
                 &packets,
@@ -2799,6 +2802,13 @@ impl App {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = *state == ElementState::Pressed;
+                if pressed
+                    && let Some(packets) = self.container_bind(Bind::mouse(*button), None, false)
+                {
+                    self.send_window_packets(packets);
+                    return true;
+                }
                 let code = match button {
                     MouseButton::Left => 0,
                     MouseButton::Right => 1,
@@ -2808,7 +2818,7 @@ impl App {
                 let packets = self.containers.mouse_button(
                     &mut self.world.inventory,
                     code,
-                    *state == ElementState::Pressed,
+                    pressed,
                     &self.lang,
                 );
                 if self.containers.take_clicked() {
@@ -2825,51 +2835,79 @@ impl App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return true;
                 };
+                let text = event.text.as_ref().and_then(|t| t.chars().next());
                 let pressed = event.state == ElementState::Pressed;
-                match code {
-                    KeyCode::ControlLeft | KeyCode::ControlRight => {
-                        self.containers.set_ctrl(pressed);
-                    }
-                    _ => {}
-                }
-                if !pressed || (event.repeat && !self.containers.wants_text()) {
-                    return true;
-                }
-                if self.containers.wants_text()
-                    && let Some(edit) = text_field::edit_key(code, self.ctrl)
-                {
-                    let packets = self.containers.edit(
-                        &self.world.inventory,
-                        edit,
-                        &mut self.clipboard,
-                        &self.lang,
-                    );
-                    self.send_window_packets(packets);
-                    return true;
-                }
-                let action = Bind::key(code).and_then(|b| self.game_options.keys.action_for(b));
-                let key = match (code, action) {
-                    (KeyCode::Escape, _) => Key::Escape,
-                    (_, Some(Action::Inventory)) => Key::Inventory,
-                    (_, Some(Action::Drop)) => Key::Drop,
-                    (_, Some(Action::Hotbar(slot))) => Key::Hotbar(slot),
-                    _ => Key::Other,
-                };
-                let press = KeyPress {
-                    key,
-                    text: event.text.as_ref().and_then(|t| t.chars().next()),
-                    backspace: code == KeyCode::Backspace,
-                    chat: action == Some(Action::Chat),
-                    ctrl: false,
-                };
-                let packets = self
-                    .containers
-                    .key(&mut self.world.inventory, press, &self.lang);
+                let packets = self.container_key(code, text, pressed, event.repeat);
                 self.send_window_packets(packets);
                 true
             }
             _ => false,
         }
+    }
+
+    fn container_key(
+        &mut self,
+        code: KeyCode,
+        text: Option<char>,
+        pressed: bool,
+        repeat: bool,
+    ) -> Vec<ClientPacket> {
+        if !pressed || (repeat && !self.containers.wants_text()) {
+            return Vec::new();
+        }
+        if self.containers.wants_text()
+            && let Some(edit) = text_field::edit_key(code, self.ctrl)
+        {
+            return self.containers.edit(
+                &self.world.inventory,
+                edit,
+                &mut self.clipboard,
+                &self.lang,
+            );
+        }
+        let backspace = code == KeyCode::Backspace;
+        if code == KeyCode::Escape {
+            return self.container_press(Key::Escape, None, false, false);
+        }
+        match self.container_bind(Bind::key(code), text, backspace) {
+            Some(packets) => packets,
+            None => self.container_press(Key::Other, text, backspace, false),
+        }
+    }
+
+    fn container_bind(
+        &mut self,
+        bind: Option<Bind>,
+        text: Option<char>,
+        backspace: bool,
+    ) -> Option<Vec<ClientPacket>> {
+        let action = bind.and_then(|b| self.game_options.keys.action_for(b));
+        let key = match action {
+            Some(Action::Inventory) => Key::Inventory,
+            Some(Action::Drop) => Key::Drop,
+            Some(Action::Hotbar(slot)) => Key::Hotbar(slot),
+            _ if matches!(bind, Some(Bind::Mouse(_))) => return None,
+            _ => Key::Other,
+        };
+        Some(self.container_press(key, text, backspace, action == Some(Action::Chat)))
+    }
+
+    fn container_press(
+        &mut self,
+        key: Key,
+        text: Option<char>,
+        backspace: bool,
+        chat: bool,
+    ) -> Vec<ClientPacket> {
+        let press = KeyPress {
+            key,
+            text,
+            backspace,
+            chat,
+            ctrl: false,
+        };
+        self.containers
+            .key(&mut self.world.inventory, press, &self.lang)
     }
 
     fn open_container(&mut self) {
@@ -4447,6 +4485,7 @@ impl App {
         self.ctrl = state.control_key() && !state.alt_key();
         self.alt = state.alt_key();
         self.containers.set_shift(self.shift);
+        self.containers.set_ctrl(self.ctrl);
     }
 
     fn release_held_input(&mut self) {
@@ -4458,7 +4497,6 @@ impl App {
 
     fn focus_lost(&mut self) {
         self.sync_modifiers(ModifiersState::empty());
-        self.containers.set_ctrl(false);
         self.release_held_input();
         self.held_codes.clear();
         self.mod_menu.cancel_capture();
@@ -4570,7 +4608,7 @@ impl App {
                 }
             }
             MenuAction::Achievements | MenuAction::Statistics => {
-                use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
+                use mako_protocol::play::serverbound::ClientStatus;
                 let mut requested = false;
                 if let Some(net) = &mut self.net {
                     match net.send_packets(vec![ClientPacket::ClientStatus(ClientStatus {
@@ -10257,6 +10295,165 @@ mod tests {
         app.focus_lost();
         assert!(!app.mods.sneak.is_latched());
         assert!(!app.sneak_input(false));
+    }
+
+    fn container_app() -> App {
+        let mut app = zoom_app();
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
+        app.open_container();
+        assert!(app.containers.is_open());
+        app.containers.hover_slot(9);
+        app
+    }
+
+    fn press_in_container(app: &mut App, code: KeyCode) -> Vec<ClientPacket> {
+        app.container_key(code, None, true, false)
+    }
+
+    fn click_triples(packets: &[ClientPacket]) -> Vec<(i16, i8, i8)> {
+        packets
+            .iter()
+            .filter_map(|p| match p {
+                ClientPacket::ClickWindow(c) => Some((c.slot, c.button, c.mode)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closes(packets: &[ClientPacket]) -> bool {
+        packets
+            .iter()
+            .any(|p| matches!(p, ClientPacket::CloseWindow(_)))
+    }
+
+    #[test]
+    fn default_hotbar_keys_swap_the_hovered_slot_in_the_inventory() {
+        let digits = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+        ];
+        for (index, digit) in digits.into_iter().enumerate() {
+            let mut app = container_app();
+            let packets = press_in_container(&mut app, digit);
+            assert_eq!(click_triples(&packets), vec![(9, index as i8, 2)]);
+            assert!(app.containers.is_open());
+        }
+    }
+
+    #[test]
+    fn rebound_hotbar_key_swaps_and_the_old_key_does_nothing() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Hotbar(0), Bind::Key(KeyCode::KeyZ));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyZ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 2)]);
+        let packets = press_in_container(&mut app, KeyCode::Digit1);
+        assert!(click_triples(&packets).is_empty());
+    }
+
+    #[test]
+    fn drop_key_drops_one_and_ctrl_drop_drops_the_stack() {
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+        app.sync_modifiers(ModifiersState::CONTROL);
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 1, 4)]);
+        app.sync_modifiers(ModifiersState::empty());
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+    }
+
+    #[test]
+    fn ctrl_held_before_the_inventory_opens_still_drops_the_stack() {
+        let mut app = zoom_app();
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
+        app.sync_modifiers(ModifiersState::CONTROL);
+        app.open_container();
+        app.containers.hover_slot(9);
+        assert!(app.containers.ctrl_down());
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 1, 4)]);
+    }
+
+    #[test]
+    fn rebound_drop_key_works_and_the_old_key_does_nothing() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Drop, Bind::Key(KeyCode::KeyX));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyX);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert!(click_triples(&packets).is_empty());
+    }
+
+    #[test]
+    fn inventory_key_and_escape_close_the_inventory() {
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::KeyE);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::Escape);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+    }
+
+    #[test]
+    fn rebound_inventory_key_closes_the_inventory_and_the_old_key_does_not() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Inventory, Bind::Key(KeyCode::KeyI));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyE);
+        assert!(!closes(&packets));
+        assert!(app.containers.is_open());
+        let packets = press_in_container(&mut app, KeyCode::KeyI);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+    }
+
+    #[test]
+    fn mouse_button_binds_work_in_the_inventory() {
+        let mut app = container_app();
+        let set = app.game_options.keys.set(Action::Drop, Bind::Mouse(3));
+        assert!(set.is_ok());
+        let set = app.game_options.keys.set(Action::Hotbar(4), Bind::Mouse(4));
+        assert!(set.is_ok());
+        let drop = app.container_bind(Bind::mouse(MouseButton::Back), None, false);
+        assert_eq!(click_triples(&drop.unwrap_or_default()), vec![(9, 0, 4)]);
+        let swap = app.container_bind(Bind::mouse(MouseButton::Forward), None, false);
+        assert_eq!(click_triples(&swap.unwrap_or_default()), vec![(9, 4, 2)]);
+        assert!(
+            app.container_bind(Bind::mouse(MouseButton::Left), None, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn held_key_repeat_does_not_repeat_container_keys() {
+        let mut app = container_app();
+        let packets = app.container_key(KeyCode::KeyQ, None, true, true);
+        assert!(packets.is_empty());
     }
 
     #[test]
