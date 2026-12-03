@@ -758,7 +758,7 @@ fn run_writer(path: &Path, receiver: &Receiver<Message>) {
     let _ = write!(
         line,
         "{{\"kind\":\"start\",\"client\":\"{}\",\"os\":\"{}\",\"stages\":[",
-        env!("CARGO_PKG_VERSION"),
+        env!("MAKO_RELEASE_VERSION"),
         std::env::consts::OS,
     );
     for index in 0..STAGES {
