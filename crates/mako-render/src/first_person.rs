@@ -189,6 +189,10 @@ fn eat_shake(remaining: f32, total: f32) -> Mat4 {
         * rot_z(tuck * 30.0)
 }
 
+fn old_eat_tilt() -> Mat4 {
+    rot_z(-10.0)
+}
+
 fn block_pose(old: bool) -> Mat4 {
     if old {
         shift(-0.2, -0.05, 0.0) * rot_y(20.0) * rot_x(-70.0) * rot_y(50.0)
@@ -321,7 +325,9 @@ impl HandPose {
             }
             HandUse::Block => item_base(self.lowered, 0.0) * block_pose(style.old_block),
             HandUse::Eat { remaining, total } if style.old_eat => {
-                self.used_base(style.use_swing, swing_offset) * eat_shake(remaining, total)
+                eat_shake(remaining, total)
+                    * self.used_base(style.use_swing, swing_offset)
+                    * old_eat_tilt()
             }
             HandUse::Eat { remaining, total } => {
                 eat_shake(remaining, total) * self.used_base(style.use_swing, swing_offset)
@@ -638,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn old_eating_keeps_the_item_near_the_held_position() {
+    fn old_eating_moves_toward_the_centre_like_1_8() {
         let held = |style, using| {
             at(
                 HandPose {
@@ -661,14 +667,13 @@ mod tests {
         };
         let rest = held(vanilla, HandUse::None);
         assert!((held(old, eat(32.0)) - rest).length() < 1e-4);
-        assert!((held(vanilla, eat(32.0)) - rest).length() < 1e-4);
         for remaining in [20.0, 12.0, 6.0, 2.0] {
-            let old_away = (held(old, eat(remaining)) - rest).length();
-            let vanilla_away = (held(vanilla, eat(remaining)) - rest).length();
-            assert!(old_away < 0.45, "{remaining}: {old_away}");
+            let old_at = held(old, eat(remaining));
+            let vanilla_at = held(vanilla, eat(remaining));
+            assert!((old_at - vanilla_at).length() < 1e-3, "{remaining}");
             assert!(
-                old_away < vanilla_away,
-                "{remaining}: {old_away} {vanilla_away}"
+                old_at.x < rest.x && old_at.z > -1.0,
+                "{remaining}: {old_at}"
             );
         }
     }

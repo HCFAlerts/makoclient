@@ -1537,7 +1537,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         old_bow: name == "hand-bow-old",
         old_eat: matches!(
             name,
-            "hand-eat-old" | "hand-gapple-old" | "hand-gapple-swing"
+            "hand-eat-old" | "hand-gapple-old" | "hand-gapple-swing" | "hand-drink-old"
         ),
         use_swing: matches!(
             name,
@@ -1550,8 +1550,8 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
             HandUse::Block
         }
         "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
-        "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" | "hand-drink" | "hand-gapple-old"
-        | "hand-gapple-new" | "hand-gapple-swing" => HandUse::Eat {
+        "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" | "hand-drink" | "hand-drink-old"
+        | "hand-gapple-old" | "hand-gapple-new" | "hand-gapple-swing" => HandUse::Eat {
             remaining: 12.0,
             total: 32.0,
         },
@@ -1647,7 +1647,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         "hand-apple" | "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" => Some(Worn::plain(260)),
         "hand-gapple-old" | "hand-gapple-new" | "hand-gapple-swing" => Some(Worn::plain(322)),
         "hand-pickaxe" => Some(Worn::plain(278)),
-        "hand-potion" | "hand-drink" => Some(Worn {
+        "hand-potion" | "hand-drink" | "hand-drink-old" => Some(Worn {
             damage: 8194,
             ..Worn::plain(373)
         }),
@@ -3481,6 +3481,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         | "hand-eat-old"
         | "hand-eat-swing"
         | "hand-drink"
+        | "hand-drink-old"
         | "hand-eat-new"),
     ) = scene.name
     {
