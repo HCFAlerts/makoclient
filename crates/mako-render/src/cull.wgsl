@@ -119,12 +119,12 @@ fn occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {
 }
 
 fn facing(eye: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>) -> u32 {
-    var mask = 1u << 6u;
-    mask |= select(0u, 1u, eye.y > mn.y - MARGIN);
-    mask |= select(0u, 2u, eye.y < mx.y + MARGIN);
+    var mask = 1u << 4u;
+    mask |= select(0u, 8u, eye.y > mn.y - MARGIN);
+    mask |= select(0u, 1u, eye.y < mx.y + MARGIN);
     mask |= select(0u, 4u, eye.z < mx.z + MARGIN);
-    mask |= select(0u, 8u, eye.z > mn.z - MARGIN);
-    mask |= select(0u, 16u, eye.x > mn.x - MARGIN);
+    mask |= select(0u, 64u, eye.z > mn.z - MARGIN);
+    mask |= select(0u, 2u, eye.x > mn.x - MARGIN);
     mask |= select(0u, 32u, eye.x < mx.x + MARGIN);
     return mask;
 }

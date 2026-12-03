@@ -1,7 +1,9 @@
 use mako_world::SectionPos;
 use mako_world_v774::{AIR, BlockRegistry, BlockState, Column, Section, World};
 
-use crate::mesher::{FACE_SLOTS, PALETTE_SIZE, PASS_OPAQUE, SectionMesh, TerrainSettings};
+use crate::mesher::{
+    FACE_SLOTS, PALETTE_SIZE, PASS_OPAQUE, SectionMesh, TerrainSettings, pack_lists,
+};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex};
 
@@ -500,26 +502,12 @@ impl MesherV774 {
     }
 
     fn finish(&self, connectivity: Connectivity) -> SectionMesh {
-        let mut counts = [0u32; 3];
-        let mut face_counts = [[0u32; FACE_SLOTS]; 3];
-        let mut total = 0usize;
-        for (pass, lists) in self.lists.iter().enumerate() {
-            for (face, list) in lists.iter().enumerate() {
-                face_counts[pass][face] = list.len() as u32;
-                counts[pass] += list.len() as u32;
-                total += list.len();
-            }
-        }
-        if total == 0 {
+        let Some((vertices, counts, face_counts)) = pack_lists(&self.lists) else {
             return SectionMesh {
                 connectivity,
                 ..SectionMesh::default()
             };
-        }
-        let mut vertices = Vec::with_capacity(total);
-        for list in self.lists.iter().flatten() {
-            vertices.extend_from_slice(list);
-        }
+        };
         let mut tints = [WHITE_TINT; PALETTE_SIZE];
         tints[1] = GRASS_TINT;
         tints[2] = FOLIAGE_TINT;
