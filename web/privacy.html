@@ -144,6 +144,10 @@
         <dd><p>You sign in with Microsoft, and the launcher talks to Microsoft and Mojang directly. The refresh token is kept in your operating system's keychain. The access token stays in memory. None of it comes to us. Sign-out deletes the stored token.</p></dd>
       </div>
       <div class="row">
+        <dt>Texture packs from Modrinth<small>Only when you open the Packs page</small></dt>
+        <dd><p>The Packs page in the launcher asks Modrinth (api.modrinth.com and cdn.modrinth.com) for the list of packs, their icons and the pack you install. It sends your search words, the sort order and which pack you chose, with the user agent MakoLauncher and the launcher version. No account, name or install ID is sent. Modrinth sees your IP address, like any website. Nothing goes to Modrinth unless you open the Packs page. Nothing about it comes to us.</p></dd>
+      </div>
+      <div class="row">
         <dt>Mako account and cosmetics<small>When you play signed in</small></dt>
         <dd>
           <p>The launcher and the game sign in to account.makoclient.com with Mojang's own check: your game tells Mojang it joins a one-time code, and our server asks Mojang to confirm it. Your Microsoft and Minecraft tokens never come to us.</p>
