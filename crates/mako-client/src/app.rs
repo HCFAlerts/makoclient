@@ -609,6 +609,7 @@ pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_cloud_settings(cloud_settings(options));
     renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
     renderer.set_view_bobbing(options.view_bobbing);
+    renderer.set_render_scale(options.render_scale);
     mako_render::mesh_queue::set_worker_limit(usize::from(options.mesh_threads));
 }
 pub fn load_weather_textures(renderer: &mut Renderer) -> bool {

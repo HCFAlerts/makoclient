@@ -43,6 +43,7 @@ enum Id {
     Vsync,
     LowLatency,
     PerfRecord,
+    RenderScale,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -88,6 +89,7 @@ enum VideoItem {
     Vsync,
     LowLatency,
     PerfRecord,
+    RenderScale,
     InactivityFps,
     Fullscreen,
     FullscreenMode,
@@ -103,7 +105,7 @@ enum VideoItem {
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 21] = [
+const VIDEO: [VideoItem; 22] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -125,6 +127,7 @@ const VIDEO: [VideoItem; 21] = [
     VideoItem::FullscreenMode,
     VideoItem::InactivityFps,
     VideoItem::PerfRecord,
+    VideoItem::RenderScale,
 ];
 
 type Cell = (Id, &'static str);
@@ -418,6 +421,9 @@ impl OptionsMenu {
                         }
                         VideoItem::PerfRecord => {
                             (Id::PerfRecord, options.perf_record_label(), true)
+                        }
+                        VideoItem::RenderScale => {
+                            (Id::RenderScale, options.render_scale_label(), true)
                         }
                         VideoItem::InactivityFps => {
                             (Id::InactivityFps, options.inactivity_fps_label(), true)
@@ -763,6 +769,10 @@ impl OptionsMenu {
             }
             Id::LowLatency => {
                 options.low_latency = !options.low_latency;
+                outcome.video = true;
+            }
+            Id::RenderScale => {
+                options.cycle_render_scale();
                 outcome.video = true;
             }
             Id::InactivityFps => options.cycle_inactivity_fps(),
@@ -1252,6 +1262,27 @@ mod tests {
         );
         click(&mut menu, &mut options, Id::InactivityFps);
         assert_eq!(options.inactivity_fps, InactivityFps::Unfocused);
+    }
+
+    #[test]
+    fn render_scale_cycles_from_the_bottom_of_the_video_list() {
+        let mut menu = OptionsMenu::new();
+        let mut options = GameOptions::default();
+        menu.open(false, None);
+        click(&mut menu, &mut options, Id::Video);
+        menu.wheel(-7, SIZE);
+        assert_eq!(
+            label(&menu, &options, "Render Scale: 100%").id,
+            Id::RenderScale
+        );
+        assert!(click(&mut menu, &mut options, Id::RenderScale).video);
+        assert_eq!(options.render_scale, 50);
+        assert_eq!(
+            label(&menu, &options, "Render Scale: 50%").id,
+            Id::RenderScale
+        );
+        click(&mut menu, &mut options, Id::RenderScale);
+        assert_eq!(options.render_scale, 60);
     }
 
     #[test]

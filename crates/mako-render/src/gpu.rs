@@ -33,6 +33,7 @@ use crate::pacing::{InFlight, PresentPacer, frames_in_flight};
 use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN, Writes};
+use crate::render_scale::{self, ScaledScene};
 use crate::screen_overlay::{OverlayView, ScreenOverlay};
 use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
@@ -188,6 +189,8 @@ pub struct Renderer {
     lod: LodRenderer,
     started: Instant,
     depth_view: wgpu::TextureView,
+    render_scale: u8,
+    scaled: Option<ScaledScene>,
     cull_readback: Option<Readback>,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -1008,6 +1011,8 @@ impl Renderer {
             lod,
             started: Instant::now(),
             depth_view,
+            render_scale: render_scale::FULL_PERCENT,
+            scaled: None,
             cull_readback: None,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -1689,12 +1694,52 @@ impl Renderer {
             surface.configure(&self.device, &self.config);
         }
         self.depth_view = create_depth_view(&self.device, self.config.width, self.config.height);
-        self.world
-            .set_depth(&self.depth_view, self.config.width, self.config.height);
+        self.rebuild_scene_targets();
         if let Some(pacing) = &mut self.pacing {
             pacing.unpresented = create_unpresented_view(&self.device, &self.config);
         }
         self.offscreen = None;
+    }
+
+    pub fn set_render_scale(&mut self, percent: u8) {
+        let percent = render_scale::clamp_percent(percent);
+        if percent == self.render_scale {
+            return;
+        }
+        self.render_scale = percent;
+        self.gate.wait_idle();
+        self.queue.flush_deferred();
+        self.rebuild_scene_targets();
+    }
+
+    pub fn render_scale(&self) -> u8 {
+        self.render_scale
+    }
+
+    pub fn scene_size(&self) -> (u32, u32) {
+        self.scaled
+            .as_ref()
+            .map_or_else(|| self.size(), ScaledScene::size)
+    }
+
+    fn rebuild_scene_targets(&mut self) {
+        self.scaled = None;
+        if self.render_scale < render_scale::FULL_PERCENT {
+            let size = render_scale::scaled_size(self.size(), self.render_scale);
+            let depth = create_depth_view(&self.device, size.0, size.1);
+            self.scaled = Some(ScaledScene::new(
+                &self.device,
+                self.config.format,
+                size,
+                depth,
+            ));
+        }
+        let (width, height) = self.scene_size();
+        let depth = self
+            .scaled
+            .as_ref()
+            .map_or(&self.depth_view, |scaled| &scaled.depth);
+        self.world.set_depth(depth, width, height);
     }
 
     fn draw_frame(
@@ -1751,10 +1796,16 @@ impl Renderer {
             }
             None => self.motion_blur = None,
         }
-        let world_view = match (&self.motion_blur, blur) {
+        let scene_view = match (&self.motion_blur, blur) {
             (Some(motion), _) => &motion.scene,
             (None, Some(blur)) => &blur.scene,
             (None, None) => view,
+        };
+        let scaled = self.scaled.as_ref();
+        let scene_size = scaled.map_or((self.config.width, self.config.height), ScaledScene::size);
+        let (world_view, world_depth) = match scaled {
+            Some(scaled) => (&scaled.color, &scaled.depth),
+            None => (scene_view, &self.depth_view),
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll)
@@ -1902,7 +1953,7 @@ impl Renderer {
         self.outline.prepare(
             &mut self.frame_uniforms,
             &view_proj,
-            (self.config.width, self.config.height),
+            scene_size,
             self.outline_target,
         );
         let (gui_width, gui_height) = self.ui.size();
@@ -1931,6 +1982,7 @@ impl Renderer {
         );
         let merge_overlay = blur.is_none()
             && motion.is_none()
+            && scaled.is_none()
             && !(self.panorama_active && self.entity_renderer.has_gui());
         self.ui_renderer.prepare(
             &self.queue,
@@ -1970,7 +2022,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: world_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
                         store: if split {
@@ -2015,7 +2067,7 @@ impl Renderer {
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
+                        view: world_depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Discard,
@@ -2094,7 +2146,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: world_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -2111,7 +2163,10 @@ impl Renderer {
             self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);
         }
-        let post = motion.is_some() || self.panorama_active || blur.is_some();
+        if let Some(scaled) = scaled {
+            scaled.draw(&mut encoder, scene_view);
+        }
+        let post = motion.is_some() || self.panorama_active || blur.is_some() || scaled.is_some();
         if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
             motion.draw(&mut encoder, &self.queue, view, weight);
         }
