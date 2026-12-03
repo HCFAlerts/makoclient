@@ -470,12 +470,14 @@ impl Updates {
 
     pub fn for_channel_change(&self) -> Self {
         self.superseded.store(true, Ordering::Relaxed);
-        Self::new(
+        let mut next = Self::new(
             self.settings.clone(),
             self.can_install,
             self.current_version.clone(),
         )
-        .with_delta_dir(self.delta_dir.clone())
+        .with_delta_dir(self.delta_dir.clone());
+        next.emitter = self.emitter.clone();
+        next
     }
 
     pub fn acknowledge_ready(&self, shown_version: &str) {
