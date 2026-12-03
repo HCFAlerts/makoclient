@@ -273,7 +273,8 @@ impl VersionJar {
             .filter(|display| display.get("gui").is_some())
             .map(|mut display| {
                 if name.starts_with("skull_") {
-                    display["gui"]["scale"] = json!([SKULL_GUI_SCALE; 3]);
+                    display["gui"]["scale"] =
+                        json!([SKULL_GUI_SCALE, SKULL_GUI_SCALE, SKULL_GUI_SCALE]);
                     display["gui"]["translation"] = json!([0.0, -4.0 * SKULL_GUI_SCALE, 0.0]);
                 }
                 display
