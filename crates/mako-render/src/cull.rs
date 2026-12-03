@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -62,7 +62,8 @@ pub struct Record {
     pub offset: u32,
     pub counts: [u32; 3],
     pub faces: [u32; 21],
-    pub pad: [u32; 3],
+    pub bounds: [u32; 2],
+    pub pad: u32,
 }
 
 #[repr(C)]
@@ -90,7 +91,25 @@ struct Hiz {
     levels: u32,
     sizes: Vec<(u32, u32)>,
     full: wgpu::TextureView,
-    steps: Vec<wgpu::BindGroup>,
+    steps: Vec<HizStep>,
+}
+
+struct HizStep {
+    reduce: usize,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+fn hiz_steps(levels: usize) -> Vec<(usize, usize)> {
+    let mut steps = Vec::new();
+    let mut mip = 0;
+    while mip < levels {
+        let pair = mip + 1 < levels;
+        let reduce = usize::from(mip > 0) + if pair { 2 } else { 0 };
+        steps.push((reduce, mip));
+        mip += if pair { 2 } else { 1 };
+    }
+    steps
 }
 
 struct StatSlot {
@@ -109,9 +128,8 @@ pub struct GpuCull {
     device: wgpu::Device,
     kernels: Kernels,
     layout: wgpu::BindGroupLayout,
-    from_depth: wgpu::ComputePipeline,
-    from_finer: wgpu::ComputePipeline,
-    reduce_layouts: [wgpu::BindGroupLayout; 2],
+    reduce: [wgpu::ComputePipeline; 4],
+    reduce_layouts: [wgpu::BindGroupLayout; 4],
     records: wgpu::Buffer,
     visible: wgpu::Buffer,
     places: wgpu::Buffer,
@@ -147,6 +165,10 @@ pub struct GpuCull {
     frame: u64,
     stat_slots: Vec<StatSlot>,
     stats: CullStats,
+    changes: AtomicU64,
+    pending: Option<(Params, u64)>,
+    culled: Option<(Params, u64)>,
+    run: bool,
 }
 
 fn storage(
@@ -295,38 +317,42 @@ impl GpuCull {
             write: phased("write"),
         };
         let hiz_module = device.create_shader_module(wgpu::include_wgsl!("hiz.wgsl"));
+        let depth_source = texture_entry(0, wgpu::TextureSampleType::Depth);
+        let finer_source = texture_entry(1, wgpu::TextureSampleType::Float { filterable: false });
         let reduce_layouts = [
+            ("hiz from depth", vec![depth_source, store_entry(2)]),
+            ("hiz from finer", vec![finer_source, store_entry(2)]),
+            (
+                "hiz pair from depth",
+                vec![depth_source, store_entry(2), store_entry(3)],
+            ),
+            (
+                "hiz pair from finer",
+                vec![finer_source, store_entry(2), store_entry(3)],
+            ),
+        ]
+        .map(|(label, entries)| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hiz from depth"),
-                entries: &[
-                    texture_entry(0, wgpu::TextureSampleType::Depth),
-                    store_entry(2),
-                ],
-            }),
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hiz from finer"),
-                entries: &[
-                    texture_entry(1, wgpu::TextureSampleType::Float { filterable: false }),
-                    store_entry(2),
-                ],
-            }),
-        ];
-        let from_depth = compute_pipeline(
-            device,
-            "hiz from depth",
-            &reduce_layouts[0],
-            &hiz_module,
+                label: Some(label),
+                entries: &entries,
+            })
+        });
+        let reducers = [
             "from_depth",
-            &[],
-        );
-        let from_finer = compute_pipeline(
-            device,
-            "hiz from finer",
-            &reduce_layouts[1],
-            &hiz_module,
             "from_finer",
-            &[],
-        );
+            "pair_from_depth",
+            "pair_from_finer",
+        ];
+        let reduce = std::array::from_fn(|i| {
+            compute_pipeline(
+                device,
+                reducers[i],
+                &reduce_layouts[i],
+                &hiz_module,
+                reducers[i],
+                &[],
+            )
+        });
         let stat_slots = (0..STAT_SLOTS)
             .map(|_| StatSlot {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -342,8 +368,7 @@ impl GpuCull {
             device: device.clone(),
             kernels,
             layout,
-            from_depth,
-            from_finer,
+            reduce,
             reduce_layouts,
             records: storage(device, "cull records", 16, wgpu::BufferUsages::empty()),
             visible: storage(device, "cull visible", 16, wgpu::BufferUsages::empty()),
@@ -380,6 +405,10 @@ impl GpuCull {
             frame: 0,
             stat_slots,
             stats: CullStats::default(),
+            changes: AtomicU64::new(0),
+            pending: None,
+            culled: None,
+            run: true,
         };
         cull.grow_pages(MIN_PAGES);
         cull.grow_slots(MIN_SLOTS);
@@ -390,7 +419,12 @@ impl GpuCull {
         slots > self.slot_cap
     }
 
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn grow_slots(&mut self, slots: u32) {
+        self.changed();
         let cap = slots.max(MIN_SLOTS).next_power_of_two();
         self.slot_cap = cap;
         self.records = storage(
@@ -413,6 +447,8 @@ impl GpuCull {
         if cap <= self.page_cap {
             return;
         }
+        self.changed();
+        self.info.clear();
         self.page_cap = cap;
         self.sections.resize(cap as usize, [0; 2]);
         self.lists.resize_with(cap as usize, Vec::new);
@@ -441,6 +477,7 @@ impl GpuCull {
     }
 
     pub fn write_record(&self, queue: &GatedQueue, slot: u32, record: &Record) {
+        self.changed();
         queue.write_buffer(
             &self.records,
             u64::from(slot) * RECORD_BYTES,
@@ -459,6 +496,7 @@ impl GpuCull {
         if counts[0] + counts[1] == 0 {
             return;
         }
+        self.changed();
         self.grow_pages(page + 1);
         let entry = &mut self.sections[page as usize];
         for (kind, sections) in entry.iter_mut().enumerate() {
@@ -493,6 +531,7 @@ impl GpuCull {
         if counts[0] + counts[1] == 0 {
             return;
         }
+        self.changed();
         let entry = &mut self.sections[page as usize];
         for (kind, sections) in entry.iter_mut().enumerate() {
             if counts[kind] != 0 {
@@ -518,6 +557,7 @@ impl GpuCull {
     }
 
     fn write_entry(&self, queue: &GatedQueue, at: u32, slot: u32) {
+        self.changed();
         queue.write_buffer(
             &self.entries,
             u64::from(at) * ENTRY_BYTES,
@@ -541,6 +581,7 @@ impl GpuCull {
         }
         self.sort_now = false;
         self.sorted_at = Instant::now();
+        self.changed();
         let key_eye = self.sort_eye;
         let mins = &self.mins;
         self.lists
@@ -579,6 +620,7 @@ impl GpuCull {
         let cap = self.page_cap as usize;
         if self.place_dirty {
             self.place_dirty = false;
+            self.changed();
             let mut base = 0u32;
             for kind in 0..2 {
                 for page in 0..cap {
@@ -605,6 +647,7 @@ impl GpuCull {
         }
         if self.list_dirty {
             self.list_dirty = false;
+            self.changed();
             let mut start = 0u32;
             for (page, list) in self.lists.iter().enumerate() {
                 let room = if list.is_empty() {
@@ -642,7 +685,7 @@ impl GpuCull {
             self.unsorted.fill(true);
             self.sort_now = true;
         }
-        self.info.clear();
+        let before = self.info.len();
         for page in 0..self.pages as usize {
             let [start, _] = self.list_place[page];
             let [base0, room0] = self.place[page];
@@ -658,12 +701,19 @@ impl GpuCull {
                 room1,
             ]);
         }
-        if !self.info.is_empty() {
-            queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.info));
+        let (old, new) = self.info.split_at(before);
+        if old != new {
+            self.changed();
+            if !new.is_empty() {
+                queue.write_buffer(&self.places, 0, bytemuck::cast_slice(new));
+            }
         }
+        self.info.copy_within(before.., 0);
+        self.info.truncate(self.info.len() - before);
     }
 
     pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
+        self.changed();
         let sizes = hiz_level_sizes((width, height));
         let levels = sizes.len() as u32;
         let size = sizes.first().copied().unwrap_or((1, 1));
@@ -688,43 +738,47 @@ impl GpuCull {
                 ..Default::default()
             })
         };
-        let mut steps = Vec::with_capacity(levels as usize);
-        for mip in 0..levels {
-            let target = level(mip);
-            let step = if mip == 0 {
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hiz from depth"),
-                    layout: &self.reduce_layouts[0],
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(depth),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&target),
-                        },
-                    ],
-                })
-            } else {
-                let source = level(mip - 1);
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hiz from finer"),
-                    layout: &self.reduce_layouts[1],
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&source),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&target),
-                        },
-                    ],
-                })
-            };
-            steps.push(step);
-        }
+        let views: Vec<wgpu::TextureView> = (0..levels).map(level).collect();
+        let steps = hiz_steps(levels as usize)
+            .into_iter()
+            .map(|(reduce, mip)| {
+                let source = match mip.checked_sub(1) {
+                    None => wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    Some(finer) => wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&views[finer]),
+                    },
+                };
+                let mut entries = vec![
+                    source,
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&views[mip]),
+                    },
+                ];
+                let last = if reduce >= 2 {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&views[mip + 1]),
+                    });
+                    mip + 1
+                } else {
+                    mip
+                };
+                HizStep {
+                    reduce,
+                    bind_group: self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("hiz"),
+                        layout: &self.reduce_layouts[reduce],
+                        entries: &entries,
+                    }),
+                    size: sizes[last],
+                }
+            })
+            .collect();
         self.hiz = Some(Hiz {
             size: (width, height),
             levels,
@@ -763,6 +817,7 @@ impl GpuCull {
             return;
         };
         if self.bind_group.is_none() {
+            self.changed();
             self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cull"),
                 layout: &self.layout,
@@ -806,6 +861,20 @@ impl GpuCull {
             levels: pack_level_sizes(&hiz.sizes),
         };
         uniforms.set(Slot::Cull, bytemuck::bytes_of(&params));
+        let key = (params, self.changes.load(Ordering::Relaxed));
+        self.run = self.culled.is_none_or(|(p, c)| {
+            c != key.1 || bytemuck::bytes_of(&p) != bytemuck::bytes_of(&params)
+        });
+        self.pending = Some(key);
+    }
+
+    pub fn runs(&self) -> bool {
+        self.run
+    }
+
+    pub fn forget(&mut self) {
+        self.culled = None;
+        self.run = true;
     }
 
     fn select(&self, pass: &mut wgpu::ComputePass<'_>, phase: usize) {
@@ -825,7 +894,7 @@ impl GpuCull {
     }
 
     pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.bind_group.is_none() {
+        if self.bind_group.is_none() || !self.run {
             return;
         }
         encoder.clear_buffer(&self.counts, 0, None);
@@ -840,23 +909,22 @@ impl GpuCull {
         let (Some(_), Some(hiz)) = (&self.bind_group, &self.hiz) else {
             return None;
         };
+        if !self.run {
+            return None;
+        }
+        self.culled = self.pending.take();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cull late"),
                 timestamp_writes: None,
             });
             if self.occlusion {
-                for (mip, (step, &(width, height))) in hiz.steps.iter().zip(&hiz.sizes).enumerate()
-                {
-                    pass.set_pipeline(if mip == 0 {
-                        &self.from_depth
-                    } else {
-                        &self.from_finer
-                    });
-                    pass.set_bind_group(0, step, &[]);
+                for step in &hiz.steps {
+                    pass.set_pipeline(&self.reduce[step.reduce]);
+                    pass.set_bind_group(0, &step.bind_group, &[]);
                     pass.dispatch_workgroups(
-                        width.div_ceil(HIZ_GROUP),
-                        height.div_ceil(HIZ_GROUP),
+                        step.size.0.div_ceil(HIZ_GROUP),
+                        step.size.1.div_ceil(HIZ_GROUP),
                         1,
                     );
                 }
@@ -933,6 +1001,14 @@ impl GpuCull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiz_steps_build_two_levels_at_a_time() {
+        assert_eq!(hiz_steps(1), vec![(0, 0)]);
+        assert_eq!(hiz_steps(2), vec![(2, 0)]);
+        assert_eq!(hiz_steps(5), vec![(2, 0), (3, 2), (1, 4)]);
+        assert_eq!(hiz_steps(10), vec![(2, 0), (3, 2), (3, 4), (3, 6), (3, 8)]);
+    }
 
     #[test]
     fn hiz_levels_follow_the_texture_mip_chain() {
