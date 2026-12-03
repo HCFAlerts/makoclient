@@ -3397,8 +3397,11 @@ dependencies = [
 name = "mako-mods"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@ pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
 /// Element ids of Peakstone mods in the HUD editor start with this, followed by the mod id.
 pub const PEAKSTONE_PREFIX: &str = "peakstone:";
-const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
+pub(crate) const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
 const MAX_PEAKSTONE_ID: usize = 64;
 
 pub fn parse_color(text: &str) -> Option<u32> {
@@ -381,7 +381,7 @@ fn placement_from(entry: &Map<String, Value>) -> Option<Placement> {
     Some(Placement { x, y, scale }.clamped())
 }
 
-fn placement_to(p: Placement) -> Value {
+pub(crate) fn placement_to(p: Placement) -> Value {
     let mut hud = Map::new();
     for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
         if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
@@ -391,14 +391,14 @@ fn placement_to(p: Placement) -> Value {
     Value::Object(hud)
 }
 
-fn valid_peakstone_id(id: &str) -> bool {
+pub(crate) fn valid_peakstone_id(id: &str) -> bool {
     (1..=MAX_PEAKSTONE_ID).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
+pub(crate) fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
     entry
         .get(key)?
         .as_f64()
@@ -743,6 +743,12 @@ impl ModConfig {
             return self.peakstone_placements.get(mod_id).copied();
         }
         self.states[Self::index(id)?].placement
+    }
+
+    pub(crate) fn peakstone_placements(&self) -> impl Iterator<Item = (&str, Placement)> {
+        self.peakstone_placements
+            .iter()
+            .map(|(id, placement)| (id.as_str(), *placement))
     }
 
     pub fn clear_peakstone_placements(&mut self) {
