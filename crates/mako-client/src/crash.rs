@@ -102,7 +102,7 @@ pub fn render(report: &Report<'_>) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "---- Mako Client crash report ----");
     let _ = writeln!(text, "Time: {}", report.time);
-    let _ = writeln!(text, "Client version: {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(text, "Client version: {}", env!("MAKO_RELEASE_VERSION"));
     let _ = writeln!(text, "Git commit: {}", env!("MAKO_GIT_COMMIT"));
     let _ = writeln!(
         text,

@@ -101,7 +101,7 @@ impl Auth {
             .timeout(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("MakoClient/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MakoClient/", env!("MAKO_RELEASE_VERSION")))
             .build()
             .map_err(|_| AuthError::Setup)?;
         Ok(Self { http, endpoints })

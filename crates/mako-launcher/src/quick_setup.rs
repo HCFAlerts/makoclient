@@ -768,7 +768,7 @@ pub fn report_body(report: &Report, machine: &Machine) -> Value {
         .collect();
     json!({
         "v": 1,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("MAKO_RELEASE_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "cpu": machine.cpu,

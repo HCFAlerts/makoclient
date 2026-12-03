@@ -22,7 +22,7 @@ const API_HOST: &str = "api.modrinth.com";
 const CDN_HOST: &str = "cdn.modrinth.com";
 const USER_AGENT: &str = concat!(
     "MakoLauncher/",
-    env!("CARGO_PKG_VERSION"),
+    env!("MAKO_RELEASE_VERSION"),
     " (+https://makoclient.com)"
 );
 const GAME_VERSION: &str = "1.8.9";
