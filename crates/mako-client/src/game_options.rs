@@ -2127,7 +2127,7 @@ mod resource_pack_tests {
         assert_eq!(options.render_scale, 100);
         assert_eq!(options.render_scale_label(), "Render Scale: 100%");
         let mut seen = Vec::new();
-        for _ in 0..RENDER_SCALES.len() {
+        for _ in 0..crate::game_options::RENDER_SCALES.len() {
             options.cycle_render_scale();
             seen.push(options.render_scale);
         }
