@@ -2133,7 +2133,7 @@ mod resource_pack_tests {
         }
         assert_eq!(seen, [50, 60, 70, 80, 90, 100]);
         options.cycle_render_scale();
-        assert_eq!(options.render_scale_label(), "Render Scale: 60%");
+        assert_eq!(options.render_scale_label(), "Render Scale: 50%");
     }
 
     #[test]
