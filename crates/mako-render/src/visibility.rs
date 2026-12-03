@@ -7,7 +7,7 @@ const MARGIN: f32 = 1e-3;
 
 pub const PASS_SLOT_ORDER: [[usize; FACE_SLOTS]; 3] = [
     [1, 4, 2, 0, 6, 5, 3],
-    [2, 4, 0, 3, 1, 5, 6],
+    [0, 1, 2, 3, 4, 5, 6],
     [0, 1, 2, 3, 4, 5, 6],
 ];
 
@@ -121,12 +121,11 @@ mod tests {
     }
 
     #[test]
-    fn cutout_order_keeps_every_tie_between_parallel_faces() {
-        let order = PASS_SLOT_ORDER[PASS_CUTOUT];
-        let at = |slot| layout_position(PASS_CUTOUT, slot);
-        assert!(at(0) < at(1) && at(2) < at(3) && at(4) < at(5));
-        assert_eq!(order[FACE_SLOTS - 1], FACE_CROSS as usize);
-        assert_eq!(PASS_SLOT_ORDER[PASS_TRANSLUCENT], [0, 1, 2, 3, 4, 5, 6]);
+    fn only_the_back_face_culled_opaque_pass_is_reordered() {
+        let identity = [0, 1, 2, 3, 4, 5, 6];
+        assert_ne!(PASS_SLOT_ORDER[PASS_OPAQUE], identity);
+        assert_eq!(PASS_SLOT_ORDER[PASS_CUTOUT], identity);
+        assert_eq!(PASS_SLOT_ORDER[PASS_TRANSLUCENT], identity);
     }
 
     #[test]
@@ -144,7 +143,7 @@ mod tests {
                 .sum()
         };
         assert_eq!(total(PASS_OPAQUE), 6);
-        assert_eq!(total(PASS_CUTOUT), 9);
+        assert_eq!(total(PASS_CUTOUT), 13);
         assert_eq!(total(PASS_TRANSLUCENT), 13);
     }
 

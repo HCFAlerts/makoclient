@@ -130,7 +130,7 @@ fn facing(eye: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>) -> u32 {
 }
 
 fn shown_at(kind: u32, mask: u32, position: u32) -> bool {
-    let order = select(0x6513042u, 0x3560241u, kind == 0u);
+    let order = select(0x6543210u, 0x3560241u, kind == 0u);
     let slot = (order >> (4u * position)) & 0xFu;
     return ((mask >> slot) & 1u) != 0u;
 }
