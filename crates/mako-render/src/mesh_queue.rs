@@ -10,10 +10,11 @@ use glam::Vec3;
 use mako_world::{ColumnPos, SectionPos, World};
 
 use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, TerrainSettings, snapshot_section};
+use crate::vertex::PackedVertex;
 use crate::world_renderer::WorldRenderer;
 
 const IN_FLIGHT_PER_WORKER: usize = 32;
-const UPLOAD_ALL: usize = 8;
+pub const UPLOAD_BYTES_PER_FRAME: usize = 1 << 20;
 const MAX_WORKERS: usize = 8;
 const PARK_TIMEOUT: Duration = Duration::from_millis(250);
 const SUBMIT_BUDGET: Duration = Duration::from_micros(1500);
@@ -328,19 +329,30 @@ impl MeshQueue {
     }
 
     fn upload(&mut self, renderer: &mut WorldRenderer, budget: Duration, start: Instant) -> usize {
+        self.drain_ready(budget, start, UPLOAD_BYTES_PER_FRAME, |pos, mesh| {
+            renderer.upload_section(pos, mesh);
+        })
+    }
+
+    fn drain_ready(
+        &mut self,
+        budget: Duration,
+        start: Instant,
+        max_bytes: usize,
+        mut apply: impl FnMut(SectionPos, &SectionMesh),
+    ) -> usize {
         if self.ready.is_empty() {
             return 0;
         }
-        let all = self.ready.len() <= UPLOAD_ALL;
-        if !all {
-            self.ready.sort_unstable_by_key(|entry| Reverse(entry.0));
-        }
+        self.ready.sort_unstable_by_key(|entry| Reverse(entry.0));
         let mut applied = 0;
+        let mut bytes = 0;
         while let Some((_, pos, mesh)) = self.ready.pop() {
-            renderer.upload_section(pos, &mesh);
+            bytes += mesh.vertices.len() * std::mem::size_of::<PackedVertex>();
+            apply(pos, &mesh);
             self.discard(mesh);
             applied += 1;
-            if !all && start.elapsed() >= budget {
+            if bytes >= max_bytes || start.elapsed() >= budget {
                 break;
             }
         }
@@ -352,7 +364,7 @@ impl MeshQueue {
             return;
         };
         let cap = mesh_worker_count() * IN_FLIGHT_PER_WORKER;
-        let busy = self.in_flight.len() + self.ready.len().saturating_sub(UPLOAD_ALL);
+        let busy = self.in_flight.len() + self.ready.len();
         let want = cap.saturating_sub(busy);
         let mut taken = std::mem::take(&mut self.taken);
         let epoch = self.epoch;
@@ -504,6 +516,52 @@ mod tests {
         assert_eq!(mesh_worker_count(), hardware);
         set_worker_limit(0);
         assert_eq!(mesh_worker_count(), hardware);
+    }
+
+    fn heavy_mesh(vertices: usize) -> SectionMesh {
+        SectionMesh {
+            vertices: vec![PackedVertex::default(); vertices],
+            ..SectionMesh::default()
+        }
+    }
+
+    #[test]
+    fn a_burst_of_ready_meshes_uploads_within_the_byte_budget_nearest_first() {
+        let mut queue = MeshQueue::default();
+        let per_mesh = 10_000 * std::mem::size_of::<PackedVertex>();
+        for x in 0..500 {
+            queue.ready.push((x as u32, pos(x), heavy_mesh(10_000)));
+        }
+        let mut order = Vec::new();
+        let mut frames = 0;
+        while !queue.ready.is_empty() {
+            let mut bytes = 0;
+            let applied = queue.drain_ready(
+                Duration::from_secs(3600),
+                Instant::now(),
+                UPLOAD_BYTES_PER_FRAME,
+                |p, mesh| {
+                    bytes += mesh.vertices.len() * std::mem::size_of::<PackedVertex>();
+                    order.push(p.x);
+                },
+            );
+            assert!(applied >= 1);
+            assert!(bytes < UPLOAD_BYTES_PER_FRAME + per_mesh);
+            frames += 1;
+        }
+        assert!(frames > 1);
+        assert_eq!(order.len(), 500);
+        assert!(order.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn one_oversized_mesh_still_uploads() {
+        let mut queue = MeshQueue::default();
+        queue
+            .ready
+            .push((0, pos(0), heavy_mesh(UPLOAD_BYTES_PER_FRAME)));
+        let applied = queue.drain_ready(Duration::from_secs(3600), Instant::now(), 1, |_, _| {});
+        assert_eq!(applied, 1);
     }
 
     fn stone_world() -> World {
