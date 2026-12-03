@@ -10372,6 +10372,9 @@ mod tests {
         let packets = press_in_container(&mut app, KeyCode::KeyQ);
         assert_eq!(click_triples(&packets), vec![(9, 1, 4)]);
         app.sync_modifiers(ModifiersState::empty());
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
         let packets = press_in_container(&mut app, KeyCode::KeyQ);
         assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
     }
