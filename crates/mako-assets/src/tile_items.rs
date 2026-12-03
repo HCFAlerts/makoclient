@@ -11,6 +11,9 @@ use crate::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, Image, VersionJar, decode_png};
 const TEXTURES: &str = "assets/minecraft/textures/";
 const SPAN: f32 = 64.0;
 const COPY_ROWS: u32 = 32;
+const SKULL_SCALE: f32 = 2.0;
+const SKULL_LIFT: f32 = 16.0;
+const SKULL_GUI_SCALE: f32 = 0.8;
 
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -140,9 +143,10 @@ fn element(part: &Part) -> Value {
             spec["rotation"] = json!(180);
             spec
         };
+        let big = |v: f32| 8.0 + (v - 8.0) * SKULL_SCALE;
         return json!({
-            "from": [ox - g, oy - g, oz - g],
-            "to": [ox + dx + g, oy + dy + g, oz + dz + g],
+            "from": [big(ox - g), big(oy - g) + SKULL_LIFT, big(oz - g)],
+            "to": [big(ox + dx + g), big(oy + dy + g) + SKULL_LIFT, big(oz + dz + g)],
             "faces": {
                 "north": face(rect(tu + dz, tv + dz, dx, dy)),
                 "south": face(rect(tu + dz + dx + dz, tv + dz, dx, dy)),
@@ -267,6 +271,13 @@ impl VersionJar {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|json| json.get("display").cloned())
             .filter(|display| display.get("gui").is_some())
+            .map(|mut display| {
+                if name.starts_with("skull_") {
+                    display["gui"]["scale"] = json!([SKULL_GUI_SCALE; 3]);
+                    display["gui"]["translation"] = json!([0.0, -4.0 * SKULL_GUI_SCALE, 0.0]);
+                }
+                display
+            })
             .unwrap_or_else(block_display)
     }
 

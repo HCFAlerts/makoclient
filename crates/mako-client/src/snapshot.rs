@@ -2158,7 +2158,8 @@ fn trees_world(second: bool) -> SceneStart {
     (world, (0.5, 62.0, -10.0, 0.0, 5.0))
 }
 
-const OBJECT_SCENES: [&str; 11] = [
+const OBJECT_SCENES: [&str; 12] = [
+    "objects-skulls",
     "objects-maps",
     "objects-projectiles",
     "objects-glint",
@@ -2575,6 +2576,33 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 toward,
                 day,
             );
+        }
+        "objects-skulls" => {
+            let skull = |damage: i16| {
+                icons.held(&Worn {
+                    damage,
+                    ..Worn::plain(397)
+                })
+            };
+            for damage in 0..5i16 {
+                let dx = f32::from(damage) * 1.2;
+                if let Some(item) = skull(damage) {
+                    let at = Vec3::new(x - 4.0 + dx, lift + 1.9, z + 5.0);
+                    mesh.item_entity(at, 0.6 + dx, 0.1, 1, &item, day);
+                    let floor = Vec3::new(at.x, lift, z + 3.8);
+                    mesh.item_entity_resting(floor, dx, 1, &item, day);
+                }
+            }
+            if let Some(item) = skull(3) {
+                let player = snapshot_player(
+                    Vec3::new(x + 3.0, lift, z + 5.0),
+                    165.0,
+                    SkinModel::Classic,
+                    (None, None),
+                    textured,
+                );
+                mesh.player_held(&player, Some(&item));
+            }
         }
         "objects-glint" => {
             let mut sword = Worn::plain(276);

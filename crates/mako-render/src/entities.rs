@@ -65,7 +65,7 @@ pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
 const BLOCK_ON_HEAD: f32 = 0.625;
-const SKULL_ON_HEAD: f32 = 1.187_5;
+const SKULL_ON_HEAD: f32 = 0.593_75;
 const SKULL_HAT_GROW: f32 = 0.25;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_SLOT_ROWS * MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
@@ -259,7 +259,7 @@ pub struct HeadItem<'a> {
 
 pub(crate) fn head_item_matrix(skull: bool) -> Mat4 {
     let (scale, centre, turn) = if skull {
-        (SKULL_ON_HEAD, Vec3::new(0.5, 0.25, 0.5), 0.0)
+        (SKULL_ON_HEAD, Vec3::new(0.5, 1.0, 0.5), 0.0)
     } else {
         (BLOCK_ON_HEAD, Vec3::splat(0.5), std::f32::consts::PI)
     };
