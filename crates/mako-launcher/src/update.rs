@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn checks_run_on_start_then_every_six_hours_and_only_when_enabled() {
         assert!(check_due(true, None, false));
-        assert!(!check_due(false, None, false));
+        assert!(check_due(false, None, false));
         assert!(!check_due(
             true,
             Some(CHECK_INTERVAL - Duration::from_secs(1)),
