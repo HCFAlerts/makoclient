@@ -30,6 +30,10 @@ APT=(
   -o "Dir::State::Lists=$TMP/lists"
   -o "Dir::Cache=$TMP/cache"
   -o "Debug::NoLocking=1"
+  # A slow mirror once held CI for 38 minutes; give up on a stalled connection and retry instead.
+  -o "Acquire::Retries=3"
+  -o "Acquire::http::Timeout=30"
+  -o "Acquire::https::Timeout=30"
 )
 "${APT[@]}" update >&2
 (cd "$TMP/debs" && "${APT[@]}" download "${PKGS[@]}" >&2)
