@@ -1118,6 +1118,7 @@ fn mount_offsets_by_vehicle() {
         crate::mounted_offset(None, Some(90)),
         f64::from(0.9f32) * 0.75
     );
+    assert_eq!(crate::mounted_offset(None, Some(63)), 6.0);
 }
 
 #[test]

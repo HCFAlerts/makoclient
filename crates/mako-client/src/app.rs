@@ -39,7 +39,7 @@ use mako_world::entities::META_ALWAYS_NAME;
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, MOB_ENDER_DRAGON, Medium,
     OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate,
     SECTIONS_PER_COLUMN, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
@@ -5457,10 +5457,18 @@ impl App {
 
     fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
         let frustum = self.view_frustum(camera);
+        let eye = camera.position;
         move |entity: &Entity| {
             let EntityKind::Mob { kind } = entity.kind else {
                 return false;
             };
+            if kind == MOB_ENDER_DRAGON {
+                let (x, y, z) = entity.pos.to_blocks();
+                let at = Vec3::new(x as f32, y as f32, z as f32);
+                return entity
+                    .render_range()
+                    .is_none_or(|range| at.distance_squared(eye) < range * range);
+            }
             let Some(size) = mob_size(kind) else {
                 return true;
             };
@@ -5871,10 +5879,18 @@ impl App {
             let margin =
                 Vec3::new(MOB_CULL_MIN, 0.0, MOB_CULL_MIN).max(Vec3::new(reach, 0.0, reach));
             let above = Vec3::Y * MOB_CULL_MIN.max(reach);
-            if !frustum.intersects_aabb(
-                sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
-                sample.position + margin + above,
-            ) {
+            let always_drawn = matches!(
+                entity.kind,
+                EntityKind::Mob {
+                    kind: MOB_ENDER_DRAGON
+                }
+            );
+            if !always_drawn
+                && !frustum.intersects_aabb(
+                    sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
+                    sample.position + margin + above,
+                )
+            {
                 continue;
             }
             let light = lighting.at(&self.world, sample.position + Vec3::Y * (height * 0.66));
