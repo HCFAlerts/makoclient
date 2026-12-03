@@ -1563,13 +1563,11 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         lowered: if name == "hand-equip" { 0.25 } else { 0.0 },
         swing: if matches!(
             name,
-            "hand-swing"
-                | "hand-block-hit"
-                | "hand-eat-swing"
-                | "hand-gapple-swing"
-                | "hand-block-swing"
+            "hand-swing" | "hand-block-hit" | "hand-eat-swing" | "hand-gapple-swing"
         ) {
             0.35
+        } else if name == "hand-block-swing" {
+            0.12
         } else {
             0.0
         },
