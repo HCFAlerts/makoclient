@@ -8,6 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mako_protocol::client::ServerEvent;
+use mako_render::{GpuFrame, PASSES, SECTIONS, TimingMode};
 use rustc_hash::FxHashMap;
 
 use crate::framestats::{LOOP_GAP, PHASES};
@@ -30,6 +31,8 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const QUEUE: usize = 256;
 const PACKET_TYPES: usize = 256;
 const MINUTE_PACKET_TYPES: usize = 8;
+const GPU_WAIT_FRAMES: u32 = 16;
+const PENDING_SPIKES: usize = 32;
 
 pub fn env_enabled() -> bool {
     std::env::var_os("MAKO_PERF_RECORD").is_some_and(|value| !value.is_empty() && value != "0")
@@ -248,6 +251,125 @@ impl Summary {
     }
 }
 
+fn write_text(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuInfo {
+    pub adapter: String,
+    pub backend: String,
+    pub device_type: String,
+    pub driver: String,
+    pub present_mode: String,
+    pub timing: &'static str,
+    pub timed: bool,
+}
+
+impl GpuInfo {
+    pub fn new(
+        info: &wgpu::AdapterInfo,
+        present_mode: wgpu::PresentMode,
+        mode: TimingMode,
+        requested: bool,
+    ) -> Self {
+        let timed = requested && mode != TimingMode::Unsupported;
+        Self {
+            adapter: info.name.clone(),
+            backend: format!("{:?}", info.backend),
+            device_type: format!("{:?}", info.device_type),
+            driver: format!("{} {}", info.driver, info.driver_info)
+                .trim()
+                .to_owned(),
+            present_mode: format!("{present_mode:?}"),
+            timing: if requested {
+                mode.name()
+            } else {
+                "off until restart"
+            },
+            timed,
+        }
+    }
+
+    fn write_json(&self, out: &mut String) {
+        out.push_str("{\"adapter\":");
+        write_text(out, &self.adapter);
+        out.push_str(",\"backend\":");
+        write_text(out, &self.backend);
+        out.push_str(",\"device_type\":");
+        write_text(out, &self.device_type);
+        out.push_str(",\"driver\":");
+        write_text(out, &self.driver);
+        out.push_str(",\"present_mode\":");
+        write_text(out, &self.present_mode);
+        out.push_str(",\"timing\":");
+        write_text(out, self.timing);
+        out.push('}');
+    }
+}
+
+fn write_passes(out: &mut String, passes: &[f32; PASSES]) {
+    out.push('{');
+    let mut first = true;
+    for (section, &ms) in SECTIONS.iter().zip(passes) {
+        if ms <= 0.0 {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let _ = write!(out, "\"{}\":{ms:.3}", section.name());
+    }
+    out.push('}');
+}
+
+fn write_start(out: &mut String, gpu: &GpuInfo) {
+    let _ = write!(
+        out,
+        "{{\"kind\":\"start\",\"client\":\"{}\",\"os\":\"{}\",\"stages\":[",
+        env!("MAKO_RELEASE_VERSION"),
+        std::env::consts::OS,
+    );
+    for index in 0..STAGES {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", stage_name(index));
+    }
+    out.push_str("],\"gpu\":");
+    gpu.write_json(out);
+    if gpu.timed {
+        out.push_str(",\"gpu_passes\":[");
+        for (index, section) in SECTIONS.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{}\"", section.name());
+        }
+        out.push(']');
+    }
+    out.push('}');
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GpuMean {
+    frames: u32,
+    total_ms: f32,
+    passes: [f32; PASSES],
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Context {
     pub in_game: bool,
@@ -302,6 +424,9 @@ struct Spike {
     stages: [f32; STAGES],
     context: Context,
     second: Second,
+    gpu_frame: u64,
+    gpu: Option<GpuFrame>,
+    waited: u32,
 }
 
 struct Minute {
@@ -317,6 +442,7 @@ struct Minute {
     draw_calls_max: u32,
     packet_types: Vec<(String, u32)>,
     context: Context,
+    gpu: Option<GpuMean>,
 }
 
 enum Message {
@@ -368,9 +494,14 @@ impl Spike {
         self.context.write_json(out);
         let _ = write!(
             out,
-            ",\"sec\":{{\"frames\":{},\"meshes\":{},\"packets\":{},\"draw_calls\":{}}}}}",
+            ",\"sec\":{{\"frames\":{},\"meshes\":{},\"packets\":{},\"draw_calls\":{}}}",
             self.second.frames, self.second.meshes, self.second.packets, self.second.draw_calls,
         );
+        if let Some(gpu) = &self.gpu {
+            let _ = write!(out, ",\"gpu_ms\":{:.3},\"gpu_passes\":", gpu.total_ms);
+            write_passes(out, &gpu.passes);
+        }
+        out.push('}');
     }
 }
 
@@ -395,6 +526,14 @@ impl Minute {
         }
         out.push_str("},\"ctx\":");
         self.context.write_json(out);
+        if let Some(gpu) = &self.gpu {
+            let _ = write!(
+                out,
+                ",\"gpu_frames\":{},\"gpu_ms\":{:.3},\"gpu_pass_mean\":",
+                gpu.frames, gpu.total_ms
+            );
+            write_passes(out, &gpu.passes);
+        }
         out.push('}');
     }
 }
@@ -523,16 +662,23 @@ pub struct Recorder {
     minute_entities_max: u32,
     minute_draw_calls_max: u32,
     packet_totals: FxHashMap<String, u32>,
+    gpu_timed: bool,
+    gpu_frame: u64,
+    pending: Vec<Spike>,
+    minute_gpu_frames: u32,
+    minute_gpu_total: f64,
+    minute_gpu: [f64; PASSES],
 }
 
 impl Recorder {
-    pub fn start(dir: PathBuf, now: Instant) -> Option<Self> {
+    pub fn start(dir: PathBuf, now: Instant, gpu: GpuInfo) -> Option<Self> {
         let stamp = jiff::Zoned::now().strftime("%Y-%m-%d-%H%M%S").to_string();
         let path = dir.join(format!("{stamp}.jsonl"));
         let (sender, receiver) = sync_channel(QUEUE);
+        let gpu_timed = gpu.timed;
         let worker = std::thread::Builder::new()
             .name("mako-perf".into())
-            .spawn(move || run_writer(&path, &receiver))
+            .spawn(move || run_writer(&path, &receiver, &gpu))
             .map_err(|error| log::warn!("cannot start the performance recording: {error}"))
             .ok()?;
         Some(Self {
@@ -566,7 +712,47 @@ impl Recorder {
             minute_entities_max: 0,
             minute_draw_calls_max: 0,
             packet_totals: FxHashMap::with_capacity_and_hasher(PACKET_TYPES, Default::default()),
+            gpu_timed,
+            gpu_frame: 0,
+            pending: Vec::with_capacity(PENDING_SPIKES),
+            minute_gpu_frames: 0,
+            minute_gpu_total: 0.0,
+            minute_gpu: [0.0; PASSES],
         })
+    }
+
+    pub fn set_gpu_frame(&mut self, frame: u64) {
+        self.gpu_frame = frame;
+    }
+
+    pub fn gpu(&mut self, frame: &GpuFrame) {
+        for spike in &mut self.pending {
+            if spike.gpu_frame == frame.frame {
+                spike.gpu = Some(*frame);
+            }
+        }
+        if !self.context.in_game || self.context.unfocused {
+            return;
+        }
+        self.minute_gpu_frames = self.minute_gpu_frames.saturating_add(1);
+        self.minute_gpu_total += f64::from(frame.total_ms);
+        for (sum, &ms) in self.minute_gpu.iter_mut().zip(&frame.passes) {
+            *sum += f64::from(ms);
+        }
+    }
+
+    fn flush_spikes(&mut self, all: bool) {
+        let mut index = 0;
+        while index < self.pending.len() {
+            let spike = &mut self.pending[index];
+            spike.waited += 1;
+            if all || spike.gpu.is_some() || spike.waited >= GPU_WAIT_FRAMES {
+                let spike = self.pending.remove(index);
+                self.send(Message::Spike(Box::new(spike)));
+            } else {
+                index += 1;
+            }
+        }
     }
 
     pub fn begin(&mut self, now: Instant) {
@@ -608,6 +794,7 @@ impl Recorder {
             ..context
         };
         self.second.meshes = self.second.meshes.saturating_add(meshes);
+        self.flush_spikes(false);
         if now.saturating_duration_since(self.second_at) < SECOND {
             return false;
         }
@@ -654,6 +841,7 @@ impl Recorder {
             draw_calls_max: self.minute_draw_calls_max,
             packet_types: top_packets(&self.packet_totals),
             context: self.context,
+            gpu: self.gpu_mean(),
         };
         self.send(Message::Minute(Box::new(minute)));
         self.minute_at = now;
@@ -666,6 +854,21 @@ impl Recorder {
         self.minute_entities_max = 0;
         self.minute_draw_calls_max = 0;
         self.packet_totals.clear();
+        self.minute_gpu_frames = 0;
+        self.minute_gpu_total = 0.0;
+        self.minute_gpu = [0.0; PASSES];
+    }
+
+    fn gpu_mean(&self) -> Option<GpuMean> {
+        if self.minute_gpu_frames == 0 {
+            return None;
+        }
+        let frames = f64::from(self.minute_gpu_frames);
+        Some(GpuMean {
+            frames: self.minute_gpu_frames,
+            total_ms: (self.minute_gpu_total / frames) as f32,
+            passes: self.minute_gpu.map(|sum| (sum / frames) as f32),
+        })
     }
 
     fn send(&self, message: Message) {
@@ -706,8 +909,15 @@ impl Recorder {
                     stages,
                     context,
                     second: self.second,
+                    gpu_frame: self.gpu_frame,
+                    gpu: None,
+                    waited: 0,
                 };
-                self.send(Message::Spike(Box::new(spike)));
+                if self.gpu_timed && self.pending.len() < PENDING_SPIKES {
+                    self.pending.push(spike);
+                } else {
+                    self.send(Message::Spike(Box::new(spike)));
+                }
             }
         }
         if let Some(slot) = self.ring.get_mut(self.head) {
@@ -725,6 +935,7 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
+        self.flush_spikes(true);
         let summary = self.summary(Instant::now());
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Message::Summary(summary));
@@ -735,7 +946,7 @@ impl Drop for Recorder {
     }
 }
 
-fn run_writer(path: &Path, receiver: &Receiver<Message>) {
+fn run_writer(path: &Path, receiver: &Receiver<Message>, gpu: &GpuInfo) {
     let opened = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -755,19 +966,8 @@ fn run_writer(path: &Path, receiver: &Receiver<Message>) {
     let mut out = BufWriter::new(file);
     let mut line = String::with_capacity(2048);
     let mut written = 0u64;
-    let _ = write!(
-        line,
-        "{{\"kind\":\"start\",\"client\":\"{}\",\"os\":\"{}\",\"stages\":[",
-        env!("MAKO_RELEASE_VERSION"),
-        std::env::consts::OS,
-    );
-    for index in 0..STAGES {
-        if index > 0 {
-            line.push(',');
-        }
-        let _ = write!(line, "\"{}\"", stage_name(index));
-    }
-    line.push_str("]}\n");
+    write_start(&mut line, gpu);
+    line.push('\n');
     let _ = out.write_all(line.as_bytes());
     written += line.len() as u64;
     for message in receiver {
@@ -794,6 +994,8 @@ fn run_writer(path: &Path, receiver: &Receiver<Message>) {
 
 #[cfg(test)]
 mod tests {
+    use mako_render::gpu_timing::Section;
+
     use super::*;
 
     #[test]
@@ -929,6 +1131,9 @@ mod tests {
                 packets: 900,
                 draw_calls: 300,
             },
+            gpu_frame: 0,
+            gpu: None,
+            waited: 0,
         };
         let mut text = String::new();
         spike.write_json(&mut text);
@@ -945,7 +1150,8 @@ mod tests {
     fn the_recorder_counts_spikes_from_the_window_median() {
         let dir = tempfile::tempdir().expect("temp dir");
         let t0 = Instant::now();
-        let mut recorder = Recorder::start(dir.path().to_path_buf(), t0).expect("recorder");
+        let mut recorder =
+            Recorder::start(dir.path().to_path_buf(), t0, GpuInfo::default()).expect("recorder");
         let mut packets = PacketCounter::default();
         let context = Context {
             in_game: true,
@@ -994,7 +1200,8 @@ mod tests {
     fn frames_outside_a_world_or_without_focus_are_ignored() {
         let dir = tempfile::tempdir().expect("temp dir");
         let t0 = Instant::now();
-        let mut recorder = Recorder::start(dir.path().to_path_buf(), t0).expect("recorder");
+        let mut recorder =
+            Recorder::start(dir.path().to_path_buf(), t0, GpuInfo::default()).expect("recorder");
         let mut packets = PacketCounter::default();
         let mut at = t0;
         for context in [
@@ -1013,5 +1220,179 @@ mod tests {
         }
         recorder.begin(at);
         assert_eq!(recorder.hist.total(), 0);
+    }
+
+    fn passes_with(section: Section, ms: f32) -> [f32; PASSES] {
+        let mut passes = [0.0; PASSES];
+        passes[section as usize] = ms;
+        passes
+    }
+
+    fn json(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).expect("valid json")
+    }
+
+    #[test]
+    fn the_start_line_names_the_gpu_and_its_passes() {
+        let gpu = GpuInfo {
+            adapter: "AMD \"Radeon\" \\ RX".into(),
+            backend: "Dx12".into(),
+            device_type: "DiscreteGpu".into(),
+            driver: "24.1\n".into(),
+            present_mode: "Immediate".into(),
+            timing: "per section",
+            timed: true,
+        };
+        let mut text = String::new();
+        write_start(&mut text, &gpu);
+        let start = json(&text);
+        assert_eq!(start["kind"], "start");
+        assert_eq!(start["gpu"]["adapter"], "AMD \"Radeon\" \\ RX");
+        assert_eq!(start["gpu"]["driver"], "24.1\n");
+        assert_eq!(start["gpu"]["backend"], "Dx12");
+        assert_eq!(start["gpu"]["present_mode"], "Immediate");
+        assert_eq!(start["gpu"]["timing"], "per section");
+        assert_eq!(start["gpu_passes"][0], "gpu culling");
+        assert_eq!(start["gpu_passes"].as_array().map(Vec::len), Some(PASSES));
+        assert_eq!(start["stages"][0], "game tick");
+
+        let untimed = GpuInfo {
+            timing: "unsupported",
+            ..GpuInfo::default()
+        };
+        text.clear();
+        write_start(&mut text, &untimed);
+        let start = json(&text);
+        assert_eq!(start["gpu"]["timing"], "unsupported");
+        assert!(start.get("gpu_passes").is_none());
+    }
+
+    #[test]
+    fn spike_and_minute_lines_carry_gpu_pass_times() {
+        let spike = Spike {
+            at: 3.0,
+            total: 20.0,
+            median: 2.0,
+            cause: UNMEASURED,
+            stages: [0.0; STAGES],
+            context: Context::default(),
+            second: Second::default(),
+            gpu_frame: 7,
+            gpu: Some(GpuFrame {
+                frame: 7,
+                total_ms: 1.25,
+                passes: passes_with(Section::TerrainOpaque, 0.75),
+            }),
+            waited: 0,
+        };
+        let mut text = String::new();
+        spike.write_json(&mut text);
+        let line = json(&text);
+        assert_eq!(line["gpu_ms"], 1.25);
+        assert_eq!(line["gpu_passes"]["terrain opaque"], 0.75);
+        assert_eq!(line["gpu_passes"].as_object().map(|m| m.len()), Some(1));
+        assert_eq!(line["sec"]["draw_calls"], 0);
+
+        let minute = Minute {
+            at: 60.0,
+            seconds: 60,
+            frames: 600,
+            median: 2.0,
+            worst: 9.0,
+            stage_mean: [0.0; STAGES],
+            meshes: 0,
+            packets: 0,
+            entities_max: 0,
+            draw_calls_max: 0,
+            packet_types: Vec::new(),
+            context: Context::default(),
+            gpu: Some(GpuMean {
+                frames: 590,
+                total_ms: 1.5,
+                passes: passes_with(Section::Translucent, 0.5),
+            }),
+        };
+        text.clear();
+        minute.write_json(&mut text);
+        let line = json(&text);
+        assert_eq!(line["gpu_frames"], 590);
+        assert_eq!(line["gpu_ms"], 1.5);
+        assert_eq!(line["gpu_pass_mean"]["translucent"], 0.5);
+
+        let plain = Minute {
+            gpu: None,
+            ..minute
+        };
+        text.clear();
+        plain.write_json(&mut text);
+        let line = json(&text);
+        assert!(line.get("gpu_pass_mean").is_none());
+        assert!(line.get("gpu_ms").is_none());
+    }
+
+    #[test]
+    fn spikes_wait_for_their_gpu_frame_and_minutes_average_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let t0 = Instant::now();
+        let gpu = GpuInfo {
+            timed: true,
+            ..GpuInfo::default()
+        };
+        let mut recorder = Recorder::start(dir.path().to_path_buf(), t0, gpu).expect("recorder");
+        let mut packets = PacketCounter::default();
+        let context = Context {
+            in_game: true,
+            ..Context::default()
+        };
+        let mut at = t0;
+        let mut id = 0u64;
+        let mut frame = |recorder: &mut Recorder, ms: u64| {
+            id += 1;
+            recorder.begin(at);
+            recorder.stage(3, Duration::from_millis(ms));
+            recorder.set_gpu_frame(id);
+            at += Duration::from_millis(ms);
+            recorder.end(at, context, 0, Some(&mut packets));
+            id
+        };
+        for _ in 0..400 {
+            frame(&mut recorder, 8);
+        }
+        let slow = frame(&mut recorder, 40);
+        frame(&mut recorder, 8);
+        assert_eq!(recorder.pending.len(), 1);
+        recorder.gpu(&GpuFrame {
+            frame: slow,
+            total_ms: 6.5,
+            passes: passes_with(Section::Translucent, 4.0),
+        });
+        frame(&mut recorder, 8);
+        assert!(recorder.pending.is_empty());
+        frame(&mut recorder, 40);
+        for _ in 0..=GPU_WAIT_FRAMES {
+            frame(&mut recorder, 8);
+        }
+        assert!(recorder.pending.is_empty());
+        assert_eq!(recorder.minute_gpu_frames, 1);
+        let mean = recorder.gpu_mean().expect("gpu mean");
+        assert_eq!(mean.total_ms, 6.5);
+        assert_eq!(mean.passes[Section::Translucent as usize], 4.0);
+        drop(recorder);
+        let file = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .next()
+            .expect("file")
+            .expect("entry")
+            .path();
+        let text = std::fs::read_to_string(file).expect("read");
+        let spikes: Vec<serde_json::Value> = text
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"spike\""))
+            .map(json)
+            .collect();
+        assert_eq!(spikes.len(), 2);
+        assert_eq!(spikes[0]["gpu_ms"], 6.5);
+        assert_eq!(spikes[0]["gpu_passes"]["translucent"], 4.0);
+        assert!(spikes[1].get("gpu_passes").is_none());
     }
 }

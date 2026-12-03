@@ -1409,6 +1409,9 @@ impl App {
         let mut failure = None;
         let mut opened = None;
         let candidates = self.options.backends.clone();
+        mako_render::request_gpu_timing(
+            self.frame_stats.is_some() || self.game_options.perf_record || self.perf_env,
+        );
         for (attempt, &backends) in candidates.iter().enumerate() {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
@@ -7610,12 +7613,32 @@ impl App {
             && self.frame_stats.is_none()
             && self.options.benchmark.is_none();
         if !wanted {
-            self.perf = None;
+            if self.perf.take().is_some()
+                && let Some(gfx) = &mut self.gfx
+            {
+                gfx.renderer.set_gpu_timing(false);
+            }
             self.perf_failed = false;
-        } else if self.perf.is_none() && !self.perf_failed {
-            self.perf =
-                crate::perfrec::dir().and_then(|dir| crate::perfrec::Recorder::start(dir, now));
+        } else if self.perf.is_none()
+            && !self.perf_failed
+            && let Some(gfx) = &self.gfx
+        {
+            let renderer = &gfx.renderer;
+            let gpu = crate::perfrec::GpuInfo::new(
+                renderer.adapter_info(),
+                renderer.present_mode(),
+                renderer.gpu_timing_mode(),
+                mako_render::gpu_timing_requested(),
+            );
+            self.perf = crate::perfrec::dir()
+                .and_then(|dir| crate::perfrec::Recorder::start(dir, now, gpu));
             self.perf_failed = self.perf.is_none();
+        }
+        if self.perf.is_some()
+            && let Some(gfx) = &mut self.gfx
+        {
+            gfx.renderer.set_gpu_timing(true);
+            gfx.renderer.set_gpu_sample_every(1);
         }
         let on = self.perf.is_some();
         if let Some(net) = &mut self.net {
@@ -8632,6 +8655,8 @@ impl App {
             let packets = self.net.as_mut().map(|net| net.packets_mut());
             if let Some(p) = &mut self.perf {
                 p.stage(10, t_phase.elapsed());
+                gfx.renderer.drain_gpu_frames(|frame| p.gpu(frame));
+                p.set_gpu_frame(gfx.renderer.gpu_frame());
                 if p.end(Instant::now(), context, meshes, packets) {
                     let players = self
                         .world

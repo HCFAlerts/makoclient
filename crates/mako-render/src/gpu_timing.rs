@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    Cull,
     Sky,
     FarTerrain,
     TerrainOpaque,
@@ -20,7 +21,8 @@ pub enum Section {
     World,
 }
 
-pub const SECTIONS: [Section; 14] = [
+pub const SECTIONS: [Section; 15] = [
+    Section::Cull,
     Section::Sky,
     Section::FarTerrain,
     Section::TerrainOpaque,
@@ -40,6 +42,7 @@ pub const SECTIONS: [Section; 14] = [
 impl Section {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Cull => "gpu culling",
             Self::Sky => "sky",
             Self::FarTerrain => "far terrain",
             Self::TerrainOpaque => "terrain opaque",
@@ -99,9 +102,12 @@ impl TimingMode {
     }
 }
 
+pub const PASSES: usize = SECTIONS.len();
+
 const MAX_MARKS: usize = 32;
 const SAMPLE_EVERY: u64 = 8;
-const SLOTS: usize = 8;
+const SLOTS: usize = 16;
+const RECENT: usize = 32;
 const SLOT_BYTES: u64 = MAX_MARKS as u64 * 8;
 const FREE: u8 = 0;
 const IN_FLIGHT: u8 = 1;
@@ -113,6 +119,60 @@ struct Slot {
     state: Arc<AtomicU8>,
     labels: [Option<Section>; MAX_MARKS],
     marks: usize,
+    frame: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GpuFrame {
+    pub frame: u64,
+    pub total_ms: f32,
+    pub passes: [f32; PASSES],
+}
+
+impl GpuFrame {
+    fn from_ns(frame: u64, total_ns: f64, passes: &[f64; PASSES]) -> Self {
+        Self {
+            frame,
+            total_ms: (total_ns / 1e6) as f32,
+            passes: passes.map(|ns| (ns / 1e6) as f32),
+        }
+    }
+}
+
+struct Recent {
+    frames: [GpuFrame; RECENT],
+    head: usize,
+    len: usize,
+}
+
+impl Default for Recent {
+    fn default() -> Self {
+        Self {
+            frames: [GpuFrame::default(); RECENT],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl Recent {
+    fn push(&mut self, frame: GpuFrame) {
+        if self.len == RECENT {
+            self.frames[self.head] = frame;
+            self.head = (self.head + 1) % RECENT;
+        } else {
+            self.frames[(self.head + self.len) % RECENT] = frame;
+            self.len += 1;
+        }
+    }
+
+    fn drain(&mut self, mut each: impl FnMut(&GpuFrame)) {
+        for offset in 0..self.len {
+            each(&self.frames[(self.head + offset) % RECENT]);
+        }
+        self.head = 0;
+        self.len = 0;
+    }
 }
 
 pub struct Readback {
@@ -187,11 +247,13 @@ pub struct GpuTimer {
     next: Cell<usize>,
     labels: [Cell<Option<Section>>; MAX_MARKS],
     totals: Totals,
+    recent: Recent,
+    every: u64,
     frame: u64,
 }
 
-fn sampled(frame: u64) -> bool {
-    frame.is_multiple_of(SAMPLE_EVERY)
+fn sampled(frame: u64, every: u64) -> bool {
+    frame.is_multiple_of(every.max(1))
 }
 
 impl GpuTimer {
@@ -204,12 +266,26 @@ impl GpuTimer {
             next: Cell::new(0),
             labels: std::array::from_fn(|_| Cell::new(None)),
             totals: Totals::default(),
+            recent: Recent::default(),
+            every: SAMPLE_EVERY,
             frame: 0,
         }
     }
 
     pub fn mode(&self) -> TimingMode {
         self.mode
+    }
+
+    pub fn set_sample_every(&mut self, every: u64) {
+        self.every = every.max(1);
+    }
+
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    pub fn drain_frames(&mut self, each: impl FnMut(&GpuFrame)) {
+        self.recent.drain(each);
     }
 
     pub fn enabled(&self) -> bool {
@@ -247,6 +323,7 @@ impl GpuTimer {
                 state: Arc::new(AtomicU8::new(FREE)),
                 labels: [None; MAX_MARKS],
                 marks: 0,
+                frame: 0,
             })
             .collect();
         self.queries = Some(Queries {
@@ -264,7 +341,7 @@ impl GpuTimer {
         }
         self.collect();
         self.frame = self.frame.wrapping_add(1);
-        if !sampled(self.frame) {
+        if !sampled(self.frame, self.every) {
             return;
         }
         let Some(queries) = &self.queries else {
@@ -358,6 +435,7 @@ impl GpuTimer {
             *label = cell.get();
         }
         slot.marks = marks;
+        slot.frame = self.frame;
         slot.state.store(IN_FLIGHT, Ordering::Release);
         Some(Readback::new(slot.readback.clone(), slot.state.clone()))
     }
@@ -388,9 +466,13 @@ impl GpuTimer {
             };
             slot.readback.unmap();
             slot.state.store(FREE, Ordering::Release);
-            if read {
-                self.totals
-                    .add(&ticks[..marks], &slot.labels[..marks], self.period_ns);
+            if read
+                && let Some((total, passes)) =
+                    self.totals
+                        .add(&ticks[..marks], &slot.labels[..marks], self.period_ns)
+            {
+                self.recent
+                    .push(GpuFrame::from_ns(slot.frame, total, &passes));
             }
         }
     }
@@ -423,14 +505,19 @@ impl GpuTimer {
 }
 
 impl Totals {
-    fn add(&mut self, ticks: &[u64], labels: &[Option<Section>], period_ns: f64) {
+    fn add(
+        &mut self,
+        ticks: &[u64],
+        labels: &[Option<Section>],
+        period_ns: f64,
+    ) -> Option<(f64, [f64; PASSES])> {
         let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
-            return;
+            return None;
         };
         if last <= first {
-            return;
+            return None;
         }
-        let mut frame = [0.0f64; SECTIONS.len()];
+        let mut frame = [0.0f64; PASSES];
         for (pair, label) in ticks.windows(2).zip(&labels[1..]) {
             if let (Some(section), [begin, end]) = (label, pair)
                 && end >= begin
@@ -438,7 +525,7 @@ impl Totals {
                 frame[section.index()] += (end - begin) as f64 * period_ns;
             }
         }
-        for (i, ns) in frame.into_iter().enumerate() {
+        for (i, &ns) in frame.iter().enumerate() {
             self.sum_ns[i] += ns;
             self.max_ns[i] = self.max_ns[i].max(ns);
         }
@@ -446,6 +533,7 @@ impl Totals {
         self.frame_sum_ns += total;
         self.frame_max_ns = self.frame_max_ns.max(total);
         self.frames += 1;
+        Some((total, frame))
     }
 }
 
@@ -455,10 +543,73 @@ mod tests {
 
     #[test]
     fn one_frame_in_every_eight_is_timed() {
-        let timed = (1..=64).filter(|&frame| sampled(frame)).count();
+        let timed = (1..=64)
+            .filter(|&frame| sampled(frame, SAMPLE_EVERY))
+            .count();
         assert_eq!(timed, 8);
-        assert!(sampled(SAMPLE_EVERY));
-        assert!(!sampled(SAMPLE_EVERY + 1));
+        assert!(sampled(SAMPLE_EVERY, SAMPLE_EVERY));
+        assert!(!sampled(SAMPLE_EVERY + 1, SAMPLE_EVERY));
+        assert!((1..=64).all(|frame| sampled(frame, 1)));
+        assert!((1..=64).all(|frame| sampled(frame, 0)));
+    }
+
+    fn gpu_frame(frame: u64) -> GpuFrame {
+        GpuFrame {
+            frame,
+            ..GpuFrame::default()
+        }
+    }
+
+    fn drained(recent: &mut Recent) -> Vec<u64> {
+        let mut frames = Vec::new();
+        recent.drain(|frame| frames.push(frame.frame));
+        frames
+    }
+
+    #[test]
+    fn recent_frames_come_out_oldest_first_and_only_once() {
+        let mut recent = Recent::default();
+        assert!(drained(&mut recent).is_empty());
+        for frame in 1..=3 {
+            recent.push(gpu_frame(frame));
+        }
+        assert_eq!(drained(&mut recent), [1, 2, 3]);
+        assert!(drained(&mut recent).is_empty());
+        recent.push(gpu_frame(9));
+        assert_eq!(drained(&mut recent), [9]);
+    }
+
+    #[test]
+    fn a_full_recent_ring_drops_the_oldest_frames() {
+        let mut recent = Recent::default();
+        let pushed = RECENT as u64 + 5;
+        for frame in 0..pushed {
+            recent.push(gpu_frame(frame));
+        }
+        let frames = drained(&mut recent);
+        assert_eq!(frames.len(), RECENT);
+        assert_eq!(frames.first(), Some(&5));
+        assert_eq!(frames.last(), Some(&(pushed - 1)));
+        assert!(frames.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    }
+
+    #[test]
+    fn a_measured_frame_turns_nanoseconds_into_milliseconds() {
+        let mut totals = Totals::default();
+        let (total, passes) = totals
+            .add(
+                &[0, 1_000_000, 3_000_000],
+                &[None, Some(Section::Cull), Some(Section::Translucent)],
+                1.0,
+            )
+            .expect("a measured frame");
+        let frame = GpuFrame::from_ns(42, total, &passes);
+        assert_eq!(frame.frame, 42);
+        assert_eq!(frame.total_ms, 3.0);
+        assert_eq!(frame.passes[Section::Cull.index()], 1.0);
+        assert_eq!(frame.passes[Section::Translucent.index()], 2.0);
+        assert_eq!(frame.passes[Section::Sky.index()], 0.0);
+        assert_eq!(SECTIONS[0].name(), "gpu culling");
     }
 
     #[test]
@@ -498,8 +649,12 @@ mod tests {
             1.0,
         );
         assert_eq!(totals.sum_ns[Section::Hud.index()], 50.0);
-        totals.add(&[50, 10], &[None, Some(Section::Sky)], 1.0);
-        totals.add(&[], &[], 1.0);
+        assert!(
+            totals
+                .add(&[50, 10], &[None, Some(Section::Sky)], 1.0)
+                .is_none()
+        );
+        assert!(totals.add(&[], &[], 1.0).is_none());
         assert_eq!(totals.frames, 1);
         assert_eq!(totals.sum_ns[Section::Sky.index()], 0.0);
     }
