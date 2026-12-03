@@ -3751,8 +3751,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(
         name @ ("title" | "title-modern" | "title-hover" | "title-sakura" | "title-autumn"
         | "title-winter" | "title-import" | "title-safe-mode" | "servers" | "servers-drag"
-        | "servers-hover" | "servers-long" | "title-panorama" | "servers-panorama" | "worlds"
-        | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
+        | "servers-hover" | "servers-long" | "title-panorama" | "servers-panorama"
+        | "worlds" | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
         | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
