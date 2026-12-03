@@ -1,6 +1,12 @@
 import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
 import { startInfoTips } from "./info-tips.js";
+import {
+  ACTION_COMMANDS,
+  UP_TO_DATE_MS,
+  statusView,
+  trackUpToDate,
+} from "./update-status.js";
 import { applyHero, DEFAULT_HERO, heroById } from "./heroes.js";
 import { quickServers, serverFormError } from "./servers-ui.js";
 import {
@@ -63,6 +69,10 @@ let stateVersion = 0;
 let pollFailed = false;
 let polling = false;
 let updateNotice = null;
+let upToDateSince = null;
+let upToDateTimer = null;
+let updateEvents = 0;
+let pillAction = null;
 let sessionNotice = null;
 let shownCrash = null;
 let launchAfterSignIn = false;
@@ -458,6 +468,57 @@ function environment(version) {
   return null;
 }
 
+function renderUpdatePill(update) {
+  const now = Date.now();
+  upToDateSince = trackUpToDate(upToDateSince, update.phase, now);
+  const view = statusView(update, {
+    auto: state.preferences.auto_update,
+    running: state.session.running,
+    upToDateSince,
+    now,
+  });
+  const pill = $("#update-pill");
+  pill.hidden = view.kind === "hidden";
+  pill.dataset.kind = view.kind;
+  pill.title = view.title;
+  if ($("#update-pill-text").textContent !== view.text)
+    $("#update-pill-text").textContent = view.text;
+  const bar = $("#update-pill-bar");
+  bar.hidden = view.kind !== "downloading";
+  if (view.progress === null) bar.setAttribute("data-indeterminate", "");
+  else bar.removeAttribute("data-indeterminate");
+  bar.firstElementChild.style.width = view.progress === null ? "" : `${view.progress}%`;
+  const button = $("#update-pill-action");
+  pillAction = view.action?.id ?? null;
+  button.hidden = !view.action;
+  if (view.action) {
+    button.textContent = view.action.label;
+    button.disabled = view.action.disabled || actionBusy();
+    button.title = view.action.title;
+  }
+  clearTimeout(upToDateTimer);
+  if (view.kind === "up_to_date")
+    upToDateTimer = setTimeout(
+      renderUpdate,
+      Math.max(0, upToDateSince + UP_TO_DATE_MS - now) + 50,
+    );
+}
+
+$("#update-pill-action").addEventListener("click", () => {
+  if (!pillAction) return;
+  const name = pillAction === "restart" ? "install" : "check";
+  run(name, ACTION_COMMANDS[pillAction]);
+});
+
+if (!preview) {
+  window.__TAURI__?.event?.listen?.("update-status", (event) => {
+    if (!state || !event.payload) return;
+    updateEvents += 1;
+    state.update = event.payload;
+    renderUpdate();
+  });
+}
+
 function renderUpdate() {
   const update = state?.update;
   if (!update) return;
@@ -476,13 +537,14 @@ function renderUpdate() {
     "#update-section, [data-updates]",
   ))
     element.hidden = !update.enabled;
-  if (!update.enabled) return;
   const phase =
     pending === "install"
       ? "installing"
       : pending === "check"
         ? "checking"
         : update.phase;
+  renderUpdatePill({ ...update, phase });
+  if (!update.enabled) return;
   $("#update-version").textContent = version;
   const status = $("#update-status");
   const detail = updateText({ ...update, phase });
@@ -2336,6 +2398,7 @@ async function refresh() {
   if (preview || actionPending() || polling) return;
   polling = true;
   const version = stateVersion;
+  const eventsBefore = updateEvents;
   const presentedUpdate =
     !document.hidden &&
     !$("dialog[open]") &&
@@ -2349,7 +2412,7 @@ async function refresh() {
     if (actionPending() || version !== stateVersion) return;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
-    state.update = fresh.update;
+    if (eventsBefore === updateEvents) state.update = fresh.update;
     state.account = fresh.account;
     const wasRunning = quickSetupRunning();
     state.quick_setup = fresh.quick_setup;
@@ -2417,10 +2480,30 @@ function previewGameFiles(mode) {
   return { ready: true, progress: { state: "idle" } };
 }
 
+function previewUpdate() {
+  const phase = previewOptions.get("update");
+  const view = {
+    enabled: Boolean(phase),
+    can_install: !previewOptions.has("portable"),
+    current_version: "0.1.4",
+    phase: phase ?? "idle",
+  };
+  if (["available", "ready", "installing"].includes(phase))
+    return { ...view, version: "0.1.5" };
+  if (phase === "downloading")
+    return { ...view, version: "0.1.5", downloaded: 47185920, total: 104857600 };
+  if (phase === "failed")
+    return { ...view, message: "Could not reach the update server." };
+  return view;
+}
+
 function previewState() {
   const session = previewOptions.get("session");
   return {
-    preferences: structuredClone(defaults),
+    preferences: {
+      ...structuredClone(defaults),
+      auto_update: previewOptions.get("autoupdate") !== "off",
+    },
     catalogue: previewCatalogue,
     client_available: true,
     session: {
@@ -2438,12 +2521,7 @@ function previewState() {
       apis: ["vulkan", "gl"],
       targets: [240, 500, 1000],
     },
-    update: {
-      enabled: false,
-      can_install: false,
-      current_version: "0.1.0",
-      phase: "idle",
-    },
+    update: previewUpdate(),
     account: {
       available: true,
       dev_build: previewOptions.has("dev"),

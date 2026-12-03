@@ -636,8 +636,15 @@
       </section>
     </main>
     <footer>
-      <span id="footer-version">Mako Launcher 0.1.0</span
-      ><span>Not affiliated with Mojang or Microsoft.</span>
+      <div class="footer-left">
+        <span id="footer-version">Mako Launcher 0.1.0</span>
+        <div id="update-pill" class="update-pill" role="status" hidden>
+          <span id="update-pill-text"></span>
+          <div class="update-bar" id="update-pill-bar" hidden><i></i></div>
+          <button class="update-pill-action" id="update-pill-action" type="button" hidden></button>
+        </div>
+      </div>
+      <span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
 
     <dialog

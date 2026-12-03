@@ -51,6 +51,7 @@ jobs:
       - run: node --check launcher/app.js
       - run: node --check launcher/icons.js
       - run: node --check launcher/files-ui.js
+      - run: node --check launcher/update-status.js
       - run: node --check launcher/import-ui.js
       - run: node --check launcher/quick-setup-ui.js
       - run: node --test
