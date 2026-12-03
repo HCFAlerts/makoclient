@@ -3389,7 +3389,11 @@ impl App {
                     ) {
                         self_model.swing();
                     }
-                    if mako_mods::use_swing_active(visual.old.use_swing, clicker.is_using(), held) {
+                    if mako_mods::use_swing_active(
+                        visual.old.use_swing,
+                        clicker.is_use_held(),
+                        held,
+                    ) {
                         self_model.swing();
                         if let Pick::Block { block, face, .. } = picked {
                             let state = world.block(block[0], block[1], block[2]);
