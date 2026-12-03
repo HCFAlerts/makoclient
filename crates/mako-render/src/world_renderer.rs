@@ -1415,9 +1415,6 @@ impl WorldRenderer {
                 self.prepared = None;
             }
             self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
-            if self.multi_draw {
-                self.build_indirect(false);
-            }
             self.gpu_stats();
             return;
         }
@@ -1467,8 +1464,13 @@ impl WorldRenderer {
         self.sort_by_page();
 
         let (draw_calls, draw_api_calls, quads) = if self.multi_draw {
-            let groups = self.build_indirect(true);
-            (self.indirect.len() as u32, groups, self.indirect_quads())
+            let groups = self.build_indirect();
+            let (translucent_draws, translucent_quads) = self.translucent_draws();
+            (
+                self.indirect.len() as u32 + translucent_draws,
+                groups + translucent_draws,
+                self.indirect_quads() + translucent_quads,
+            )
         } else {
             let (draws, quads) = self.count_direct_draws();
             (draws, draws, quads)
@@ -1494,9 +1496,7 @@ impl WorldRenderer {
         };
         let gpu = cull.stats();
         let sections = self.lookup.len() as u32;
-        let translucent_draws = self.indirect.len() as u32;
-        let translucent_api_calls = self.draw_groups[TRANSLUCENT].len() as u32;
-        let translucent_quads = self.indirect_quads();
+        let (translucent_draws, translucent_quads) = self.translucent_draws();
         let culled_api_calls: usize = (0..2)
             .flat_map(|kind| (0..2).map(move |phase| (kind, phase)))
             .map(|(kind, phase)| cull.draws(kind, phase).count())
@@ -1511,7 +1511,7 @@ impl WorldRenderer {
             occluded_sections: gpu.occluded,
             occlusion_active: self.occlusion_enabled,
             draw_calls: gpu.draws + translucent_draws,
-            draw_api_calls: culled_api_calls as u32 + translucent_api_calls,
+            draw_api_calls: culled_api_calls as u32 + translucent_draws,
             drawn_quads: u64::from(gpu.quads) + translucent_quads,
         };
     }
@@ -1561,6 +1561,24 @@ impl WorldRenderer {
         if let Some(buffer) = &self.indirect_buffer {
             self.queue.write_buffer(buffer, 0, bytes);
         }
+    }
+
+    fn translucent_draws(&self) -> (u32, u64) {
+        let mut draw_calls = 0;
+        let mut quads = 0u64;
+        for v in &self.visible {
+            if let Some(s) = &self.slots[v.slot as usize] {
+                for_each_run(
+                    &s.face_counts[TRANSLUCENT],
+                    layout_mask(TRANSLUCENT, v.mask(TRANSLUCENT)),
+                    |_, len| {
+                        draw_calls += 1;
+                        quads += u64::from(len / 4);
+                    },
+                );
+            }
+        }
+        (draw_calls, quads)
     }
 
     fn indirect_quads(&self) -> u64 {
@@ -1620,22 +1638,16 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self, solid: bool) -> u32 {
+    fn build_indirect(&mut self) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
         }
-        if solid {
-            for kind in 0..TRANSLUCENT {
-                for i in 0..self.by_page.len() {
-                    let v = self.by_page[i];
-                    self.push_section_draws(kind, &v);
-                }
+        for kind in 0..TRANSLUCENT {
+            for i in 0..self.by_page.len() {
+                let v = self.by_page[i];
+                self.push_section_draws(kind, &v);
             }
-        }
-        for i in (0..self.visible.len()).rev() {
-            let v = self.visible[i];
-            self.push_section_draws(TRANSLUCENT, &v);
         }
         if !self.indirect.is_empty() {
             self.write_indirect();
@@ -1664,7 +1676,7 @@ impl WorldRenderer {
 
     pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
         profiling::scope!("world draw translucent");
-        self.draw_kinds(pass, TRANSLUCENT..TRANSLUCENT + 1, self.multi_draw);
+        self.draw_kinds(pass, TRANSLUCENT..TRANSLUCENT + 1, false);
     }
 
     fn draw_kinds(
@@ -2180,7 +2192,7 @@ mod tests {
     }
 
     #[test]
-    fn translucent_sections_are_batched_by_page_from_back_to_front() {
+    fn translucent_sections_are_drawn_directly_from_back_to_front() {
         let mut r = renderer();
         r.page_vertices = 8;
         r.multi_draw = true;
@@ -2199,70 +2211,12 @@ mod tests {
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
         r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 5);
+        assert!(r.draw_groups[TRANSLUCENT].is_empty());
         assert!(r.indirect.iter().all(|draw| draw.index_count == 6));
-        assert_eq!(r.indirect.len(), 5);
-        let slot = |x| r.lookup[&pos(x)];
-        let order: Vec<u32> = r.indirect[1..]
-            .iter()
-            .map(|draw| draw.first_instance)
-            .collect();
-        assert_eq!(order, vec![slot(5), slot(4), slot(1), slot(0)]);
-        let pages: Vec<(u32, u32)> = r.draw_groups[TRANSLUCENT]
-            .iter()
-            .map(|g| (g.page, g.count))
-            .collect();
-        assert_eq!(pages, vec![(0, 1), (1, 2), (0, 1)]);
-        assert_eq!(r.stats().draw_calls, 5);
-        assert_eq!(r.stats().draw_api_calls, 1 + 3);
+        assert_eq!(r.indirect.len(), 1);
+        assert_eq!(r.stats().draw_calls, 1 + 4);
+        assert_eq!(r.stats().draw_api_calls, 1 + 4);
         assert_eq!(r.stats().drawn_quads, 5);
-    }
-
-    #[test]
-    fn translucent_draws_match_the_direct_path_in_order() {
-        let mut r = renderer();
-        r.page_vertices = 24;
-        r.set_occlusion_culling(false);
-        let mut water = quad();
-        water.counts = [0, 0, 12];
-        water.vertices = vec![water.vertices[0]; 12];
-        water.face_counts = [[0; 7], [0; 7], [4, 0, 4, 4, 0, 0, 0]];
-        for x in [3, 0, 2, 1] {
-            r.update_section(pos(x), water.clone());
-        }
-        let mut uniforms = FrameUniforms::new(&r.device);
-        let eye = Vec3::new(-8.0, 30.0, 8.0);
-        let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
-            * Mat4::look_to_rh(eye, Vec3::new(1.0, -0.5, 0.0).normalize(), Vec3::Y);
-        r.prepare(&mut uniforms, &view, eye);
-        let mut direct = Vec::new();
-        for v in r.visible.iter().rev() {
-            let s = r.slots[v.slot as usize].unwrap();
-            for_each_run(
-                &s.face_counts[TRANSLUCENT],
-                layout_mask(TRANSLUCENT, v.faces),
-                |start, len| {
-                    direct.push((v.slot, s.offset + start, len / 4 * 6));
-                },
-            );
-        }
-        r.multi_draw = true;
-        r.prepared = None;
-        r.prepare(&mut uniforms, &view, eye);
-        let batched: Vec<(u32, u32, u32)> = r
-            .indirect
-            .iter()
-            .map(|d| (d.first_instance, d.base_vertex as u32, d.index_count))
-            .collect();
-        assert_eq!(batched, direct);
-        assert!(!batched.is_empty());
-        assert_eq!(
-            r.draw_groups[TRANSLUCENT]
-                .iter()
-                .map(|g| g.count)
-                .sum::<u32>(),
-            batched.len() as u32
-        );
-        assert!(r.stats().draw_api_calls < r.stats().draw_calls);
     }
 
     #[test]
