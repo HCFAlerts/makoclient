@@ -43,7 +43,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `fov_changer` | FOV changer | Stops sprinting and speed effects from changing your field of view. | Off |
 | `hit_colour` | Hit colour | Changes the colour and strength of the red flash on hurt entities. | Off |
 | `nick_hider` | Nick hider | Replaces your own name with a custom text on your screen. Servers never see it. | Off |
-| `nametag` | Nametag | Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only. | Off |
+| `nametag` | Nametag | Changes how name tags are drawn: the dark box, a text shadow and the size. Drawing only. | Off |
 | `glint_color` | Glint color | Changes the color and speed of the enchantment glint. | Off |
 | `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
 | `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
