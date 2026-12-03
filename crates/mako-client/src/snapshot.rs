@@ -2761,6 +2761,47 @@ fn nametag_scene(renderer: &mut Renderer, font: &BitmapFont) {
     }
 }
 
+fn own_nametag_scene(renderer: &mut Renderer, font: &BitmapFont, textured: bool) {
+    let mut world = mako_world::World::new();
+    world.players.apply(mako_world::PlayerListUpdate::Add(vec![
+        mako_world::PlayerInfo {
+            uuid: 0,
+            name: "Mako".to_string(),
+            properties: Vec::new(),
+            gamemode: 0,
+            ping: 0,
+            display_name: None,
+            textures: None,
+        },
+    ]));
+    let mut tags = crate::server_ui::NameTags::default();
+    tags.sync(&world, "Mako", None);
+    let Some(tag) = tags.get(0) else {
+        return;
+    };
+    let feet = Vec3::new(SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32 + 4.0);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    mesh.player(&snapshot_player(
+        feet,
+        180.0,
+        SkinModel::Classic,
+        (None, None),
+        textured,
+    ));
+    mesh.label_styled(
+        mako_render::name_tag_anchor(feet, false),
+        (Vec3::NEG_X, Vec3::Y),
+        crate::text::spans_width(font, &tag.name),
+        (
+            crate::text::colored_glyphs(font, &tag.name),
+            crate::text::span_lines(font, &tag.name),
+        ),
+        (false, false),
+        LabelStyle::default(),
+    );
+}
+
 fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
     let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
     let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
@@ -3410,6 +3451,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("nametag-mod") {
         nametag_scene(&mut renderer, &font);
+    }
+    if scene.name == Some("own-nametag") {
+        own_nametag_scene(&mut renderer, &font, textured);
     }
     if scene.name == Some("world-border") {
         let mut border = mako_world::Border::default();
