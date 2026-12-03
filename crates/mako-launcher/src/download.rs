@@ -317,7 +317,7 @@ impl VersionDownloader {
                     attempt.stop()
                 }
             }))
-            .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MakoLauncher/", env!("MAKO_RELEASE_VERSION")))
             .build()
             .map_err(|_| DownloadError::Setup)?;
         Ok(Self { http, endpoints })

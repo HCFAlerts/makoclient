@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::chat::{self, Span, Translations};
-use crate::chat_view::draw_tooltip;
+use crate::chat_view::{draw_tooltip, draw_tooltip_above};
 use crate::favicon;
 use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
@@ -2400,7 +2400,7 @@ impl Menu {
                     color: rgb(WHITE),
                     format: Default::default(),
                 }];
-                draw_tooltip(ui, font, &spans, self.cursor);
+                draw_tooltip_above(ui, font, &spans, (rect.x, rect.y, rect.w));
             } else {
                 bar_tooltip(ui, rect, &label);
             }

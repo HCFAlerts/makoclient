@@ -83,7 +83,7 @@ impl HttpFetch {
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MakoLauncher/", env!("MAKO_RELEASE_VERSION")))
             .build()
             .map_err(|_| DeltaError::Network("the update server".into()))?;
         Ok(Self { http })
