@@ -9,6 +9,7 @@ use crate::biome_colors::{self, BiomeColors, ColumnNoise, Kind};
 use crate::block_models::{self, Model, ModelSet};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex, VertexFields};
+use crate::visibility::PASS_SLOT_ORDER;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerrainSettings {
@@ -412,7 +413,10 @@ pub struct SectionMesh {
     pub face_counts: [[u32; FACE_SLOTS]; 3],
     pub connectivity: Connectivity,
     pub tints: [u32; PALETTE_SIZE],
+    pub bounds: [[i8; 3]; 2],
 }
+
+pub const SECTION_BOUNDS: [[i8; 3]; 2] = [[0; 3], [16; 3]];
 
 impl Default for SectionMesh {
     fn default() -> Self {
@@ -422,6 +426,7 @@ impl Default for SectionMesh {
             face_counts: [[0; FACE_SLOTS]; 3],
             connectivity: Connectivity::OPEN,
             tints: [WHITE_TINT; PALETTE_SIZE],
+            bounds: SECTION_BOUNDS,
         }
     }
 }
@@ -868,27 +873,14 @@ impl Mesher {
     }
 
     fn finish(&self, connectivity: Connectivity) -> SectionMesh {
-        let mut counts = [0u32; 3];
-        let mut face_counts = [[0u32; FACE_SLOTS]; 3];
-        let mut total = 0;
-        for (pass, lists) in self.lists.iter().enumerate() {
-            for (face, list) in lists.iter().enumerate() {
-                face_counts[pass][face] = list.len() as u32;
-                counts[pass] += list.len() as u32;
-                total += list.len();
-            }
-        }
-        if total == 0 {
+        let Some((vertices, counts, face_counts)) = pack_lists(&self.lists) else {
             return SectionMesh {
                 connectivity,
                 ..SectionMesh::default()
             };
-        }
-        let mut vertices = Vec::with_capacity(total);
-        for list in self.lists.iter().flatten() {
-            vertices.extend_from_slice(list);
-        }
+        };
         SectionMesh {
+            bounds: vertex_bounds(&vertices),
             vertices,
             counts,
             face_counts,
@@ -896,6 +888,52 @@ impl Mesher {
             tints: self.tinter.palette,
         }
     }
+}
+
+pub(crate) type PackedLists = (Vec<PackedVertex>, [u32; 3], [[u32; FACE_SLOTS]; 3]);
+
+pub(crate) fn pack_lists(lists: &[[Vec<PackedVertex>; FACE_SLOTS]; 3]) -> Option<PackedLists> {
+    let mut counts = [0u32; 3];
+    let mut face_counts = [[0u32; FACE_SLOTS]; 3];
+    let mut total = 0;
+    for (pass, lists) in lists.iter().enumerate() {
+        for (position, &slot) in PASS_SLOT_ORDER[pass].iter().enumerate() {
+            let len = lists[slot].len();
+            face_counts[pass][position] = len as u32;
+            counts[pass] += len as u32;
+            total += len;
+        }
+    }
+    if total == 0 {
+        return None;
+    }
+    let mut vertices = Vec::with_capacity(total);
+    for (lists, order) in lists.iter().zip(PASS_SLOT_ORDER) {
+        for slot in order {
+            vertices.extend_from_slice(&lists[slot]);
+        }
+    }
+    Some((vertices, counts, face_counts))
+}
+
+pub(crate) fn vertex_bounds(vertices: &[PackedVertex]) -> [[i8; 3]; 2] {
+    if vertices.is_empty() {
+        return SECTION_BOUNDS;
+    }
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for v in vertices {
+        let p = if v.is_model() {
+            v.model_position()
+        } else {
+            v.local_position()
+        };
+        for ((lo, hi), p) in lo.iter_mut().zip(&mut hi).zip(p) {
+            *lo = lo.min(p);
+            *hi = hi.max(p);
+        }
+    }
+    [lo.map(|v| v.floor() as i8), hi.map(|v| v.ceil() as i8)]
 }
 
 fn face_slot(face: usize, tops: &[[u32; 2]; 2]) -> usize {
@@ -1172,6 +1210,7 @@ mod tests {
 
     use super::*;
     use crate::vertex::{VertexFields, corner_uv};
+    use crate::visibility::layout_position;
 
     const STONE: BlockState = BlockState::new(1, 0);
     const GLASS: BlockState = BlockState::new(20, 0);
@@ -1216,6 +1255,28 @@ mod tests {
         let m = mesh(&w, 0, 0, 0);
         assert_eq!(m.quad_count(), 6);
         assert_eq!(m.counts, [24, 0, 0]);
+        assert_eq!(m.bounds, [[3, 3, 3], [4, 4, 4]]);
+    }
+
+    #[test]
+    fn bounds_hold_every_vertex_including_models() {
+        let mut w = world();
+        w.set_block(2, 5, 9, STONE);
+        w.set_block(12, 1, 4, POPPY);
+        w.set_block(7, 14, 0, BlockState::new(50, 5));
+        let m = mesh(&w, 0, 0, 0);
+        assert!(m.bounds[0].iter().zip(&m.bounds[1]).all(|(lo, hi)| lo < hi));
+        for v in &m.vertices {
+            let p = if v.is_model() {
+                v.model_position()
+            } else {
+                v.local_position()
+            };
+            for ((lo, hi), p) in m.bounds[0].iter().zip(&m.bounds[1]).zip(p) {
+                assert!(f32::from(*lo) <= p && p <= f32::from(*hi));
+            }
+        }
+        assert_eq!(mesh(&world(), 0, 0, 0).bounds, SECTION_BOUNDS);
     }
 
     #[test]
@@ -2044,8 +2105,14 @@ mod tests {
         // The face between the two leaves is drawn once, in the slot that is always drawn.
         assert_eq!(fancy.quad_count(), 11);
         assert_eq!(fancy.counts, [0, 44, 0]);
-        assert_eq!(fancy.face_counts[PASS_CUTOUT][FACE_CROSS as usize], 4);
-        assert_eq!(fancy.face_counts[PASS_CUTOUT][5], 4);
+        assert_eq!(
+            fancy.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, FACE_CROSS as usize)],
+            4
+        );
+        assert_eq!(
+            fancy.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, 5)],
+            4
+        );
         assert_eq!(fast.quad_count(), 10);
         assert_eq!(fast.counts, [40, 0, 0]);
     }
@@ -2287,7 +2354,10 @@ mod tests {
         w.set_block(3, 3, 3, BlockState::new(50, 5));
         let m = mesh_models(&w);
         assert_eq!(m.counts, [0, 4, 0]);
-        assert_eq!(m.face_counts[PASS_CUTOUT][FACE_CROSS as usize], 4);
+        assert_eq!(
+            m.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, FACE_CROSS as usize)],
+            4
+        );
         assert!(m.vertices.iter().all(|v| v.is_model()));
         let first = model_fields(&m)[0];
         let (bx, by, bz) = (
