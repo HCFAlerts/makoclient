@@ -81,15 +81,15 @@ jobs:
             done
           done
           {
-            echo '| scene | ref | FPS | frame ms | GPU frame ms | opaque ms | cutout ms | translucent ms | draws | draw calls | visible sections | quads |'
-            echo '|---|---|---|---|---|---|---|---|---|---|---|---|'
+            echo '| scene | ref | FPS | frame ms | GPU frame ms | culling ms | opaque ms | cutout ms | translucent ms | draws | draw calls | visible sections | quads |'
+            echo '|---|---|---|---|---|---|---|---|---|---|---|---|---|'
             for scene in hills caves; do
               for ref in "${refs[@]}"; do
                 jq -r --arg scene "$scene" --arg ref "$ref" '
                   def n(d): if . == null then "n/a" else (. * d | round / d | tostring) end;
                   .gpu_part as $g | ($g.gpu.passes // {}) as $p |
-                  "| \($scene) | \($ref) | \($g.avg_fps | n(10)) | \($g.frame_ms_avg | n(1000)) | \($g.gpu.avg_frame_ms | n(1000)) | \($p["terrain opaque"].avg_ms | n(1000)) | \($p["terrain cutout"].avg_ms | n(1000)) | \($p["translucent"].avg_ms | n(1000)) | \($g.avg_draw_calls | n(1)) | \($g.avg_draw_api_calls | n(1)) | \($g.avg_visible_sections | n(1)) | \($g.avg_drawn_quads | n(1)) |"
-                ' "bench/$ref-$scene.json"
+                  "| \($scene) | \($ref) | \($g.avg_fps | n(10)) | \($g.frame_ms_avg | n(1000)) | \($g.gpu.avg_frame_ms | n(1000)) | \($p["gpu culling"].avg_ms | n(1000)) | \($p["terrain opaque"].avg_ms | n(1000)) | \($p["terrain cutout"].avg_ms | n(1000)) | \($p["translucent"].avg_ms | n(1000)) | \($g.avg_draw_calls | n(1)) | \($g.avg_draw_api_calls | n(1)) | \($g.avg_visible_sections | n(1)) | \($g.avg_drawn_quads | n(1)) |"
+                ' <(tail -n 1 "bench/$ref-$scene.json")
               done
             done
           } > bench.md
