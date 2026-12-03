@@ -91,7 +91,25 @@ struct Hiz {
     levels: u32,
     sizes: Vec<(u32, u32)>,
     full: wgpu::TextureView,
-    steps: Vec<wgpu::BindGroup>,
+    steps: Vec<HizStep>,
+}
+
+struct HizStep {
+    reduce: usize,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+fn hiz_steps(levels: usize) -> Vec<(usize, usize)> {
+    let mut steps = Vec::new();
+    let mut mip = 0;
+    while mip < levels {
+        let pair = mip + 1 < levels;
+        let reduce = usize::from(mip > 0) + if pair { 2 } else { 0 };
+        steps.push((reduce, mip));
+        mip += if pair { 2 } else { 1 };
+    }
+    steps
 }
 
 struct StatSlot {
@@ -110,9 +128,8 @@ pub struct GpuCull {
     device: wgpu::Device,
     kernels: Kernels,
     layout: wgpu::BindGroupLayout,
-    from_depth: wgpu::ComputePipeline,
-    from_finer: wgpu::ComputePipeline,
-    reduce_layouts: [wgpu::BindGroupLayout; 2],
+    reduce: [wgpu::ComputePipeline; 4],
+    reduce_layouts: [wgpu::BindGroupLayout; 4],
     records: wgpu::Buffer,
     visible: wgpu::Buffer,
     places: wgpu::Buffer,
@@ -300,38 +317,42 @@ impl GpuCull {
             write: phased("write"),
         };
         let hiz_module = device.create_shader_module(wgpu::include_wgsl!("hiz.wgsl"));
+        let depth_source = texture_entry(0, wgpu::TextureSampleType::Depth);
+        let finer_source = texture_entry(1, wgpu::TextureSampleType::Float { filterable: false });
         let reduce_layouts = [
+            ("hiz from depth", vec![depth_source, store_entry(2)]),
+            ("hiz from finer", vec![finer_source, store_entry(2)]),
+            (
+                "hiz pair from depth",
+                vec![depth_source, store_entry(2), store_entry(3)],
+            ),
+            (
+                "hiz pair from finer",
+                vec![finer_source, store_entry(2), store_entry(3)],
+            ),
+        ]
+        .map(|(label, entries)| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hiz from depth"),
-                entries: &[
-                    texture_entry(0, wgpu::TextureSampleType::Depth),
-                    store_entry(2),
-                ],
-            }),
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("hiz from finer"),
-                entries: &[
-                    texture_entry(1, wgpu::TextureSampleType::Float { filterable: false }),
-                    store_entry(2),
-                ],
-            }),
-        ];
-        let from_depth = compute_pipeline(
-            device,
-            "hiz from depth",
-            &reduce_layouts[0],
-            &hiz_module,
+                label: Some(label),
+                entries: &entries,
+            })
+        });
+        let kernels = [
             "from_depth",
-            &[],
-        );
-        let from_finer = compute_pipeline(
-            device,
-            "hiz from finer",
-            &reduce_layouts[1],
-            &hiz_module,
             "from_finer",
-            &[],
-        );
+            "pair_from_depth",
+            "pair_from_finer",
+        ];
+        let reduce = std::array::from_fn(|i| {
+            compute_pipeline(
+                device,
+                kernels[i],
+                &reduce_layouts[i],
+                &hiz_module,
+                kernels[i],
+                &[],
+            )
+        });
         let stat_slots = (0..STAT_SLOTS)
             .map(|_| StatSlot {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -347,8 +368,7 @@ impl GpuCull {
             device: device.clone(),
             kernels,
             layout,
-            from_depth,
-            from_finer,
+            reduce,
             reduce_layouts,
             records: storage(device, "cull records", 16, wgpu::BufferUsages::empty()),
             visible: storage(device, "cull visible", 16, wgpu::BufferUsages::empty()),
@@ -717,43 +737,47 @@ impl GpuCull {
                 ..Default::default()
             })
         };
-        let mut steps = Vec::with_capacity(levels as usize);
-        for mip in 0..levels {
-            let target = level(mip);
-            let step = if mip == 0 {
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hiz from depth"),
-                    layout: &self.reduce_layouts[0],
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(depth),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&target),
-                        },
-                    ],
-                })
-            } else {
-                let source = level(mip - 1);
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hiz from finer"),
-                    layout: &self.reduce_layouts[1],
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&source),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&target),
-                        },
-                    ],
-                })
-            };
-            steps.push(step);
-        }
+        let views: Vec<wgpu::TextureView> = (0..levels).map(level).collect();
+        let steps = hiz_steps(levels as usize)
+            .into_iter()
+            .map(|(reduce, mip)| {
+                let source = match mip.checked_sub(1) {
+                    None => wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    Some(finer) => wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&views[finer]),
+                    },
+                };
+                let mut entries = vec![
+                    source,
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&views[mip]),
+                    },
+                ];
+                let last = if reduce >= 2 {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&views[mip + 1]),
+                    });
+                    mip + 1
+                } else {
+                    mip
+                };
+                HizStep {
+                    reduce,
+                    bind_group: self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("hiz"),
+                        layout: &self.reduce_layouts[reduce],
+                        entries: &entries,
+                    }),
+                    size: sizes[last],
+                }
+            })
+            .collect();
         self.hiz = Some(Hiz {
             size: (width, height),
             levels,
@@ -894,17 +918,12 @@ impl GpuCull {
                 timestamp_writes: None,
             });
             if self.occlusion {
-                for (mip, (step, &(width, height))) in hiz.steps.iter().zip(&hiz.sizes).enumerate()
-                {
-                    pass.set_pipeline(if mip == 0 {
-                        &self.from_depth
-                    } else {
-                        &self.from_finer
-                    });
-                    pass.set_bind_group(0, step, &[]);
+                for step in &hiz.steps {
+                    pass.set_pipeline(&self.reduce[step.reduce]);
+                    pass.set_bind_group(0, &step.bind_group, &[]);
                     pass.dispatch_workgroups(
-                        width.div_ceil(HIZ_GROUP),
-                        height.div_ceil(HIZ_GROUP),
+                        step.size.0.div_ceil(HIZ_GROUP),
+                        step.size.1.div_ceil(HIZ_GROUP),
                         1,
                     );
                 }
@@ -981,6 +1000,14 @@ impl GpuCull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiz_steps_build_two_levels_at_a_time() {
+        assert_eq!(hiz_steps(1), vec![(0, 0)]);
+        assert_eq!(hiz_steps(2), vec![(2, 0)]);
+        assert_eq!(hiz_steps(5), vec![(2, 0), (3, 2), (1, 4)]);
+        assert_eq!(hiz_steps(10), vec![(2, 0), (3, 2), (3, 4), (3, 6), (3, 8)]);
+    }
 
     #[test]
     fn hiz_levels_follow_the_texture_mip_chain() {
