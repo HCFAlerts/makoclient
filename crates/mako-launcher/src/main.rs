@@ -13,6 +13,7 @@ mod import;
 mod keychain;
 mod link;
 mod mods;
+mod packs;
 mod peakstone;
 mod preferences;
 mod process;
@@ -457,6 +458,79 @@ fn remove_mod(id: String, local: bool, game_version: String) -> std::result::Res
 #[tauri::command]
 async fn mod_icon(id: String, local: bool, game_version: String) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || peakstone::icon(&id, local, &game_version))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn pack_places(state: State<'_, Mutex<Launcher>>) -> std::result::Result<PathBuf, String> {
+    with_launcher(state, |launcher| Ok(launcher.minecraft_dir.clone()))
+}
+
+/// The launcher's pack record sits beside its own Minecraft folder; packs go where the game will read them.
+fn resolve_pack_places(own_dir: &std::path::Path) -> packs::Places {
+    let game_dir = match resolve_game_files(own_dir) {
+        download::GameFiles::Existing => mako_assets::MinecraftDir::locate()
+            .map(|dir| dir.root().to_path_buf())
+            .unwrap_or_else(|_| own_dir.to_path_buf()),
+        download::GameFiles::Own(dir) => dir,
+        download::GameFiles::Missing => own_dir.to_path_buf(),
+    };
+    packs::Places {
+        manifest: own_dir.with_file_name("modrinth-packs.json"),
+        pack_dir: mako_assets::MinecraftDir::at(game_dir).resource_pack_dir(),
+    }
+}
+
+#[tauri::command]
+async fn pack_search(
+    state: State<'_, Mutex<Launcher>>,
+    query: String,
+    sort: String,
+    offset: u32,
+) -> std::result::Result<packs::Page, String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let places = resolve_pack_places(&own_dir);
+        let http = packs::Http::new().map_err(|error| format!("{error:#}"))?;
+        Ok(packs::search(&http, &places, &query, &sort, offset))
+    })
+    .await
+    .map_err(|_| "Could not load the packs.".to_string())?
+}
+
+#[tauri::command]
+async fn install_pack(
+    state: State<'_, Mutex<Launcher>>,
+    id: String,
+    title: String,
+    license: String,
+) -> std::result::Result<String, String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let places = resolve_pack_places(&own_dir);
+        packs::install(&packs::Http::new()?, &places, &id, &title, &license)
+    })
+    .await
+    .map_err(|_| "Could not install the pack.".to_string())?
+    .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn remove_pack(
+    state: State<'_, Mutex<Launcher>>,
+    id: String,
+) -> std::result::Result<(), String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || packs::remove(&resolve_pack_places(&own_dir), &id))
+        .await
+        .map_err(|_| "Could not remove the pack.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn pack_icon(url: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || packs::icon(&packs::Http::new().ok()?, &url))
         .await
         .ok()
         .flatten()
@@ -1065,7 +1139,7 @@ fn main() -> Result<()> {
                 std::thread::spawn(move || accounts.warm_session());
             }
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, pack_search, install_pack, remove_pack, pack_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
         .build(tauri::generate_context!())
         .context("Could not start Mako launcher.")?
         .run(|app, event| {

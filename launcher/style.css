@@ -2613,3 +2613,27 @@ dialog::backdrop {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Packs page: same cards as Mods, plus a pager. */
+#pack-search {
+  width: 100%;
+  padding-left: 2.625rem;
+}
+.packs-page .page-lede {
+  margin-top: 0.5rem;
+}
+.packs-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.packs-pager[hidden] {
+  display: none;
+}
+.packs-busy .pack-action {
+  pointer-events: none;
+  opacity: 0.6;
+}
