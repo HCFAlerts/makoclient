@@ -2040,6 +2040,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Uses the 1.7 eating and drinking motion.",
                 true,
             ),
+            toggle(
+                "use_swing",
+                "Swing while using items",
+                "Arm keeps swinging while you hold attack and use an item. Client only.",
+                false,
+            ),
         ],
     },
 ];

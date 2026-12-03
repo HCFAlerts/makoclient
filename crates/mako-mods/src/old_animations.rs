@@ -9,6 +9,7 @@ pub struct OldAnimations {
     pub third_person_item: bool,
     pub armour_tint: bool,
     pub eating: bool,
+    pub use_swing: bool,
 }
 
 impl OldAnimations {
@@ -25,12 +26,17 @@ impl OldAnimations {
             third_person_item: flag("third_person_item"),
             armour_tint: flag("armour_tint"),
             eating: flag("eating"),
+            use_swing: flag("use_swing"),
         }
     }
 }
 
 pub fn block_hit_swing(enabled: bool, using_item: bool, holds_sword: bool, clicks: u32) -> bool {
     enabled && using_item && holds_sword && clicks > 0
+}
+
+pub fn use_swing_active(enabled: bool, using_item: bool, attack_held: bool) -> bool {
+    enabled && using_item && attack_held
 }
 
 #[cfg(test)]
@@ -99,6 +105,23 @@ mod tests {
         assert!(!block_hit_swing(true, false, true, 1));
         assert!(!block_hit_swing(true, true, false, 1));
         assert!(!block_hit_swing(true, true, true, 0));
+    }
+
+    #[test]
+    fn use_swing_needs_an_item_in_use_and_the_attack_key() {
+        assert!(use_swing_active(true, true, true));
+        assert!(!use_swing_active(false, true, true));
+        assert!(!use_swing_active(true, false, true));
+        assert!(!use_swing_active(true, true, false));
+    }
+
+    #[test]
+    fn use_swing_is_off_by_default_and_follows_the_mod_switch() {
+        let mut config = ModConfig::default();
+        assert!(!OldAnimations::resolve(&config, true).use_swing);
+        config.set_value(OLD_ANIMATIONS, "use_swing", SettingValue::Bool(true));
+        assert!(OldAnimations::resolve(&config, true).use_swing);
+        assert!(!OldAnimations::resolve(&config, false).use_swing);
     }
 
     #[test]

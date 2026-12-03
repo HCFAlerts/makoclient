@@ -166,6 +166,7 @@ pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
         old_bow: old.bow_pose,
         old_rod: old.first_person_items && held.is_some_and(|worn| worn.item == ITEM_FISHING_ROD),
         old_eat: old.eating,
+        use_swing: old.use_swing,
     }
 }
 
@@ -221,9 +222,11 @@ mod tests {
             third_person_item: true,
             armour_tint: true,
             eating: true,
+            use_swing: true,
         };
         let style = hand_style(all, Some(&rod));
         assert!(style.block_swing && style.old_block && style.old_bow && style.old_eat);
+        assert!(style.use_swing);
         assert!(style.old_rod);
         assert!(!hand_style(all, Some(&sword)).old_rod);
         assert!(!hand_style(all, None).old_rod);
