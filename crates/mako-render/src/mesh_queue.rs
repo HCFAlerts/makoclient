@@ -520,7 +520,7 @@ mod tests {
 
     fn heavy_mesh(vertices: usize) -> SectionMesh {
         SectionMesh {
-            vertices: vec![PackedVertex::default(); vertices],
+            vertices: vec![bytemuck::Zeroable::zeroed(); vertices],
             ..SectionMesh::default()
         }
     }
