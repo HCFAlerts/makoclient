@@ -2043,7 +2043,7 @@ pub const BUILTIN: &[ModInfo] = &[
             toggle(
                 "use_swing",
                 "Swing while using items",
-                "Your arm keeps swinging and the block you look at shows hit particles while you hold attack and use an item. Drawing only: nothing is sent to the server.",
+                "Arm keeps swinging while you hold attack and use an item. Client only.",
                 false,
             ),
         ],
