@@ -339,6 +339,7 @@ fn video_scene_options(name: Option<&str>) -> Option<GameOptions> {
     let mut options = GameOptions::default();
     match name? {
         "video-fancy" => {}
+        "video-scale-50" => options.render_scale = 50,
         "video-fast" => {
             options.fancy_graphics = false;
             options.smooth_lighting = SmoothLighting::Off;

@@ -401,6 +401,7 @@ pub struct GameOptions {
     pub vsync: bool,
     pub low_latency: bool,
     pub perf_record: bool,
+    pub render_scale: u8,
     pub inactivity_fps: InactivityFps,
     pub gui_scale: u8,
     pub fullscreen: bool,
@@ -454,6 +455,7 @@ impl Default for GameOptions {
             vsync: true,
             low_latency: true,
             perf_record: false,
+            render_scale: 100,
             inactivity_fps: InactivityFps::default(),
             gui_scale: 0,
             fullscreen: false,
@@ -503,6 +505,16 @@ pub const DEFAULT_EXACT_DISTANCE: u8 = 16;
 
 pub const ENTITY_DISTANCES: [u8; 4] = [0, 32, 48, 64];
 pub const MESH_THREAD_CHOICES: [u8; 5] = [0, 1, 2, 3, 4];
+pub const RENDER_SCALES: [u8; 6] = [50, 60, 70, 80, 90, 100];
+
+fn clamp_render_scale(percent: u8) -> u8 {
+    RENDER_SCALES
+        .iter()
+        .copied()
+        .rev()
+        .find(|step| *step <= percent)
+        .unwrap_or(RENDER_SCALES[0])
+}
 
 fn clamp_entity_distance(blocks: u8) -> u8 {
     ENTITY_DISTANCES
@@ -581,6 +593,7 @@ impl GameOptions {
         self.chunk_cache_mib = defaults.chunk_cache_mib;
         self.vsync = defaults.vsync;
         self.low_latency = defaults.low_latency;
+        self.render_scale = defaults.render_scale;
         self.inactivity_fps = defaults.inactivity_fps;
         self.fullscreen = defaults.fullscreen;
         self.fullscreen_mode = defaults.fullscreen_mode;
@@ -729,6 +742,14 @@ impl GameOptions {
 
     pub fn perf_record_label(&self) -> String {
         format!("Record Performance: {}", on_off(self.perf_record))
+    }
+
+    pub fn render_scale_label(&self) -> String {
+        format!("Render Scale: {}%", self.render_scale)
+    }
+
+    pub fn cycle_render_scale(&mut self) {
+        self.render_scale = next_choice(&RENDER_SCALES, self.render_scale);
     }
 
     pub fn low_latency_label(&self) -> String {
@@ -1068,6 +1089,11 @@ impl GameOptions {
                     self.perf_record = v;
                 }
             }
+            "makoRenderScale" => {
+                if let Ok(v) = value.trim().parse::<u8>() {
+                    self.render_scale = clamp_render_scale(v);
+                }
+            }
             "makoLowLatency" => {
                 if let Some(v) = parse_bool(value) {
                     self.low_latency = v;
@@ -1281,6 +1307,7 @@ impl GameOptions {
         line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
         line("makoLowLatency", self.low_latency.to_string());
+        line("makoRenderScale", self.render_scale.to_string());
         line("makoPerfRecord", self.perf_record.to_string());
         line(
             "makoInactivityFps",
@@ -2092,6 +2119,47 @@ mod resource_pack_tests {
         assert!(text.contains("makoPerfRecord:true\n"));
         assert!(GameOptions::parse(&text).perf_record);
         assert!(!GameOptions::parse("makoPerfRecord:maybe").perf_record);
+    }
+
+    #[test]
+    fn render_scale_is_full_by_default_and_cycles_through_the_steps() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.render_scale, 100);
+        assert_eq!(options.render_scale_label(), "Render Scale: 100%");
+        let mut seen = Vec::new();
+        for _ in 0..crate::game_options::RENDER_SCALES.len() {
+            options.cycle_render_scale();
+            seen.push(options.render_scale);
+        }
+        assert_eq!(seen, [50, 60, 70, 80, 90, 100]);
+        options.cycle_render_scale();
+        assert_eq!(options.render_scale_label(), "Render Scale: 50%");
+    }
+
+    #[test]
+    fn render_scale_round_trips_and_bad_values_snap_to_a_step() {
+        let options = GameOptions {
+            render_scale: 70,
+            ..GameOptions::default()
+        };
+        let text = options.to_text();
+        assert!(text.contains("makoRenderScale:70\n"));
+        assert_eq!(GameOptions::parse(&text).render_scale, 70);
+        assert_eq!(GameOptions::parse("makoRenderScale:75").render_scale, 70);
+        assert_eq!(GameOptions::parse("makoRenderScale:10").render_scale, 50);
+        assert_eq!(GameOptions::parse("makoRenderScale:250").render_scale, 100);
+        assert_eq!(GameOptions::parse("makoRenderScale:half").render_scale, 100);
+        assert_eq!(GameOptions::parse("fov:90").render_scale, 100);
+    }
+
+    #[test]
+    fn safe_mode_restores_full_render_scale() {
+        let mut options = GameOptions {
+            render_scale: 50,
+            ..GameOptions::default()
+        };
+        options.reset_graphics();
+        assert_eq!(options.render_scale, 100);
     }
 }
 

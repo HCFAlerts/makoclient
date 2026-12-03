@@ -37,6 +37,7 @@ pub mod panorama;
 pub mod particles;
 pub mod player_model;
 pub mod queue_gate;
+mod render_scale;
 pub mod screen_overlay;
 pub mod shadows;
 pub mod skin_mesh;
