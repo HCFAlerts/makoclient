@@ -6716,11 +6716,7 @@ impl App {
     }
 
     fn shows_own_name_tag(&self) -> bool {
-        let wanted = match self.mods.nametag {
-            Some(tag) => tag.show_own,
-            None => self.game_options.own_name_tag,
-        };
-        wanted && self.mods.cosmetics_allowed()
+        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
     }
 
     fn name_tag_style(&self) -> LabelStyle {
@@ -11001,26 +10997,71 @@ mod tests {
     }
 
     #[test]
-    fn the_nametag_mod_decides_the_own_name_tag_while_it_is_on() {
+    fn the_nametag_mod_does_not_change_the_own_name_tag_setting() {
         let mut app = zoom_app();
         assert!(app.shows_own_name_tag());
         app.mods.toggle(mako_mods::NAMETAG);
-        assert!(!app.shows_own_name_tag());
-        assert!(app.mods.config.set_value(
-            mako_mods::NAMETAG,
-            "show_own",
-            mako_mods::SettingValue::Bool(true),
-        ));
-        app.mods.sync();
+        assert!(app.mods.nametag.is_some());
         assert!(app.shows_own_name_tag());
         app.game_options.own_name_tag = false;
-        assert!(app.shows_own_name_tag());
+        assert!(!app.shows_own_name_tag());
         app.mods.receive(
             mako_mods::control::CHANNEL,
             br#"{"v":1,"type":"disable","mods":["nametag"]}"#,
         );
-        assert!(!app.shows_own_name_tag());
         assert_eq!(app.name_tag_style(), LabelStyle::default());
+    }
+
+    fn own_tag_app() -> App {
+        let mut app = zoom_app();
+        app.world
+            .players
+            .apply(PlayerListUpdate::Add(vec![PlayerInfo {
+                uuid: LOCAL_PLAYER_UUID,
+                name: app.player_name.clone(),
+                properties: Vec::new(),
+                gamemode: 0,
+                ping: 0,
+                display_name: None,
+                textures: None,
+            }]));
+        let name = app.player_name.clone();
+        app.hud.server_ui.set_local_name(&name);
+        app.hud
+            .server_ui
+            .sync(&app.world, &app.font, &app.lang, 0.0, 427.0, |_| false);
+        app
+    }
+
+    fn own_tag_drawn(app: &mut App) -> bool {
+        let camera = app.render_camera(0.0);
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let mut mesh = EntityMesh::default();
+        app.push_own_name_tag(&mut mesh, (right, up));
+        !mesh.is_empty()
+    }
+
+    #[test]
+    fn the_own_name_tag_is_drawn_in_third_person_only() {
+        let mut app = own_tag_app();
+        app.perspective = Perspective::First;
+        assert!(!own_tag_drawn(&mut app));
+        for perspective in [Perspective::Back, Perspective::Front] {
+            app.perspective = perspective;
+            assert!(own_tag_drawn(&mut app));
+        }
+        app.mods.toggle(mako_mods::NAMETAG);
+        assert!(own_tag_drawn(&mut app));
+        app.game_options.own_name_tag = false;
+        assert!(!own_tag_drawn(&mut app));
+        app.game_options.own_name_tag = true;
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["cosmetics"]}"#,
+        );
+        assert!(!own_tag_drawn(&mut app));
     }
 
     #[test]

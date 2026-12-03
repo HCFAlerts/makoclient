@@ -1117,17 +1117,11 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::NAMETAG,
         name: "Nametag",
-        description: "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only.",
+        description: "Changes how name tags are drawn: the dark box, a text shadow and the size. Drawing only.",
         category: Category::Visual,
         new: true,
         hud: None,
         settings: &[
-            toggle(
-                "show_own",
-                "Show own nametag",
-                "Draws your own name tag above your head in third person. Only you see it.",
-                false,
-            ),
             toggle(
                 "background",
                 "Background",
