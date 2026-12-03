@@ -32,6 +32,8 @@ mod peakstone;
 mod profiles;
 pub use profiles::ClipboardRequest;
 mod settings_search;
+mod theme_share;
+use theme_share::ThemeHit;
 
 pub use peakstone::PeakstoneAction;
 
@@ -437,6 +439,9 @@ enum Row {
     Guides,
     Snap,
     ResetLayout,
+    ThemeCode,
+    ThemeFile,
+    ThemeEntry(usize),
     Preset,
     Slider(Slider),
     Flag(Flag),
@@ -459,6 +464,15 @@ impl Row {
             Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
             Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
             Self::ResetLayout => "Moves every HUD mod back to where it started.",
+            Self::ThemeCode => {
+                "Copy turns your menu look, HUD places and crosshair into a short text to share in chat. Paste applies a code from a friend. Themes change looks only."
+            }
+            Self::ThemeFile => {
+                "Export saves a .makotheme file in the themes folder. Folder opens it. Put a friend's file there to see it below."
+            }
+            Self::ThemeEntry(_) => {
+                "Applies this theme file. It changes colors, wallpaper, HUD places and crosshair only."
+            }
             Self::Preset => {
                 "Sets many speed options at once. Max FPS is for weak laptops. Changing any option after that shows Custom."
             }
@@ -542,6 +556,9 @@ impl Row {
             Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
             Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
             Self::ResetLayout => ("Reset HUD layout", "Every HUD mod back to its place"),
+            Self::ThemeCode => ("Share code", "Copy your look as text, or paste one"),
+            Self::ThemeFile => ("Theme file", "Save your look as a file, or open the folder"),
+            Self::ThemeEntry(_) => ("Theme file", "Saved in the themes folder"),
             Self::Preset => ("Preset", ""),
             Self::Slider(slider) => match slider {
                 Slider::Fov => ("Field of view", "How wide the camera sees"),
@@ -702,6 +719,7 @@ enum Hit {
     CrosshairTab(bool),
     NickField,
     Profile(profiles::ProfileHit),
+    ThemeShare(theme_share::ThemeHit),
     Flag(Flag),
     Cycle(Cycle, i8),
     Section(usize),
@@ -755,6 +773,11 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::EditorSnap => Some(Help::Row(Row::Snap)),
         Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
         Hit::PerfPreset(_) => Some(Help::Row(Row::Preset)),
+        Hit::ThemeShare(action) => Some(Help::Row(match action {
+            theme_share::ThemeHit::Copy | theme_share::ThemeHit::Paste => Row::ThemeCode,
+            theme_share::ThemeHit::Export | theme_share::ThemeHit::Folder => Row::ThemeFile,
+            theme_share::ThemeHit::Apply(n) => Row::ThemeEntry(n),
+        })),
         _ => None,
     }
 }
@@ -836,6 +859,7 @@ impl Hit {
                 | Self::UseCrosshairShape
                 | Self::CrosshairTab(_)
                 | Self::NickField
+                | Self::ThemeShare(_)
                 | Self::Flag(_)
                 | Self::Cycle(..)
                 | Self::Section(_)
@@ -1089,6 +1113,7 @@ pub struct ModMenu {
     capture: Option<(usize, usize, KeyCapture)>,
     nick_edit: Option<Field>,
     profiles: profiles::Profiles,
+    theme_share: theme_share::ThemeShare,
     from_editor: bool,
     importer: Option<Importer>,
 }
@@ -2246,6 +2271,7 @@ impl ModMenu {
             capture: None,
             nick_edit: None,
             profiles: profiles::Profiles::default(),
+            theme_share: theme_share::ThemeShare::default(),
             from_editor: false,
             importer: None,
         }
@@ -2713,6 +2739,7 @@ impl ModMenu {
     pub fn open_themes(&mut self) {
         self.open(Page::Settings);
         self.themes_only = true;
+        self.theme_share.reset();
         self.center_cursor = false;
     }
 
@@ -3749,6 +3776,7 @@ impl ModMenu {
                     profiles::ProfileHit::Panel | profiles::ProfileHit::Name
                 );
             }
+            Hit::ThemeShare(action) => self.theme_action(action, mods),
             Hit::NickField => {
                 let text = codes_to_ampersand(mods.config.nick_text());
                 self.nick_edit = Some(Field::new(&text, MAX_NICK_CHARS));
@@ -5446,13 +5474,18 @@ impl ModMenu {
         }
         let index = self.section.min(SECTIONS.len() - 1);
         let (section, title, _, _) = SECTIONS[index];
+        let themes_rows: Vec<Row>;
         let (rows, column) = if self.themes_only {
             let w = body.w.min(300.0);
             let x = body.x + ((body.w - w) / 2.0).round();
-            (
-                &GENERAL_ROWS[..APPEARANCE_ROWS],
-                Rect::new(x, body.y, w, body.h),
-            )
+            self.theme_sync(mods);
+            themes_rows = GENERAL_ROWS[..APPEARANCE_ROWS]
+                .iter()
+                .copied()
+                .chain([Row::ThemeCode, Row::ThemeFile])
+                .chain((0..self.theme_share.files().len()).map(Row::ThemeEntry))
+                .collect();
+            (&themes_rows[..], Rect::new(x, body.y, w, body.h))
         } else {
             (section_rows(section), body)
         };
@@ -5470,7 +5503,12 @@ impl ModMenu {
         );
         self.info_button(ui, center, Help::Section(index));
         let top = column.y + ui.line_height(8.4) + 8.0;
-        let list = Rect::new(column.x, top, column.w, column.y + column.h - top);
+        let notice = if self.themes_only {
+            self.theme_notice_height(ui, column.w)
+        } else {
+            0.0
+        };
+        let list = Rect::new(column.x, top, column.w, column.y + column.h - top - notice);
         let step = ROW_H + ROW_GAP;
         let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
         self.list_scroll.set_max(content - list.h);
@@ -5499,6 +5537,10 @@ impl ModMenu {
             self.list_scroll,
             content,
         );
+        if notice > 0.0 {
+            let at = Rect::new(column.x, list.y + list.h + 4.0, column.w, notice - 4.0);
+            self.draw_theme_notice(ui, at);
+        }
     }
 
     fn import_action(&mut self, hit: Hit, mods: &Mods) {
@@ -5859,12 +5901,24 @@ impl ModMenu {
 
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
         let (label, hint) = row.text();
+        let entry = match row {
+            Row::ThemeEntry(n) => self
+                .theme_share
+                .files()
+                .get(n)
+                .map(|file| file.stem.clone()),
+            _ => None,
+        };
+        let label = match &entry {
+            Some(name) => fit(ui, name, 6.0, Weight::Regular, rect.w * 0.45),
+            None => label.to_string(),
+        };
         let status = (row == Row::Preset).then(|| match self.game.performance_preset() {
             Some(preset) => format!("{} is on", preset.label()),
             None => "Custom".to_string(),
         });
         let hint = status.as_deref().unwrap_or(hint);
-        let text = (label, (!hint.is_empty()).then_some(hint));
+        let text = (label.as_str(), (!hint.is_empty()).then_some(hint));
         self.help_row(ui, rect, text, Help::Row(row));
         let editor = mods.config.hud_editor;
         match row {
@@ -5946,6 +6000,28 @@ impl ModMenu {
             Row::ResetLayout => {
                 let button = Self::right_control(rect, 52.0, 15.0);
                 self.button(ui, button, Hit::ResetLayout, "Reset", false);
+            }
+            Row::ThemeCode | Row::ThemeFile => {
+                let (first, second) = if row == Row::ThemeCode {
+                    ((ThemeHit::Copy, "Copy"), (ThemeHit::Paste, "Paste"))
+                } else {
+                    ((ThemeHit::Export, "Export"), (ThemeHit::Folder, "Folder"))
+                };
+                let pair = Self::right_control(rect, 108.0, 15.0);
+                for (n, (action, label)) in [first, second].into_iter().enumerate() {
+                    let at = Rect::new(pair.x + n as f32 * 56.0, pair.y, 52.0, pair.h);
+                    self.button(ui, at, Hit::ThemeShare(action), label, false);
+                }
+            }
+            Row::ThemeEntry(n) => {
+                let button = Self::right_control(rect, 52.0, 15.0);
+                self.button(
+                    ui,
+                    button,
+                    Hit::ThemeShare(ThemeHit::Apply(n)),
+                    "Apply",
+                    false,
+                );
             }
             Row::Preset => {
                 let seg = Self::right_control(rect, 150.0, 14.0);

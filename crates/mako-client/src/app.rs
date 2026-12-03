@@ -5100,6 +5100,11 @@ impl App {
                     .unwrap_or_default();
                 self.mod_menu.paste_profile_code(&text, &mut self.mods);
             }
+            Some(crate::mod_menu::ClipboardRequest::PasteTheme) => {
+                let text = mako_inventory::text_edit::Clipboard::get(&mut self.clipboard)
+                    .unwrap_or_default();
+                self.mod_menu.paste_theme_code(&text, &mut self.mods);
+            }
             None => {}
         }
         self.apply_mod_menu_options();
