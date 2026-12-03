@@ -337,7 +337,7 @@ impl GpuCull {
                 entries: &entries,
             })
         });
-        let kernels = [
+        let reducers = [
             "from_depth",
             "from_finer",
             "pair_from_depth",
@@ -346,10 +346,10 @@ impl GpuCull {
         let reduce = std::array::from_fn(|i| {
             compute_pipeline(
                 device,
-                kernels[i],
+                reducers[i],
                 &reduce_layouts[i],
                 &hiz_module,
-                kernels[i],
+                reducers[i],
                 &[],
             )
         });
@@ -708,7 +708,8 @@ impl GpuCull {
                 queue.write_buffer(&self.places, 0, bytemuck::cast_slice(new));
             }
         }
-        self.info.drain(..before);
+        self.info.copy_within(before.., 0);
+        self.info.truncate(self.info.len() - before);
     }
 
     pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
