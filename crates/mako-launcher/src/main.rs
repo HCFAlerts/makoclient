@@ -33,7 +33,7 @@ use anyhow::{Context, Result};
 use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use update::Updates;
 
 struct Launcher {
@@ -883,9 +883,10 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool)
         return false;
     }
     let channel = launcher.preferences.update_channel;
+    let auto_update = launcher.preferences.auto_update;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel, manual).await;
+        update::run_check(&app, &updates, channel, auto_update, manual).await;
     });
     true
 }
@@ -997,9 +998,7 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
                         eprintln!("Automatic update failed: {error:#}");
                     }
                 }
-                if !auto {
-                    last_check = None;
-                } else if update::auto_check_due(
+                if update::check_due(
                     auto,
                     last_check.map(|at| now.duration_since(at)),
                     launcher.updates.failed(),
@@ -1092,6 +1091,10 @@ fn main() -> Result<()> {
                 Updates::new(settings, can_self_update, current_version)
                     .with_delta_dir(delta_dir),
             );
+            let update_events = app.handle().clone();
+            updates.set_emitter(Box::new(move |view| {
+                let _ = update_events.emit("update-status", view);
+            }));
             let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(

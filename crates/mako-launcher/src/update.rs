@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -123,17 +123,35 @@ pub fn delta_install_dir(
     }
 }
 
-pub fn auto_check_due(
-    auto_update: bool,
-    since_last_check: Option<Duration>,
-    last_failed: bool,
-) -> bool {
+pub fn check_due(auto_update: bool, since_last_check: Option<Duration>, last_failed: bool) -> bool {
+    let Some(elapsed) = since_last_check else {
+        return true;
+    };
     let interval = if last_failed {
         RETRY_INTERVAL
     } else {
         CHECK_INTERVAL
     };
-    auto_update && since_last_check.is_none_or(|elapsed| elapsed >= interval)
+    auto_update && elapsed >= interval
+}
+
+pub fn should_download(auto_update: bool, manual: bool) -> bool {
+    auto_update || manual
+}
+
+pub fn is_offline(error: &UpdaterError) -> bool {
+    matches!(error, UpdaterError::Reqwest(_) | UpdaterError::Network(_))
+}
+
+pub fn should_emit(previous: &Phase, next: &Phase) -> bool {
+    match (previous, next) {
+        (Phase::Downloading { version: a, .. }, Phase::Downloading { version: b, .. })
+            if a == b =>
+        {
+            previous.percent() != next.percent()
+        }
+        _ => previous != next,
+    }
 }
 
 pub fn auto_install_due(
@@ -173,6 +191,24 @@ pub enum Phase {
     Failed {
         message: String,
     },
+    Offline,
+}
+
+impl Phase {
+    pub fn percent(&self) -> Option<u8> {
+        let Self::Downloading {
+            downloaded,
+            total: Some(total),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if *total == 0 {
+            return None;
+        }
+        Some((u128::from(*downloaded) * 100 / u128::from(*total)).min(100) as u8)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -288,6 +324,8 @@ pub fn take_install_confirmation(path: &Path, current_version: &str) -> Option<S
     Some(target)
 }
 
+pub type Emitter = Box<dyn Fn(View) + Send + Sync>;
+
 struct Inner {
     phase: Phase,
     staged: Option<Staged>,
@@ -302,6 +340,7 @@ pub struct Updates {
     failed_version: Option<String>,
     start_confirmed: AtomicBool,
     superseded: AtomicBool,
+    emitter: Arc<OnceLock<Emitter>>,
     inner: Mutex<Inner>,
 }
 
@@ -315,6 +354,7 @@ impl Updates {
             failed_version: None,
             start_confirmed: AtomicBool::new(false),
             superseded: AtomicBool::new(false),
+            emitter: Arc::new(OnceLock::new()),
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
                 staged: None,
@@ -327,6 +367,16 @@ impl Updates {
         self.failed_version = install_dir.as_deref().and_then(delta::failed_version);
         self.delta_dir = install_dir;
         self
+    }
+
+    pub fn set_emitter(&self, emitter: Emitter) {
+        let _ = self.emitter.set(emitter);
+    }
+
+    fn emit(&self, phase: Phase) {
+        if let Some(emitter) = self.emitter.get() {
+            emitter(self.view_with(phase));
+        }
     }
 
     pub fn confirm_start(&self) {
@@ -353,6 +403,10 @@ impl Updates {
             .inner
             .lock()
             .map_or_else(|_| Phase::Idle, |inner| inner.phase.clone());
+        self.view_with(phase)
+    }
+
+    fn view_with(&self, phase: Phase) -> View {
         View {
             enabled: self.enabled(),
             can_install: self.can_install,
@@ -369,25 +423,40 @@ impl Updates {
         if !self.enabled() {
             return false;
         }
-        self.with_inner(|inner| {
-            if matches!(
-                inner.phase,
-                Phase::Checking
-                    | Phase::Downloading { .. }
-                    | Phase::Ready { .. }
-                    | Phase::Installing { .. }
-            ) {
-                return false;
-            }
-            inner.phase = Phase::Checking;
-            true
-        })
-        .unwrap_or(false)
+        let started = self
+            .with_inner(|inner| {
+                if matches!(
+                    inner.phase,
+                    Phase::Checking
+                        | Phase::Downloading { .. }
+                        | Phase::Ready { .. }
+                        | Phase::Installing { .. }
+                ) {
+                    return false;
+                }
+                inner.phase = Phase::Checking;
+                true
+            })
+            .unwrap_or(false);
+        if started {
+            self.emit(Phase::Checking);
+        }
+        started
     }
 
     fn with_live_inner(&self, action: impl FnOnce(&mut Inner)) {
-        if !self.superseded() {
-            self.with_inner(action);
+        if self.superseded() {
+            return;
+        }
+        let change = self.with_inner(|inner| {
+            let previous = inner.phase.clone();
+            action(inner);
+            (previous, inner.phase.clone())
+        });
+        if let Some((previous, next)) = change
+            && should_emit(&previous, &next)
+        {
+            self.emit(next);
         }
     }
 
@@ -430,7 +499,7 @@ impl Updates {
     }
 
     pub fn failed(&self) -> bool {
-        matches!(self.view().phase, Phase::Failed { .. })
+        matches!(self.view().phase, Phase::Failed { .. } | Phase::Offline)
     }
 
     fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
@@ -469,18 +538,23 @@ impl Updates {
         if client_running {
             return Err("Close the game before updating.".into());
         }
-        self.with_inner(|inner| {
-            if !matches!(inner.phase, Phase::Ready { .. }) {
-                return None;
-            }
-            let staged = inner.staged.take()?;
-            inner.phase = Phase::Installing {
-                version: staged.version.clone(),
-            };
-            Some(staged)
-        })
-        .flatten()
-        .ok_or_else(|| "No update is ready to install.".to_string())
+        let staged = self
+            .with_inner(|inner| {
+                if !matches!(inner.phase, Phase::Ready { .. }) {
+                    return None;
+                }
+                let staged = inner.staged.take()?;
+                inner.phase = Phase::Installing {
+                    version: staged.version.clone(),
+                };
+                Some(staged)
+            })
+            .flatten()
+            .ok_or_else(|| "No update is ready to install.".to_string())?;
+        self.emit(Phase::Installing {
+            version: staged.version.clone(),
+        });
+        Ok(staged)
     }
 }
 
@@ -510,9 +584,10 @@ pub async fn run_check<R: Runtime>(
     app: &AppHandle<R>,
     updates: &Arc<Updates>,
     channel: Channel,
+    auto_update: bool,
     manual: bool,
 ) {
-    if let Err(message) = check_and_download(app, updates, channel, manual).await {
+    if let Err(message) = check_and_download(app, updates, channel, auto_update, manual).await {
         updates.fail(message);
     }
 }
@@ -521,6 +596,7 @@ async fn check_and_download<R: Runtime>(
     app: &AppHandle<R>,
     updates: &Arc<Updates>,
     channel: Channel,
+    auto_update: bool,
     manual: bool,
 ) -> Result<(), String> {
     let settings = updates
@@ -536,7 +612,15 @@ async fn check_and_download<R: Runtime>(
         .endpoints(endpoints)
         .and_then(|builder| builder.timeout(REQUEST_TIMEOUT).build())
         .map_err(|error| friendly(&error))?;
-    let Some(update) = updater.check().await.map_err(|error| friendly(&error))? else {
+    let checked = match updater.check().await {
+        Ok(checked) => checked,
+        Err(error) if is_offline(&error) => {
+            updates.set_phase(Phase::Offline);
+            return Ok(());
+        }
+        Err(error) => return Err(friendly(&error)),
+    };
+    let Some(update) = checked else {
         updates.set_phase(Phase::UpToDate);
         return Ok(());
     };
@@ -550,7 +634,7 @@ async fn check_and_download<R: Runtime>(
         return Ok(());
     }
     let plan = retry_plan(updates.failed_version.as_deref(), &update.version, manual);
-    if plan == Retry::Skip {
+    if plan == Retry::Skip || !should_download(auto_update, manual) {
         updates.set_phase(Phase::Available {
             version: update.version.clone(),
         });
@@ -694,27 +778,27 @@ mod tests {
 
     #[test]
     fn checks_run_on_start_then_every_six_hours_and_only_when_enabled() {
-        assert!(auto_check_due(true, None, false));
-        assert!(!auto_check_due(false, None, false));
-        assert!(!auto_check_due(
+        assert!(check_due(true, None, false));
+        assert!(!check_due(false, None, false));
+        assert!(!check_due(
             true,
             Some(CHECK_INTERVAL - Duration::from_secs(1)),
             false
         ));
-        assert!(auto_check_due(true, Some(CHECK_INTERVAL), false));
-        assert!(!auto_check_due(false, Some(CHECK_INTERVAL * 2), false));
+        assert!(check_due(true, Some(CHECK_INTERVAL), false));
+        assert!(!check_due(false, Some(CHECK_INTERVAL * 2), false));
     }
 
     #[test]
     fn failed_checks_retry_after_two_minutes() {
-        assert!(!auto_check_due(
+        assert!(!check_due(
             true,
             Some(RETRY_INTERVAL - Duration::from_secs(1)),
             true
         ));
-        assert!(auto_check_due(true, Some(RETRY_INTERVAL), true));
-        assert!(!auto_check_due(false, Some(RETRY_INTERVAL), true));
-        assert!(!auto_check_due(true, Some(RETRY_INTERVAL), false));
+        assert!(check_due(true, Some(RETRY_INTERVAL), true));
+        assert!(!check_due(false, Some(RETRY_INTERVAL), true));
+        assert!(!check_due(true, Some(RETRY_INTERVAL), false));
     }
 
     #[test]
@@ -954,5 +1038,105 @@ mod tests {
             Some("Close the game before updating.")
         );
         assert!(updates.begin_install(false).is_err());
+    }
+
+    #[test]
+    fn the_first_check_runs_even_with_automatic_updates_off() {
+        assert!(check_due(false, None, false));
+        assert!(check_due(false, None, true));
+        assert!(!check_due(false, Some(CHECK_INTERVAL * 4), false));
+        assert!(!check_due(false, Some(RETRY_INTERVAL * 4), true));
+    }
+
+    #[test]
+    fn only_automatic_updates_or_a_button_press_download() {
+        assert!(should_download(true, false));
+        assert!(should_download(false, true));
+        assert!(should_download(true, true));
+        assert!(!should_download(false, false));
+    }
+
+    #[test]
+    fn only_network_errors_count_as_offline() {
+        assert!(is_offline(&UpdaterError::Network("down".into())));
+        assert!(!is_offline(&UpdaterError::ReleaseNotFound));
+        assert!(!is_offline(&UpdaterError::TempDirNotFound));
+    }
+
+    fn downloading(downloaded: u64, total: Option<u64>) -> Phase {
+        Phase::Downloading {
+            version: "0.2.0".into(),
+            downloaded,
+            total,
+        }
+    }
+
+    #[test]
+    fn download_percent_is_real_and_capped() {
+        assert_eq!(downloading(0, Some(200)).percent(), Some(0));
+        assert_eq!(downloading(50, Some(200)).percent(), Some(25));
+        assert_eq!(downloading(300, Some(200)).percent(), Some(100));
+        assert_eq!(downloading(5, Some(0)).percent(), None);
+        assert_eq!(downloading(5, None).percent(), None);
+        assert_eq!(Phase::Checking.percent(), None);
+    }
+
+    #[test]
+    fn progress_events_are_sent_when_the_percent_changes() {
+        assert!(!should_emit(
+            &downloading(1, Some(1000)),
+            &downloading(9, Some(1000))
+        ));
+        assert!(should_emit(
+            &downloading(9, Some(1000)),
+            &downloading(10, Some(1000))
+        ));
+        assert!(!should_emit(&downloading(1, None), &downloading(2, None)));
+        assert!(should_emit(&Phase::Checking, &downloading(0, None)));
+        assert!(should_emit(&Phase::Checking, &Phase::Offline));
+        assert!(!should_emit(&Phase::Offline, &Phase::Offline));
+    }
+
+    #[test]
+    fn phase_changes_reach_the_emitter() {
+        let updates = enabled();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        updates.set_emitter(Box::new(move |view| {
+            if let Ok(mut seen) = sink.lock() {
+                seen.push(view.phase);
+            }
+        }));
+        assert!(updates.begin_check());
+        updates.progress("0.2.0", 0, Some(1000));
+        updates.progress("0.2.0", 1, Some(1000));
+        updates.progress("0.2.0", 40, Some(1000));
+        updates.set_phase(Phase::Offline);
+        let seen = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+        assert_eq!(
+            seen,
+            [
+                Phase::Checking,
+                downloading(0, Some(1000)),
+                downloading(41, Some(1000)),
+                Phase::Offline,
+            ]
+        );
+        assert!(updates.failed());
+    }
+
+    #[test]
+    fn the_emitter_survives_a_channel_change() {
+        let updates = enabled();
+        let seen = Arc::new(Mutex::new(0));
+        let sink = seen.clone();
+        updates.set_emitter(Box::new(move |_| {
+            if let Ok(mut count) = sink.lock() {
+                *count += 1;
+            }
+        }));
+        let next = updates.for_channel_change();
+        assert!(next.begin_check());
+        assert_eq!(seen.lock().map(|count| *count).unwrap_or(0), 1);
     }
 }
