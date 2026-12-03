@@ -3348,6 +3348,13 @@ impl App {
                     ) {
                         self_model.swing();
                     }
+                    if mako_mods::use_swing_active(visual.old.use_swing, clicker.is_using(), held) {
+                        self_model.swing();
+                        if let Pick::Block { block, face, .. } = picked {
+                            let state = world.block(block[0], block[1], block[2]);
+                            particles.hit(world, block, state, face);
+                        }
+                    }
                     clicker.tick(world, &picked, click_input, &env, actions);
                     world.entities.tick_smoothing();
                     tick_input.using_item = clicker.is_using();

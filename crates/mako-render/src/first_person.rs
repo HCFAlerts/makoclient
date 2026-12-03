@@ -33,6 +33,7 @@ pub struct HandStyle {
     pub old_bow: bool,
     pub old_rod: bool,
     pub old_eat: bool,
+    pub use_swing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -303,6 +304,14 @@ impl HandPose {
         }
     }
 
+    fn used_base(&self, swinging: bool, swing_offset: Mat4) -> Mat4 {
+        if swinging {
+            swing_offset * item_base(self.lowered, self.swing)
+        } else {
+            item_base(self.lowered, 0.0)
+        }
+    }
+
     pub fn item(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
         let swing_offset = shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2);
@@ -316,14 +325,17 @@ impl HandPose {
                     held
                 }
             }
-            HandUse::Block if style.block_swing => {
+            HandUse::Block if style.block_swing || style.use_swing => {
                 swing_offset * item_base(self.lowered, self.swing) * block_pose(style.old_block)
             }
             HandUse::Block => item_base(self.lowered, 0.0) * block_pose(style.old_block),
             HandUse::Eat { remaining, total } => {
-                eat_shake(remaining, total, style.old_eat) * item_base(self.lowered, 0.0)
+                eat_shake(remaining, total, style.old_eat)
+                    * self.used_base(style.use_swing, swing_offset)
             }
-            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn, style.old_bow),
+            HandUse::Bow { drawn } => {
+                self.used_base(style.use_swing, swing_offset) * bow_pose(drawn, style.old_bow)
+            }
         };
         self.bob() * held
     }
@@ -545,6 +557,39 @@ mod tests {
         assert!((at(blocking(on, 0.5).item(), tip) - carried_only).length() > 0.1);
         assert!((at(blocking(on, 0.5).item(), tip) - rest).length() > 0.1);
         assert!((at(blocking(on, 1.0).item(), tip) - rest).length() < 1e-3);
+    }
+
+    #[test]
+    fn use_swing_moves_the_eating_and_bow_hand_only_when_on() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let off = HandStyle::default();
+        let on = HandStyle {
+            use_swing: true,
+            ..off
+        };
+        for using in [
+            HandUse::Eat {
+                remaining: 10.0,
+                total: 32.0,
+            },
+            HandUse::Bow { drawn: 10.0 },
+        ] {
+            let pose = |style, swing| {
+                at(
+                    HandPose {
+                        style,
+                        swing,
+                        using,
+                        ..HandPose::default()
+                    }
+                    .item(),
+                    tip,
+                )
+            };
+            assert_eq!(pose(off, 0.5), pose(off, 0.0));
+            assert!((pose(on, 0.5) - pose(on, 0.0)).length() > 0.1);
+            assert!((pose(on, 0.0) - pose(off, 0.0)).length() < 1e-4);
+        }
     }
 
     #[test]

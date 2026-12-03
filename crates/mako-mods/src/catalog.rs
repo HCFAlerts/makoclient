@@ -2040,6 +2040,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Uses the 1.7 eating and drinking motion.",
                 true,
             ),
+            toggle(
+                "use_swing",
+                "Swing while using items",
+                "Your arm keeps swinging and the block you look at shows hit particles while you hold attack and use an item. Drawing only: nothing is sent to the server.",
+                false,
+            ),
         ],
     },
 ];

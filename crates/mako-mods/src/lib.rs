@@ -50,7 +50,7 @@ pub use nick::{
     DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
     name_matches,
 };
-pub use old_animations::{OldAnimations, block_hit_swing};
+pub use old_animations::{OldAnimations, block_hit_swing, use_swing_active};
 pub use paths::{config_dir, config_dir_from, player_file};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
