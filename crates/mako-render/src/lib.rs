@@ -67,9 +67,9 @@ pub use entities::{
 pub use frustum::Frustum;
 pub use gpu::{
     OpenedGpu, Presented, RenderError, RenderTimings, Renderer, Screenshot, backend_candidates,
-    backend_candidates_preferring, instance_flags,
+    backend_candidates_preferring, gpu_timing_requested, instance_flags, request_gpu_timing,
 };
-pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
+pub use gpu_timing::{GpuFrame, GpuTimings, PASSES, SECTIONS, SectionTiming, TimingMode};
 pub use lod::LodStats;
 pub use lod_layout::{FarDetail, LodConfig};
 pub use lod_mesh::{Canopy, LodPalette, SurfaceSample, SurfaceSource};

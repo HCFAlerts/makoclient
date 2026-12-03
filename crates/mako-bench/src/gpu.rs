@@ -95,6 +95,7 @@ struct Run<'a> {
     error: Option<anyhow::Error>,
     size_at_start: (u32, u32),
     size_at_end: (u32, u32),
+    gpu: Option<mako_render::GpuTimings>,
 }
 
 const STEP_NAMES: [&str; 6] = ["acquire", "prepare", "encode", "submit", "present", "wait"];
@@ -121,6 +122,7 @@ impl Run<'_> {
             .or_else(|| window.available_monitors().next())
             .and_then(|monitor| monitor.refresh_rate_millihertz());
         let mut opened = None;
+        mako_render::request_gpu_timing(true);
         for backends in backend_candidates() {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
@@ -152,6 +154,7 @@ impl Run<'_> {
 
         renderer.set_occlusion_culling(self.settings.occlusion);
         renderer.set_low_latency(self.settings.low_latency);
+        renderer.set_gpu_timing(true);
         let mesh_start = Instant::now();
         let meshes = mesh_sections(self.world, self.positions);
         let mesh_ms = mesh_start.elapsed().as_secs_f64() * 1e3;
@@ -190,6 +193,8 @@ impl Run<'_> {
             "backend": format!("{:?}", info.backend),
             "device_type": format!("{:?}", info.device_type),
             "driver": format!("{} {}", info.driver, info.driver_info),
+            "present_mode": format!("{:?}", renderer.present_mode()),
+            "gpu_timing": renderer.gpu_timing_mode().name(),
         });
         Ok(Gfx { window, renderer })
     }
@@ -239,6 +244,7 @@ impl Run<'_> {
         }
         if index + 1 == WARMUP_FRAMES {
             self.presented.0 = gfx.renderer.presented_frames();
+            gfx.renderer.reset_gpu_timings();
         }
         if index >= WARMUP_FRAMES {
             let stats = gfx.renderer.world().stats();
@@ -266,6 +272,7 @@ impl Run<'_> {
             self.presented.1 = gfx.renderer.presented_frames();
             self.size_at_end = gfx.renderer.size();
             self.peak_rss_kb = crate::peak_rss_kb();
+            self.gpu = Some(gfx.renderer.gpu_timings());
             event_loop.exit();
         }
     }
@@ -306,6 +313,21 @@ impl ApplicationHandler for Run<'_> {
             gfx.window.request_redraw();
         }
     }
+}
+
+fn gpu_json(gpu: &mako_render::GpuTimings) -> Value {
+    json!({
+        "mode": gpu.mode.name(),
+        "frames": gpu.frames,
+        "skipped_frames": gpu.skipped_frames,
+        "avg_frame_ms": gpu.avg_frame_ms,
+        "max_frame_ms": gpu.max_frame_ms,
+        "passes": gpu
+            .sections
+            .iter()
+            .map(|pass| (pass.name.to_string(), json!({"avg_ms": pass.avg_ms, "max_ms": pass.max_ms})))
+            .collect::<serde_json::Map<_, _>>(),
+    })
 }
 
 fn low(sorted_desc: &[f64], fraction: f64) -> f64 {
@@ -349,6 +371,7 @@ pub fn run(
         error: None,
         size_at_start: (0, 0),
         size_at_end: (0, 0),
+        gpu: None,
     };
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.error {
@@ -404,6 +427,7 @@ pub fn run(
             .map(|(name, sum)| (name.to_string(), json!(sum / stats_frames)))
             .collect::<serde_json::Map<_, _>>(),
         "setup": app.setup,
+        "gpu": app.gpu.as_ref().filter(|gpu| gpu.frames > 0).map(gpu_json),
         "lod": app.lod_end.map(|lod| json!({
             "resident_tiles": lod.resident_tiles,
             "gpu_mb": lod.gpu_bytes as f64 / 1048576.0,

@@ -37,7 +37,53 @@ def average(values):
     return sum(values) / len(values) if values else 0.0
 
 
+def gpu_report(start, spikes, minutes, top):
+    gpu = (start or {}).get("gpu")
+    if gpu:
+        print(
+            "gpu: {adapter} ({backend}, {device_type}), driver {driver}, "
+            "present mode {present_mode}, timing {timing}".format(
+                **{key: gpu.get(key, "?") for key in
+                   ("adapter", "backend", "device_type", "driver", "present_mode", "timing")}
+            )
+        )
+
+    mean = defaultdict(float)
+    frames = 0
+    total = 0.0
+    for row in minutes:
+        count = row.get("gpu_frames", 0)
+        if not count:
+            continue
+        frames += count
+        total += row.get("gpu_ms", 0.0) * count
+        for name, ms in row.get("gpu_pass_mean", {}).items():
+            mean[name] += ms * count
+
+    timed = [s for s in spikes if "gpu_passes" in s]
+    in_spikes = defaultdict(float)
+    for spike in timed:
+        for name, ms in spike["gpu_passes"].items():
+            in_spikes[name] += ms
+
+    if not frames and not timed:
+        return
+    names = set(mean) | set(in_spikes)
+    order = sorted(names, key=lambda n: -(mean[n] / frames if frames else in_spikes[n]))
+    print("\ngpu time per pass (mean from the minute lines, average in spike frames)")
+    print(f"  {'mean ms':>9}  {'spike ms':>9}  pass")
+    for name in order:
+        m = f"{mean[name] / frames:9.3f}" if frames else f"{'-':>9}"
+        s = f"{in_spikes[name] / len(timed):9.3f}" if timed else f"{'-':>9}"
+        print(f"  {m}  {s}  {name}")
+    m = f"{total / frames:9.3f}" if frames else f"{'-':>9}"
+    s = f"{average([sp.get('gpu_ms', 0.0) for sp in timed]):9.3f}" if timed else f"{'-':>9}"
+    print(f"  {m}  {s}  gpu frame total")
+    print(f"  ({frames} timed frames in minute lines, {len(timed)} of {len(spikes)} spike lines have gpu times)")
+
+
 def report(rows, top):
+    start = next((r for r in rows if r.get("kind") == "start"), None)
     spikes = [r for r in rows if r.get("kind") == "spike"]
     minutes = [r for r in rows if r.get("kind") == "minute"]
     summary = next((r for r in reversed(rows) if r.get("kind") == "summary"), None)
@@ -116,6 +162,9 @@ def report(rows, top):
             print("\nmean time per frame by stage (from the minute lines)")
             for name, values in sorted(stage_mean.items(), key=lambda kv: -average(kv[1]))[:top]:
                 print(f"  {average(values):7.2f} ms  {name}")
+
+    print()
+    gpu_report(start, spikes, minutes, top)
 
 
 def main():

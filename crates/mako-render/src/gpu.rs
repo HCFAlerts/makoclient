@@ -23,7 +23,7 @@ use crate::first_person::{
 };
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
-use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
+use crate::gpu_timing::{GpuFrame, GpuTimer, GpuTimings, Readback, Section, TimingMode};
 use crate::lod::{LodRenderer, LodStats};
 use crate::lod_layout::{FarDetail, LodConfig, lod_cull_projection, lod_projection};
 use crate::lod_mesh::{LodPalette, SurfaceSource};
@@ -603,10 +603,28 @@ fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
 }
 
+static GPU_TIMING_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_gpu_timing(requested: bool) {
+    GPU_TIMING_REQUESTED.store(requested, Ordering::Relaxed);
+}
+
+pub fn gpu_timing_requested() -> bool {
+    GPU_TIMING_REQUESTED.load(Ordering::Relaxed)
+}
+
+fn timing_features() -> wgpu::Features {
+    if gpu_timing_requested() {
+        TimingMode::features()
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let optional = (wgpu::Features::INDIRECT_FIRST_INSTANCE
         | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-        | TimingMode::features())
+        | timing_features())
         & adapter.features();
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
@@ -1181,6 +1199,18 @@ impl Renderer {
 
     pub fn reset_gpu_timings(&mut self) {
         self.gpu_timer.reset();
+    }
+
+    pub fn set_gpu_sample_every(&mut self, frames: u64) {
+        self.gpu_timer.set_sample_every(frames);
+    }
+
+    pub fn gpu_frame(&self) -> u64 {
+        self.gpu_timer.frame()
+    }
+
+    pub fn drain_gpu_frames(&mut self, each: impl FnMut(&GpuFrame)) {
+        self.gpu_timer.drain_frames(each);
     }
 
     pub fn present_mode(&self) -> wgpu::PresentMode {
@@ -1922,7 +1952,10 @@ impl Renderer {
             a: 1.0,
         };
         let split = self.world.culls_on_gpu();
-        self.world.cull_early(&mut encoder);
+        if split {
+            self.world.cull_early(&mut encoder);
+            timer.mark_encoder(&mut encoder, Section::Cull);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
@@ -1968,6 +2001,7 @@ impl Renderer {
             if split {
                 drop(pass);
                 self.cull_readback = self.world.cull_late(&mut encoder);
+                timer.mark_encoder(&mut encoder, Section::Cull);
                 pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("world late"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
