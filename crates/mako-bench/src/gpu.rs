@@ -433,30 +433,12 @@ mod tests {
     use mako_render::Frustum;
     use mako_render::mesher::FACE_SLOTS;
     use mako_render::occlusion::Occlusion;
-    use mako_render::visibility::{facing_mask, for_each_run, layout_position};
+    use mako_render::visibility::{facing_mask, for_each_run, layout_mask, layout_position};
 
     use super::*;
 
-    const MARGIN: f32 = 1e-3;
-
-    fn direction_order(counts: &[u32; FACE_SLOTS]) -> [u32; FACE_SLOTS] {
-        std::array::from_fn(|slot| counts[layout_position(slot)])
-    }
-
-    fn direction_order_mask(eye: Vec3, min: Vec3, max: Vec3) -> u8 {
-        let shown = [
-            eye.y > min.y - MARGIN,
-            eye.y < max.y + MARGIN,
-            eye.z < max.z + MARGIN,
-            eye.z > min.z - MARGIN,
-            eye.x > min.x - MARGIN,
-            eye.x < max.x + MARGIN,
-            true,
-        ];
-        shown
-            .iter()
-            .enumerate()
-            .fold(0, |mask, (i, s)| if *s { mask | (1 << i) } else { mask })
+    fn direction_order(pass: usize, counts: &[u32; FACE_SLOTS]) -> [u32; FACE_SLOTS] {
+        std::array::from_fn(|slot| counts[layout_position(pass, slot)])
     }
 
     #[test]
@@ -489,11 +471,11 @@ mod tests {
                 }
                 visible += 1;
                 let mask = facing_mask(eye, min, max);
-                let old_mask = direction_order_mask(eye, min, max);
                 let passes = mesh.face_counts.iter().zip(&mut after).zip(&mut before);
-                for ((counts, after), before) in passes {
-                    for_each_run(counts, mask, |_, _| *after += 1);
-                    for_each_run(&direction_order(counts), old_mask, |_, _| *before += 1);
+                for (pass, ((counts, after), before)) in passes.enumerate() {
+                    for_each_run(counts, layout_mask(pass, mask), |_, _| *after += 1);
+                    let old = direction_order(pass, counts);
+                    for_each_run(&old, mask, |_, _| *before += 1);
                 }
             }
         }
@@ -506,6 +488,6 @@ mod tests {
         );
         assert!(visible > 0);
         assert!(after.iter().zip(&before).all(|(a, b)| a <= b));
-        assert!(after.iter().sum::<u64>() * 10 < before.iter().sum::<u64>() * 8);
+        assert!(after.iter().sum::<u64>() * 10 < before.iter().sum::<u64>() * 9);
     }
 }

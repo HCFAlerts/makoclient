@@ -119,14 +119,20 @@ fn occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {
 }
 
 fn facing(eye: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>) -> u32 {
-    var mask = 1u << 4u;
-    mask |= select(0u, 8u, eye.y > mn.y - MARGIN);
-    mask |= select(0u, 1u, eye.y < mx.y + MARGIN);
+    var mask = 1u << 6u;
+    mask |= select(0u, 1u, eye.y > mn.y - MARGIN);
+    mask |= select(0u, 2u, eye.y < mx.y + MARGIN);
     mask |= select(0u, 4u, eye.z < mx.z + MARGIN);
-    mask |= select(0u, 64u, eye.z > mn.z - MARGIN);
-    mask |= select(0u, 2u, eye.x > mn.x - MARGIN);
+    mask |= select(0u, 8u, eye.z > mn.z - MARGIN);
+    mask |= select(0u, 16u, eye.x > mn.x - MARGIN);
     mask |= select(0u, 32u, eye.x < mx.x + MARGIN);
     return mask;
+}
+
+fn shown_at(kind: u32, mask: u32, position: u32) -> bool {
+    let order = select(0x6513042u, 0x3560241u, kind == 0u);
+    let slot = (order >> (4u * position)) & 0xFu;
+    return ((mask >> slot) & 1u) != 0u;
 }
 
 fn runs(slot: u32, kind: u32, mask: u32) -> u32 {
@@ -134,7 +140,7 @@ fn runs(slot: u32, kind: u32, mask: u32) -> u32 {
     var open = false;
     for (var face = 0u; face < 7u; face++) {
         if records[slot].faces[kind * 7u + face] != 0u {
-            let shown = ((mask >> face) & 1u) != 0u;
+            let shown = shown_at(kind, mask, face);
             count += select(0u, 1u, shown && !open);
             open = shown;
         }
@@ -157,7 +163,7 @@ fn write_runs(slot: u32, kind: u32, mask: u32, first: u32, end: u32) -> u32 {
         var shown = false;
         if face < 7u {
             count = records[slot].faces[kind * 7u + face];
-            shown = ((mask >> face) & 1u) != 0u;
+            shown = shown_at(kind, mask, face);
         }
         if face == 7u || (count != 0u && !shown) {
             if len > 0u && at < end {

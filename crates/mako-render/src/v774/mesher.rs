@@ -561,6 +561,7 @@ mod tests {
     use mako_world_v774::Dimension;
 
     use crate::mesher::{PASS_CUTOUT, PASS_TRANSLUCENT};
+    use crate::visibility::layout_position;
 
     use super::*;
 
@@ -682,7 +683,12 @@ mod tests {
         assert!(mesh.vertices.iter().all(|v| v.is_model()));
         assert!(mesh.connectivity.connects(0, 1));
 
-        let first = mesh.opaque()[0].unpack_model();
+        let counts = mesh.face_counts[PASS_OPAQUE];
+        let slot = (0..FACE_SLOTS)
+            .find(|&slot| counts[layout_position(PASS_OPAQUE, slot)] > 0)
+            .unwrap();
+        let start: u32 = counts[..layout_position(PASS_OPAQUE, slot)].iter().sum();
+        let first = mesh.opaque()[start as usize].unpack_model();
         assert_eq!(first.sky, 12 * 16);
         assert_eq!(first.block, 5 * 16);
 

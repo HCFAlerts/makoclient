@@ -9,7 +9,7 @@ use crate::biome_colors::{self, BiomeColors, ColumnNoise, Kind};
 use crate::block_models::{self, Model, ModelSet};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex, VertexFields};
-use crate::visibility::SLOT_ORDER;
+use crate::visibility::PASS_SLOT_ORDER;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerrainSettings {
@@ -892,7 +892,7 @@ pub(crate) fn pack_lists(lists: &[[Vec<PackedVertex>; FACE_SLOTS]; 3]) -> Option
     let mut face_counts = [[0u32; FACE_SLOTS]; 3];
     let mut total = 0;
     for (pass, lists) in lists.iter().enumerate() {
-        for (position, &slot) in SLOT_ORDER.iter().enumerate() {
+        for (position, &slot) in PASS_SLOT_ORDER[pass].iter().enumerate() {
             let len = lists[slot].len();
             face_counts[pass][position] = len as u32;
             counts[pass] += len as u32;
@@ -903,8 +903,8 @@ pub(crate) fn pack_lists(lists: &[[Vec<PackedVertex>; FACE_SLOTS]; 3]) -> Option
         return None;
     }
     let mut vertices = Vec::with_capacity(total);
-    for lists in lists {
-        for &slot in &SLOT_ORDER {
+    for (lists, order) in lists.iter().zip(PASS_SLOT_ORDER) {
+        for slot in order {
             vertices.extend_from_slice(&lists[slot]);
         }
     }
@@ -2059,10 +2059,13 @@ mod tests {
         assert_eq!(fancy.quad_count(), 11);
         assert_eq!(fancy.counts, [0, 44, 0]);
         assert_eq!(
-            fancy.face_counts[PASS_CUTOUT][layout_position(FACE_CROSS as usize)],
+            fancy.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, FACE_CROSS as usize)],
             4
         );
-        assert_eq!(fancy.face_counts[PASS_CUTOUT][layout_position(5)], 4);
+        assert_eq!(
+            fancy.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, 5)],
+            4
+        );
         assert_eq!(fast.quad_count(), 10);
         assert_eq!(fast.counts, [40, 0, 0]);
     }
@@ -2305,7 +2308,7 @@ mod tests {
         let m = mesh_models(&w);
         assert_eq!(m.counts, [0, 4, 0]);
         assert_eq!(
-            m.face_counts[PASS_CUTOUT][layout_position(FACE_CROSS as usize)],
+            m.face_counts[PASS_CUTOUT][layout_position(PASS_CUTOUT, FACE_CROSS as usize)],
             4
         );
         assert!(m.vertices.iter().all(|v| v.is_model()));

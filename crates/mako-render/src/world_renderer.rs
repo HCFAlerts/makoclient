@@ -18,7 +18,7 @@ use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
-use crate::visibility::{facing_mask, for_each_run};
+use crate::visibility::{facing_mask, for_each_run, layout_mask};
 
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 18;
@@ -1536,8 +1536,8 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for counts in &s.face_counts {
-                    let mask = v.faces;
+                for (kind, counts) in s.face_counts.iter().enumerate() {
+                    let mask = layout_mask(kind, v.faces);
                     for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
@@ -1566,7 +1566,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = v.faces;
+        let mask = layout_mask(kind, v.faces);
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -1671,7 +1671,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = v.faces;
+                let mask = layout_mask(kind, v.faces);
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -2190,9 +2190,13 @@ mod tests {
         let mut direct = Vec::new();
         for v in r.visible.iter().rev() {
             let s = r.slots[v.slot as usize].unwrap();
-            for_each_run(&s.face_counts[TRANSLUCENT], v.faces, |start, len| {
-                direct.push((v.slot, s.offset + start, len / 4 * 6));
-            });
+            for_each_run(
+                &s.face_counts[TRANSLUCENT],
+                layout_mask(TRANSLUCENT, v.faces),
+                |start, len| {
+                    direct.push((v.slot, s.offset + start, len / 4 * 6));
+                },
+            );
         }
         r.multi_draw = true;
         r.prepared = None;
