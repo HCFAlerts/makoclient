@@ -1533,16 +1533,25 @@ struct Fighter {
 
 fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
     let old = HandStyle {
-        old_block: name == "hand-block-old",
+        old_block: matches!(name, "hand-block-old" | "hand-block-swing"),
         old_bow: name == "hand-bow-old",
-        old_eat: name == "hand-eat-old",
-        use_swing: name == "hand-eat-swing",
+        old_eat: matches!(
+            name,
+            "hand-eat-old" | "hand-gapple-old" | "hand-gapple-swing"
+        ),
+        use_swing: matches!(
+            name,
+            "hand-eat-swing" | "hand-gapple-swing" | "hand-block-swing"
+        ),
         ..HandStyle::default()
     };
     let using = match name {
-        "hand-block-old" | "hand-block-new" | "hand-block-hit" => HandUse::Block,
+        "hand-block-old" | "hand-block-new" | "hand-block-hit" | "hand-block-swing" => {
+            HandUse::Block
+        }
         "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
-        "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" | "hand-drink" => HandUse::Eat {
+        "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" | "hand-drink" | "hand-gapple-old"
+        | "hand-gapple-new" | "hand-gapple-swing" => HandUse::Eat {
             remaining: 12.0,
             total: 32.0,
         },
@@ -1552,7 +1561,14 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         style: old,
         using,
         lowered: if name == "hand-equip" { 0.25 } else { 0.0 },
-        swing: if matches!(name, "hand-swing" | "hand-block-hit" | "hand-eat-swing") {
+        swing: if matches!(
+            name,
+            "hand-swing"
+                | "hand-block-hit"
+                | "hand-eat-swing"
+                | "hand-gapple-swing"
+                | "hand-block-swing"
+        ) {
             0.35
         } else {
             0.0
@@ -1627,11 +1643,11 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     }
     let worn = match name {
         "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" | "hand-block-old"
-        | "hand-block-new" | "hand-block-hit" | "hand-swing" | "hand-equip" => {
-            Some(Worn::plain(276))
-        }
+        | "hand-block-new" | "hand-block-hit" | "hand-block-swing" | "hand-swing"
+        | "hand-equip" => Some(Worn::plain(276)),
         "hand-bow-idle" | "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
         "hand-apple" | "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" => Some(Worn::plain(260)),
+        "hand-gapple-old" | "hand-gapple-new" | "hand-gapple-swing" => Some(Worn::plain(322)),
         "hand-pickaxe" => Some(Worn::plain(278)),
         "hand-potion" | "hand-drink" => Some(Worn {
             damage: 8194,
@@ -3458,6 +3474,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         | "hand-block-old"
         | "hand-block-new"
         | "hand-block-hit"
+        | "hand-block-swing"
+        | "hand-gapple-old"
+        | "hand-gapple-new"
+        | "hand-gapple-swing"
         | "hand-bow-old"
         | "hand-bow-new"
         | "hand-eat-old"
