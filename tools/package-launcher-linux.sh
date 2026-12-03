@@ -6,8 +6,9 @@
 #              Without them it uses ~/.mako/mako-update.key, ~/.mako/mako-update.key.pub and the stable channel.
 # Optional: --config-extra FILE  extra Tauri config merged last, and --skip-manifest (both used by
 #           tools/test-launcher-updates.py, which builds against a local http server).
-#           --unsigned  build a plain AppImage without updater signing or self-update (CI builds for
-#           GitHub Releases; the signing key never leaves the founder's machine). Needs no environment.
+#           --unsigned  build a plain AppImage without updater signing or self-update. Needs no environment.
+# Releases: the Linux release workflow builds signed AppImages with the Linux-only update key (GitHub
+# environment linux-release, public half tools/linux-update.key.pub) and the GitHub release feed as endpoint.
 #           --v3  also ship an x86-64-v3 (AVX2) client; the launcher uses it on CPUs that support it (x86-64 only).
 #           --pgo  build the client with profile-guided optimization (needs cargo-pgo, the Minecraft files and a GPU or
 #           software Vulkan, see tools/build-client-fast.py).

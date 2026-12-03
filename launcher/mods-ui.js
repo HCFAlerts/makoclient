@@ -6,6 +6,7 @@ export const PERMISSION_NAMES = {
   input: ["Keys", "Reads your keys"],
   player_state: ["Position", "Reads your position"],
   config: ["Settings", "Saves its settings"],
+  player_skin_mesh: ["3D skins", "Builds 3D shapes from player skins"],
 };
 
 export function permissionNames(permissions = []) {

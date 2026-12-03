@@ -10,7 +10,10 @@ use wasmi::{Caller, Error, Linker, Memory, StoreLimits, TypedFunc};
 use crate::abi::module_name;
 use crate::error::Phase;
 use crate::host::Host;
-use crate::types::{ArmorSlot, Bind, BindError, Button, ConfigError, Permission, Size, Vec3};
+use crate::types::{
+    ArmorSlot, Bind, BindError, BodyPart, Button, ConfigError, Permission, Size, Skin, SkinBox,
+    Vec3,
+};
 
 /// What the store keeps for one mod.
 pub(crate) struct State<H> {
@@ -27,6 +30,9 @@ pub(crate) struct State<H> {
     /// `Caller::get_export`, which reads a bad instance pointer on Windows (issue #37).
     pub memory: Option<Memory>,
     pub realloc: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
+    /// Boxes added during the running `build-skin-mesh`.
+    pub skin_boxes: Vec<SkinBox>,
+    pub skin_box_cap: u32,
 }
 
 /// The mod broke the canonical ABI. It stops the mod with [`crate::StopReason::Abi`].
@@ -702,6 +708,80 @@ fn config_keys<H: Host>(mut c: Cx<'_, H>, ret: i32) -> Result<(), Error> {
     })
 }
 
+// ---- skin-mesh
+
+/// Largest box side and farthest corner from the part's origin, in sixteenths of a skin pixel: 64 pixels.
+pub(crate) const SKIN_LIMIT: i64 = 64 * 16;
+
+/// Checks one `add-box` and turns it into a [`SkinBox`]; `None` for a box the host ignores.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn skin_box(
+    part: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    u: i32,
+    v: i32,
+) -> Option<SkinBox> {
+    let part = *BodyPart::ALL.get(usize::try_from(part).ok()?)?;
+    let size = |s: i32| {
+        let s = s as u32;
+        (1..=SKIN_LIMIT as u32).contains(&s).then_some(s)
+    };
+    let (width, height, depth) = (size(width)?, size(height)?, size(depth)?);
+    let inside = |at: i32, len: u32| {
+        let at = i64::from(at);
+        at >= -SKIN_LIMIT && at + i64::from(len) <= SKIN_LIMIT
+    };
+    if !(inside(x, width) && inside(y, height) && inside(z, depth)) {
+        return None;
+    }
+    let pixel = |p: i32| {
+        let p = p as u32;
+        (p < Skin::SIZE as u32).then_some(p)
+    };
+    Some(SkinBox {
+        part,
+        x,
+        y,
+        z,
+        width,
+        height,
+        depth,
+        u: pixel(u)?,
+        v: pixel(v)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn skin_add_box<H: Host>(
+    mut c: Cx<'_, H>,
+    part: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    u: i32,
+    v: i32,
+) -> Result<(), Error> {
+    if !in_phase(&c, Phase::SkinMesh) {
+        return Ok(());
+    }
+    let s = c.data_mut();
+    if s.skin_boxes.len() >= s.skin_box_cap as usize {
+        return Ok(());
+    }
+    if let Some(b) = skin_box(part, x, y, z, width, height, depth, u, v) {
+        s.skin_boxes.push(b);
+    }
+    Ok(())
+}
+
 /// Defines the functions of the declared permissions, and nothing else.
 pub(crate) fn link<H: Host + 'static>(
     linker: &mut Linker<State<H>>,
@@ -743,6 +823,9 @@ pub(crate) fn link<H: Host + 'static>(
                 linker.func_wrap(m, "remove", config_remove::<H>)?;
                 linker.func_wrap(m, "keys", config_keys::<H>)?;
             }
+            Permission::PlayerSkinMesh => {
+                linker.func_wrap(m, "add-box", skin_add_box::<H>)?;
+            }
         }
     }
     Ok(())
@@ -751,6 +834,28 @@ pub(crate) fn link<H: Host + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skin_boxes_are_checked() {
+        let ok = skin_box(0, 0, -128, -72, 16, 16, 8, 40, 8);
+        assert_eq!(
+            ok.map(|b| (b.part, b.width, b.u)),
+            Some((BodyPart::Head, 16, 40))
+        );
+        assert_eq!(skin_box(6, 0, 0, 0, 16, 16, 16, 0, 0), None, "part");
+        assert_eq!(skin_box(-1, 0, 0, 0, 16, 16, 16, 0, 0), None, "part");
+        assert_eq!(skin_box(0, 0, 0, 0, 0, 16, 16, 0, 0), None, "empty");
+        assert_eq!(
+            skin_box(0, 0, 0, 0, -16, 16, 16, 0, 0),
+            None,
+            "negative size"
+        );
+        assert_eq!(skin_box(0, 1000, 0, 0, 100, 16, 16, 0, 0), None, "too far");
+        assert_eq!(skin_box(0, 0, 0, 0, 16, 16, 16, 64, 0), None, "texel");
+        assert_eq!(skin_box(0, 0, 0, 0, 16, 16, 16, 0, -1), None, "texel");
+        assert!(skin_box(5, -1024, -1024, -1024, 1024, 1024, 1024, 63, 63).is_some());
+        assert_eq!(skin_box(5, 0, 0, 0, 1025, 16, 16, 0, 0), None, "too big");
+    }
 
     #[test]
     fn cuts_by_characters() {

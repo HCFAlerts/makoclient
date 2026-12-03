@@ -30,6 +30,7 @@ pub struct Visual {
     pub fire_alpha: f32,
     pub hand_offset: Mat4,
     pub low_health: Option<LowHealth>,
+    pub swap: Option<crate::hand::SwapStyle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +74,7 @@ impl Default for Visual {
             fire_alpha: 1.0,
             hand_offset: Mat4::IDENTITY,
             low_health: None,
+            swap: None,
         }
     }
 }
@@ -122,6 +124,10 @@ impl Visual {
             below: number(config, LOW_HEALTH, "hearts", 4.0) * 2.0,
             strength: number(config, LOW_HEALTH, "strength", 70.0) / 100.0,
             pulse: config.flag(LOW_HEALTH, "pulse"),
+        });
+        visual.swap = active(mako_mods::SMOOTH_SWAP).then(|| crate::hand::SwapStyle {
+            speed: number(config, mako_mods::SMOOTH_SWAP, "speed", 150.0) / 100.0,
+            depth: number(config, mako_mods::SMOOTH_SWAP, "depth", 60.0) / 100.0,
         });
         if active(FULLBRIGHT) {
             visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;

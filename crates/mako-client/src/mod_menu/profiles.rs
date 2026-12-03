@@ -42,6 +42,7 @@ pub(super) enum ProfileHit {
 pub enum ClipboardRequest {
     Copy(String),
     Paste,
+    PasteTheme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -460,7 +461,10 @@ impl ModMenu {
     }
 
     pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
-        self.profiles.request.take()
+        self.profiles
+            .request
+            .take()
+            .or_else(|| self.theme_share.take_request())
     }
 
     /// Adds the profile in a pasted share code and switches to it.

@@ -542,7 +542,7 @@ async fn start_client(
         launcher.snapshot()
     })?;
     if !snapshot.preferences.keep_open {
-        process::hide_until_exit(&app, client_running);
+        process::close_until_exit(&app, client_running);
     }
     Ok(snapshot)
 }
@@ -1066,6 +1066,16 @@ fn main() -> Result<()> {
             }
         })
         .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
-        .run(tauri::generate_context!())
-        .context("Could not run Mako launcher.")
+        .build(tauri::generate_context!())
+        .context("Could not start Mako launcher.")?
+        .run(|app, event| {
+            // The window is closed while the game runs (`process::close_until_exit`); stay alive for the game's
+            // account requests and to open the window again when it exits. A real quit (`exit(code)`) still ends.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event
+                && client_running(app)
+            {
+                api.prevent_exit();
+            }
+        });
+    Ok(())
 }

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to attach the AppImages to, for example v0.1.14 (built from the branch you run this on). Empty keeps them as workflow artifacts only, for testing.
+        description: Release tag to attach the AppImages to, for example v0.1.14. Run with --ref set to that tag (the signing key only works for v* tags). Empty keeps them as workflow artifacts only.
         required: false
         default:
       v3:
@@ -35,9 +35,14 @@ jobs:
         runner: [ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    # The Linux update signing key (MAKO_LINUX_UPDATE_KEY) lives in this environment, which only v* tags may use.
+    # Its public half is tools/linux-update.key.pub. Windows updates use a different key that never leaves the
+    # founder's PC, so this key can only sign Linux updates.
+    environment: linux-release
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
       CARGO_INCREMENTAL: '0'
+      REPO: ${{ github.repository }}
       FAST_V3: ${{ matrix.runner == 'ubuntu-22.04' && (github.event_name == 'workflow_dispatch' && format('{0}', inputs.v3) || vars.MAKO_RELEASE_V3) || '' }}
       FAST_PGO: ${{ matrix.runner == 'ubuntu-22.04' && (github.event_name == 'workflow_dispatch' && format('{0}', inputs.pgo) || vars.MAKO_RELEASE_PGO) || '' }}
     steps:
@@ -66,24 +71,47 @@ jobs:
         run: |
           bash tools/fetch-minecraft-files.sh "$RUNNER_TEMP/minecraft"
           echo "MAKO_MINECRAFT_DIR=$RUNNER_TEMP/minecraft" >> "$GITHUB_ENV"
-      - name: Build the AppImage
+      - name: Build the signed AppImage
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.MAKO_LINUX_UPDATE_KEY }}
           MAKO_PGO_BACKEND: vulkan
         run: |
-          flags=()
+          set -euo pipefail
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "MAKO_LINUX_UPDATE_KEY is missing from the linux-release environment." >&2; exit 1; }
+          MAKO_UPDATE_PUBKEY="$(tr -d '\r\n' < tools/linux-update.key.pub)"
+          # Linux launchers read the update manifest of the newest GitHub release, one file per architecture.
+          MAKO_UPDATE_ENDPOINT="https://github.com/$REPO/releases/latest/download/latest-linux-{{arch}}.json"
+          export MAKO_UPDATE_PUBKEY MAKO_UPDATE_ENDPOINT
+          flags=(--skip-manifest)
           [ "$FAST_V3" = true ] && flags+=(--v3)
           [ "$FAST_PGO" = true ] && flags+=(--pgo)
           if [ "$FAST_PGO" = true ]; then
-            xvfb-run -a -s "-screen 0 1280x720x24" bash tools/package-launcher-linux.sh --unsigned "${flags[@]}"
+            # PGO training runs the client: software Vulkan (lavapipe) under Xvfb.
+            xvfb-run -a -s "-screen 0 1280x720x24" bash tools/package-launcher-linux.sh "${flags[@]}"
           else
-            bash tools/package-launcher-linux.sh --unsigned "${flags[@]}"
+            bash tools/package-launcher-linux.sh "${flags[@]}"
           fi
+      - name: Write the update manifest
+        run: |
+          set -euo pipefail
+          dir="$(ls -d .local/release/*/ | head -n1)"
+          version="$(basename "$dir")"
+          arch="$(uname -m)"
+          name="MakoClient-$version-linux-$arch.AppImage"
+          [ "v$version" = "${TAG:-v$version}" ] || { echo "Tag $TAG does not match version $version in tauri.conf.json." >&2; exit 1; }
+          python3 tools/release-manifest.py --version "$version" \
+            --endpoint "https://github.com/$REPO/releases/latest/download/latest-linux-$arch.json" \
+            --out "$dir" --artifact "$dir/$name" --name "latest-linux-$arch.json" \
+            --url "https://github.com/$REPO/releases/download/v$version/$name" \
+            --platform "linux-$arch" --platform "linux-$arch-appimage"
       - name: Keep as a workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: appimage-${{ matrix.runner }}
           path: |
             .local/release/*/*.AppImage
+            .local/release/*/*.AppImage.sig
+            .local/release/*/latest-linux-*.json
             .local/release/*/SHA256SUMS-linux
           retention-days: 14
       - name: Attach to the release
@@ -101,4 +129,6 @@ jobs:
             mv "$sums" "$dir/SHA256SUMS-linux-$arch"
             sums="$dir/SHA256SUMS-linux-$arch"
           fi
-          gh release upload "$TAG" "$dir"/*.AppImage "$sums" --clobber
+          # The manifest goes up last, so no launcher sees it before the AppImage it points to.
+          gh release upload "$TAG" "$dir"/*.AppImage "$dir"/*.AppImage.sig "$sums" --clobber
+          gh release upload "$TAG" "$dir"/latest-linux-*.json --clobber

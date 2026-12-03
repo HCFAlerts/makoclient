@@ -275,7 +275,8 @@ function exitMessage(session) {
     return session.exit_code !== null
       ? `Game exited with code ${session.exit_code}. Open Client Log for details.`
       : "Game stopped unexpectedly. Open Client Log for details.";
-  if (!state.client_available) return "Game executable not found.";
+  if (!state.client_available)
+    return "Game executable not found. Built from source? Run: cargo build --release -p mako-client";
   return null;
 }
 

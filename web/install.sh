@@ -2,9 +2,11 @@
 # Installs or updates Mako Client on Linux for the current user (no root):
 #   curl -fsSL https://makoclient.com/install.sh | sh
 # Downloads the newest AppImage from https://github.com/makoclient/makoclient/releases, checks its
-# SHA-256, unpacks it to ~/.local/share/mako-client (so FUSE is not needed) and adds Mako Launcher
-# to the application menu. Run it again to update. Remove: rm -rf ~/.local/share/mako-client
-# ~/.local/bin/mako-launcher ~/.local/share/applications/eu.makomc.launcher.desktop
+# SHA-256, keeps it as ~/.local/share/mako-client/MakoClient.AppImage (one file, so the launcher can
+# update itself) and adds Mako Launcher to the application menu. Without FUSE the AppImage runs by
+# unpacking itself to a temporary folder on each start. Run this again to reinstall.
+# Remove: rm -rf ~/.local/share/mako-client ~/.local/bin/mako-launcher
+# ~/.local/share/applications/eu.makomc.launcher.desktop
 set -eu
 
 repo="makoclient/makoclient"
@@ -37,7 +39,7 @@ command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is needed (coreutils)."
 say "Looking for the newest Mako Client release..."
 releases="$(get "https://api.github.com/repos/$repo/releases?per_page=20")" || fail "cannot reach GitHub."
 appimage_url="$(printf '%s\n' "$releases" | grep -o "\"browser_download_url\": *\"https://github.com/$repo/releases/download/[^\"]*-linux-$arch\.AppImage\"" | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
-[ -n "$appimage_url" ] || fail "no Linux $arch build is published yet. See https://github.com/$repo/releases"
+[ -n "$appimage_url" ] || fail "no Linux $arch build found. A new version may be building right now: try again in a few minutes. Releases: https://github.com/$repo/releases"
 sums_url="${appimage_url%/*}/$sums"
 file="${appimage_url##*/}"
 
@@ -50,23 +52,33 @@ get "$sums_url" > "$tmp/$sums" || fail "cannot download the checksum file."
 say "Checksum OK."
 
 chmod +x "$tmp/$file"
+# Unpack once only to take the icon out; the launcher runs from the AppImage file itself.
 (cd "$tmp" && "./$file" --appimage-extract >/dev/null) || fail "cannot unpack the AppImage."
 [ -x "$tmp/squashfs-root/AppRun" ] || fail "the AppImage has no AppRun."
 
 mkdir -p "$home_dir" "$bin" "$apps"
 rm -rf "$dest.new"
-mv "$tmp/squashfs-root" "$dest.new"
+mkdir -p "$dest.new"
+mv "$tmp/$file" "$dest.new/MakoClient.AppImage"
+icon_src="$tmp/squashfs-root/.DirIcon"
+[ -e "$icon_src" ] || icon_src="$(find "$tmp/squashfs-root" -maxdepth 1 -name '*.png' | head -n1)"
+if [ -n "$icon_src" ]; then cp -L "$icon_src" "$dest.new/icon.png" 2>/dev/null || true; fi
 rm -rf "$dest"
 mv "$dest.new" "$dest"
 
 cat > "$bin/mako-launcher" <<EOF
 #!/bin/sh
-exec "$dest/AppRun" "\$@"
+# Runs Mako Launcher from its AppImage. Without FUSE the AppImage unpacks itself for each start.
+if [ ! -e /dev/fuse ] || ! { command -v fusermount3 >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1; }; then
+  export APPIMAGE_EXTRACT_AND_RUN=1
+fi
+# The launcher replaces this file when it updates; set the path in case the runtime does not.
+export APPIMAGE="$dest/MakoClient.AppImage"
+exec "$dest/MakoClient.AppImage" "\$@"
 EOF
 chmod +x "$bin/mako-launcher"
 
-icon="$dest/.DirIcon"
-[ -e "$icon" ] || icon="$(find "$dest" -maxdepth 1 -name '*.png' | head -n1)"
+icon="$dest/icon.png"
 cat > "$apps/eu.makomc.launcher.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -83,4 +95,4 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$
 say ""
 say "Mako Client is installed. Open Mako Launcher from your application menu, or run: mako-launcher"
 case ":$PATH:" in *":$bin:"*) ;; *) say "(Add $bin to your PATH to start it from a terminal.)" ;; esac
-say "Run this installer again to update."
+say "The launcher updates itself from now on."

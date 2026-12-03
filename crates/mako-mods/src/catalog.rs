@@ -1967,6 +1967,30 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::SMOOTH_SWAP,
+        name: "Smooth item swap",
+        description: "Your held item dips and rises smoothly when you switch items, instead of in straight steps.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            range(
+                "speed",
+                "Speed",
+                "How fast the swap is. 100 % takes as long as vanilla.",
+                (50.0, 300.0, 10.0),
+                150.0,
+            ),
+            range(
+                "depth",
+                "Depth",
+                "How far the item dips. 100 % goes all the way down, as in vanilla.",
+                (10.0, 100.0, 5.0),
+                60.0,
+            ),
+        ],
+    },
+    ModInfo {
         id: crate::OLD_ANIMATIONS,
         name: "1.7 animations",
         description: "Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only.",
