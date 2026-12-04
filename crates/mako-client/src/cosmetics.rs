@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum CapeChoice {
     MakoBeta,
     Contributor,
+    PizzaOrbit,
     #[default]
     #[serde(other)]
     None,
@@ -55,14 +56,33 @@ static CONTRIBUTOR: CapeInfo = CapeInfo {
     }),
 };
 
+static PIZZA_ORBIT: CapeInfo = CapeInfo {
+    label: "Pizza Orbit",
+    hint: "Designed by M00nNeo",
+    locked: "Only M00nNeo can wear this cape",
+    item: "pizza_orbit",
+    key: "pizza-orbit",
+    png: include_bytes!("../assets/capes/pizza-orbit.png"),
+    hd: Some(HdArt {
+        frames: include_bytes!("../assets/capes/pizza-orbit-hd.png"),
+        frame: std::time::Duration::from_millis(125),
+    }),
+};
+
 impl CapeChoice {
-    pub const ALL: [Self; 3] = [Self::None, Self::MakoBeta, Self::Contributor];
+    pub const ALL: [Self; 4] = [
+        Self::None,
+        Self::MakoBeta,
+        Self::Contributor,
+        Self::PizzaOrbit,
+    ];
 
     fn info(self) -> Option<&'static CapeInfo> {
         match self {
             Self::None => None,
             Self::MakoBeta => Some(&MAKO_BETA),
             Self::Contributor => Some(&CONTRIBUTOR),
+            Self::PizzaOrbit => Some(&PIZZA_ORBIT),
         }
     }
 
@@ -379,7 +399,11 @@ mod tests {
     #[test]
     fn every_hd_cape_has_whole_front_faces_and_its_own_index() {
         let (front_w, front_h) = mako_render::HD_CAPE_FRONT;
-        for choice in [CapeChoice::MakoBeta, CapeChoice::Contributor] {
+        for choice in [
+            CapeChoice::MakoBeta,
+            CapeChoice::Contributor,
+            CapeChoice::PizzaOrbit,
+        ] {
             let hd = choice.hd().unwrap();
             let frames = mako_assets::decode_png(hd.frames).unwrap();
             assert_eq!(frames.width % front_w, 0);
@@ -389,6 +413,7 @@ mod tests {
         }
         assert_eq!(hd_index(CapeChoice::MakoBeta), Some(0));
         assert_eq!(hd_index(CapeChoice::Contributor), Some(1));
+        assert_eq!(hd_index(CapeChoice::PizzaOrbit), Some(2));
         assert_eq!(hd_index(CapeChoice::None), None);
     }
 
