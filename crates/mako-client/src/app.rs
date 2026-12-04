@@ -1100,6 +1100,7 @@ impl App {
         crate::cosmetics::set(settings.cape);
         let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
         let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
+            crate::cape_catalog::start();
             crate::cosmetics_sync::CosmeticsSync::start(
                 mako_auth::Endpoints::default(),
                 options.session.clone(),
@@ -6878,7 +6879,7 @@ impl App {
             return Some(slot);
         }
         let (key, png) = choice.texture()?;
-        self.skins.embedded_cape(key, png)
+        self.skins.embedded_cape(&key, &png)
     }
 
     fn own_skin_look(&self) -> Look {
@@ -8430,6 +8431,7 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        crate::cosmetics::pump_hd(&mut gfx.renderer);
         self.update_skin_meshes();
         let Some(gfx) = &mut self.gfx else { return };
         let own_uuid = self.net.as_ref().and_then(NetSession::uuid);

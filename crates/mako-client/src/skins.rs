@@ -390,7 +390,7 @@ impl Skins {
         }
     }
 
-    pub fn embedded_cape(&self, name: &'static str, png: &[u8]) -> Option<u16> {
+    pub fn embedded_cape(&self, name: &str, png: &[u8]) -> Option<u16> {
         let inner = &mut *self.inner.lock().ok()?;
         let frame = inner.frame;
         match inner.states.get(Kind::Cape, name) {

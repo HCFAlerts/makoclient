@@ -937,12 +937,14 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "store-owned" | "store-side" => {
             use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
             set_owned(Owned::from_items(["beta", "mako_beta"]));
-            set(CapeChoice::MakoBeta);
+            set(CapeChoice::from_item("mako_beta").unwrap_or_default());
             set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
             Some(ModPage::Store)
         }
         "locker" => {
-            crate::cosmetics::set(crate::cosmetics::CapeChoice::MakoBeta);
+            crate::cosmetics::set(
+                crate::cosmetics::CapeChoice::from_item("mako_beta").unwrap_or_default(),
+            );
             Some(ModPage::Locker)
         }
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
