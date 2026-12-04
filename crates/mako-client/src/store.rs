@@ -51,7 +51,7 @@ const fn cape(
     }
 }
 
-pub const ITEMS: [Item; 2] = [
+pub const ITEMS: [Item; 3] = [
     cape(
         "Mako Beta cape",
         "The cape of the first Mako players. Found a bug? Report it on GitHub or in our Discord with the steps to see it, and we send you a code for this cape.",
@@ -65,6 +65,13 @@ pub const ITEMS: [Item; 2] = [
         Offer::Code,
         CapeChoice::Contributor,
         "mako_contributor",
+    ),
+    cape(
+        "Pizza Orbit cape",
+        "An astronaut with a slice of pizza on a ringed planet, under a moving aurora. Designed by M00nNeo and made only for them.",
+        Offer::Code,
+        CapeChoice::PizzaOrbit,
+        "pizza_orbit",
     ),
 ];
 
