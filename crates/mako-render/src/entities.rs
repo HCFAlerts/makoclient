@@ -9,6 +9,7 @@ use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
 use crate::badge::{BADGE_ADVANCE, BADGE_RUNS};
+use crate::cosmetic_model::{Attach, CosmeticModel};
 use crate::daylight::FogUniform;
 use crate::first_person::MapArms;
 use crate::frame_arena::{ArenaSlice, FrameArena};
@@ -16,10 +17,10 @@ use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
 use crate::hearts::{self, HeartBar};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, ArmPose, CAPE_BOX, CapeSwing, INVENTORY_DEPTH,
-    InventoryLook, PIXEL, PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer,
-    box_faces, cape_matrix, corpse_root_matrix, display_matrix, entity_shade, hand_matrix,
-    inventory_light, inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes,
-    sleep_root_matrix,
+    InventoryLook, PARTS, PIXEL, PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes,
+    armour_layer, box_faces, cape_matrix, corpse_root_matrix, display_matrix, entity_shade,
+    hand_matrix, inventory_light, inventory_matrix, old_held_matrix, render_feet, root_matrix,
+    skin_boxes, sleep_root_matrix,
 };
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
@@ -48,6 +49,18 @@ pub const HD_CAPE_FRONT: (u32, u32) = (10 * HD_CAPE_SCALE, 16 * HD_CAPE_SCALE);
 const HD_CAPE_ROWS: u32 = HD_CAPE_HEIGHT.div_ceil(SKIN_SIZE);
 const HD_CAPE_TOP: u32 = SKIN_AREA_HEIGHT - HD_CAPE_ROWS * SKIN_SIZE;
 const _: () = assert!(HD_CAPES as u32 * HD_CAPE_WIDTH <= SHEET_WIDTH);
+pub const COSMETIC_TEXTURE_SIZE: u32 = SKIN_SIZE;
+const COSMETIC_ROWS: u32 = 2;
+pub const COSMETIC_TEXTURES: u16 = (COLUMNS * COSMETIC_ROWS) as u16;
+const COSMETIC_TOP: u32 = HD_CAPE_TOP - COSMETIC_ROWS * SKIN_SIZE;
+
+fn cosmetic_origin(index: u16) -> (u32, u32) {
+    let index = u32::from(index.min(COSMETIC_TEXTURES - 1));
+    (
+        index % COLUMNS * COSMETIC_TEXTURE_SIZE,
+        COSMETIC_TOP + index / COLUMNS * COSMETIC_TEXTURE_SIZE,
+    )
+}
 
 pub const fn hd_cape_slot(index: u16) -> u16 {
     u16::MAX - index
@@ -81,8 +94,9 @@ const TOP_SLOT_COLUMN: u32 = 4;
 const TOP_SLOT_ROWS: u32 = 2;
 const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
-pub const SKIN_SLOTS: u16 =
-    (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS - HD_CAPE_ROWS)) as u16;
+pub const SKIN_SLOTS: u16 = (TOP_SLOTS
+    + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS - HD_CAPE_ROWS - COSMETIC_ROWS))
+    as u16;
 
 fn map_slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot);
@@ -197,6 +211,14 @@ pub struct Cape {
     pub swing: CapeSwing,
 }
 
+/// A model cosmetic a player wears, with the slot of its texture in the cosmetic band of the entity sheet.
+#[derive(Debug, Clone)]
+pub struct WornModel {
+    pub model: std::sync::Arc<CosmeticModel>,
+    pub texture: u16,
+    pub over_armour: bool,
+}
+
 pub const LEATHER_DEFAULT: u32 = 0xa06540;
 const LEATHER_MATERIAL: u8 = 0;
 const OVERLAY_LAYERS: usize = 2;
@@ -269,6 +291,21 @@ pub(crate) fn head_item_matrix(skull: bool) -> Mat4 {
         * Mat4::from_translation(-centre)
 }
 
+fn hidden_by_gear(
+    item: &WornModel,
+    armour: &[Option<Armour>; ARMOUR_SLOTS],
+    crowned: bool,
+) -> bool {
+    if item.over_armour {
+        return false;
+    }
+    let attach = item.model.attach();
+    let covered = attach
+        .armour_slot()
+        .is_some_and(|slot| armour[slot].is_some());
+    covered || (crowned && attach == Attach::Head)
+}
+
 fn fit_square(image: &Image, size: u32) -> Option<Vec<u8>> {
     let side = image.width;
     let valid = (1..=4096).contains(&side)
@@ -324,6 +361,7 @@ pub struct EntityMesh {
     armour_hurt: bool,
     ghost: bool,
     hd_capes: u8,
+    worn: Vec<WornModel>,
     /// 3D skin layers per skin slot, classic and slim (`skin_mesh`).
     skin_meshes:
         std::collections::HashMap<u16, [Option<std::sync::Arc<crate::skin_mesh::SkinMesh>>; 2]>,
@@ -345,6 +383,7 @@ impl Default for EntityMesh {
             armour_hurt: false,
             ghost: false,
             hd_capes: 0,
+            worn: Vec::new(),
             skin_meshes: std::collections::HashMap::new(),
             eye: None,
             mesh_here: true,
@@ -450,6 +489,7 @@ impl EntityMesh {
     pub fn clear(&mut self) {
         self.lamp = [1.0; 3];
         self.hd_capes = 0;
+        self.worn.clear();
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -458,6 +498,76 @@ impl EntityMesh {
 
     pub fn is_empty(&self) -> bool {
         self.batches.iter().all(|b| b.indices.is_empty())
+    }
+
+    /// Adds a model cosmetic to the next player drawn; the player draw uses it once and forgets it.
+    pub fn wear(&mut self, item: WornModel) {
+        self.worn.push(item);
+    }
+
+    /// Draws a cosmetic model with `matrix` taking its body space (blocks, y down, origin at the neck) into the
+    /// scene, for previews.
+    pub fn cosmetic_model(
+        &mut self,
+        model: &CosmeticModel,
+        texture: u16,
+        matrix: Mat4,
+        light: Mat3,
+        hurt: f32,
+    ) {
+        self.cosmetic_quads(model, texture, &[matrix; 6], light, hurt);
+    }
+
+    fn cosmetic_quads(
+        &mut self,
+        model: &CosmeticModel,
+        texture: u16,
+        matrices: &[Mat4; 6],
+        light: Mat3,
+        hurt: f32,
+    ) {
+        let origin = cosmetic_origin(texture);
+        let lamp = self.lamp;
+        for quad in model.quads() {
+            let m = &matrices[quad.part as usize];
+            let normal = m.transform_vector3(quad.normal).normalize_or_zero();
+            let shade = entity_shade(light * normal);
+            let color = [shade * lamp[0], shade * lamp[1], shade * lamp[2], 1.0];
+            let corners = quad.corners.map(|c| m.transform_point3(c * PIXEL));
+            let uv = quad.uv.map(|[u, v]| sheet_uv(origin, u, v));
+            self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
+        }
+    }
+
+    fn worn_models(
+        &mut self,
+        player: &PlayerInstance,
+        skeleton: &Skeleton,
+        root: Mat4,
+        light: Mat3,
+        crowned: bool,
+        hurt: f32,
+    ) {
+        let worn = std::mem::take(&mut self.worn);
+        if !self.ghost {
+            let rest = PlayerPose::default().skeleton(player.model);
+            for item in &worn {
+                if hidden_by_gear(item, &player.armour, crowned) {
+                    continue;
+                }
+                let mut matrices = [Mat4::IDENTITY; 6];
+                for part in PARTS {
+                    if item.model.follows(part) {
+                        matrices[part as usize] = root
+                            * skeleton.joint(part).matrix()
+                            * Mat4::from_translation(-rest.joint(part).pivot * PIXEL);
+                    }
+                }
+                self.cosmetic_quads(&item.model, item.texture, &matrices, light, hurt);
+            }
+        }
+        self.worn = worn;
+        self.worn.clear();
     }
 
     pub fn uses_hd_cape(&self, index: u16) -> bool {
@@ -786,6 +896,9 @@ impl EntityMesh {
         }
         let armour_hurt = if self.armour_hurt { hurt } else { 0.0 };
         self.armour_set(&player.armour, &skeleton, root, light, armour_hurt);
+        if !self.worn.is_empty() {
+            self.worn_models(player, &skeleton, root, light, crown.is_some(), hurt);
+        }
         if let Some(held) = held {
             let hand = hand_matrix(root, &skeleton);
             let adjust = if self.old_held {
@@ -1969,6 +2082,19 @@ impl EntityRenderer {
         fits
     }
 
+    pub fn set_cosmetic_texture(&self, queue: &GatedQueue, index: u16, image: &Image) -> bool {
+        let sides = 1..=COSMETIC_TEXTURE_SIZE;
+        let fits = index < COSMETIC_TEXTURES
+            && sides.contains(&image.width)
+            && sides.contains(&image.height)
+            && image.rgba.len() == (image.width * image.height * 4) as usize;
+        if fits {
+            let layout = Region::image(image.width, image.height);
+            self.write_region(queue, &image.rgba, cosmetic_origin(index), layout);
+        }
+        fits
+    }
+
     pub fn set_hd_cape_front(&self, queue: &GatedQueue, index: u16, face: &[u8]) -> bool {
         let (w, h) = HD_CAPE_FRONT;
         let fits = index < HD_CAPES && face.len() == (w * h * 4) as usize;
@@ -2743,7 +2869,7 @@ mod tests {
         assert!(BORDER_ORIGIN.1 + BORDER_TEXTURE_SIZE <= SHEET_HEIGHT);
         assert!(MAP_ICONS_ORIGIN.0 + MAP_PIXELS <= SHEET_WIDTH);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
-        assert_eq!(SKIN_SLOTS, 184);
+        assert_eq!(SKIN_SLOTS, 152);
     }
 
     #[test]
@@ -2862,7 +2988,7 @@ mod tests {
             assert!(seen.insert((x, y)), "{slot}");
             assert!(x >= FONT_ORIGIN.0 + 128 || y >= 128, "{slot}");
         }
-        assert_eq!(SKIN_SLOTS, 184);
+        assert_eq!(SKIN_SLOTS, 152);
     }
 
     #[test]
@@ -3300,5 +3426,119 @@ mod tests {
             ..player(SkinModel::Classic, true)
         });
         assert!(mesh.is_empty());
+    }
+
+    const HAT: &str = r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.t","texture_width":32,"texture_height":32},"bones":[{"name":"hat","cubes":[{"origin":[-4,32,-4],"size":[8,2,8],"uv":[0,0]}]}]}]}"#;
+
+    fn hat(over_armour: bool, texture: u16) -> WornModel {
+        let model = CosmeticModel::parse(HAT.as_bytes(), Attach::Head, (32, 32)).unwrap();
+        WornModel {
+            model: std::sync::Arc::new(model),
+            texture,
+            over_armour,
+        }
+    }
+
+    fn top(mesh: &EntityMesh) -> f32 {
+        mesh.positions().map(|p| p.y).fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn the_cosmetic_band_sits_between_the_skin_slots_and_the_hd_cape_band() {
+        let mut seen = std::collections::HashSet::new();
+        for index in 0..COSMETIC_TEXTURES {
+            let (x, y) = cosmetic_origin(index);
+            assert!(x + COSMETIC_TEXTURE_SIZE <= SHEET_WIDTH);
+            assert!(y + COSMETIC_TEXTURE_SIZE <= HD_CAPE_TOP);
+            assert!(seen.insert((x, y)), "{index}");
+        }
+        for slot in 0..SKIN_SLOTS {
+            let (_, y) = slot_origin(slot);
+            assert!(y + SKIN_SIZE <= COSMETIC_TOP, "slot {slot}");
+        }
+    }
+
+    #[test]
+    fn a_worn_hat_rides_on_top_of_the_head_and_reads_the_cosmetic_band() {
+        let mut bare = EntityMesh::default();
+        bare.player(&player(SkinModel::Classic, true));
+        let mut mesh = EntityMesh::default();
+        mesh.wear(hat(false, 5));
+        mesh.player(&player(SkinModel::Classic, true));
+        assert_eq!(mesh.quad_count(), bare.quad_count() + 6);
+        let rise = top(&mesh) - top(&bare);
+        assert!((0.05..0.16).contains(&rise), "{rise}");
+        let (_, y) = cosmetic_origin(5);
+        assert_eq!(quads_in_rows(&mesh, y, COSMETIC_TEXTURE_SIZE), 6);
+    }
+
+    #[test]
+    fn a_worn_hat_is_used_once() {
+        let mut mesh = EntityMesh::default();
+        mesh.wear(hat(false, 0));
+        mesh.player(&player(SkinModel::Classic, true));
+        let first = mesh.quad_count();
+        mesh.player(&player(SkinModel::Classic, true));
+        let mut bare = EntityMesh::default();
+        bare.player(&player(SkinModel::Classic, true));
+        assert_eq!(mesh.quad_count(), first + bare.quad_count());
+    }
+
+    #[test]
+    fn a_helmet_or_a_ghost_hides_the_hat() {
+        let dressed = PlayerInstance {
+            armour: suit(1, None),
+            ..player(SkinModel::Classic, true)
+        };
+        let mut plain = EntityMesh::default();
+        plain.player(&dressed);
+        let mut covered = EntityMesh::default();
+        covered.wear(hat(false, 0));
+        covered.player(&dressed);
+        assert_eq!(covered.quad_count(), plain.quad_count());
+        let mut over = EntityMesh::default();
+        over.wear(hat(true, 0));
+        over.player(&dressed);
+        assert_eq!(over.quad_count(), plain.quad_count() + 6);
+
+        let mut ghost = EntityMesh::default();
+        ghost.set_ghost(true);
+        ghost.wear(hat(false, 0));
+        ghost.player(&player(SkinModel::Classic, true));
+        let mut faint = EntityMesh::default();
+        faint.set_ghost(true);
+        faint.player(&player(SkinModel::Classic, true));
+        assert_eq!(ghost.quad_count(), faint.quad_count());
+    }
+
+    #[test]
+    fn a_worn_hat_follows_a_sneaking_head() {
+        let sneaking = PlayerInstance {
+            pose: PlayerPose {
+                sneaking: true,
+                ..PlayerPose::default()
+            },
+            ..player(SkinModel::Classic, true)
+        };
+        let mut bare = EntityMesh::default();
+        bare.player(&sneaking);
+        let mut mesh = EntityMesh::default();
+        mesh.wear(hat(false, 0));
+        mesh.player(&sneaking);
+        let rise = top(&mesh) - top(&bare);
+        assert!((0.05..0.16).contains(&rise), "{rise}");
+    }
+
+    #[test]
+    fn a_preview_draws_the_model_at_the_given_matrix() {
+        let model = CosmeticModel::parse(HAT.as_bytes(), Attach::Head, (32, 32)).unwrap();
+        let mut mesh = EntityMesh::default();
+        let lift = Vec3::new(1.0, 2.0, 3.0);
+        mesh.cosmetic_model(&model, 1, Mat4::from_translation(lift), Mat3::IDENTITY, 0.0);
+        assert_eq!(mesh.quad_count(), 6);
+        let low = mesh.positions().fold(Vec3::splat(f32::MAX), Vec3::min);
+        let high = mesh.positions().fold(Vec3::splat(f32::MIN), Vec3::max);
+        assert!((low - (lift + Vec3::new(-0.25, -0.625, -0.25))).length() < 1e-4);
+        assert!((high - (lift + Vec3::new(0.25, -0.5, 0.25))).length() < 1e-4);
     }
 }

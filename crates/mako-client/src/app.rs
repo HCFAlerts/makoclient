@@ -1098,6 +1098,7 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        crate::model_cosmetics::set_hat(settings.hat.as_deref());
         let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
         let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
             crate::cape_catalog::start();
@@ -4063,6 +4064,7 @@ impl App {
     fn save_settings(&mut self) {
         self.settings.capture_sound(self.sounds.volumes());
         self.settings.cape = crate::cosmetics::current();
+        self.settings.hat = crate::model_cosmetics::hat().map(|hat| hat.to_string());
         if let Err(error) = self.settings.save(settings_path().as_deref()) {
             log::warn!("cannot save settings: {error}");
         }
@@ -6632,6 +6634,12 @@ impl App {
                     local: false,
                     armour: gear::armour_from(&entity.equipment),
                 };
+                if !hide_skin && self.mods.cosmetics_allowed() {
+                    crate::model_cosmetics::wear(
+                        mesh,
+                        crate::model_cosmetics::hat_of(uuid).as_deref(),
+                    );
+                }
                 mesh.set_ghost(entity.is_invisible());
                 match entity.bed {
                     Some(bed) => mesh.player_sleeping_dressed(
@@ -6724,6 +6732,7 @@ impl App {
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
             let crown = gear::head_item(&self.item_icons, &equipment);
+            self.wear_own_hat(mesh);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -6734,6 +6743,12 @@ impl App {
                 None => mesh.player_dressed(&instance, held.as_ref(), crown.as_ref()),
             }
             mesh.set_lamp([1.0; 3]);
+        }
+    }
+
+    fn wear_own_hat(&self, mesh: &mut EntityMesh) {
+        if !self.mods.nick_hides_skin() && self.mods.cosmetics_allowed() {
+            crate::model_cosmetics::wear(mesh, crate::model_cosmetics::effective_hat().as_deref());
         }
     }
 
@@ -7149,6 +7164,7 @@ impl App {
                 .as_ref()
                 .and_then(|worn| self.item_icons.held(worn));
             let crown = gear::head_item(&self.item_icons, &equipment);
+            self.wear_own_hat(mesh);
             mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
@@ -8432,6 +8448,7 @@ impl App {
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         crate::cosmetics::pump_hd(&mut gfx.renderer);
+        crate::model_cosmetics::pump(&gfx.renderer);
         self.update_skin_meshes();
         let Some(gfx) = &mut self.gfx else { return };
         let own_uuid = self.net.as_ref().and_then(NetSession::uuid);

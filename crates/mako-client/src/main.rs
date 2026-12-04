@@ -76,6 +76,7 @@ mod mobs;
 mod mod_menu;
 mod mod_preview;
 mod mod_profiles;
+mod model_cosmetics;
 mod mods;
 mod nametag;
 mod needles;

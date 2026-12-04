@@ -1,5 +1,5 @@
 const CATALOG = "cosmetics/catalog.json";
-const FILE = /^cosmetics\/files\/[0-9a-f]{64}\.png$/;
+const FILE = /^cosmetics\/files\/[0-9a-f]{64}\.(png|json)$/;
 
 export default {
   async fetch(request, env) {
@@ -19,7 +19,7 @@ export default {
       return new Response("Not found", { status: 404 });
     }
     const headers = new Headers({
-      "Content-Type": key === CATALOG ? "application/json" : "image/png",
+      "Content-Type": key.endsWith(".png") ? "image/png" : "application/json",
       "Cache-Control": key === CATALOG ? "no-cache" : "public, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
       ETag: object.httpEtag,

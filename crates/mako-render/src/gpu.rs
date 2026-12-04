@@ -1498,6 +1498,11 @@ impl Renderer {
         }
     }
 
+    pub fn set_cosmetic_texture(&self, index: u16, image: &Image) -> bool {
+        self.entity_renderer
+            .set_cosmetic_texture(&self.queue, index, image)
+    }
+
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
         if !self.entity_renderer.set_slot(&self.queue, slot, image) {
             return false;

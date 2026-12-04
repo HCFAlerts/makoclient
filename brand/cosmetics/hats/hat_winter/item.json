@@ -1,0 +1,17 @@
+{
+  "item": "hat_winter",
+  "label": "Cozy Winter Hat",
+  "hint": "Warm ears, big pompom",
+  "locked": "Buy it in the Store",
+  "about": "A red knit hat with ear flaps, a cream pattern and a fluffy pompom.",
+  "order": 150,
+  "tags": [
+    "winter",
+    "cozy"
+  ],
+  "source": "coins",
+  "price_coins": 500,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}

@@ -15,6 +15,8 @@ pub struct Settings {
     pub sound: BTreeMap<String, f32>,
     #[serde(default)]
     pub cape: CapeChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hat: Option<String>,
     #[serde(default)]
     pub screenshot_publish: bool,
     #[serde(flatten)]

@@ -1,0 +1,16 @@
+{
+  "item": "hat_tricorn",
+  "label": "Pirate Tricorn",
+  "hint": "Three corners, one skull",
+  "locked": "Buy it in the Store",
+  "about": "A black tricorn with gold trim and a skull on the front. Parrot not included.",
+  "order": 140,
+  "tags": [
+    "pirate"
+  ],
+  "source": "coins",
+  "price_coins": 700,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}

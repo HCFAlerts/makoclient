@@ -26,6 +26,12 @@ $FrontWidth = 150
 $FrontHeight = 240
 $MaxFrameMs = 10000
 $MaxCapes = 256
+$MaxModelBytes = 256KB
+$MaxModelTextureSide = 64
+$MaxBones = 64
+$MaxCubes = 256
+$ModelCategories = @("hat")
+$Attaches = @("head", "body", "back", "left_shoulder", "right_shoulder", "waist", "feet")
 $MaxCollections = 128
 $MaxCreators = 256
 $MaxBannerBytes = 1MB
@@ -260,7 +266,8 @@ switch ($PSCmdlet.ParameterSetName) {
   }
   "Publish" {
   $Folder = (Resolve-Path $Folder).Path
-  $meta = Get-Content (Join-Path $Folder "cape.json") -Raw -Encoding utf8 | ConvertFrom-Json
+  $metaFile = if (Test-Path (Join-Path $Folder "cape.json")) { "cape.json" } else { "item.json" }
+  $meta = Get-Content (Join-Path $Folder $metaFile) -Raw -Encoding utf8 | ConvertFrom-Json
   $item = [string]$meta.item
   if (-not (Test-Item $item)) { throw "item '$item' must be 1 to 64 characters of a-z, 0-9 and _, and not 'beta' or 'none'." }
   $label = ([string]$meta.label).Trim()
@@ -274,8 +281,19 @@ switch ($PSCmdlet.ParameterSetName) {
   Test-Text "about" $about 600
   $order = if ($null -ne $meta.order) { [long]$meta.order } else { 1000 }
 
+  $category = if ($meta.category) { [string]$meta.category } else { "cape" }
+  Test-Id "category" $category 32
+  $isModel = $ModelCategories -ccontains $category
+  if (-not $isModel -and $category -cne "cape") { throw "The category '$category' has no art the client can load. Use cape or one of: $($ModelCategories -join ', ')." }
+
   $texture = Read-Png (Join-Path $Folder "texture.png") $MaxTextureBytes
-  if ($texture.Width -ne 64 -or $texture.Height -ne 32) { throw "texture.png is $($texture.Width) x $($texture.Height); it must be 64 x 32." }
+  if ($isModel) {
+    if ($texture.Width -lt 1 -or $texture.Width -gt $MaxModelTextureSide -or $texture.Height -lt 1 -or $texture.Height -gt $MaxModelTextureSide) {
+      throw "texture.png is $($texture.Width) x $($texture.Height); a model texture is at most $MaxModelTextureSide x $MaxModelTextureSide."
+    }
+  } elseif ($texture.Width -ne 64 -or $texture.Height -ne 32) {
+    throw "texture.png is $($texture.Width) x $($texture.Height); it must be 64 x 32."
+  }
   $uploads += $texture
 
   $entry = [ordered]@{
@@ -288,9 +306,6 @@ switch ($PSCmdlet.ParameterSetName) {
     texture = [ordered]@{ sha256 = $texture.Sha256 }
   }
 
-  $category = if ($meta.category) { [string]$meta.category } else { "cape" }
-  Test-Id "category" $category 32
-  if ($category -cne "cape") { throw "Only the category 'cape' has art the client can load today." }
   $entry.category = $category
   $tags = Get-IdList "tags" $meta.tags
   if ($tags.Count -gt 16 -or ($tags | Where-Object { $_.Length -gt 32 })) { throw "tags: at most 16, each at most 32 characters." }
@@ -317,6 +332,37 @@ switch ($PSCmdlet.ParameterSetName) {
     $entry.price_coins = $null
   }
   $entry.source = $source
+
+  if ($isModel) {
+    $geometryPath = Join-Path $Folder "geometry.json"
+    if (-not (Test-Path $geometryPath)) { throw "$geometryPath is missing." }
+    $geometryFile = Get-Item $geometryPath
+    if ($geometryFile.Length -gt $MaxModelBytes) { throw "geometry.json is $($geometryFile.Length) bytes; the limit is $MaxModelBytes." }
+    $geometry = Get-Content $geometryPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $versionParts = ([string]$geometry.format_version).Split(".")
+    if ($versionParts.Count -lt 2 -or -not (([int]$versionParts[0] -gt 1) -or ([int]$versionParts[0] -eq 1 -and [int]$versionParts[1] -ge 12))) {
+      throw "geometry.json needs format_version 1.12.0 or newer (Blockbench: Bedrock Entity, format 1.12 or later)."
+    }
+    $shape = @($geometry.'minecraft:geometry')[0]
+    if (-not $shape) { throw "geometry.json has no minecraft:geometry entry." }
+    if ([int]$shape.description.texture_width -ne $texture.Width -or [int]$shape.description.texture_height -ne $texture.Height) {
+      throw "geometry.json texture_width and texture_height must be $($texture.Width) and $($texture.Height), the size of texture.png."
+    }
+    $bones = @($shape.bones)
+    if ($bones.Count -gt $MaxBones) { throw "geometry.json has $($bones.Count) bones; the limit is $MaxBones." }
+    $cubeCount = 0
+    foreach ($bone in $bones) { $cubeCount += @($bone.cubes).Count }
+    if ($cubeCount -lt 1 -or $cubeCount -gt $MaxCubes) { throw "geometry.json has $cubeCount cubes; it needs 1 to $MaxCubes." }
+    $attach = [string]$meta.attach
+    if ($Attaches -cnotcontains $attach) { throw "attach '$attach' must be one of: $($Attaches -join ', ')." }
+    $geometrySha = Get-Sha256 $geometryPath
+    $entry.model = [ordered]@{ sha256 = $geometrySha }
+    $entry.model_texture = [ordered]@{ sha256 = $texture.Sha256 }
+    $entry.attach = $attach
+    if ($meta.over_armour -eq $true) { $entry.over_armour = $true }
+    $uploads += [pscustomobject]@{ Path = $geometryFile.FullName; Sha256 = $geometrySha; Extension = "json"; ContentType = "application/json" }
+    Write-Host "Model: $cubeCount cubes in $($bones.Count) bones, worn on the $attach."
+  }
 
   $hdPath = Join-Path $Folder "hd.png"
   if (Test-Path $hdPath) {
@@ -361,7 +407,9 @@ if ($DryRun) {
 if ($LASTEXITCODE -ne 0) { throw "Not logged in to Cloudflare. Run: npx wrangler login" }
 
 foreach ($upload in $uploads) {
-  Invoke-Wrangler @("r2", "object", "put", "$Bucket/cosmetics/files/$($upload.Sha256).png", "--file", $upload.Path, "--content-type", "image/png", "--remote")
+  $extension = if ($upload.Extension) { $upload.Extension } else { "png" }
+  $contentType = if ($upload.ContentType) { $upload.ContentType } else { "image/png" }
+  Invoke-Wrangler @("r2", "object", "put", "$Bucket/cosmetics/files/$($upload.Sha256).$extension", "--file", $upload.Path, "--content-type", $contentType, "--remote")
 }
 Invoke-Wrangler @("r2", "object", "put", "$Bucket/cosmetics/catalog.json", "--file", $catalogFile, "--content-type", "application/json", "--remote")
 

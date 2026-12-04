@@ -8,6 +8,7 @@ pub mod book_model;
 pub mod boxes;
 pub mod camera;
 pub mod clouds;
+pub mod cosmetic_model;
 pub mod crack;
 mod cull;
 pub mod daylight;
@@ -58,12 +59,13 @@ pub use book_model::BookPose;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput, world_far};
 pub use clouds::{CloudSettings, Weather};
+pub use cosmetic_model::{Attach, CosmeticModel, ModelError};
 pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
-    Armour, Cape, EntityMesh, FrameContent, HD_CAPE_FRONT, HD_CAPE_HEIGHT, HD_CAPE_SCALE,
-    HD_CAPE_WIDTH, HD_CAPES, HandArm, HeadItem, HealthLabel, HeldItem, LEATHER_DEFAULT, LabelLine,
-    LabelStyle, MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
-    hd_cape_slot, skull_gui_uv_shift,
+    Armour, COSMETIC_TEXTURE_SIZE, COSMETIC_TEXTURES, Cape, EntityMesh, FrameContent,
+    HD_CAPE_FRONT, HD_CAPE_HEIGHT, HD_CAPE_SCALE, HD_CAPE_WIDTH, HD_CAPES, HandArm, HeadItem,
+    HealthLabel, HeldItem, LEATHER_DEFAULT, LabelLine, LabelStyle, MAP_PIXELS, MAP_SLOTS, MapCard,
+    MapCardIcon, PlayerInstance, SKIN_SLOTS, WornModel, hd_cape_slot, skull_gui_uv_shift,
 };
 pub use frustum::Frustum;
 pub use gpu::{
