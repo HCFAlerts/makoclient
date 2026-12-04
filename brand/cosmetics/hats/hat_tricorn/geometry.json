@@ -1,0 +1,144 @@
+{
+  "format_version": "1.12.0",
+  "minecraft:geometry": [
+    {
+      "description": {
+        "identifier": "geometry.mako.hat_tricorn",
+        "texture_width": 64,
+        "texture_height": 64,
+        "visible_bounds_width": 3,
+        "visible_bounds_height": 3,
+        "visible_bounds_offset": [
+          0,
+          1.5,
+          0
+        ]
+      },
+      "bones": [
+        {
+          "name": "hat",
+          "pivot": [
+            0,
+            32,
+            0
+          ],
+          "cubes": [
+            {
+              "origin": [
+                -4,
+                32,
+                -4
+              ],
+              "size": [
+                8,
+                4,
+                8
+              ],
+              "inflate": 0.75,
+              "uv": [
+                0,
+                0
+              ]
+            },
+            {
+              "origin": [
+                -6,
+                31.75,
+                -3
+              ],
+              "size": [
+                12,
+                1,
+                9
+              ],
+              "uv": [
+                0,
+                12
+              ]
+            },
+            {
+              "origin": [
+                -3,
+                31.75,
+                -5
+              ],
+              "size": [
+                6,
+                1,
+                2
+              ],
+              "uv": [
+                42,
+                12
+              ]
+            },
+            {
+              "origin": [
+                -1,
+                31.75,
+                -7
+              ],
+              "size": [
+                2,
+                1,
+                2
+              ],
+              "uv": [
+                0,
+                22
+              ]
+            },
+            {
+              "origin": [
+                5,
+                32.75,
+                -3
+              ],
+              "size": [
+                1,
+                3,
+                9
+              ],
+              "uv": [
+                8,
+                22
+              ]
+            },
+            {
+              "origin": [
+                -6,
+                32.75,
+                -3
+              ],
+              "size": [
+                1,
+                3,
+                9
+              ],
+              "uv": [
+                28,
+                22
+              ]
+            },
+            {
+              "origin": [
+                -5,
+                32.75,
+                5
+              ],
+              "size": [
+                10,
+                3,
+                1
+              ],
+              "uv": [
+                0,
+                34
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

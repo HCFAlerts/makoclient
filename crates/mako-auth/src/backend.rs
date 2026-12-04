@@ -28,11 +28,13 @@ pub struct Me {
 pub struct Equipped {
     #[serde(default)]
     pub cape: Option<String>,
+    #[serde(default)]
+    pub hat: Option<String>,
 }
 
 impl Equipped {
     fn valid(&self) -> bool {
-        self.cape.as_deref().is_none_or(valid_item)
+        self.cape.as_deref().is_none_or(valid_item) && self.hat.as_deref().is_none_or(valid_item)
     }
 }
 
@@ -41,6 +43,8 @@ pub struct PlayerCosmetics {
     pub uuid: String,
     #[serde(default)]
     pub cape: Option<String>,
+    #[serde(default)]
+    pub hat: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,8 +182,13 @@ impl Auth {
         Ok(me)
     }
 
-    pub fn backend_equip(&self, token: &Secret, cape: Option<&str>) -> Result<Equipped, AuthError> {
-        if cape.is_some_and(|item| !valid_item(item)) {
+    pub fn backend_equip(
+        &self,
+        token: &Secret,
+        cape: Option<&str>,
+        hat: Option<&str>,
+    ) -> Result<Equipped, AuthError> {
+        if cape.into_iter().chain(hat).any(|item| !valid_item(item)) {
             return Err(AuthError::Unexpected(BACKEND));
         }
         let url = format!("{}/v1/me/equipped", self.endpoints().backend);
@@ -187,7 +196,7 @@ impl Auth {
             self.http()
                 .put(url)
                 .bearer_auth(token.expose())
-                .json(&json!({ "cape": cape })),
+                .json(&json!({ "cape": cape, "hat": hat })),
         )?;
         match reply.status.as_u16() {
             200..=299 => {}
@@ -256,6 +265,7 @@ impl Auth {
                 .iter()
                 .any(|uuid| uuid.eq_ignore_ascii_case(&player.uuid))
                 && player.cape.as_deref().is_none_or(valid_item)
+                && player.hat.as_deref().is_none_or(valid_item)
         });
         Ok(players)
     }
@@ -421,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn me_reads_the_equipped_cape() {
+    fn me_reads_the_equipped_cape_and_hat() {
         let server = MockServer::start(|_| {
             json(
                 200,
@@ -430,7 +440,7 @@ mod tests {
                     "name": "Notch",
                     "entitlements": [],
                     "cosmetics": ["mako_beta"],
-                    "equipped": {"cape": "mako_beta"}
+                    "equipped": {"cape": "mako_beta", "hat": "mako_crown"}
                 }),
             )
         });
@@ -438,28 +448,39 @@ mod tests {
             .backend_me(&Secret::new("m1.a.b".into()))
             .unwrap();
         assert_eq!(me.equipped.cape.as_deref(), Some("mako_beta"));
+        assert_eq!(me.equipped.hat.as_deref(), Some("mako_crown"));
     }
 
     #[test]
-    fn equip_sends_the_cape_with_the_token() {
+    fn equip_sends_the_cape_and_the_hat_with_the_token() {
         let server = MockServer::start(|request| {
             assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
-            assert_eq!(request.json(), serde_json::json!({"cape": "mako_beta"}));
-            json(200, serde_json::json!({"equipped": {"cape": "mako_beta"}}))
+            assert_eq!(
+                request.json(),
+                serde_json::json!({"cape": "mako_beta", "hat": "mako_crown"})
+            );
+            json(
+                200,
+                serde_json::json!({"equipped": {"cape": "mako_beta", "hat": "mako_crown"}}),
+            )
         });
         let token = Secret::new("m1.a.b".into());
         let equipped = auth(&server)
-            .backend_equip(&token, Some("mako_beta"))
+            .backend_equip(&token, Some("mako_beta"), Some("mako_crown"))
             .unwrap();
         assert_eq!(equipped.cape.as_deref(), Some("mako_beta"));
+        assert_eq!(equipped.hat.as_deref(), Some("mako_crown"));
         assert_eq!(server.paths(), ["PUT /v1/me/equipped"]);
 
         let server = MockServer::start(|request| {
-            assert_eq!(request.json(), serde_json::json!({"cape": null}));
+            assert_eq!(
+                request.json(),
+                serde_json::json!({"cape": null, "hat": null})
+            );
             json(200, serde_json::json!({"equipped": {"cape": null}}))
         });
         assert_eq!(
-            auth(&server).backend_equip(&token, None),
+            auth(&server).backend_equip(&token, None, None),
             Ok(Equipped::default())
         );
     }
@@ -509,7 +530,7 @@ mod tests {
         let token = Secret::new("m1.a.b".into());
         let server = MockServer::start(|_| json(403, serde_json::json!({"error": "not_owned"})));
         assert_eq!(
-            auth(&server).backend_equip(&token, Some("mako_beta")),
+            auth(&server).backend_equip(&token, Some("mako_beta"), None),
             Err(AuthError::Status {
                 service: BACKEND,
                 status: 403
@@ -517,12 +538,16 @@ mod tests {
         );
         let server = MockServer::start(|_| json(401, serde_json::json!({})));
         assert_eq!(
-            auth(&server).backend_equip(&token, None),
+            auth(&server).backend_equip(&token, None, None),
             Err(AuthError::InvalidSession)
         );
         let server = MockServer::start(|_| panic!("must not be called"));
         assert_eq!(
-            auth(&server).backend_equip(&token, Some("Bad Item")),
+            auth(&server).backend_equip(&token, Some("Bad Item"), None),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+        assert_eq!(
+            auth(&server).backend_equip(&token, None, Some("Bad Item")),
             Err(AuthError::Unexpected(BACKEND))
         );
     }
@@ -536,7 +561,7 @@ mod tests {
             json(
                 200,
                 serde_json::json!({"players": [
-                    {"uuid": UUID.to_uppercase(), "cape": "mako_beta"},
+                    {"uuid": UUID.to_uppercase(), "cape": "mako_beta", "hat": "mako_crown"},
                     {"uuid": "e".repeat(32), "cape": "mako_beta"}
                 ]}),
             )
@@ -548,7 +573,8 @@ mod tests {
             players,
             [PlayerCosmetics {
                 uuid: UUID.to_lowercase(),
-                cape: Some("mako_beta".into())
+                cape: Some("mako_beta".into()),
+                hat: Some("mako_crown".into())
             }]
         );
     }
@@ -569,7 +595,8 @@ mod tests {
             players,
             [PlayerCosmetics {
                 uuid: other,
-                cape: None
+                cape: None,
+                hat: None
             }]
         );
     }

@@ -9,7 +9,7 @@ use mako_auth::{
     Auth, AuthError, Endpoints, GameSession, MAX_LOOKUP, PlayerCosmetics, Redeem, Secret,
 };
 
-use crate::cosmetics::{CapeChoice, Claim, Owned, item_label, unlocked_in};
+use crate::cosmetics::{CapeChoice, Claim, Owned, item_label, unlocked_in, valid_item};
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -63,6 +63,7 @@ pub struct CosmeticsSync {
     known: HashMap<u128, Entry>,
     pending: HashSet<u128>,
     sent: Option<CapeChoice>,
+    sent_hat: Option<Option<Arc<str>>>,
     next_scan: Option<Instant>,
     next_refresh: Option<Instant>,
     owned: Option<Owned>,
@@ -77,6 +78,7 @@ impl CosmeticsSync {
             known: HashMap::new(),
             pending: HashSet::new(),
             sent: None,
+            sent_hat: None,
             next_scan: None,
             next_refresh: None,
             owned: None,
@@ -154,8 +156,11 @@ impl CosmeticsSync {
             } else {
                 CapeChoice::NONE
             };
-            if self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
+            let hat = crate::model_cosmetics::effective_hat();
+            let changed = self.sent != Some(own) || self.sent_hat.as_ref() != Some(&hat);
+            if changed && jobs.send(Job::Equip(own)).is_ok() {
                 self.sent = Some(own);
+                self.sent_hat = Some(hat);
             }
         }
         if self.next_scan.is_some_and(|at| now < at) {
@@ -295,10 +300,11 @@ fn worker(
     while let Ok(job) = inbox.recv() {
         match job {
             Job::Equip(cape) => {
+                let hat = crate::model_cosmetics::effective_hat();
                 if let Err(error) = signed_in(&auth, &session, &mut token, |secret| {
-                    auth.backend_equip(secret, cape.item().as_deref())
+                    auth.backend_equip(secret, cape.item().as_deref(), hat.as_deref())
                 }) {
-                    log::info!("cannot save the equipped cape: {error}");
+                    log::info!("cannot save the equipped cosmetics: {error}");
                 }
             }
             Job::Refresh => {
@@ -379,7 +385,10 @@ fn signed_in<T>(
 fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, Option<CapeChoice>)>> {
     let uuids: Vec<String> = asked.iter().map(|uuid| format!("{uuid:032x}")).collect();
     match auth.backend_lookup(&uuids) {
-        Ok(players) => Some(players.iter().filter_map(remote_player).collect()),
+        Ok(players) => {
+            crate::model_cosmetics::remember(asked, players.iter().filter_map(remote_hat));
+            Some(players.iter().filter_map(remote_player).collect())
+        }
         Err(error) => {
             log::debug!("cosmetics lookup failed: {error}");
             None
@@ -391,6 +400,12 @@ fn remote_player(player: &PlayerCosmetics) -> Option<(u128, Option<CapeChoice>)>
     let uuid = u128::from_str_radix(&player.uuid, 16).ok()?;
     let cape = player.cape.as_deref().and_then(CapeChoice::intern);
     Some((uuid, cape))
+}
+
+fn remote_hat(player: &PlayerCosmetics) -> Option<(u128, Arc<str>)> {
+    let uuid = u128::from_str_radix(&player.uuid, 16).ok()?;
+    let hat = player.hat.as_deref().filter(|hat| valid_item(hat))?;
+    Some((uuid, hat.into()))
 }
 
 #[cfg(test)]
@@ -599,6 +614,7 @@ mod tests {
         let player = |uuid: &str, cape: Option<&str>| PlayerCosmetics {
             uuid: uuid.into(),
             cape: cape.map(Into::into),
+            hat: None,
         };
         let uuid = "069a79f444e94726a5befca90e38aaf5";
         let id = 0x069a79f444e94726a5befca90e38aaf5;
@@ -616,6 +632,22 @@ mod tests {
         );
         assert_eq!(remote_player(&player(uuid, None)), Some((id, None)));
         assert_eq!(remote_player(&player("zz", Some("mako_beta"))), None);
+    }
+
+    #[test]
+    fn remote_hats_need_a_hex_uuid_and_a_valid_item() {
+        let player = |uuid: &str, hat: Option<&str>| PlayerCosmetics {
+            uuid: uuid.into(),
+            cape: None,
+            hat: hat.map(Into::into),
+        };
+        let uuid = "069a79f444e94726a5befca90e38aaf5";
+        let id = 0x069a79f444e94726a5befca90e38aaf5;
+        let (found, hat) = remote_hat(&player(uuid, Some("mako_crown"))).unwrap();
+        assert_eq!((found, &*hat), (id, "mako_crown"));
+        assert_eq!(remote_hat(&player(uuid, Some("Bad Hat"))), None);
+        assert_eq!(remote_hat(&player(uuid, None)), None);
+        assert_eq!(remote_hat(&player("zz", Some("mako_crown"))), None);
     }
 
     #[test]

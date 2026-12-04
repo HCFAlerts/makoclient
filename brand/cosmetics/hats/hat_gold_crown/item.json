@@ -1,0 +1,17 @@
+{
+  "item": "hat_gold_crown",
+  "label": "Gold Crown",
+  "hint": "Small, shiny and very royal",
+  "locked": "Buy it in the Store",
+  "about": "A small gold crown with a ruby at the front and sapphires on the sides.",
+  "order": 110,
+  "tags": [
+    "gold",
+    "royal"
+  ],
+  "source": "coins",
+  "price_coins": 900,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}

@@ -1,0 +1,18 @@
+{
+  "item": "hat_halo",
+  "label": "Halo",
+  "hint": "A glowing ring above your head",
+  "locked": "Buy it in the Store",
+  "about": "A golden ring that floats above your head. It does not fall off when you do.",
+  "order": 130,
+  "tags": [
+    "gold",
+    "glow",
+    "floating"
+  ],
+  "source": "coins",
+  "price_coins": 800,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}

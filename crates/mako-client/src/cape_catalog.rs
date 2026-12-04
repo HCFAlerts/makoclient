@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use mako_peakstone::store::write_atomic;
+use mako_render::Attach;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -13,6 +14,7 @@ use crate::cosmetics::{
     CATEGORY_CAPE, CapeArt, Catalog as Loaded, Collection as LoadedCollection,
     Creator as LoadedCreator, CreatorLinks, HdArt, ItemMeta, Source,
 };
+use crate::model_cosmetics::ModelItem;
 
 const CATALOG_URL: &str = "https://updates.makoclient.com/cosmetics/catalog.json";
 const FILES_URL: &str = "https://updates.makoclient.com/cosmetics/files/";
@@ -23,6 +25,8 @@ const CATALOG_VERSION: u32 = 1;
 const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 const MAX_TEXTURE_BYTES: u64 = 64 * 1024;
 const MAX_HD_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_MODEL_BYTES: u64 = mako_render::cosmetic_model::MAX_JSON_BYTES as u64;
+const MODEL_SUFFIX: &str = ".json";
 const MAX_BANNER_BYTES: u64 = 1024 * 1024;
 const MAX_AVATAR_BYTES: u64 = 256 * 1024;
 const BANNER_SIZE: (u32, u32) = (2048, 1024);
@@ -98,6 +102,14 @@ struct Cape {
     price_coins: Option<u64>,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    model: Option<File>,
+    #[serde(default)]
+    model_texture: Option<File>,
+    #[serde(default)]
+    attach: Option<String>,
+    #[serde(default)]
+    over_armour: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -266,6 +278,20 @@ fn valid(cape: &Cape) -> bool {
             .as_deref()
             .is_none_or(|c| valid_id(c) && c.len() <= MAX_TAG)
         && source(cape).is_some()
+        && model_fields_ok(cape)
+}
+
+fn model_fields_ok(cape: &Cape) -> bool {
+    if cape.model.is_none() && cape.model_texture.is_none() && cape.attach.is_none() {
+        return true;
+    }
+    cape.category.as_deref().is_some_and(|c| c != CATEGORY_CAPE)
+        && cape.model.as_ref().is_some_and(|f| valid_sha(&f.sha256))
+        && cape
+            .model_texture
+            .as_ref()
+            .is_some_and(|f| valid_sha(&f.sha256))
+        && cape.attach.as_deref().and_then(Attach::from_name).is_some()
 }
 
 fn source(cape: &Cape) -> Option<Source> {
@@ -343,6 +369,11 @@ fn load(catalog: &Catalog, mut get: impl FnMut(&str, u64) -> Result<Vec<u8>>) ->
         .filter(|cape| cape.category.as_deref().is_none_or(|c| c == CATEGORY_CAPE))
         .filter_map(|cape| art(cape, &mut get))
         .collect();
+    let models = catalog
+        .capes
+        .iter()
+        .filter_map(|cape| model_item(cape, &mut get))
+        .collect();
     let collections = catalog
         .collections
         .iter()
@@ -392,6 +423,7 @@ fn load(catalog: &Catalog, mut get: impl FnMut(&str, u64) -> Result<Vec<u8>>) ->
         capes,
         collections,
         creators,
+        models,
     }
 }
 
@@ -453,8 +485,24 @@ fn art(
             }
         }
     });
-    let meta = ItemMeta {
-        category: CATEGORY_CAPE.into(),
+    let meta = item_meta(cape, CATEGORY_CAPE);
+    let art = CapeArt {
+        label: cape.label.trim().into(),
+        hint: cape.hint.as_str().into(),
+        locked: cape.locked.as_str().into(),
+        about: cape.about.as_str().into(),
+        order: cape.order,
+        key: format!("mako-cape-{texture}").into(),
+        png: png.into(),
+        hd,
+        meta,
+    };
+    Some((cape.item.clone(), art))
+}
+
+fn item_meta(cape: &Cape, category: &str) -> ItemMeta {
+    ItemMeta {
+        category: category.into(),
         tags: cape
             .tags
             .iter()
@@ -475,19 +523,40 @@ fn art(
             .map(Arc::from),
         price_coins: cape.price_coins.and_then(|price| u32::try_from(price).ok()),
         source: source(cape).unwrap_or_default(),
-    };
-    let art = CapeArt {
-        label: cape.label.trim().into(),
-        hint: cape.hint.as_str().into(),
-        locked: cape.locked.as_str().into(),
-        about: cape.about.as_str().into(),
-        order: cape.order,
-        key: format!("mako-cape-{texture}").into(),
-        png: png.into(),
-        hd,
-        meta,
-    };
-    Some((cape.item.clone(), art))
+    }
+}
+
+fn model_item(
+    cape: &Cape,
+    get: &mut impl FnMut(&str, u64) -> Result<Vec<u8>>,
+) -> Option<ModelItem> {
+    let geometry = cape.model.as_ref()?.sha256.as_str();
+    let texture = cape.model_texture.as_ref()?.sha256.as_str();
+    let attach = Attach::from_name(cape.attach.as_deref()?)?;
+    let art = get(texture, MAX_TEXTURE_BYTES).and_then(|png| {
+        let geometry = get(&format!("{geometry}{MODEL_SUFFIX}"), MAX_MODEL_BYTES)?;
+        crate::model_cosmetics::read_art(&geometry, &png, attach)
+    });
+    match art {
+        Ok((model, image)) => Some(ModelItem {
+            item: cape.item.as_str().into(),
+            label: cape.label.trim().into(),
+            hint: cape.hint.as_str().into(),
+            locked: cape.locked.as_str().into(),
+            about: cape.about.as_str().into(),
+            order: cape.order,
+            key: format!("mako-model-{texture}").into(),
+            attach,
+            over_armour: cape.over_armour,
+            model: Arc::new(model),
+            texture: Arc::new(image),
+            meta: item_meta(cape, cape.category.as_deref().unwrap_or_default()),
+        }),
+        Err(error) => {
+            log::info!("skipping the cosmetic {}: {error:#}", cape.item);
+            None
+        }
+    }
 }
 
 fn check_frames(bytes: &[u8]) -> Result<()> {
@@ -528,10 +597,11 @@ fn file(
     if let Some(bytes) = dir.and_then(|dir| cached_file(dir, sha, limit)) {
         return Ok(bytes);
     }
-    let bytes = download(client, &format!("{FILES_URL}{sha}.png"), limit)?;
+    let name = file_name(sha);
+    let bytes = download(client, &format!("{FILES_URL}{name}"), limit)?;
     ensure!(
-        sha256_hex(&bytes) == sha,
-        "{sha}.png does not match its SHA-256"
+        sha256_hex(&bytes) == bare_sha(sha),
+        "{name} does not match its SHA-256"
     );
     if let Some(dir) = dir
         && let Err(error) = write_atomic(&file_path(dir, sha), &bytes)
@@ -541,13 +611,25 @@ fn file(
     Ok(bytes)
 }
 
+fn bare_sha(name: &str) -> &str {
+    name.strip_suffix(MODEL_SUFFIX).unwrap_or(name)
+}
+
+fn file_name(sha: &str) -> String {
+    if sha.ends_with(MODEL_SUFFIX) {
+        sha.to_string()
+    } else {
+        format!("{sha}.png")
+    }
+}
+
 fn file_path(dir: &Path, sha: &str) -> PathBuf {
-    dir.join(FILES_DIR).join(format!("{sha}.png"))
+    dir.join(FILES_DIR).join(file_name(sha))
 }
 
 fn cached_file(dir: &Path, sha: &str, limit: u64) -> Option<Vec<u8>> {
     let bytes = read_limited(&file_path(dir, sha), limit)?;
-    (sha256_hex(&bytes) == sha).then_some(bytes)
+    (sha256_hex(&bytes) == bare_sha(sha)).then_some(bytes)
 }
 
 fn read_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -561,6 +643,8 @@ fn prune(dir: &Path, catalog: &Catalog) {
     let capes = catalog.capes.iter().flat_map(|cape| {
         std::iter::once(cape.texture.sha256.as_str())
             .chain(cape.hd.as_ref().map(|hd| hd.sha256.as_str()))
+            .chain(cape.model.as_ref().map(|file| file.sha256.as_str()))
+            .chain(cape.model_texture.as_ref().map(|file| file.sha256.as_str()))
     });
     let collections = catalog
         .collections
@@ -578,7 +662,10 @@ fn prune(dir: &Path, catalog: &Catalog) {
     };
     for file in files.flatten() {
         let name = file.file_name();
-        let Some(sha) = name.to_str().and_then(|name| name.strip_suffix(".png")) else {
+        let Some(sha) = name.to_str().and_then(|name| {
+            name.strip_suffix(".png")
+                .or_else(|| name.strip_suffix(MODEL_SUFFIX))
+        }) else {
             continue;
         };
         if valid_sha(sha)
@@ -828,5 +915,104 @@ mod tests {
     fn the_catalog_address_is_https() {
         assert!(CATALOG_URL.starts_with("https://"));
         assert!(FILES_URL.starts_with("https://") && FILES_URL.ends_with('/'));
+    }
+
+    const HAT_GEOMETRY: &str = r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.t","texture_width":32,"texture_height":32},"bones":[{"name":"hat","cubes":[{"origin":[-4,32,-4],"size":[8,2,8],"uv":[0,0]}]}]}]}"#;
+    const WIDE_GEOMETRY: &str = r#"{"format_version":"1.12.0","minecraft:geometry":[{"description":{"identifier":"geometry.t","texture_width":16,"texture_height":16},"bones":[{"name":"hat","cubes":[{"origin":[-4,32,-4],"size":[8,2,8],"uv":[0,0]}]}]}]}"#;
+
+    fn hat_png() -> Vec<u8> {
+        let image = mako_assets::Image {
+            width: 32,
+            height: 32,
+            rgba: vec![255; 32 * 32 * 4],
+        };
+        mako_assets::encode_png(&image).unwrap()
+    }
+
+    fn hat_entry(item: &str, attach: &str, category: &str, geometry: &str) -> String {
+        let texture = sha256_hex(&hat_png());
+        let model = sha256_hex(geometry.as_bytes());
+        format!(
+            r#"{{"item":"{item}","label":"Hat","hint":"h","locked":"l","about":"a","order":5,"texture":{{"sha256":"{texture}"}},"category":"{category}","attach":"{attach}","model":{{"sha256":"{model}"}},"model_texture":{{"sha256":"{texture}"}}}}"#
+        )
+    }
+
+    fn model_files(geometry: &'static str) -> impl FnMut(&str, u64) -> Result<Vec<u8>> {
+        let png = hat_png();
+        let texture = sha256_hex(&png);
+        let model = format!("{}.json", sha256_hex(geometry.as_bytes()));
+        move |name: &str, limit: u64| {
+            let bytes = if name == texture {
+                png.clone()
+            } else if name == model {
+                geometry.as_bytes().to_vec()
+            } else {
+                anyhow::bail!("missing {name}")
+            };
+            ensure!(bytes.len() as u64 <= limit, "too large");
+            Ok(bytes)
+        }
+    }
+
+    #[test]
+    fn model_items_load_beside_the_capes_with_their_geometry_and_texture() {
+        let raw = catalog(&hat_entry("test_hat", "head", "hat", HAT_GEOMETRY));
+        let loaded = load(&parse(raw.as_bytes()).unwrap(), model_files(HAT_GEOMETRY));
+        assert!(loaded.capes.is_empty());
+        let [hat] = loaded.models.as_slice() else {
+            panic!("expected one model item");
+        };
+        assert_eq!(&*hat.item, "test_hat");
+        assert_eq!(&*hat.label, "Hat");
+        assert_eq!(hat.attach, Attach::Head);
+        assert!(!hat.over_armour);
+        assert_eq!(hat.model.quads().len(), 6);
+        assert_eq!((hat.texture.width, hat.texture.height), (32, 32));
+        assert_eq!(&*hat.key, format!("mako-model-{}", sha256_hex(&hat_png())));
+        assert_eq!(&*hat.meta.category, "hat");
+    }
+
+    #[test]
+    fn inconsistent_model_fields_drop_the_entry() {
+        let entries = [
+            hat_entry("good", "head", "hat", HAT_GEOMETRY),
+            hat_entry("bad_attach", "nose", "hat", HAT_GEOMETRY),
+            hat_entry("as_cape", "head", "cape", HAT_GEOMETRY),
+            hat_entry("no_attach", "head", "hat", HAT_GEOMETRY).replace(r#""attach":"head","#, ""),
+            hat_entry("bad_sha", "head", "hat", HAT_GEOMETRY)
+                .replace(&sha256_hex(HAT_GEOMETRY.as_bytes()), "abc"),
+        ];
+        let parsed = parse(catalog(&entries.join(",")).as_bytes()).unwrap();
+        let items: Vec<&str> = parsed.capes.iter().map(|c| c.item.as_str()).collect();
+        assert_eq!(items, ["good"]);
+    }
+
+    #[test]
+    fn a_model_with_missing_or_mismatched_files_is_skipped() {
+        let raw = catalog(&hat_entry("wide", "head", "hat", WIDE_GEOMETRY));
+        let parsed = parse(raw.as_bytes()).unwrap();
+        assert!(load(&parsed, model_files(WIDE_GEOMETRY)).models.is_empty());
+        let raw = catalog(&hat_entry("lost", "head", "hat", HAT_GEOMETRY));
+        let parsed = parse(raw.as_bytes()).unwrap();
+        assert!(load(&parsed, files()).models.is_empty());
+    }
+
+    #[test]
+    fn geometry_files_are_cached_pruned_and_named_by_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let geometry = format!("{}.json", sha256_hex(HAT_GEOMETRY.as_bytes()));
+        let stale = format!("{}.json", "2".repeat(64));
+        assert!(file_path(dir.path(), &geometry).ends_with(&geometry));
+        write_atomic(&file_path(dir.path(), &geometry), HAT_GEOMETRY.as_bytes()).unwrap();
+        write_atomic(&file_path(dir.path(), &stale), b"{}").unwrap();
+        assert_eq!(
+            cached_file(dir.path(), &geometry, MAX_MODEL_BYTES).as_deref(),
+            Some(HAT_GEOMETRY.as_bytes())
+        );
+        assert!(cached_file(dir.path(), &stale, MAX_MODEL_BYTES).is_none());
+        let raw = catalog(&hat_entry("kept", "head", "hat", HAT_GEOMETRY));
+        prune(dir.path(), &parse(raw.as_bytes()).unwrap());
+        assert!(file_path(dir.path(), &geometry).exists());
+        assert!(!file_path(dir.path(), &stale).exists());
     }
 }

@@ -121,11 +121,12 @@ pub struct Creator {
     pub items: Arc<[Arc<str>]>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalog {
     pub capes: Vec<(String, CapeArt)>,
     pub collections: Vec<Collection>,
     pub creators: Vec<Creator>,
+    pub models: Vec<crate::model_cosmetics::ModelItem>,
 }
 
 struct Builtin {
@@ -361,6 +362,7 @@ pub fn valid_item(item: &str) -> bool {
 }
 
 pub fn apply_catalog(catalog: Catalog) {
+    crate::model_cosmetics::apply(catalog.models);
     let entries: Vec<Entry> = catalog
         .capes
         .into_iter()
@@ -902,6 +904,7 @@ mod tests {
             capes: Vec::new(),
             collections: vec![collection.clone()],
             creators: vec![creator.clone()],
+            models: Vec::new(),
         });
         assert_eq!(&*collections(), [collection]);
         assert_eq!(&*creators(), [creator]);

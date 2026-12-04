@@ -1885,6 +1885,86 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     Ok(())
 }
 
+const HATS_DIR: &str = "brand/cosmetics/hats";
+const HATS_PER_SHOT: usize = 3;
+
+struct HatShot {
+    side: bool,
+    group: usize,
+}
+
+fn hat_shot(name: Option<&str>) -> Option<HatShot> {
+    let (view, group) = name?.strip_prefix("hats-")?.split_once('-')?;
+    let side = match view {
+        "front" => false,
+        "side" => true,
+        _ => return None,
+    };
+    let group = usize::from(group.bytes().next()?.checked_sub(b'a')?);
+    Some(HatShot { side, group })
+}
+
+fn hats_scene(renderer: &mut Renderer, shot: &HatShot, textured: bool) -> Result<()> {
+    let dir = std::env::var_os("MAKO_HATS_DIR").map_or_else(
+        || std::path::PathBuf::from(HATS_DIR),
+        std::path::PathBuf::from,
+    );
+    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("geometry.json").is_file())
+        .collect();
+    folders.sort();
+    let group = folders
+        .chunks(HATS_PER_SHOT)
+        .nth(shot.group)
+        .unwrap_or_default();
+    let mut worn = Vec::new();
+    for (index, folder) in group.iter().enumerate() {
+        let read = |name: &str| {
+            std::fs::read(folder.join(name))
+                .with_context(|| format!("cannot read {}/{name}", folder.display()))
+        };
+        let item: serde_json::Value = serde_json::from_slice(&read("item.json")?)?;
+        let attach = item["attach"]
+            .as_str()
+            .and_then(mako_render::Attach::from_name)
+            .context("item.json needs a valid attach")?;
+        let (model, image) = crate::model_cosmetics::read_art(
+            &read("geometry.json")?,
+            &read("texture.png")?,
+            attach,
+        )?;
+        let texture = u16::try_from(index)?;
+        anyhow::ensure!(
+            renderer.set_cosmetic_texture(texture, &image),
+            "cannot upload the texture of {}",
+            folder.display()
+        );
+        worn.push(mako_render::WornModel {
+            model: Arc::new(model),
+            texture,
+            over_armour: item["over_armour"].as_bool().unwrap_or(false),
+        });
+    }
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let yaw = if shot.side { 90.0 } else { 180.0 };
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for (index, item) in worn.into_iter().enumerate() {
+        let at = Vec3::new(x + (index as f32 - 1.0) * 1.1, y, z + 2.6);
+        mesh.wear(item);
+        mesh.player(&snapshot_player(
+            at,
+            yaw,
+            SkinModel::Classic,
+            (None, None),
+            textured,
+        ));
+    }
+    Ok(())
+}
+
 fn particle_scene(
     renderer: &mut Renderer,
     atlas: &mako_assets::BlockAtlas,
@@ -3465,6 +3545,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         Some("players" | "players-slim" | "players-sleeping" | "nametag-mod")
     ) {
         push_players(&mut renderer, scene, textured)?;
+    }
+    if let Some(shot) = hat_shot(scene.name) {
+        hats_scene(&mut renderer, &shot, textured)?;
     }
     if scene.name == Some("nametag-mod") {
         nametag_scene(&mut renderer, &font);

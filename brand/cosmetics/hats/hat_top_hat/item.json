@@ -1,0 +1,17 @@
+{
+  "item": "hat_top_hat",
+  "label": "Top Hat",
+  "hint": "Very fancy. A blue band, of course",
+  "locked": "Buy it in the Store",
+  "about": "A tall black top hat with a blue band and a gold buckle.",
+  "order": 120,
+  "tags": [
+    "fancy",
+    "blue"
+  ],
+  "source": "coins",
+  "price_coins": 600,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}
