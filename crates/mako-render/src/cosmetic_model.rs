@@ -695,10 +695,10 @@ mod tests {
     #[test]
     fn the_shipped_hats_parse_and_rise_above_the_head() {
         let hats = shipped!(
-            "hat_shark_beanie" => (64, 32),
-            "hat_gold_crown" => (32, 32),
+            "hat_shark_beanie" => (64, 64),
+            "hat_gold_crown" => (64, 64),
             "hat_top_hat" => (64, 64),
-            "hat_halo" => (16, 16),
+            "hat_halo" => (64, 64),
             "hat_tricorn" => (64, 64),
             "hat_winter" => (64, 64),
         );
