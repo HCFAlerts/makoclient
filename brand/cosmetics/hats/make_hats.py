@@ -4,7 +4,9 @@
 Run: py -I brand/cosmetics/hats/make_hats.py   (needs Pillow)
 
 Geometry is Bedrock format 1.12.0 in the Bedrock player's space: y up, feet at 0, head cube at y 24..32, front at -z.
-Cubes use box UV (a texture region each) or per-face UV pointing at one-pixel colour swatches in the last row.
+Every cube uses box UV into one 64 x 64 texture. Cubes of the same size may share a texture region (`like`).
+Textures are shaded by hand-made colour ramps: light from the top left, a darker underside, dark lines where parts
+meet, and single bright pixels on metal and gems.
 """
 
 import json
@@ -16,11 +18,17 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FACES = ("north", "south", "west", "east", "up", "down")
+SIDES = ("north", "south", "west", "east")
+SIZE = 64
 
 
 def rgb(text):
     text = text.lstrip("#")
     return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16), 255)
+
+
+def ramp(*texts):
+    return [rgb(t) for t in texts]
 
 
 def mul(color, factor):
@@ -35,51 +43,51 @@ def num(value):
     return int(value) if float(value).is_integer() else round(float(value), 4)
 
 
+GOLD = ramp("#3d2200", "#7a4a00", "#bf8206", "#f2b91c", "#ffdf66", "#fff4b8")
+BLUE = ramp("#0a2048", "#133a74", "#1f5fae", "#3a8fe6", "#86c6ff")
+WHITE = ramp("#6f84a6", "#a9bad3", "#dbe6f4", "#f6faff", "#ffffff")
+RUBY = ramp("#3d040e", "#7e0f22", "#c82640", "#ff6478", "#ffd2d8")
+SAPPHIRE = ramp("#071440", "#12318c", "#2c62dc", "#6ea4ff", "#d4e6ff")
+FELT = ramp("#07070d", "#12121b", "#1e1e2b", "#323246", "#54546f")
+BROWN_FELT = ramp("#0f0b09", "#1d1612", "#2e231c", "#46372c", "#6a5646")
+RED = ramp("#3a0a14", "#6e1422", "#a82434", "#d44858", "#f58a94")
+CREAM = ramp("#6b5c42", "#a79773", "#d6c9a4", "#f0e6c8", "#fffbea")
+SATIN = ramp("#0b1d4a", "#153f8f", "#2a68d0", "#5a9cf2", "#cfe6ff")
+
+BAYER = ((0.125, 0.625), (0.875, 0.375))
+LIGHT = {"up": 0.86, "north": 0.62, "west": 0.54, "east": 0.36, "south": 0.28, "down": 0.08}
+
+
 class Atlas:
-    def __init__(self, width, height):
-        self.w, self.h = width, height
-        self.img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    def __init__(self):
+        self.img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
         self.x = self.y = self.row = 0
-        self.swatches = {}
 
     def box(self, w, h, d):
         bw, bh = 2 * (d + w), d + h
-        if self.x + bw > self.w:
+        if self.x + bw > SIZE:
             self.x, self.y, self.row = 0, self.y + self.row, 0
-        if self.x + bw > self.w or self.y + bh > self.h - 1:
-            raise ValueError("the texture is too small")
+        if self.x + bw > SIZE or self.y + bh > SIZE:
+            raise ValueError("the texture is full")
         pos = (self.x, self.y)
         self.x += bw
         self.row = max(self.row, bh)
         return pos
 
-    def swatch(self, color):
-        if color not in self.swatches:
-            x = len(self.swatches)
-            if x >= self.w:
-                raise ValueError("too many swatches")
-            self.img.putpixel((x, self.h - 1), color)
-            self.swatches[color] = (x, self.h - 1)
-        return self.swatches[color]
-
 
 class Cube:
-    def __init__(self, atlas, origin, size, inflate=0.0, faces=None, at=None):
+    def __init__(self, atlas, origin, size, inflate=0.0, like=None):
         self.origin, self.size, self.inflate = origin, size, inflate
-        self.atlas = atlas
-        if faces is None:
-            assert all(float(v).is_integer() for v in size), size
-            w, h, d = (int(v) for v in size)
-            self.uv = at if at is not None else atlas.box(w, h, d)
-            self.swatches = None
+        self.atlas, self.like = atlas, like
+        assert all(float(v).is_integer() for v in size), size
+        w, h, d = (int(v) for v in size)
+        if like is not None:
+            assert tuple(like.size) == tuple(size), (like.size, size)
+            self.uv = like.uv
         else:
-            self.uv = None
-            self.swatches = {face: atlas.swatch(faces[face]) for face in FACES}
+            self.uv = atlas.box(w, h, d)
 
     def region(self, face):
-        if self.uv is None:
-            x, y = self.swatches[face]
-            return (x, y, 1, 1)
         u, v = self.uv
         w, h, d = (int(s) for s in self.size)
         return {
@@ -91,79 +99,117 @@ class Cube:
             "down": (u + d + w, v, w, d),
         }[face]
 
-    def paint(self, fn, faces=FACES):
-        for face in faces:
-            x0, y0, w, h = self.region(face)
-            for j in range(h):
-                for i in range(w):
-                    self.atlas.img.putpixel((x0 + i, y0 + j), fn(face, i, j, w, h))
+    def put(self, face, i, j, color):
+        x0, y0, w, h = self.region(face)
+        if 0 <= i < w and 0 <= j < h:
+            self.atlas.img.putpixel((x0 + i, y0 + j), color)
+
+    def rect(self, face, i, j, w, h, color):
+        for b in range(h):
+            for a in range(w):
+                self.put(face, i + a, j + b, color)
 
     def json(self):
         out = {"origin": [num(v) for v in self.origin], "size": [num(v) for v in self.size]}
         if self.inflate:
             out["inflate"] = num(self.inflate)
-        if self.uv is None:
-            out["uv"] = {
-                face: {"uv": list(self.swatches[face]), "uv_size": [1, 1]} for face in FACES
-            }
-        else:
-            out["uv"] = list(self.uv)
+        out["uv"] = list(self.uv)
         return out
 
 
-def solid(atlas, origin, size, top, side, bottom=None, inflate=0.0):
-    bottom = bottom or mul(side, 0.7)
-    faces = {face: side for face in FACES}
-    faces["up"], faces["down"] = top, bottom
-    return Cube(atlas, origin, size, inflate, faces)
+def pick(colors, level, x, y):
+    n = len(colors)
+    v = min(max(level, 0.0), 1.0) * (n - 1)
+    return colors[min(n - 1, round(v))]
 
 
-def speckle(base, rng, amount):
-    return mul(base, 1.0 + rng.uniform(-amount, amount))
+def mat(cube, colors, pattern=None, ao=True, rim=True, shift=0.0):
+    """Shades every face with a colour ramp: top left lit, bottom and right dark, dark line along the lower edge."""
+    if cube.like is not None:
+        return
+    for face in FACES:
+        x0, y0, w, h = cube.region(face)
+        for j in range(h):
+            for i in range(w):
+                fx = i / max(1, w - 1)
+                fy = j / max(1, h - 1)
+                level = LIGHT[face] + shift
+                if face in ("up", "down"):
+                    level += 0.16 * (1 - fx) * (1 - fy)
+                    if face == "up" and (i == 0 or j == 0):
+                        level += 0.08
+                    if i == w - 1 or j == h - 1:
+                        level -= 0.1
+                else:
+                    level += 0.16 * (1 - fy) + 0.08 * (1 - fx)
+                    if rim and j == 0:
+                        level += 0.14
+                    if ao and h > 1 and j == h - 1:
+                        level -= 0.26
+                    if w > 1 and i == w - 1:
+                        level -= 0.08
+                if pattern is not None:
+                    result = pattern(face, i, j, w, h, level)
+                    if isinstance(result, tuple):
+                        cube.atlas.img.putpixel((x0 + i, y0 + j), result)
+                        continue
+                    level = result
+                cube.atlas.img.putpixel((x0 + i, y0 + j), pick(colors, level, i, j))
 
 
-def facing(face, color):
-    return mul(color, {"up": 1.1, "down": 0.65}.get(face, 1.0))
-
-
-def knit(light, mid, dark):
-    def fn(face, i, j, w, h):
-        v = (i + 2 * (j % 2)) % 4
-        color = light if v < 2 else mid
-        if j % 2 == 1 and v == 3:
-            color = dark
-        return facing(face, color)
+def rib(delta=0.2):
+    def fn(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level
+        return level + (delta if i % 2 == 0 else -delta * 0.7)
 
     return fn
 
 
-def felt(base, highlight, seed):
+def knit(delta=0.12):
+    def fn(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level + (delta * 0.5 if (i + j) % 2 == 0 else -delta * 0.5)
+        v = (i + j) % 2
+        return level + (delta if v == 0 else -delta) - (0.05 if j % 2 else 0)
+
+    return fn
+
+
+def cable(delta=0.16):
+    def fn(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level + (delta * 0.5 if (i + j) % 2 == 0 else -delta * 0.5)
+        x, y = i % 4, j % 4
+        if x == 3:
+            return level - 0.3
+        strand = (x - y) % 4 in (0, 1)
+        return level + (delta if strand else -delta * 0.6)
+
+    return fn
+
+
+def fluff(seed, spread=0.28):
     rng = random.Random(seed)
 
-    def fn(face, i, j, w, h):
-        color = speckle(base, rng, 0.07)
-        edge = i in (0, w - 1) or j in (0, h - 1)
-        if edge:
-            color = mix(color, highlight, 0.35)
-        return facing(face, color)
+    def fn(face, i, j, w, h, level):
+        return level + rng.uniform(-spread, spread)
 
     return fn
 
 
-def plate(light, mid, dark, seed):
-    rng = random.Random(seed)
-
-    def fn(face, i, j, w, h):
-        t = j / max(1, h - 1)
-        color = mix(light, dark, t) if face not in ("up", "down") else mid
-        color = speckle(color, rng, 0.04)
-        if j == 0 and face not in ("up", "down"):
-            color = mix(color, light, 0.5)
-        if face == "up":
-            color = mix(light, mid, 0.3)
-        return color
-
-    return fn
+def gem(cube, face, x, y, w, h, colors):
+    cube.rect(face, x, y, w, h, colors[2])
+    cube.rect(face, x, y + h - 1, w, 1, colors[1])
+    cube.rect(face, x, y, w, 1, colors[3])
+    cube.put(face, x, y, colors[4])
+    cube.put(face, x + w - 1, y + h - 1, colors[0])
+    for a in range(-1, w + 1):
+        cube.put(face, x + a, y - 1, GOLD[4])
+        cube.put(face, x + a, y + h, GOLD[1])
+    for b in range(h):
+        cube.put(face, x - 1, y + b, GOLD[3])
+        cube.put(face, x + w, y + b, GOLD[1])
 
 
 def save_hat(folder, atlas, cubes, item, bone):
@@ -175,15 +221,13 @@ def save_hat(folder, atlas, cubes, item, bone):
             {
                 "description": {
                     "identifier": "geometry.mako." + item["item"],
-                    "texture_width": atlas.w,
-                    "texture_height": atlas.h,
+                    "texture_width": SIZE,
+                    "texture_height": SIZE,
                     "visible_bounds_width": 3,
                     "visible_bounds_height": 3,
                     "visible_bounds_offset": [0, 1.5, 0],
                 },
-                "bones": [
-                    {"name": bone, "pivot": [0, 32, 0], "cubes": [c.json() for c in cubes]}
-                ],
+                "bones": [{"name": bone, "pivot": [0, 32, 0], "cubes": [c.json() for c in cubes]}],
             }
         ],
     }
@@ -198,289 +242,336 @@ def save_hat(folder, atlas, cubes, item, bone):
 
 
 def shark_beanie():
-    atlas = Atlas(64, 32)
-    blue, mid, dark = rgb("#58a8f0"), rgb("#2f80d4"), rgb("#1f5aa6")
-    cuff = Cube(atlas, (-4, 29, -4), (8, 3, 8), 0.75)
-    dome = Cube(atlas, (-4, 32, -4), (8, 2, 8), 0.6)
-    knob = Cube(atlas, (-2, 34, -2), (4, 1, 4), 0.3)
+    a = Atlas()
+    cuff = Cube(a, (-4, 29, -4), (8, 3, 8), 0.9)
+    body = Cube(a, (-4, 32, -4), (8, 3, 8), 0.65)
+    mid = Cube(a, (-3, 35, -3), (6, 1, 6), 0.5)
+    top = Cube(a, (-2, 36, -2), (4, 1, 4), 0.35)
     fins = [
-        Cube(atlas, (-0.5, 34.5, -3), (1, 2, 6)),
-        Cube(atlas, (-0.5, 36.5, -1), (1, 2, 4)),
-        Cube(atlas, (-0.5, 38.5, 1), (1, 2, 2)),
-        Cube(atlas, (-0.5, 40.5, 2), (1, 1, 1)),
+        Cube(a, (-1, 36.5, -3), (2, 2, 7)),
+        Cube(a, (-1, 38.5, -1), (2, 2, 5)),
+        Cube(a, (-1, 40.5, 1), (2, 2, 3)),
+        Cube(a, (-1, 42.5, 3), (2, 1, 2)),
     ]
-    cuff.paint(knit(mul(blue, 1.08), blue, mid))
-    white = rgb("#f2f8ff")
+    mat(cuff, BLUE, rib(0.22))
 
-    def teeth(face, i, j, w, h):
-        base = knit(mul(blue, 1.08), blue, mid)(face, i, j, w, h)
-        if face not in ("up", "down") and j == h - 1 and i % 2 == 0:
-            return white
-        if face not in ("up", "down") and j == h - 2 and i % 2 == 0:
-            return mix(white, blue, 0.35)
-        return base
+    def teeth(face, i, j, w, h, level):
+        if face == "north":
+            if j == h - 2 or (j == h - 1 and i % 2 == 0):
+                return pick(WHITE, level + 0.2, i, j)
+            if j == h - 1:
+                return pick(BLUE, level - 0.15, i, j)
+        return rib(0.22)(face, i, j, w, h, level)
 
-    cuff.paint(teeth)
-    dome.paint(knit(blue, mid, dark))
-    knob.paint(knit(mul(blue, 1.15), blue, mid))
-    rng = random.Random(7)
+    mat(cuff, BLUE, teeth)
+    mat(body, BLUE, knit(0.07), ao=True)
+    mat(mid, BLUE, knit(0.06), shift=0.05)
+    mat(top, BLUE, knit(0.05), shift=0.1)
+    for n, fin in enumerate(fins):
+        def skin(face, i, j, w, h, level, n=n):
+            if face in ("west", "east"):
+                level += 0.14
+                if i == 0:
+                    level += 0.2
+                if j in (3, 4) and i in (2, 3) and n == 0:
+                    level -= 0.45
+                if j == 4 and i in (4, 5) and n == 0:
+                    level -= 0.45
+            return level
 
-    def fin(face, i, j, w, h):
-        t = j / max(1, h - 1)
-        color = mix(rgb("#8fc2f2"), rgb("#3c78bd"), t)
-        if face in ("north", "south", "up", "down"):
-            color = rgb("#2d66ac")
-        if face in ("west", "east") and j == 0:
-            color = rgb("#d9ecff")
-        if face in ("west", "east") and i == w - 1:
-            color = mul(color, 0.82)
-        return speckle(color, rng, 0.04)
-
-    for f in fins:
-        f.paint(fin)
+        mat(fin, BLUE, skin, shift=0.08)
+    fins[0].put("west", 0, 0, WHITE[4])
+    fins[3].put("up", 0, 0, WHITE[4])
+    body.put("north", 1, 0, WHITE[3])
     item = {
         "item": "hat_shark_beanie",
         "label": "Shark Fin Beanie",
         "hint": "The Mako shark fin, on your head",
         "locked": "Buy it in the Store",
-        "about": "A blue knit beanie with a white tooth edge and a shark fin on top. Mako is a shark, after all.",
+        "about": "A blue ribbed beanie with a folded cuff, white teeth along the edge and a curved shark fin on top. Mako is a shark, after all.",
         "order": 100,
         "tags": ["mako", "blue"],
         "source": "coins",
         "price_coins": 700,
     }
-    return atlas, [cuff, dome, knob, *fins], item
+    return a, [cuff, body, mid, top, *fins], item
 
 
 def gold_crown():
-    atlas = Atlas(32, 32)
-    light, mid, dark = rgb("#ffe27a"), rgb("#f2b705"), rgb("#a86a00")
-    front = Cube(atlas, (-4.5, 32, -4.5), (9, 3, 1))
-    back = Cube(atlas, (-4.5, 32, 3.5), (9, 3, 1))
-    left = Cube(atlas, (3.5, 32, -3.5), (1, 3, 7))
-    right = Cube(atlas, (-4.5, 32, -3.5), (1, 3, 7))
-    for cube, seed in ((front, 1), (back, 2), (left, 3), (right, 4)):
-        cube.paint(plate(light, mid, dark, seed))
-    tip, side = mul(light, 1.0), mid
-    prongs = []
-
-    def prong(x, z, height):
-        prongs.append(solid(atlas, (x, 35, z), (1, height, 1), tip, side, dark))
-
-    for z in (-4.5, 3.5):
-        prong(-4.5, z, 2)
-        prong(-0.5, z, 3)
-        prong(3.5, z, 2)
-    prong(3.5, -0.5, 2)
-    prong(-4.5, -0.5, 2)
-    ruby = (rgb("#ff7a86"), rgb("#d4202f"), rgb("#8f1020"))
-    sapphire = (rgb("#8fc5ff"), rgb("#2f6fd0"), rgb("#1c3f8a"))
-    gems = [
-        solid(atlas, (-0.5, 33.2, -5), (1, 1, 0.5), *ruby),
-        solid(atlas, (-0.5, 33.2, 4.5), (1, 1, 0.5), *ruby),
-        solid(atlas, (4.5, 33.2, -0.5), (0.5, 1, 1), *sapphire),
-        solid(atlas, (-5, 33.2, -0.5), (0.5, 1, 1), *sapphire),
+    a = Atlas()
+    front = Cube(a, (-5, 32, -5), (10, 4, 1))
+    back = Cube(a, (-5, 32, 4), (10, 4, 1))
+    left = Cube(a, (4, 32, -4), (1, 4, 8))
+    right = Cube(a, (-5, 32, -4), (1, 4, 8))
+    tall_fb = [Cube(a, (-1, 36, -5), (2, 3, 1)), Cube(a, (-1, 36, 4), (2, 3, 1), like=None)]
+    tall_lr = [Cube(a, (4, 36, -1), (1, 3, 2)), Cube(a, (-5, 36, -1), (1, 3, 2), like=None)]
+    corner0 = Cube(a, (-5, 36, -5), (1, 2, 1))
+    corners = [
+        corner0,
+        Cube(a, (4, 36, -5), (1, 2, 1), like=corner0),
+        Cube(a, (-5, 36, 4), (1, 2, 1), like=corner0),
+        Cube(a, (4, 36, 4), (1, 2, 1), like=corner0),
     ]
+    ruby = Cube(a, (-0.5, 39, -5), (1, 1, 1))
+    sapphire = Cube(a, (-0.5, 39, 4), (1, 1, 1))
+    pearls = [Cube(a, (x, 38, z), (1, 1, 1)) for x, z in ((-5, -5), (4, -5), (-5, 4), (4, 4))]
+
+    def engraved(face, i, j, w, h, level):
+        if face in SIDES and j == 1 and i % 3 == 1:
+            return level - 0.3
+        return level
+
+    for wall in (front, back, left, right):
+        mat(wall, GOLD, engraved)
+    for cube in (*tall_fb, *tall_lr, *corners):
+        mat(cube, GOLD, rim=True, ao=False)
+    mat(ruby, RUBY, ao=False, shift=-0.1)
+    mat(sapphire, SAPPHIRE, ao=False, shift=-0.1)
+    for pearl in pearls:
+        mat(pearl, WHITE, ao=False, shift=-0.1)
+    gem(front, "north", 3, 1, 4, 2, RUBY)
+    gem(back, "south", 3, 1, 4, 2, RUBY)
+    gem(left, "east", 2, 1, 4, 2, SAPPHIRE)
+    gem(right, "west", 2, 1, 4, 2, SAPPHIRE)
+    for wall in (front, back):
+        for face in ("north", "south"):
+            wall.put(face, 0, 1, GOLD[5])
+            wall.put(face, 9, 1, GOLD[5])
+    ruby.put("north", 0, 0, RUBY[4])
+    sapphire.put("south", 0, 0, SAPPHIRE[4])
+    corner0.put("north", 0, 0, GOLD[5])
     item = {
         "item": "hat_gold_crown",
         "label": "Gold Crown",
         "hint": "Small, shiny and very royal",
         "locked": "Buy it in the Store",
-        "about": "A small gold crown with a ruby at the front and sapphires on the sides.",
+        "about": "A gold crown with a band, eight points, a ruby and sapphires set into it and pearl tips.",
         "order": 110,
         "tags": ["gold", "royal"],
         "source": "coins",
         "price_coins": 900,
     }
-    return atlas, [front, back, left, right, *prongs, *gems], item
+    return a, [front, back, left, right, *tall_fb, *tall_lr, *corners, ruby, sapphire, *pearls], item
 
 
 def top_hat():
-    atlas = Atlas(64, 64)
-    base, edge = rgb("#2a2a38"), rgb("#6a6a82")
-    brim = Cube(atlas, (-6, 32.75, -6), (12, 1, 12))
-    crown = Cube(atlas, (-4, 33.75, -4), (8, 7, 8))
-    band = Cube(atlas, (-4, 33.75, -4), (8, 2, 8), 0.25)
-    lip = Cube(atlas, (-4, 40.75, -4), (8, 1, 8), 0.25)
-    brim.paint(felt(base, edge, 11))
-    crown.paint(felt(base, edge, 12))
-    lip.paint(felt(mul(base, 1.25), edge, 13))
-    blue, blue_dark, blue_light = rgb("#2d6fd0"), rgb("#1c4a96"), rgb("#6fa8f0")
-    gold, gold_dark = rgb("#f2b705"), rgb("#8a5a00")
+    a = Atlas()
+    brim = Cube(a, (-6, 32.75, -6), (12, 1, 12))
+    lip_fb = Cube(a, (-6, 33.75, -6), (12, 1, 1))
+    lip_fb2 = Cube(a, (-6, 33.75, 5), (12, 1, 1), like=lip_fb)
+    lip_lr = Cube(a, (5, 33.75, -5), (1, 1, 10))
+    lip_lr2 = Cube(a, (-6, 33.75, -5), (1, 1, 10), like=lip_lr)
+    crown = Cube(a, (-4, 33.75, -4), (8, 6, 8), 0.1)
+    flare = Cube(a, (-4, 39.75, -4), (8, 2, 8), 0.35)
+    band = Cube(a, (-4, 33.75, -4), (8, 2, 8), 0.4)
+    buckle = Cube(a, (-1.5, 33.75, -5.2), (3, 2, 1))
 
-    def ribbon(face, i, j, w, h):
-        color = blue_light if j == 0 else (blue_dark if j == h - 1 else blue)
-        if face == "north" and j in (0, 1) and 3 <= i <= 4:
-            color = gold if (i in (3, 4) and j in (0, 1)) else color
-            if i in (3, 4) and j in (0, 1) and (i, j) in ((3, 0), (4, 1)):
-                color = gold_dark
-        return facing(face, color)
+    def sheen(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level
+        if (i + 3 * j) % 9 in (0, 1):
+            return level + 0.12
+        return level
 
-    band.paint(ribbon)
+    mat(brim, FELT, sheen, shift=-0.16)
+    for lip in (lip_fb, lip_lr):
+        mat(lip, FELT, shift=-0.08)
+    mat(crown, FELT, sheen, shift=-0.1)
+    mat(flare, FELT, shift=-0.1)
+
+    def satin(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level
+        if (2 * i + 3 * j) % 11 in (0, 1):
+            return level + 0.42
+        return level + 0.05
+
+    mat(band, SATIN, satin, ao=True)
+    mat(buckle, GOLD)
+    buckle.rect("north", 1, 0, 1, 2, GOLD[0])
+    buckle.put("north", 0, 0, GOLD[5])
+    buckle.put("north", 2, 1, GOLD[1])
+    for x in range(2, 6):
+        crown.put("north", x, 5, mul(FELT[1], 0.9))
     item = {
         "item": "hat_top_hat",
         "label": "Top Hat",
         "hint": "Very fancy. A blue band, of course",
         "locked": "Buy it in the Store",
-        "about": "A tall black top hat with a blue band and a gold buckle.",
+        "about": "A tall black top hat with a flared brim, a satin blue band and a gold buckle.",
         "order": 120,
         "tags": ["fancy", "blue"],
         "source": "coins",
         "price_coins": 600,
     }
-    return atlas, [brim, crown, band, lip], item
+    cubes = [brim, lip_fb, lip_fb2, lip_lr, lip_lr2, crown, flare, band, buckle]
+    return a, cubes, item
 
 
 def halo():
-    atlas = Atlas(16, 16)
-    top, side, bottom = rgb("#fff9c4"), rgb("#ffd84a"), rgb("#e0a21a")
-    y = 36
-    cubes = [
-        solid(atlas, (-3, y, -5), (6, 1, 1), top, side, bottom),
-        solid(atlas, (-3, y, 4), (6, 1, 1), top, side, bottom),
-        solid(atlas, (4, y, -3), (1, 1, 6), top, side, bottom),
-        solid(atlas, (-5, y, -3), (1, 1, 6), top, side, bottom),
-    ]
-    for x in (-4, 3):
-        for z in (-4, 3):
-            cubes.append(solid(atlas, (x, y, z), (1, 1, 1), top, side, bottom))
+    a = Atlas()
+    y = 37
+    front = Cube(a, (-3, y, -6), (6, 2, 1))
+    back = Cube(a, (-3, y, 5), (6, 2, 1), like=front)
+    left = Cube(a, (5, y, -3), (1, 2, 6))
+    right = Cube(a, (-6, y, -3), (1, 2, 6), like=left)
+    step = Cube(a, (3, y, -5), (2, 2, 1))
+    knee = Cube(a, (5, y, -4), (1, 2, 1))
+    ring = [front, back, left, right]
+    for sx in (1, -1):
+        for sz in (1, -1):
+            x0 = 3 if sx > 0 else -5
+            z0 = -5 if sz < 0 else 4
+            kx = 5 if sx > 0 else -6
+            kz = -4 if sz < 0 else 3
+            ring.append(Cube(a, (x0, y, z0), (2, 2, 1), like=step))
+            ring.append(Cube(a, (kx, y, kz), (1, 2, 1), like=knee))
+    spark = Cube(a, (-0.5, y + 3, -7), (1, 1, 1))
+    sparks = [spark]
+    for x, z in ((6.5, 0), (-7.5, 1), (0, 6.5)):
+        sparks.append(Cube(a, (x, y + 2.5, z), (1, 1, 1), like=spark))
+
+    def glow(face, i, j, w, h, level):
+        if face in SIDES and j == 0:
+            level += 0.08
+        return level
+
+    for cube in (front, left, step, knee):
+        mat(cube, GOLD, glow, ao=True, rim=True, shift=-0.12)
+    front.put("north", 1, 0, GOLD[5])
+    front.put("north", 2, 0, GOLD[5])
+    left.put("west", 5, 0, GOLD[5])
+    step.put("north", 0, 0, GOLD[5])
+    mat(spark, GOLD, ao=False, shift=0.15)
     item = {
         "item": "hat_halo",
         "label": "Halo",
         "hint": "A glowing ring above your head",
         "locked": "Buy it in the Store",
-        "about": "A golden ring that floats above your head. It does not fall off when you do.",
+        "about": "A ring of golden segments that floats above your head, with four little sparks. It does not fall off when you do.",
         "order": 130,
         "tags": ["gold", "glow", "floating"],
         "source": "coins",
         "price_coins": 800,
     }
-    return atlas, cubes, item
+    return a, [*ring, *sparks], item
 
 
 def tricorn():
-    atlas = Atlas(64, 64)
-    felt_base, felt_edge = rgb("#2b221d"), rgb("#4d3f35")
-    gold, gold_dark = rgb("#e0aa22"), rgb("#8a6410")
-    crown = Cube(atlas, (-4, 32, -4), (8, 4, 8), 0.75)
-    slabs = [
-        Cube(atlas, (-6, 31.75, -3), (12, 1, 9)),
-        Cube(atlas, (-3, 31.75, -5), (6, 1, 2)),
-        Cube(atlas, (-1, 31.75, -7), (2, 1, 2)),
-    ]
-    flaps = [
-        Cube(atlas, (5, 32.75, -3), (1, 3, 9)),
-        Cube(atlas, (-6, 32.75, -3), (1, 3, 9)),
-        Cube(atlas, (-5, 32.75, 5), (10, 3, 1)),
-    ]
-    crown.paint(felt(felt_base, felt_edge, 21))
-    white, black = rgb("#f0ece0"), rgb("#15110f")
-    skull = {
-        0: {2, 3, 4, 5, 6},
-        1: {2, 4, 6},
-        2: {3, 4, 5},
-        3: {2, 4, 6},
-    }
-    eyes = {(3, 1), (5, 1)}
-    base_fn = felt(felt_base, felt_edge, 22)
+    a = Atlas()
+    crown = Cube(a, (-4, 32, -4), (8, 5, 8), 0.75)
+    slab = Cube(a, (-6, 31.75, -3), (12, 1, 9))
+    slab2 = Cube(a, (-3, 31.75, -5), (6, 1, 2))
+    slab3 = Cube(a, (-1, 31.75, -7), (2, 1, 2))
+    side = Cube(a, (5.2, 32.75, -3), (1, 4, 9))
+    side2 = Cube(a, (-6.2, 32.75, -3), (1, 4, 9), like=side)
+    back = Cube(a, (-5, 32.75, 6.2), (10, 4, 1))
+    peak = Cube(a, (5.2, 36.75, 3), (1, 1, 3))
+    peak2 = Cube(a, (-6.2, 36.75, 3), (1, 1, 3), like=peak)
+    tip = Cube(a, (-1, 32.75, -7.2), (2, 2, 1))
+    band_gold = GOLD[1:5]
 
-    def emblem(face, i, j, w, h):
-        if face == "north":
-            if (i, j) in eyes:
-                return black
-            if i in skull.get(j, ()):
-                return white
-        return base_fn(face, i, j, w, h)
+    def hatband(face, i, j, w, h, level):
+        if face in SIDES and j >= h - 1:
+            return pick(band_gold, level + 0.05, i, j)
+        return level
 
-    crown.paint(emblem, faces=("north",))
-    for n, slab in enumerate(slabs):
-        slab.paint(felt(felt_base, felt_edge, 30 + n))
+    mat(crown, BROWN_FELT, hatband, ao=False)
+    white, black = WHITE[3], BROWN_FELT[0]
+    skull = {0: {2, 3, 4, 5}, 1: {2, 4, 5}, 2: {3, 4}}
+    for j, cols in skull.items():
+        for i in cols:
+            crown.put("north", i, j, white)
+    crown.put("north", 3, 1, black)
+    crown.put("north", 5, 1, black)
+    crown.put("north", 2, 0, WHITE[2])
+    crown.put("north", 1, 3, band_gold[3])
+    crown.put("north", 6, 3, band_gold[3])
+    for cube in (slab, slab2, slab3, tip):
+        mat(cube, BROWN_FELT, shift=-0.05)
 
-    def trimmed(face, i, j, w, h):
-        if face == "up" and (i in (0, w - 1) or j in (0, h - 1)):
-            return gold
-        if face in ("north", "south", "west", "east") and j == 0:
-            return gold
-        if face == "down":
-            return mul(felt_base, 0.6)
-        return felt(felt_base, felt_edge, 40 + i + j)(face, i, j, w, h)
+    def trim(face, i, j, w, h, level):
+        if face in SIDES and j == 0:
+            return pick(band_gold, level, i, j)
+        return level
 
-    for cube in flaps:
-        cube.paint(trimmed)
-    for slab in slabs:
-        slab.paint(
-            lambda face, i, j, w, h: gold_dark
-            if face == "up" and (i in (0, w - 1) or j in (0, h - 1))
-            else felt(felt_base, felt_edge, 50 + i * 3 + j)(face, i, j, w, h),
-            faces=("up",),
-        )
+    for cube in (side, back, peak):
+        mat(cube, BROWN_FELT, trim, shift=-0.05)
+    for cube in (slab, slab2, slab3):
+        for i in range(cube.size[0]):
+            cube.put("up", i, 0, band_gold[1])
+    side.put("east", 3, 2, RED[3])
+    side.put("east", 4, 2, RED[2])
+    side.put("east", 3, 3, band_gold[2])
+    side.put("east", 4, 3, band_gold[2])
     item = {
         "item": "hat_tricorn",
         "label": "Pirate Tricorn",
         "hint": "Three corners, one skull",
         "locked": "Buy it in the Store",
-        "about": "A black tricorn with gold trim and a skull on the front. Parrot not included.",
+        "about": "A dark tricorn with the brim folded up on three sides, a gold hatband and trim, and a skull on the front. Parrot not included.",
         "order": 140,
         "tags": ["pirate"],
         "source": "coins",
         "price_coins": 700,
     }
-    return atlas, [crown, *slabs, *flaps], item
+    cubes = [crown, slab, slab2, slab3, tip, side, side2, back, peak, peak2]
+    return a, cubes, item
 
 
 def winter_hat():
-    atlas = Atlas(64, 64)
-    red, red_light, red_dark = rgb("#c0303a"), rgb("#e0505a"), rgb("#8a1f28")
-    cream, cream_dark = rgb("#f4ead2"), rgb("#cdbf9c")
-    cuff = Cube(atlas, (-4, 29, -4), (8, 3, 8), 0.75)
-    body = Cube(atlas, (-4, 32, -4), (8, 4, 8), 0.65)
-    top = Cube(atlas, (-3, 36, -3), (6, 1, 6), 0.3)
-    pom = Cube(atlas, (-2, 37.3, -2), (4, 4, 4))
-    flaps = [
-        Cube(atlas, (4, 26, -2), (1, 4, 4)),
-        Cube(atlas, (-5, 26, -2), (1, 4, 4)),
+    a = Atlas()
+    cuff = Cube(a, (-4, 29, -4), (8, 3, 8), 0.9)
+    body = Cube(a, (-4, 32, -4), (8, 4, 8), 0.65)
+    mid = Cube(a, (-3, 36, -3), (6, 2, 6), 0.4)
+    knot = Cube(a, (-2, 38, -2), (4, 1, 4), 0.2)
+    pom = Cube(a, (-2, 39, -2), (4, 4, 4), 0.5)
+    bump = Cube(a, (2, 40, -1), (2, 2, 2))
+    bumps = [
+        bump,
+        Cube(a, (-4, 40, -1), (2, 2, 2), like=bump),
+        Cube(a, (-1, 40, 2), (2, 2, 2), like=bump),
+        Cube(a, (-1, 40, -4), (2, 2, 2), like=bump),
+        Cube(a, (-1, 43, -1), (2, 2, 2), like=bump),
     ]
-    strings = [
-        solid(atlas, (4.4, 23.5, -0.5), (1, 2.5, 1), red_light, red, red_dark),
-        solid(atlas, (-5.4, 23.5, -0.5), (1, 2.5, 1), red_light, red, red_dark),
-    ]
-    diamond = {0: {3, 4}, 1: {2, 5}, 2: {3, 4}}
+    flap = Cube(a, (4.4, 26, -1.5), (1, 5, 3))
+    flaps = [flap, Cube(a, (-5.4, 26, -1.5), (1, 5, 3), like=flap)]
+    tie = Cube(a, (4.4, 24.2, -0.5), (1, 2, 1))
+    ties = [tie, Cube(a, (-5.4, 24.2, -0.5), (1, 2, 1), like=tie)]
 
-    def cuff_fn(face, i, j, w, h):
-        color = knit(mul(cream, 1.05), cream, cream_dark)(face, i, j, w, h)
-        if face not in ("up", "down") and (i % 4) in diamond.get(j, ()):
-            color = facing(face, red)
-        return color
+    def cuff_fn(face, i, j, w, h, level):
+        if face in ("up", "down"):
+            return level
+        level = rib(0.2)(face, i, j, w, h, level)
+        if j == 1 and i % 4 in (1, 2):
+            return pick(RED, level + 0.05, i, j)
+        return level
 
-    cuff.paint(cuff_fn)
-
-    def body_fn(face, i, j, w, h):
-        color = knit(red_light, red, red_dark)(face, i, j, w, h)
-        if face not in ("up", "down") and j == 1 and i % 2 == 0:
-            color = facing(face, cream)
-        return color
-
-    body.paint(body_fn)
-    top.paint(knit(red_light, red, red_dark))
-    rng = random.Random(5)
-    pom.paint(lambda face, i, j, w, h: facing(face, speckle(cream, rng, 0.1)))
-    for flap in flaps:
-        flap.paint(knit(mul(red, 1.1), red, red_dark))
+    mat(cuff, CREAM, cuff_fn)
+    mat(body, RED, cable(0.1), shift=-0.08)
+    mat(mid, RED, cable(0.08), shift=-0.04)
+    mat(knot, RED, knit(0.06), shift=0.0)
+    mat(pom, CREAM, fluff(3), ao=False, rim=False, shift=0.18)
+    mat(bump, CREAM, fluff(4), ao=False, rim=False, shift=0.22)
+    mat(flap, RED, knit(0.07), shift=-0.05)
+    mat(tie, CREAM, rib(0.15), shift=0.05)
+    for i in (1, 3, 5):
+        body.put("north", i, 3, CREAM[3])
     item = {
         "item": "hat_winter",
         "label": "Cozy Winter Hat",
         "hint": "Warm ears, big pompom",
         "locked": "Buy it in the Store",
-        "about": "A red knit hat with ear flaps, a cream pattern and a fluffy pompom.",
+        "about": "A red cable-knit hat with a cream folded cuff, ear flaps with ties and a fluffy pompom.",
         "order": 150,
         "tags": ["winter", "cozy"],
         "source": "coins",
         "price_coins": 500,
     }
-    return atlas, [cuff, body, top, pom, *flaps, *strings], item
+    return a, [cuff, body, mid, knot, pom, *bumps, *flaps, *ties], item
 
 
-SHADE = {"up": 1.0, "down": 0.55, "north": 0.88, "south": 0.78, "west": 0.7, "east": 0.74}
+SHADE = {"up": 1.0, "down": 0.7, "north": 0.96, "south": 0.84, "west": 0.9, "east": 0.88}
 NORMALS = {
     "north": (0, 0, -1),
     "south": (0, 0, 1),
@@ -521,8 +612,7 @@ def quads_of(models, yaw, pitch):
     for cubes, img in models:
         for cube in cubes:
             for face in FACES:
-                n = NORMALS[face]
-                if turn(n, yaw, pitch)[2] >= 0:
+                if turn(NORMALS[face], yaw, pitch)[2] >= 0:
                     continue
                 x0, y0, w, h = cube.region(face)
                 for j in range(h):
@@ -541,9 +631,11 @@ def quads_of(models, yaw, pitch):
 
 
 def mannequin():
-    atlas = Atlas(64, 64)
-    head = Cube(atlas, (-4, 24, -4), (8, 8, 8), at=(0, 0))
-    body = Cube(atlas, (-4, 12, -2), (8, 12, 4), at=(16, 16))
+    atlas = Atlas()
+    head = Cube(atlas, (-4, 24, -4), (8, 8, 8))
+    head.uv = (0, 0)
+    body = Cube(atlas, (-4, 12, -2), (8, 12, 4))
+    body.uv = (16, 16)
     skin, hair, shirt = rgb("#c98f6b"), rgb("#3b2a1a"), rgb("#2a8fb0")
 
     def head_fn(face, i, j, w, h):
@@ -565,30 +657,56 @@ def mannequin():
             return rgb("#8a4a3a")
         return skin
 
-    head.paint(head_fn)
-    body.paint(lambda face, i, j, w, h: mul(shirt, 1.0 if j < 11 else 0.8))
+    for face in FACES:
+        x0, y0, w, h = head.region(face)
+        for j in range(h):
+            for i in range(w):
+                atlas.img.putpixel((x0 + i, y0 + j), head_fn(face, i, j, w, h))
+        x0, y0, w, h = body.region(face)
+        for j in range(h):
+            for i in range(w):
+                atlas.img.putpixel((x0 + i, y0 + j), mul(shirt, 1.0 if j < 11 else 0.8))
     return [head, body], atlas.img
 
 
+def draw_view(models, yaw, pitch, size, fit=None, center_y=30.0, scale=11.0):
+    width, height = size
+    sup = 2
+    quads = quads_of(models, math.radians(yaw), math.radians(pitch))
+    if fit:
+        xs = [p[0] for _, pts, _ in quads for p in pts]
+        ys = [p[1] for _, pts, _ in quads for p in pts]
+        scale = min(width * 0.78 / (max(xs) - min(xs)), height * 0.78 / (max(ys) - min(ys)))
+        cx, center_y = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+    else:
+        cx = 0.0
+    img = Image.new("RGBA", (width * sup, height * sup))
+    draw = ImageDraw.Draw(img)
+    for y in range(img.height):
+        t = y / img.height
+        draw.line([(0, y), (img.width, y)], fill=mix(rgb("#16213a"), rgb("#2d4570"), t))
+    for _, pts, color in quads:
+        poly = [
+            (width * sup / 2 + (x - cx) * scale * sup, height * sup / 2 - (y - center_y) * scale * sup)
+            for x, y, _ in pts
+        ]
+        draw.polygon(poly, fill=color, outline=color)
+    return img.resize((width, height), Image.BOX)
+
+
 def render_preview(path, atlas, cubes):
-    views = ((0, 14), (35, 14), (90, 14), (180, 14))
-    width, height, scale, sup = 240, 320, 11, 2
     dummy = mannequin()
-    models = [(dummy[0], dummy[1]), (cubes, atlas.img)]
-    sheet = Image.new("RGBA", (width * len(views), height))
-    for index, (yaw, pitch) in enumerate(views):
-        img = Image.new("RGBA", (width * sup, height * sup))
-        draw = ImageDraw.Draw(img)
-        for y in range(img.height):
-            t = y / img.height
-            draw.line([(0, y), (img.width, y)], fill=tuple(mix(rgb("#16213a"), rgb("#2d4570"), t)))
-        for _, pts, color in quads_of(models, math.radians(yaw), math.radians(pitch)):
-            poly = [
-                (width * sup / 2 + x * scale * sup, height * sup / 2 - (y - 30) * scale * sup)
-                for x, y, _ in pts
-            ]
-            draw.polygon(poly, fill=color, outline=color)
-        sheet.paste(img.resize((width, height), Image.BOX), (width * index, 0))
+    alone = [(cubes, atlas.img)]
+    on_head = [(dummy[0], dummy[1]), (cubes, atlas.img)]
+    panels = [
+        draw_view(alone, 35, 30, (360, 360), fit=True),
+        draw_view(alone, -50, 24, (360, 360), fit=True),
+        draw_view(on_head, 35, 20, (360, 360), center_y=31.0, scale=14.0),
+        draw_view(on_head, 90, 14, (360, 360), center_y=31.0, scale=14.0),
+    ]
+    sheet = Image.new("RGBA", (360 * len(panels), 360))
+    for n, panel in enumerate(panels):
+        sheet.paste(panel, (360 * n, 0))
     sheet.convert("RGB").save(path, optimize=True)
 
 
@@ -598,7 +716,7 @@ def main():
         folder = os.path.join(HERE, item["item"])
         save_hat(folder, atlas, cubes, item, "hat")
         render_preview(os.path.join(folder, "preview.png"), atlas, cubes)
-        print(item["item"], len(cubes), "cubes", atlas.w, "x", atlas.h)
+        print(item["item"], len(cubes), "cubes")
 
 
 if __name__ == "__main__":
