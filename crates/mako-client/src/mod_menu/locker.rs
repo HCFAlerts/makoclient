@@ -41,7 +41,7 @@ pub(super) enum CapeAction {
 pub(super) fn cape_action(choice: CapeChoice, owned: Option<&cosmetics::Owned>) -> CapeAction {
     if cosmetics::unlocked_in(choice, owned) {
         CapeAction::Equip
-    } else if choice.offer() == Some(Offer::Code) {
+    } else if choice.offer().is_some() {
         CapeAction::Store
     } else {
         CapeAction::Nothing

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -8,7 +9,10 @@ use mako_peakstone::store::write_atomic;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::cosmetics::{CapeArt, HdArt};
+use crate::cosmetics::{
+    CATEGORY_CAPE, CapeArt, Catalog as Loaded, Collection as LoadedCollection,
+    Creator as LoadedCreator, CreatorLinks, HdArt, ItemMeta, Source,
+};
 
 const CATALOG_URL: &str = "https://updates.makoclient.com/cosmetics/catalog.json";
 const FILES_URL: &str = "https://updates.makoclient.com/cosmetics/files/";
@@ -16,23 +20,53 @@ const USER_AGENT: &str = concat!("MakoClient/", env!("CARGO_PKG_VERSION"));
 const CATALOG_FILE: &str = "catalog.json";
 const FILES_DIR: &str = "files";
 const CATALOG_VERSION: u32 = 1;
-const MAX_CATALOG_BYTES: u64 = 256 * 1024;
+const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 const MAX_TEXTURE_BYTES: u64 = 64 * 1024;
 const MAX_HD_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BANNER_BYTES: u64 = 1024 * 1024;
+const MAX_AVATAR_BYTES: u64 = 256 * 1024;
+const BANNER_SIZE: (u32, u32) = (2048, 1024);
+const AVATAR_SIZE: (u32, u32) = (512, 512);
 const MAX_REMOTE_CAPES: usize = 256;
+const MAX_COLLECTIONS: usize = 128;
+const MAX_CREATORS: usize = 256;
+const MAX_LIST: usize = 256;
+const MAX_TAGS: usize = 16;
+const MAX_ID: usize = 64;
+const MAX_TAG: usize = 32;
 const MAX_HD_FRAMES: u32 = 256;
 const MAX_FRAME_MS: u64 = 10_000;
+const MAX_PRICE: u64 = 1_000_000;
 const MAX_LABEL: usize = 40;
+const MAX_TITLE: usize = 60;
 const MAX_HINT: usize = 120;
 const MAX_ABOUT: usize = 600;
+const MAX_LINK: usize = 200;
 const DEFAULT_ORDER: i64 = 1000;
-
-type Capes = Vec<(String, CapeArt)>;
+const LINK_HOSTS: [(&str, &[&str]); 4] = [
+    (
+        "youtube",
+        &[
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtu.be",
+        ],
+    ),
+    ("tiktok", &["tiktok.com", "www.tiktok.com"]),
+    ("twitch", &["twitch.tv", "www.twitch.tv"]),
+    ("discord", &["discord.gg", "discord.com", "www.discord.com"]),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Catalog {
     version: u32,
+    #[serde(default)]
     capes: Vec<Cape>,
+    #[serde(default)]
+    collections: Vec<Collection>,
+    #[serde(default)]
+    creators: Vec<Creator>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -50,6 +84,20 @@ struct Cape {
     texture: File,
     #[serde(default)]
     hd: Option<Hd>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    added: Option<String>,
+    #[serde(default)]
+    creator: Option<String>,
+    #[serde(default)]
+    collection: Option<String>,
+    #[serde(default)]
+    price_coins: Option<u64>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -61,6 +109,48 @@ struct File {
 struct Hd {
     sha256: String,
     frame_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Collection {
+    id: String,
+    title: String,
+    #[serde(default)]
+    subtitle: String,
+    #[serde(default)]
+    banner: Option<File>,
+    #[serde(default)]
+    items: Vec<String>,
+    #[serde(default = "default_order")]
+    order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Creator {
+    id: String,
+    name: String,
+    #[serde(default)]
+    avatar: Option<File>,
+    #[serde(default)]
+    banner: Option<File>,
+    #[serde(default)]
+    links: Links,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct Links {
+    #[serde(default)]
+    youtube: Option<String>,
+    #[serde(default)]
+    tiktok: Option<String>,
+    #[serde(default)]
+    twitch: Option<String>,
+    #[serde(default)]
+    discord: Option<String>,
 }
 
 fn default_order() -> i64 {
@@ -79,16 +169,16 @@ pub fn start() {
 
 fn run(dir: Option<PathBuf>) {
     let dir = dir.as_deref();
-    if let Some(capes) = dir.and_then(load_cached) {
-        crate::cosmetics::apply_catalog(capes);
+    if let Some(catalog) = dir.and_then(load_cached) {
+        crate::cosmetics::apply_catalog(catalog);
     }
     match fetch(dir) {
-        Ok(capes) => crate::cosmetics::apply_catalog(capes),
+        Ok(catalog) => crate::cosmetics::apply_catalog(catalog),
         Err(error) => log::info!("cannot update the cape catalog: {error:#}"),
     }
 }
 
-fn load_cached(dir: &Path) -> Option<Capes> {
+fn load_cached(dir: &Path) -> Option<Loaded> {
     let raw = read_limited(&dir.join(CATALOG_FILE), MAX_CATALOG_BYTES)?;
     match parse(&raw) {
         Ok(catalog) => Some(load(&catalog, |sha, limit| {
@@ -101,7 +191,7 @@ fn load_cached(dir: &Path) -> Option<Capes> {
     }
 }
 
-fn fetch(dir: Option<&Path>) -> Result<Capes> {
+fn fetch(dir: Option<&Path>) -> Result<Loaded> {
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .user_agent(USER_AGENT)
@@ -111,14 +201,14 @@ fn fetch(dir: Option<&Path>) -> Result<Capes> {
         .build()?;
     let raw = download(&client, CATALOG_URL, MAX_CATALOG_BYTES)?;
     let catalog = parse(&raw)?;
-    let capes = load(&catalog, |sha, limit| file(&client, dir, sha, limit));
+    let loaded = load(&catalog, |sha, limit| file(&client, dir, sha, limit));
     if let Some(dir) = dir {
         if let Err(error) = write_atomic(&dir.join(CATALOG_FILE), &raw) {
             log::info!("cannot cache the cape catalog: {error}");
         }
         prune(dir, &catalog);
     }
-    Ok(capes)
+    Ok(loaded)
 }
 
 fn parse(raw: &[u8]) -> Result<Catalog> {
@@ -133,6 +223,29 @@ fn parse(raw: &[u8]) -> Result<Catalog> {
         .capes
         .retain(|cape| valid(cape) && seen.insert(cape.item.clone()));
     catalog.capes.truncate(MAX_REMOTE_CAPES);
+    let mut seen = HashSet::new();
+    catalog.collections.retain(|collection| {
+        valid_id(&collection.id)
+            && !collection.title.trim().is_empty()
+            && text(&collection.title, MAX_TITLE)
+            && text(&collection.subtitle, MAX_HINT)
+            && collection
+                .banner
+                .as_ref()
+                .is_none_or(|f| valid_sha(&f.sha256))
+            && seen.insert(collection.id.clone())
+    });
+    catalog.collections.truncate(MAX_COLLECTIONS);
+    let mut seen = HashSet::new();
+    catalog.creators.retain(|creator| {
+        valid_id(&creator.id)
+            && !creator.name.trim().is_empty()
+            && text(&creator.name, MAX_LABEL)
+            && creator.avatar.as_ref().is_none_or(|f| valid_sha(&f.sha256))
+            && creator.banner.as_ref().is_none_or(|f| valid_sha(&f.sha256))
+            && seen.insert(creator.id.clone())
+    });
+    catalog.creators.truncate(MAX_CREATORS);
     Ok(catalog)
 }
 
@@ -148,6 +261,32 @@ fn valid(cape: &Cape) -> bool {
             .hd
             .as_ref()
             .is_none_or(|hd| valid_sha(&hd.sha256) && (1..=MAX_FRAME_MS).contains(&hd.frame_ms))
+        && cape
+            .category
+            .as_deref()
+            .is_none_or(|c| valid_id(c) && c.len() <= MAX_TAG)
+        && source(cape).is_some()
+}
+
+fn source(cape: &Cape) -> Option<Source> {
+    let source = match cape.source.as_deref() {
+        None | Some("code") => Source::Code,
+        Some("coins") => Source::Coins,
+        Some("free") => Source::Free,
+        Some(_) => return None,
+    };
+    let priced = cape.price_coins.is_some_and(|price| price <= MAX_PRICE);
+    match source {
+        Source::Coins => priced.then_some(source),
+        Source::Code | Source::Free => cape.price_coins.is_none().then_some(source),
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=MAX_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
 fn text(text: &str, max: usize) -> bool {
@@ -158,6 +297,38 @@ fn valid_sha(sha: &str) -> bool {
     sha.len() == 64 && sha.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn date(date: Option<&str>) -> Option<Arc<str>> {
+    let date = date?;
+    (date.len() == 10 && date.parse::<jiff::civil::Date>().is_ok()).then(|| date.into())
+}
+
+fn link(kind: &str, url: Option<&str>) -> Option<Arc<str>> {
+    let url = url?;
+    let hosts = LINK_HOSTS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, hosts)| *hosts)?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let ok = url.len() <= MAX_LINK
+        && parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.host_str().is_some_and(|host| hosts.contains(&host));
+    if !ok {
+        log::info!("ignoring the {kind} link {url:?} in the cape catalog");
+    }
+    ok.then(|| parsed.as_str().into())
+}
+
+fn ids(list: &[String]) -> Arc<[Arc<str>]> {
+    list.iter()
+        .filter(|id| valid_id(id))
+        .take(MAX_LIST)
+        .map(|id| Arc::from(id.as_str()))
+        .collect()
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -165,12 +336,89 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn load(catalog: &Catalog, mut get: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Capes {
-    catalog
+fn load(catalog: &Catalog, mut get: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Loaded {
+    let capes = catalog
         .capes
         .iter()
+        .filter(|cape| cape.category.as_deref().is_none_or(|c| c == CATEGORY_CAPE))
         .filter_map(|cape| art(cape, &mut get))
-        .collect()
+        .collect();
+    let collections = catalog
+        .collections
+        .iter()
+        .map(|collection| LoadedCollection {
+            id: collection.id.as_str().into(),
+            title: collection.title.trim().into(),
+            subtitle: collection.subtitle.as_str().into(),
+            banner: image(
+                &mut get,
+                collection.banner.as_ref(),
+                MAX_BANNER_BYTES,
+                BANNER_SIZE,
+            ),
+            items: ids(&collection.items),
+            order: collection.order,
+        })
+        .collect();
+    let creators = catalog
+        .creators
+        .iter()
+        .map(|creator| LoadedCreator {
+            id: creator.id.as_str().into(),
+            name: creator.name.trim().into(),
+            avatar: image(
+                &mut get,
+                creator.avatar.as_ref(),
+                MAX_AVATAR_BYTES,
+                AVATAR_SIZE,
+            ),
+            banner: image(
+                &mut get,
+                creator.banner.as_ref(),
+                MAX_BANNER_BYTES,
+                BANNER_SIZE,
+            ),
+            links: CreatorLinks {
+                youtube: link("youtube", creator.links.youtube.as_deref()),
+                tiktok: link("tiktok", creator.links.tiktok.as_deref()),
+                twitch: link("twitch", creator.links.twitch.as_deref()),
+                discord: link("discord", creator.links.discord.as_deref()),
+            },
+            since: date(creator.since.as_deref()),
+            items: ids(&creator.items),
+        })
+        .collect();
+    Loaded {
+        capes,
+        collections,
+        creators,
+    }
+}
+
+fn image(
+    get: &mut impl FnMut(&str, u64) -> Result<Vec<u8>>,
+    file: Option<&File>,
+    limit: u64,
+    (max_w, max_h): (u32, u32),
+) -> Option<Arc<[u8]>> {
+    let sha = file?.sha256.as_str();
+    let bytes = get(sha, limit).and_then(|bytes| {
+        let image = mako_assets::decode_png(&bytes)?;
+        ensure!(
+            image.width <= max_w && image.height <= max_h,
+            "{sha}.png is {}x{}, larger than {max_w}x{max_h}",
+            image.width,
+            image.height
+        );
+        Ok(bytes)
+    });
+    match bytes {
+        Ok(bytes) => Some(bytes.into()),
+        Err(error) => {
+            log::info!("ignoring a catalog picture: {error:#}");
+            None
+        }
+    }
 }
 
 fn art(
@@ -205,6 +453,29 @@ fn art(
             }
         }
     });
+    let meta = ItemMeta {
+        category: CATEGORY_CAPE.into(),
+        tags: cape
+            .tags
+            .iter()
+            .filter(|tag| valid_id(tag) && tag.len() <= MAX_TAG)
+            .take(MAX_TAGS)
+            .map(|tag| Arc::from(tag.as_str()))
+            .collect(),
+        added: date(cape.added.as_deref()),
+        creator: cape
+            .creator
+            .as_deref()
+            .filter(|id| valid_id(id))
+            .map(Arc::from),
+        collection: cape
+            .collection
+            .as_deref()
+            .filter(|id| valid_id(id))
+            .map(Arc::from),
+        price_coins: cape.price_coins.and_then(|price| u32::try_from(price).ok()),
+        source: source(cape).unwrap_or_default(),
+    };
     let art = CapeArt {
         label: cape.label.trim().into(),
         hint: cape.hint.as_str().into(),
@@ -214,6 +485,7 @@ fn art(
         key: format!("mako-cape-{texture}").into(),
         png: png.into(),
         hd,
+        meta,
     };
     Some((cape.item.clone(), art))
 }
@@ -286,13 +558,20 @@ fn read_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
 }
 
 fn prune(dir: &Path, catalog: &Catalog) {
-    let keep: HashSet<&str> = catalog
-        .capes
+    let capes = catalog.capes.iter().flat_map(|cape| {
+        std::iter::once(cape.texture.sha256.as_str())
+            .chain(cape.hd.as_ref().map(|hd| hd.sha256.as_str()))
+    });
+    let collections = catalog
+        .collections
         .iter()
-        .flat_map(|cape| {
-            std::iter::once(cape.texture.sha256.as_str())
-                .chain(cape.hd.as_ref().map(|hd| hd.sha256.as_str()))
-        })
+        .filter_map(|collection| collection.banner.as_ref());
+    let creators = catalog
+        .creators
+        .iter()
+        .flat_map(|creator| creator.avatar.iter().chain(&creator.banner));
+    let keep: HashSet<&str> = capes
+        .chain(collections.chain(creators).map(|file| file.sha256.as_str()))
         .collect();
     let Ok(files) = std::fs::read_dir(dir.join(FILES_DIR)) else {
         return;
@@ -353,7 +632,7 @@ mod tests {
         let texture = sha256_hex(TEXTURE);
         let frames = sha256_hex(FRAMES);
         let raw = catalog(&cape("test_cape", &texture, Some(&frames)));
-        let capes = load(&parse(raw.as_bytes()).unwrap(), files());
+        let capes = load(&parse(raw.as_bytes()).unwrap(), files()).capes;
         assert_eq!(capes.len(), 1);
         let (item, art) = &capes[0];
         assert_eq!(item, "test_cape");
@@ -364,6 +643,7 @@ mod tests {
         let hd = art.hd.as_ref().unwrap();
         assert_eq!(&*hd.frames, FRAMES);
         assert_eq!(hd.frame, Duration::from_millis(125));
+        assert_eq!(art.meta, ItemMeta::default());
     }
 
     #[test]
@@ -393,7 +673,7 @@ mod tests {
                 "texture_is_not_hd"
             ]
         );
-        let capes = load(&parsed, files());
+        let capes = load(&parsed, files()).capes;
         let loaded: Vec<(&str, bool)> = capes
             .iter()
             .map(|(item, art)| (item.as_str(), art.hd.is_some()))
@@ -406,6 +686,7 @@ mod tests {
         assert!(parse(br#"{"version":2,"capes":[]}"#).is_err());
         assert!(parse(b"not json").is_err());
         assert!(parse(br#"{"version":1,"capes":[],"later":true}"#).is_ok());
+        assert!(parse(br#"{"version":1}"#).is_ok());
         let texture = sha256_hex(TEXTURE);
         let long =
             cape("long", &texture, None).replace("\"Test\"", &format!("\"{}\"", "x".repeat(41)));
@@ -419,6 +700,102 @@ mod tests {
         }
         let raw = catalog(&many.join(","));
         assert_eq!(parse(raw.as_bytes()).unwrap().capes.len(), MAX_REMOTE_CAPES);
+    }
+
+    #[test]
+    fn store_fields_are_read_and_checked() {
+        let texture = sha256_hex(TEXTURE);
+        let with = |item: &str, extra: &str| {
+            let base = cape(item, &texture, None);
+            format!("{},{extra}}}", base.strip_suffix('}').unwrap())
+        };
+        let entries = [
+            with(
+                "sold",
+                r#""category":"cape","tags":["animated","Bad Tag","hd"],"added":"2026-12-04","creator":"neo","collection":"winter","price_coins":250,"source":"coins","later":1"#,
+            ),
+            with("free", r#""source":"free","added":"2026-13-40""#),
+            with("coins_without_price", r#""source":"coins""#),
+            with("code_with_price", r#""price_coins":10"#),
+            with("too_expensive", r#""source":"coins","price_coins":2000000"#),
+            with("future_source", r#""source":"trade""#),
+            with("wings", r#""category":"wings""#),
+        ];
+        let parsed = parse(catalog(&entries.join(",")).as_bytes()).unwrap();
+        let items: Vec<&str> = parsed.capes.iter().map(|c| c.item.as_str()).collect();
+        assert_eq!(items, ["sold", "free", "wings"]);
+        let capes = load(&parsed, files()).capes;
+        assert_eq!(capes.len(), 2);
+        let sold = &capes[0].1.meta;
+        assert_eq!(&*sold.category, "cape");
+        let tags: Vec<&str> = sold.tags.iter().map(|t| &**t).collect();
+        assert_eq!(tags, ["animated", "hd"]);
+        assert_eq!(sold.added.as_deref(), Some("2026-12-04"));
+        assert_eq!(sold.creator.as_deref(), Some("neo"));
+        assert_eq!(sold.collection.as_deref(), Some("winter"));
+        assert_eq!(sold.price_coins, Some(250));
+        assert_eq!(sold.source, Source::Coins);
+        let free = &capes[1].1.meta;
+        assert_eq!(free.source, Source::Free);
+        assert_eq!(free.added, None);
+    }
+
+    #[test]
+    fn collections_and_creators_are_read_and_checked() {
+        let banner = sha256_hex(TEXTURE);
+        let raw = format!(
+            r#"{{"version":1,
+            "collections":[
+              {{"id":"winter","title":"Winter","subtitle":"Cold capes","banner":{{"sha256":"{banner}"}},"items":["sold","Bad Id"],"order":3}},
+              {{"id":"winter","title":"Again"}},
+              {{"id":"Bad","title":"Bad"}},
+              {{"id":"empty","title":" "}}
+            ],
+            "creators":[
+              {{"id":"neo","name":"M00nNeo","avatar":{{"sha256":"{banner}"}},"banner":{{"sha256":"{}"}},
+                "links":{{"youtube":"https://www.youtube.com/@neo","tiktok":"http://tiktok.com/@neo",
+                          "twitch":"https://evil.example/twitch.tv","discord":"https://discord.gg/abc"}},
+                "since":"2026-11-01","items":["sold"]}},
+              {{"id":"nameless","name":""}}
+            ]}}"#,
+            "0".repeat(64)
+        );
+        let parsed = parse(raw.as_bytes()).unwrap();
+        let loaded = load(&parsed, files());
+        assert_eq!(loaded.collections.len(), 1);
+        let winter = &loaded.collections[0];
+        assert_eq!(&*winter.title, "Winter");
+        assert_eq!(&*winter.subtitle, "Cold capes");
+        assert_eq!(winter.banner.as_deref(), Some(TEXTURE));
+        assert_eq!(winter.items.len(), 1);
+        assert_eq!(winter.order, 3);
+        assert_eq!(loaded.creators.len(), 1);
+        let neo = &loaded.creators[0];
+        assert_eq!(&*neo.name, "M00nNeo");
+        assert_eq!(neo.avatar.as_deref(), Some(TEXTURE));
+        assert!(neo.banner.is_none());
+        assert_eq!(
+            neo.links.youtube.as_deref(),
+            Some("https://www.youtube.com/@neo")
+        );
+        assert!(neo.links.tiktok.is_none());
+        assert!(neo.links.twitch.is_none());
+        assert_eq!(neo.links.discord.as_deref(), Some("https://discord.gg/abc"));
+        assert_eq!(neo.since.as_deref(), Some("2026-11-01"));
+        assert_eq!(neo.items.len(), 1);
+    }
+
+    #[test]
+    fn links_must_be_https_on_the_platform() {
+        assert!(link("twitch", Some("https://www.twitch.tv/neo")).is_some());
+        assert!(link("twitch", Some("https://twitch.tv:8443/neo")).is_none());
+        assert!(link("twitch", Some("https://user@twitch.tv/neo")).is_none());
+        assert!(link("twitch", Some("https://twitch.tv.evil.example/neo")).is_none());
+        assert!(link("youtube", Some("javascript:alert(1)")).is_none());
+        assert!(link("myspace", Some("https://myspace.com/neo")).is_none());
+        let long = format!("https://youtu.be/{}", "a".repeat(MAX_LINK));
+        assert!(link("youtube", Some(&long)).is_none());
+        assert!(link("youtube", None).is_none());
     }
 
     #[test]
@@ -438,8 +815,8 @@ mod tests {
 
         let raw = catalog(&cape("cached", &texture, None));
         write_atomic(&dir.path().join(CATALOG_FILE), raw.as_bytes()).unwrap();
-        let capes = load_cached(dir.path()).unwrap();
-        assert_eq!(capes.len(), 1);
+        let loaded = load_cached(dir.path()).unwrap();
+        assert_eq!(loaded.capes.len(), 1);
 
         prune(dir.path(), &parse(raw.as_bytes()).unwrap());
         assert!(file_path(dir.path(), &texture).exists());

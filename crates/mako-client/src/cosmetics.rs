@@ -38,6 +38,94 @@ pub struct CapeArt {
     pub key: Arc<str>,
     pub png: Arc<[u8]>,
     pub hd: Option<HdArt>,
+    pub meta: ItemMeta,
+}
+
+pub const CATEGORY_CAPE: &str = "cape";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Code,
+    Coins,
+    Free,
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemMeta {
+    pub category: Arc<str>,
+    pub tags: Arc<[Arc<str>]>,
+    pub added: Option<Arc<str>>,
+    pub creator: Option<Arc<str>>,
+    pub collection: Option<Arc<str>>,
+    pub price_coins: Option<u32>,
+    pub source: Source,
+}
+
+impl Default for ItemMeta {
+    fn default() -> Self {
+        Self {
+            category: CATEGORY_CAPE.into(),
+            tags: Arc::from([]),
+            added: None,
+            creator: None,
+            collection: None,
+            price_coins: None,
+            source: Source::Code,
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collection {
+    pub id: Arc<str>,
+    pub title: Arc<str>,
+    pub subtitle: Arc<str>,
+    pub banner: Option<Arc<[u8]>>,
+    pub items: Arc<[Arc<str>]>,
+    pub order: i64,
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreatorLinks {
+    pub youtube: Option<Arc<str>>,
+    pub tiktok: Option<Arc<str>>,
+    pub twitch: Option<Arc<str>>,
+    pub discord: Option<Arc<str>>,
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creator {
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    pub avatar: Option<Arc<[u8]>>,
+    pub banner: Option<Arc<[u8]>>,
+    pub links: CreatorLinks,
+    pub since: Option<Arc<str>>,
+    pub items: Arc<[Arc<str>]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub capes: Vec<(String, CapeArt)>,
+    pub collections: Vec<Collection>,
+    pub creators: Vec<Creator>,
 }
 
 struct Builtin {
@@ -98,6 +186,7 @@ impl Builtin {
                 frames: frames.into(),
                 frame: BUILTIN_FRAME,
             }),
+            meta: ItemMeta::default(),
         }
     }
 }
@@ -133,6 +222,8 @@ struct Registry {
     profile_hint: Arc<str>,
     empty: Arc<str>,
     no_pixels: Arc<[Pixel]>,
+    collections: Arc<[Collection]>,
+    creators: Arc<[Creator]>,
 }
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -154,6 +245,8 @@ impl Registry {
             profile_hint: PROFILE_HINT.into(),
             empty: "".into(),
             no_pixels: Arc::from([]),
+            collections: Arc::from([]),
+            creators: Arc::from([]),
         };
         for entry in builtins {
             registry.add(entry);
@@ -232,7 +325,7 @@ impl Registry {
                 Some(Item {
                     name: format!("{} cape", art.label).into(),
                     about: art.about.clone(),
-                    offer: Offer::Code,
+                    offer: offer(&art.meta),
                     cape: Some(choice),
                     grant: entry.item.clone(),
                 })
@@ -267,12 +360,18 @@ pub fn valid_item(item: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
-pub fn apply_catalog(capes: Vec<(String, CapeArt)>) {
-    let entries: Vec<Entry> = capes
+pub fn apply_catalog(catalog: Catalog) {
+    let entries: Vec<Entry> = catalog
+        .capes
         .into_iter()
         .map(|(item, art)| Entry::new(item.into(), Some(art)))
         .collect();
-    let changed = write().apply(entries);
+    let changed = {
+        let mut registry = write();
+        registry.collections = catalog.collections.into();
+        registry.creators = catalog.creators.into();
+        registry.apply(entries)
+    };
     if changed {
         log::info!("cape catalog loaded: {} capes", read().store.len());
     }
@@ -280,6 +379,30 @@ pub fn apply_catalog(capes: Vec<(String, CapeArt)>) {
 
 pub fn store_items() -> Arc<[Item]> {
     read().store.clone()
+}
+
+fn offer(meta: &ItemMeta) -> Offer {
+    match (meta.source, meta.price_coins) {
+        (Source::Coins, Some(price)) => Offer::Coins(price),
+        (Source::Free, _) => Offer::Free,
+        _ => Offer::Code,
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+pub fn collections() -> Arc<[Collection]> {
+    read().collections.clone()
+}
+
+#[allow(
+    dead_code,
+    reason = "read by the new Store page, which builds on this API"
+)]
+pub fn creators() -> Arc<[Creator]> {
+    read().creators.clone()
 }
 
 impl CapeChoice {
@@ -379,7 +502,15 @@ impl CapeChoice {
     }
 
     pub fn offer(self) -> Option<Offer> {
-        self.known().then_some(Offer::Code)
+        self.art().map(|art| offer(&art.meta))
+    }
+
+    #[allow(
+        dead_code,
+        reason = "read by the new Store page, which builds on this API"
+    )]
+    pub fn meta(self) -> Option<ItemMeta> {
+        self.art().map(|art| art.meta.clone())
     }
 }
 
@@ -744,7 +875,53 @@ mod tests {
                 frames: frames.into(),
                 frame: BUILTIN_FRAME,
             }),
+            meta: ItemMeta::default(),
         }
+    }
+
+    #[test]
+    fn collections_and_creators_are_shared_through_the_registry() {
+        let collection = Collection {
+            id: "winter".into(),
+            title: "Winter".into(),
+            subtitle: "".into(),
+            banner: None,
+            items: Arc::from([Arc::from("mako_beta")]),
+            order: 1,
+        };
+        let creator = Creator {
+            id: "neo".into(),
+            name: "Neo".into(),
+            avatar: None,
+            banner: None,
+            links: CreatorLinks::default(),
+            since: None,
+            items: Arc::from([]),
+        };
+        apply_catalog(Catalog {
+            capes: Vec::new(),
+            collections: vec![collection.clone()],
+            creators: vec![creator.clone()],
+        });
+        assert_eq!(&*collections(), [collection]);
+        assert_eq!(&*creators(), [creator]);
+        assert!(CapeChoice::MAKO_BETA.known());
+        assert_eq!(CapeChoice::MAKO_BETA.meta(), Some(ItemMeta::default()));
+    }
+
+    #[test]
+    fn the_offer_follows_the_source_and_price() {
+        let meta = |source, price_coins| ItemMeta {
+            source,
+            price_coins,
+            ..ItemMeta::default()
+        };
+        assert_eq!(offer(&ItemMeta::default()), Offer::Code);
+        assert_eq!(offer(&meta(Source::Coins, Some(250))), Offer::Coins(250));
+        assert_eq!(offer(&meta(Source::Coins, None)), Offer::Code);
+        assert_eq!(offer(&meta(Source::Free, None)), Offer::Free);
+        assert_eq!(CapeChoice::MAKO_BETA.offer(), Some(Offer::Code));
+        assert_eq!(CapeChoice::NONE.offer(), None);
     }
 
     #[test]

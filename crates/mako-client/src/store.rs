@@ -11,6 +11,8 @@ const PIXEL_SPAN: u8 = (CAPE_W / BACK_W) as u8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
     Code,
+    Coins(u32),
+    Free,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,8 @@ impl Item {
     pub fn note(&self) -> &'static str {
         match self.offer {
             Offer::Code => "With a code",
+            Offer::Coins(_) => "With Mako Coins",
+            Offer::Free => "Free",
         }
     }
 }

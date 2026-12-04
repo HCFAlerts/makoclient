@@ -3,6 +3,14 @@ param(
   [string]$Folder,
   [Parameter(Mandatory = $true, ParameterSetName = "Remove")]
   [string]$Remove,
+  [Parameter(Mandatory = $true, ParameterSetName = "Collection")]
+  [string]$Collection,
+  [Parameter(Mandatory = $true, ParameterSetName = "RemoveCollection")]
+  [string]$RemoveCollection,
+  [Parameter(Mandatory = $true, ParameterSetName = "Creator")]
+  [string]$Creator,
+  [Parameter(Mandatory = $true, ParameterSetName = "RemoveCreator")]
+  [string]$RemoveCreator,
   [int]$FrameMs,
   [switch]$DryRun,
   [string]$Bucket = "mako-cosmetics",
@@ -18,6 +26,18 @@ $FrontWidth = 150
 $FrontHeight = 240
 $MaxFrameMs = 10000
 $MaxCapes = 256
+$MaxCollections = 128
+$MaxCreators = 256
+$MaxBannerBytes = 1MB
+$MaxAvatarBytes = 256KB
+$MaxCatalogBytes = 1MB
+$MaxPrice = 1000000
+$LinkHosts = @{
+  youtube = @("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
+  tiktok = @("tiktok.com", "www.tiktok.com")
+  twitch = @("twitch.tv", "www.twitch.tv")
+  discord = @("discord.gg", "discord.com", "www.discord.com")
+}
 
 $root = Split-Path $PSScriptRoot -Parent
 $work = Join-Path $root ".local\cosmetics"
@@ -38,6 +58,48 @@ function Test-Text {
   param([string]$Name, [AllowEmptyString()][string]$Text, [int]$Max)
   if ($Text.Length -gt $Max) { throw "$Name is longer than $Max characters." }
   if ($Text -match "\p{Cc}") { throw "$Name contains a control character." }
+}
+
+function Test-Id {
+  param([string]$Name, [string]$Id, [int]$Max = 64)
+  if ($Id -cnotmatch "^[a-z0-9_]{1,$Max}$") { throw "$Name '$Id' must be 1 to $Max characters of a-z, 0-9 and _." }
+}
+
+function Get-Date10 {
+  param([string]$Name, $Value)
+  if ($null -eq $Value -or $Value -eq "") { return $null }
+  $text = [string]$Value
+  $parsed = [datetime]::MinValue
+  if ($text -cnotmatch "^\d{4}-\d{2}-\d{2}$" -or -not [datetime]::TryParseExact($text, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+    throw "$Name '$text' must be a date like 2026-12-04."
+  }
+  return $text
+}
+
+function Get-IdList {
+  param([string]$Name, $Values)
+  $list = @($Values | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+  foreach ($id in $list) { Test-Id $Name $id }
+  if ($list.Count -gt 256) { throw "$Name has more than 256 entries." }
+  return , $list
+}
+
+function Get-Links {
+  param($Links)
+  $out = [ordered]@{}
+  if ($null -eq $Links) { return $out }
+  foreach ($property in $Links.PSObject.Properties) {
+    $kind = $property.Name
+    $url = [string]$property.Value
+    if (-not $url) { continue }
+    if (-not $LinkHosts.ContainsKey($kind)) { throw "links.$kind is not one of: $($LinkHosts.Keys -join ', ')." }
+    $parsed = $null
+    if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$parsed) -or $parsed.Scheme -ne "https" -or $parsed.UserInfo -or -not $parsed.IsDefaultPort -or $LinkHosts[$kind] -notcontains $parsed.Host -or $url.Length -gt 200) {
+      throw "links.$kind '$url' must be an https link on $($LinkHosts[$kind] -join ' or '), at most 200 characters."
+    }
+    $out[$kind] = $url
+  }
+  return $out
 }
 
 function Get-Sha256 {
@@ -98,7 +160,7 @@ function Get-LiveCatalog {
     $status = $_.Exception.Response.StatusCode.value__
     if ($status -eq 404) {
       Write-Host "No live catalog yet; starting a new one."
-      return [pscustomobject]@{ version = 1; capes = @() }
+      return [pscustomobject]@{ version = 1; capes = @(); collections = @(); creators = @() }
     }
     throw
   }
@@ -109,14 +171,94 @@ function Get-LiveCatalog {
 }
 
 $catalog = Get-LiveCatalog
-$capes = @($catalog.capes)
+$capes = @($catalog.capes | Where-Object { $null -ne $_ })
+$collections = @($catalog.collections | Where-Object { $null -ne $_ })
+$creators = @($catalog.creators | Where-Object { $null -ne $_ })
 $uploads = @()
 
-if ($PSCmdlet.ParameterSetName -eq "Remove") {
-  if (-not ($capes | Where-Object { $_.item -ceq $Remove })) { throw "The live catalog has no cape $Remove." }
-  $capes = @($capes | Where-Object { $_.item -cne $Remove })
-  Write-Host "Removing $Remove from the catalog. Its files stay in R2, so clients that cached them keep working."
-} else {
+function Read-Meta {
+  param([string]$Dir, [string]$Name)
+  $path = Join-Path $Dir $Name
+  if (-not (Test-Path $path)) { throw "$path is missing." }
+  return Get-Content $path -Raw -Encoding utf8 | ConvertFrom-Json
+}
+
+function Add-Picture {
+  param([string]$Dir, [string]$Name, [long]$MaxBytes, [int]$MaxWidth, [int]$MaxHeight)
+  $path = Join-Path $Dir $Name
+  if (-not (Test-Path $path)) { return $null }
+  $png = Read-Png $path $MaxBytes
+  if ($png.Width -gt $MaxWidth -or $png.Height -gt $MaxHeight) { throw "$Name is $($png.Width) x $($png.Height); the limit is $MaxWidth x $MaxHeight." }
+  $script:uploads += $png
+  return [ordered]@{ sha256 = $png.Sha256 }
+}
+
+switch ($PSCmdlet.ParameterSetName) {
+  "Remove" {
+    if (-not ($capes | Where-Object { $_.item -ceq $Remove })) { throw "The live catalog has no cape $Remove." }
+    $capes = @($capes | Where-Object { $_.item -cne $Remove })
+    Write-Host "Removing $Remove from the catalog. Its files stay in R2, so clients that cached them keep working."
+  }
+  "RemoveCollection" {
+    if (-not ($collections | Where-Object { $_.id -ceq $RemoveCollection })) { throw "The live catalog has no collection $RemoveCollection." }
+    $collections = @($collections | Where-Object { $_.id -cne $RemoveCollection })
+    Write-Host "Removing the collection $RemoveCollection."
+  }
+  "RemoveCreator" {
+    if (-not ($creators | Where-Object { $_.id -ceq $RemoveCreator })) { throw "The live catalog has no creator $RemoveCreator." }
+    $creators = @($creators | Where-Object { $_.id -cne $RemoveCreator })
+    Write-Host "Removing the creator $RemoveCreator."
+  }
+  "Collection" {
+    $dir = (Resolve-Path $Collection).Path
+    $meta = Read-Meta $dir "collection.json"
+    $id = [string]$meta.id
+    Test-Id "id" $id
+    $title = ([string]$meta.title).Trim()
+    if (-not $title) { throw "title is empty." }
+    Test-Text "title" $title 60
+    $subtitle = [string]$meta.subtitle
+    Test-Text "subtitle" $subtitle 120
+    $entry = [ordered]@{
+      id = $id
+      title = $title
+      subtitle = $subtitle
+      items = Get-IdList "items" $meta.items
+      order = if ($null -ne $meta.order) { [long]$meta.order } else { 1000 }
+    }
+    $banner = Add-Picture $dir "banner.png" $MaxBannerBytes 2048 1024
+    if ($banner) { $entry.banner = $banner }
+    $replaced = [bool]($collections | Where-Object { $_.id -ceq $id })
+    $collections = @($collections | Where-Object { $_.id -cne $id }) + [pscustomobject]$entry
+    if ($collections.Count -gt $MaxCollections) { throw "The catalog would have more than $MaxCollections collections." }
+    if ($replaced) { Write-Host "Replacing the collection $id." } else { Write-Host "Adding the collection $id." }
+  }
+  "Creator" {
+    $dir = (Resolve-Path $Creator).Path
+    $meta = Read-Meta $dir "creator.json"
+    $id = [string]$meta.id
+    Test-Id "id" $id
+    $name = ([string]$meta.name).Trim()
+    if (-not $name) { throw "name is empty." }
+    Test-Text "name" $name 40
+    $entry = [ordered]@{
+      id = $id
+      name = $name
+      links = Get-Links $meta.links
+      items = Get-IdList "items" $meta.items
+    }
+    $since = Get-Date10 "since" $meta.since
+    if ($since) { $entry.since = $since }
+    $avatar = Add-Picture $dir "avatar.png" $MaxAvatarBytes 512 512
+    if ($avatar) { $entry.avatar = $avatar }
+    $banner = Add-Picture $dir "banner.png" $MaxBannerBytes 2048 1024
+    if ($banner) { $entry.banner = $banner }
+    $replaced = [bool]($creators | Where-Object { $_.id -ceq $id })
+    $creators = @($creators | Where-Object { $_.id -cne $id }) + [pscustomobject]$entry
+    if ($creators.Count -gt $MaxCreators) { throw "The catalog would have more than $MaxCreators creators." }
+    if ($replaced) { Write-Host "Replacing the creator $id." } else { Write-Host "Adding the creator $id." }
+  }
+  "Publish" {
   $Folder = (Resolve-Path $Folder).Path
   $meta = Get-Content (Join-Path $Folder "cape.json") -Raw -Encoding utf8 | ConvertFrom-Json
   $item = [string]$meta.item
@@ -146,6 +288,36 @@ if ($PSCmdlet.ParameterSetName -eq "Remove") {
     texture = [ordered]@{ sha256 = $texture.Sha256 }
   }
 
+  $category = if ($meta.category) { [string]$meta.category } else { "cape" }
+  Test-Id "category" $category 32
+  if ($category -cne "cape") { throw "Only the category 'cape' has art the client can load today." }
+  $entry.category = $category
+  $tags = Get-IdList "tags" $meta.tags
+  if ($tags.Count -gt 16 -or ($tags | Where-Object { $_.Length -gt 32 })) { throw "tags: at most 16, each at most 32 characters." }
+  $entry.tags = $tags
+  $added = Get-Date10 "added" $meta.added
+  if ($added) { $entry.added = $added }
+  foreach ($link in @("creator", "collection")) {
+    $value = $meta.$link
+    if ($value) {
+      Test-Id $link ([string]$value)
+      $entry[$link] = [string]$value
+    } else {
+      $entry[$link] = $null
+    }
+  }
+  $source = if ($meta.source) { [string]$meta.source } else { "code" }
+  if ($source -cnotin @("code", "coins", "free")) { throw "source must be code, coins or free." }
+  $price = $meta.price_coins
+  if ($source -eq "coins") {
+    if ($null -eq $price -or [long]$price -lt 0 -or [long]$price -gt $MaxPrice) { throw "source coins needs price_coins from 0 to $MaxPrice." }
+    $entry.price_coins = [long]$price
+  } else {
+    if ($null -ne $price) { throw "price_coins must be null unless source is coins." }
+    $entry.price_coins = $null
+  }
+  $entry.source = $source
+
   $hdPath = Join-Path $Folder "hd.png"
   if (Test-Path $hdPath) {
     $hd = Read-Png $hdPath $MaxHdBytes
@@ -165,15 +337,18 @@ if ($PSCmdlet.ParameterSetName -eq "Remove") {
   $capes = @($capes | Where-Object { $_.item -cne $item }) + [pscustomobject]$entry
   if ($capes.Count -gt $MaxCapes) { throw "The catalog would have $($capes.Count) capes; clients read at most $MaxCapes." }
   if ($replaced) { Write-Host "Replacing $item in the catalog." } else { Write-Host "Adding $item to the catalog." }
+  }
 }
 
 $next = [ordered]@{
   version = 1
   capes = @($capes | Sort-Object @{ Expression = { [long]$_.order } }, @{ Expression = { $_.item } })
+  collections = @($collections | Sort-Object @{ Expression = { [long]$_.order } }, @{ Expression = { $_.id } })
+  creators = @($creators | Sort-Object @{ Expression = { $_.id } })
 }
 $catalogFile = Join-Path $work "catalog.json"
 [System.IO.File]::WriteAllText($catalogFile, ($next | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
-if ((Get-Item $catalogFile).Length -gt 256KB) { throw "catalog.json is larger than the 256 KiB clients accept." }
+if ((Get-Item $catalogFile).Length -gt $MaxCatalogBytes) { throw "catalog.json is larger than the 1 MiB clients accept." }
 
 if ($DryRun) {
   Get-Content $catalogFile
