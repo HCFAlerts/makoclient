@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 use crate::cosmetics::CapeChoice;
 
@@ -13,19 +13,19 @@ pub enum Offer {
     Code,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    pub name: &'static str,
+    pub name: Arc<str>,
     /// The longer text in the store's side panel.
-    pub about: &'static str,
+    pub about: Arc<str>,
     pub offer: Offer,
     pub cape: Option<CapeChoice>,
-    pub grant: &'static str,
+    pub grant: Arc<str>,
 }
 
 impl Item {
     pub fn owned(&self) -> bool {
-        crate::cosmetics::owned().is_some_and(|owned| owned.has(self.grant))
+        crate::cosmetics::owned().is_some_and(|owned| owned.has(&self.grant))
     }
 
     pub fn note(&self) -> &'static str {
@@ -35,66 +35,18 @@ impl Item {
     }
 }
 
-const fn cape(
-    name: &'static str,
-    about: &'static str,
-    offer: Offer,
-    cape: CapeChoice,
-    grant: &'static str,
-) -> Item {
-    Item {
-        name,
-        about,
-        offer,
-        cape: Some(cape),
-        grant,
-    }
+pub fn items() -> Arc<[Item]> {
+    crate::cosmetics::store_items()
 }
-
-pub const ITEMS: [Item; 3] = [
-    cape(
-        "Mako Beta cape",
-        "The cape of the first Mako players. Found a bug? Report it on GitHub or in our Discord with the steps to see it, and we send you a code for this cape.",
-        Offer::Code,
-        CapeChoice::MakoBeta,
-        "mako_beta",
-    ),
-    cape(
-        "Contributor cape",
-        "For people who help build Mako. Get at least 100 commits merged into makoclient/makoclient and you earn a code for this cape.",
-        Offer::Code,
-        CapeChoice::Contributor,
-        "mako_contributor",
-    ),
-    cape(
-        "Pizza Orbit cape",
-        "An astronaut with a slice of pizza on a ringed planet, under a moving aurora. Designed by M00nNeo and made only for them.",
-        Offer::Code,
-        CapeChoice::PizzaOrbit,
-        "pizza_orbit",
-    ),
-];
 
 pub type Pixel = (u8, u8, u8, u32);
-type Pixels = Vec<Pixel>;
 
-pub fn cape_back(choice: CapeChoice) -> &'static [Pixel] {
-    static PIXELS: OnceLock<Vec<(CapeChoice, Pixels)>> = OnceLock::new();
-    PIXELS
-        .get_or_init(|| {
-            CapeChoice::ALL
-                .into_iter()
-                .map(|choice| (choice, back_pixels(choice).unwrap_or_default()))
-                .collect()
-        })
-        .iter()
-        .find(|(known, _)| *known == choice)
-        .map_or(&[], |(_, pixels)| pixels)
+pub fn cape_back(png: &[u8]) -> Vec<Pixel> {
+    back_pixels(png).unwrap_or_default()
 }
 
-fn back_pixels(choice: CapeChoice) -> Option<Pixels> {
-    let (_, bytes) = choice.texture()?;
-    let image = mako_assets::player_cape(bytes).ok()?;
+fn back_pixels(png: &[u8]) -> Option<Vec<Pixel>> {
+    let image = mako_assets::player_cape(png).ok()?;
     let mut pixels = Vec::with_capacity(BACK_W * BACK_H);
     for y in 0..BACK_H {
         for x in 0..BACK_W {
@@ -124,29 +76,32 @@ mod tests {
 
     #[test]
     fn the_cape_preview_has_pixels() {
-        for choice in CapeChoice::ALL.into_iter().skip(1) {
-            assert!(cape_back(choice).len() > BACK_W * BACK_H / 2, "{choice:?}");
+        for choice in CapeChoice::listed().iter().skip(1) {
+            assert!(choice.thumbnail().len() > BACK_W * BACK_H / 2, "{choice:?}");
         }
-        assert!(cape_back(CapeChoice::None).is_empty());
+        assert!(CapeChoice::NONE.thumbnail().is_empty());
+        assert!(cape_back(b"not a png").is_empty());
     }
 
     #[test]
     fn every_item_grants_something_the_owned_list_knows() {
-        let all = crate::cosmetics::Owned::from_items(ITEMS.iter().map(|item| item.grant));
-        assert!(ITEMS.iter().all(|item| all.has(item.grant)));
+        let items = items();
+        let all = crate::cosmetics::Owned::from_items(items.iter().map(|item| &*item.grant));
+        assert!(items.iter().all(|item| all.has(&item.grant)));
     }
 
     #[test]
-    fn every_item_has_a_note_and_a_matching_cape() {
-        for item in ITEMS {
+    fn every_listed_cape_is_one_store_item() {
+        let items = items();
+        for item in items.iter() {
             assert!(!item.note().is_empty());
             if let Some(cape) = item.cape {
-                assert_eq!(cape.item(), Some(item.grant));
+                assert_eq!(cape.item().as_deref(), Some(&*item.grant));
             }
         }
-        for choice in CapeChoice::ALL.into_iter().skip(1) {
+        for &choice in CapeChoice::listed().iter().skip(1) {
             assert_eq!(
-                ITEMS
+                items
                     .iter()
                     .filter(|item| item.cape == Some(choice))
                     .count(),

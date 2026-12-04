@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use mako_render::{Color, Ui, Weight, rgb, rgba};
 
 use super::{
@@ -36,7 +38,7 @@ pub(super) enum CapeAction {
     Nothing,
 }
 
-pub(super) fn cape_action(choice: CapeChoice, owned: Option<cosmetics::Owned>) -> CapeAction {
+pub(super) fn cape_action(choice: CapeChoice, owned: Option<&cosmetics::Owned>) -> CapeAction {
     if cosmetics::unlocked_in(choice, owned) {
         CapeAction::Equip
     } else if choice.offer() == Some(Offer::Code) {
@@ -50,10 +52,10 @@ pub(super) fn count(tab: usize) -> usize {
     items(tab).len()
 }
 
-fn items(tab: usize) -> &'static [CapeChoice] {
+fn items(tab: usize) -> Arc<[CapeChoice]> {
     match tab {
-        0 => &CapeChoice::ALL,
-        _ => &[],
+        0 => CapeChoice::listed(),
+        _ => Arc::from([]),
     }
 }
 
@@ -87,7 +89,7 @@ pub(super) fn cape_art(
     let unit = cape_unit(ui, height);
     let left = center.0 - unit * CAPE_W as f32 / 2.0;
     let top = center.1 - unit * CAPE_H as f32 / 2.0;
-    for &(px, py, span, color) in choice.thumbnail() {
+    for &(px, py, span, color) in choice.thumbnail().iter() {
         let size = unit * f32::from(span);
         ui.rect(
             snap(left + f32::from(px) * unit),
@@ -242,7 +244,7 @@ impl ModMenu {
         let text_x = tile.x + TILE_PAD;
         let text_w = tile.w - 2.0 * TILE_PAD;
         let mut y = art.y + art.h + TILE_PAD;
-        let name = fit(ui, choice.label(), name_size, Weight::SemiBold, text_w);
+        let name = fit(ui, &choice.label(), name_size, Weight::SemiBold, text_w);
         let name_color = if open { rgb(TEXT) } else { muted };
         ui.text(text_x, y, &name, name_size, Weight::SemiBold, name_color);
         y += ui.line_height(name_size) + 1.0;
@@ -302,14 +304,21 @@ impl ModMenu {
             let w = ui.text_width(&text, size, weight);
             ui.text(center_x - w / 2.0, y, &text, size, weight, color);
         };
-        line(ui, y, shown.label(), name_size, Weight::SemiBold, rgb(TEXT));
+        line(
+            ui,
+            y,
+            &shown.label(),
+            name_size,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
         y += ui.line_height(name_size) + 2.0;
         let hint = if open {
             shown.hint()
         } else {
             shown.locked_hint()
         };
-        line(ui, y, hint, hint_size, Weight::Regular, muted);
+        line(ui, y, &hint, hint_size, Weight::Regular, muted);
         y += ui.line_height(hint_size);
         if code {
             let button = Rect::new(

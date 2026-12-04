@@ -2231,7 +2231,7 @@ impl ModMenu {
             peakstone: peakstone::PeakstoneView::default(),
             locker_yaw: locker::START_YAW,
             locker_drag: None,
-            locker_pick: CapeChoice::None,
+            locker_pick: CapeChoice::NONE,
             locker_tab: 0,
             locker_preview: None,
             drawer_pinned: false,
@@ -3682,7 +3682,7 @@ impl ModMenu {
             }
             Hit::Cape(choice) => {
                 self.locker_pick = choice;
-                if locker::cape_action(choice, crate::cosmetics::owned())
+                if locker::cape_action(choice, crate::cosmetics::owned().as_ref())
                     == locker::CapeAction::Equip
                 {
                     crate::cosmetics::set(choice);
@@ -3691,7 +3691,7 @@ impl ModMenu {
             }
             Hit::CapeButton(choice) => {
                 self.locker_pick = choice;
-                match locker::cape_action(choice, crate::cosmetics::owned()) {
+                match locker::cape_action(choice, crate::cosmetics::owned().as_ref()) {
                     locker::CapeAction::Equip => {
                         crate::cosmetics::set(choice);
                         self.pending_save = true;
@@ -3701,13 +3701,13 @@ impl ModMenu {
                 }
             }
             Hit::StoreEquip(i) => {
-                if let Some(cape) = crate::store::ITEMS
+                if let Some(cape) = crate::store::items()
                     .get(i)
                     .filter(|item| item.owned())
                     .and_then(|item| item.cape)
                 {
                     let next = if crate::cosmetics::current() == cape {
-                        CapeChoice::None
+                        CapeChoice::NONE
                     } else {
                         cape
                     };
@@ -4540,7 +4540,7 @@ impl ModMenu {
                     "Capes",
                     Glyph::Locker,
                     true,
-                    Some(crate::store::ITEMS.len()),
+                    Some(crate::store::items().len()),
                 ),
                 Page::Locker => {
                     let (label, glyph) = locker::TABS[i];
@@ -4778,7 +4778,7 @@ impl ModMenu {
     }
 
     fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
-        let items = &crate::store::ITEMS;
+        let items = crate::store::items();
         ui.text(
             body.x + 1.0,
             body.y,
@@ -4886,7 +4886,10 @@ impl ModMenu {
     }
 
     fn draw_store_card(&mut self, ui: &mut Ui, card: Rect, index: usize, picked: bool) {
-        let item = &crate::store::ITEMS[index];
+        let items = crate::store::items();
+        let Some(item) = items.get(index) else {
+            return;
+        };
         let hit = Hit::StoreCard(index);
         let hovered = self.is_hovered(hit);
         let equipped = item.owned() && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
@@ -4921,7 +4924,7 @@ impl ModMenu {
         let well = Rect::new(x + pad, y + pad, w - 2.0 * pad, h - 2.0 * pad - info_h);
         self.draw_store_preview(ui, well, item);
         let text_y = well.y + well.h + 3.0;
-        let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
+        let name = fit(ui, &item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
         ui.text(
             x + pad,
             text_y,
@@ -4945,7 +4948,10 @@ impl ModMenu {
 
     /// The panel beside the tiles: a large preview, the name, the state, the longer text and what you can do.
     fn draw_store_side(&mut self, ui: &mut Ui, side: Rect, index: usize) {
-        let item = &crate::store::ITEMS[index];
+        let items = crate::store::items();
+        let Some(item) = items.get(index) else {
+            return;
+        };
         let Rect { x, y, w, h } = side;
         ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
         ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
@@ -4975,7 +4981,7 @@ impl ModMenu {
 
         let text_w = w - 2.0 * pad;
         let mut at = y + pad;
-        let name = fit(ui, item.name, 7.4, Weight::SemiBold, text_w - 16.0);
+        let name = fit(ui, &item.name, 7.4, Weight::SemiBold, text_w - 16.0);
         ui.text(x + pad, at, &name, 7.4, Weight::SemiBold, rgb(TEXT));
         at += ui.line_height(7.4);
         let (state, state_color) = self.store_state(item);
@@ -4984,7 +4990,7 @@ impl ModMenu {
 
         let button_h = STORE_BUTTON_H;
         let foot = y + h - pad - button_h;
-        let about_lines = wrap(ui, item.about, 5.2, text_w);
+        let about_lines = wrap(ui, &item.about, 5.2, text_w);
         let about_h = about_lines.len() as f32 * ui.line_height(5.2);
         let well_h = (foot - 8.0 - about_h - 8.0 - at).clamp(30.0, 130.0);
         let well = Rect::new(x + pad, at, text_w, well_h);
@@ -8258,22 +8264,22 @@ mod tests {
     #[test]
     fn a_cape_button_equips_an_owned_cape_and_opens_the_store_for_a_locked_one() {
         use crate::cosmetics::Owned;
-        let none = Some(Owned::from_items([]));
-        let beta = Some(Owned::from_items(["mako_beta"]));
+        let none = Owned::from_items([]);
+        let beta = Owned::from_items(["mako_beta"]);
         assert_eq!(
-            locker::cape_action(CapeChoice::None, none),
+            locker::cape_action(CapeChoice::NONE, Some(&none)),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, None),
+            locker::cape_action(CapeChoice::MAKO_BETA, None),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, beta),
+            locker::cape_action(CapeChoice::MAKO_BETA, Some(&beta)),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, none),
+            locker::cape_action(CapeChoice::MAKO_BETA, Some(&none)),
             locker::CapeAction::Store
         );
     }
@@ -8656,8 +8662,8 @@ mod tests {
         for hit in [
             Hit::LockerTab(0),
             Hit::LockerStage,
-            Hit::Cape(CapeChoice::None),
-            Hit::Cape(CapeChoice::MakoBeta),
+            Hit::Cape(CapeChoice::NONE),
+            Hit::Cape(CapeChoice::MAKO_BETA),
         ] {
             assert!(shown(&menu, hit), "{hit:?} is not on screen");
         }
@@ -8670,9 +8676,9 @@ mod tests {
             &mut menu,
             &mut mods,
             &fixture,
-            Hit::Cape(CapeChoice::MakoBeta),
+            Hit::Cape(CapeChoice::MAKO_BETA),
         );
-        assert_eq!(menu.locker_pick, CapeChoice::MakoBeta);
+        assert_eq!(menu.locker_pick, CapeChoice::MAKO_BETA);
         assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert!(!menu.is_open());
     }

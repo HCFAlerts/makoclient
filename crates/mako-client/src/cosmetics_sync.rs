@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -147,11 +148,11 @@ impl CosmeticsSync {
         if self.next_refresh.is_none_or(|at| now >= at) && jobs.send(Job::Refresh).is_ok() {
             self.next_refresh = Some(now + OWNED_EVERY);
         }
-        if let Some(owned) = self.owned {
+        if let Some(owned) = &self.owned {
             let own = if unlocked_in(choice, Some(owned)) {
                 choice
             } else {
-                CapeChoice::None
+                CapeChoice::NONE
             };
             if self.sent != Some(own) && jobs.send(Job::Equip(own)).is_ok() {
                 self.sent = Some(own);
@@ -204,7 +205,7 @@ impl CosmeticsSync {
             match found.try_recv() {
                 Ok(Answer::Capes(found)) => self.apply(found, now),
                 Ok(Answer::Owned(owned)) => {
-                    crate::cosmetics::set_owned(owned);
+                    crate::cosmetics::set_owned(owned.clone());
                     if self.owned.is_none() {
                         self.bump_badges();
                     }
@@ -295,7 +296,7 @@ fn worker(
         match job {
             Job::Equip(cape) => {
                 if let Err(error) = signed_in(&auth, &session, &mut token, |secret| {
-                    auth.backend_equip(secret, cape.item())
+                    auth.backend_equip(secret, cape.item().as_deref())
                 }) {
                     log::info!("cannot save the equipped cape: {error}");
                 }
@@ -335,7 +336,7 @@ fn worker(
 fn claim_text(answer: Result<Redeem, AuthError>) -> Claim {
     match answer {
         Ok(Redeem::Granted(items)) => {
-            let names: Vec<&str> = items.iter().filter_map(|item| item_label(item)).collect();
+            let names: Vec<Arc<str>> = items.iter().filter_map(|item| item_label(item)).collect();
             if names.is_empty() {
                 Claim::Done("Code claimed.".into())
             } else {
@@ -388,7 +389,7 @@ fn lookup(auth: &Auth, asked: &[u128]) -> Option<Vec<(u128, Option<CapeChoice>)>
 
 fn remote_player(player: &PlayerCosmetics) -> Option<(u128, Option<CapeChoice>)> {
     let uuid = u128::from_str_radix(&player.uuid, 16).ok()?;
-    let cape = player.cape.as_deref().and_then(CapeChoice::from_item);
+    let cape = player.cape.as_deref().and_then(CapeChoice::intern);
     Some((uuid, cape))
 }
 
@@ -423,7 +424,7 @@ mod tests {
         let mut sync = CosmeticsSync::start(Endpoints::default(), None);
         sync.tick(
             Instant::now(),
-            CapeChoice::MakoBeta,
+            CapeChoice::MAKO_BETA,
             None,
             [1, 2].into_iter(),
         );
@@ -436,14 +437,14 @@ mod tests {
         let (mut sync, inbox, _outbox) = sync();
         sync.owned = None;
         let now = Instant::now();
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
         let jobs: Vec<Job> = inbox.try_iter().collect();
         assert_eq!(jobs.len(), 1);
         assert!(matches!(jobs.first(), Some(Job::Refresh)));
         sync.tick(
             now + OWNED_EVERY,
-            CapeChoice::MakoBeta,
+            CapeChoice::MAKO_BETA,
             None,
             std::iter::empty(),
         );
@@ -455,11 +456,11 @@ mod tests {
         let (mut sync, inbox, outbox) = sync();
         sync.owned = None;
         let now = Instant::now();
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
         outbox
             .send(Answer::Owned(Owned::from_items([crate::cosmetics::BETA])))
             .unwrap();
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
         let equips: Vec<CapeChoice> = inbox
             .try_iter()
             .filter_map(|job| match job {
@@ -467,16 +468,16 @@ mod tests {
                 Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
             })
             .collect();
-        assert_eq!(equips, [CapeChoice::None]);
+        assert_eq!(equips, [CapeChoice::NONE]);
     }
 
     #[test]
     fn equip_is_sent_once_per_change() {
         let (mut sync, inbox, _outbox) = sync();
         let now = Instant::now();
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
-        sync.tick(now, CapeChoice::MakoBeta, None, std::iter::empty());
-        sync.tick(now, CapeChoice::None, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
+        sync.tick(now, CapeChoice::MAKO_BETA, None, std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, None, std::iter::empty());
         let equips: Vec<CapeChoice> = inbox
             .try_iter()
             .filter_map(|job| match job {
@@ -484,19 +485,19 @@ mod tests {
                 Job::Lookup(_) | Job::Refresh | Job::Redeem(_) => None,
             })
             .collect();
-        assert_eq!(equips, [CapeChoice::MakoBeta, CapeChoice::None]);
+        assert_eq!(equips, [CapeChoice::MAKO_BETA, CapeChoice::NONE]);
     }
 
     #[test]
     fn lookups_skip_self_pending_and_fresh_players() {
         let (mut sync, inbox, outbox) = sync();
         let now = Instant::now();
-        sync.tick(now, CapeChoice::None, Some(7), [7, 1, 2, 2, 0].into_iter());
+        sync.tick(now, CapeChoice::NONE, Some(7), [7, 1, 2, 2, 0].into_iter());
         assert_eq!(lookups(&inbox), [vec![1, 2]]);
 
         sync.tick(
             now + SCAN_EVERY,
-            CapeChoice::None,
+            CapeChoice::NONE,
             Some(7),
             [1, 2].into_iter(),
         );
@@ -505,23 +506,23 @@ mod tests {
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1, 2],
-                players: Some(vec![(1, Some(CapeChoice::MakoBeta))]),
+                players: Some(vec![(1, Some(CapeChoice::MAKO_BETA))]),
             }))
             .unwrap();
         let later = now + SCAN_EVERY * 2;
-        sync.tick(later, CapeChoice::None, Some(7), [1, 2, 3].into_iter());
-        assert_eq!(sync.cape(1), Some(CapeChoice::MakoBeta));
+        sync.tick(later, CapeChoice::NONE, Some(7), [1, 2, 3].into_iter());
+        assert_eq!(sync.cape(1), Some(CapeChoice::MAKO_BETA));
         assert_eq!(sync.cape(2), None);
         assert_eq!(lookups(&inbox), [vec![3]]);
 
         sync.tick(
             later + FRESH_FOR,
-            CapeChoice::None,
+            CapeChoice::NONE,
             Some(7),
             [1].into_iter(),
         );
         assert_eq!(lookups(&inbox), [vec![1]]);
-        assert_eq!(sync.cape(1), Some(CapeChoice::MakoBeta));
+        assert_eq!(sync.cape(1), Some(CapeChoice::MAKO_BETA));
     }
 
     #[test]
@@ -529,13 +530,13 @@ mod tests {
         let (mut sync, inbox, _outbox) = sync();
         let now = Instant::now();
         let players = 1..=(MAX_LOOKUP as u128 * 3);
-        sync.tick(now, CapeChoice::None, None, players.clone());
+        sync.tick(now, CapeChoice::NONE, None, players.clone());
         let sent = lookups(&inbox);
         assert_eq!(sent.len(), MAX_BATCHES_PER_SCAN);
         assert!(sent.iter().all(|batch| batch.len() == MAX_LOOKUP));
-        sync.tick(now, CapeChoice::None, None, players.clone());
+        sync.tick(now, CapeChoice::NONE, None, players.clone());
         assert!(lookups(&inbox).is_empty());
-        sync.tick(now + SCAN_EVERY, CapeChoice::None, None, players);
+        sync.tick(now + SCAN_EVERY, CapeChoice::NONE, None, players);
         assert_eq!(lookups(&inbox).concat().len(), MAX_LOOKUP);
     }
 
@@ -543,15 +544,15 @@ mod tests {
     fn a_failed_lookup_keeps_the_old_cape_and_retries_later() {
         let (mut sync, inbox, outbox) = sync();
         let now = Instant::now();
-        sync.tick(now, CapeChoice::None, None, [1].into_iter());
+        sync.tick(now, CapeChoice::NONE, None, [1].into_iter());
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1],
-                players: Some(vec![(1, Some(CapeChoice::MakoBeta))]),
+                players: Some(vec![(1, Some(CapeChoice::MAKO_BETA))]),
             }))
             .unwrap();
         let stale = now + FRESH_FOR + SCAN_EVERY;
-        sync.tick(stale, CapeChoice::None, None, [1].into_iter());
+        sync.tick(stale, CapeChoice::NONE, None, [1].into_iter());
         lookups(&inbox);
         outbox
             .send(Answer::Capes(Found {
@@ -560,10 +561,10 @@ mod tests {
             }))
             .unwrap();
         let after = stale + SCAN_EVERY;
-        sync.tick(after, CapeChoice::None, None, [1].into_iter());
-        assert_eq!(sync.cape(1), Some(CapeChoice::MakoBeta));
+        sync.tick(after, CapeChoice::NONE, None, [1].into_iter());
+        assert_eq!(sync.cape(1), Some(CapeChoice::MAKO_BETA));
         assert!(lookups(&inbox).is_empty());
-        sync.tick(after + RETRY_AFTER, CapeChoice::None, None, [1].into_iter());
+        sync.tick(after + RETRY_AFTER, CapeChoice::NONE, None, [1].into_iter());
         assert_eq!(lookups(&inbox), [vec![1]]);
     }
 
@@ -594,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_players_need_a_hex_uuid_and_capes_a_known_item() {
+    fn remote_players_need_a_hex_uuid_and_capes_a_valid_item() {
         let player = |uuid: &str, cape: Option<&str>| PlayerCosmetics {
             uuid: uuid.into(),
             cape: cape.map(Into::into),
@@ -603,10 +604,14 @@ mod tests {
         let id = 0x069a79f444e94726a5befca90e38aaf5;
         assert_eq!(
             remote_player(&player(uuid, Some("mako_beta"))),
-            Some((id, Some(CapeChoice::MakoBeta)))
+            Some((id, Some(CapeChoice::MAKO_BETA)))
         );
+        let (_, later) = remote_player(&player(uuid, Some("future_cape"))).unwrap();
+        let later = later.unwrap();
+        assert_eq!(later.item().as_deref(), Some("future_cape"));
+        assert!(!later.known());
         assert_eq!(
-            remote_player(&player(uuid, Some("future_cape"))),
+            remote_player(&player(uuid, Some("Bad Cape"))),
             Some((id, None))
         );
         assert_eq!(remote_player(&player(uuid, None)), Some((id, None)));
@@ -624,13 +629,13 @@ mod tests {
         outbox
             .send(Answer::Capes(Found {
                 asked: vec![1, 2, 3],
-                players: Some(vec![(1, Some(CapeChoice::MakoBeta)), (2, None)]),
+                players: Some(vec![(1, Some(CapeChoice::MAKO_BETA)), (2, None)]),
             }))
             .unwrap();
         outbox
             .send(Answer::Owned(Owned::from_items(["mako_beta"])))
             .unwrap();
-        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, Some(7), std::iter::empty());
         let mut players: Vec<u128> = sync.mako_players(Some(7)).collect();
         players.sort_unstable();
         assert_eq!(players, [1, 2, 7]);
@@ -644,7 +649,7 @@ mod tests {
                 players: Some(vec![(1, None), (2, None)]),
             }))
             .unwrap();
-        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, Some(7), std::iter::empty());
         assert_eq!(sync.badge_generation(), changed);
 
         outbox
@@ -653,7 +658,7 @@ mod tests {
                 players: Some(Vec::new()),
             }))
             .unwrap();
-        sync.tick(now, CapeChoice::None, Some(7), std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, Some(7), std::iter::empty());
         assert!(sync.badge_generation() > changed);
         let mut players: Vec<u128> = sync.mako_players(Some(7)).collect();
         players.sort_unstable();

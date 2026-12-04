@@ -14,6 +14,7 @@ mod border_view;
 mod boss;
 mod bot;
 mod brand;
+mod cape_catalog;
 mod catalog_icons;
 mod chat;
 mod chat_badge;
