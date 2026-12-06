@@ -723,6 +723,7 @@ enum Hit {
     StoreSlide(usize),
     StoreChip(usize),
     StoreCreator(usize),
+    FilterChip(usize),
     PreviewZoom(i8),
     PreviewReset,
     ClaimField,
@@ -3997,7 +3998,7 @@ impl ModMenu {
                 let back = self.back();
                 outcome.closed = back.closed;
             }
-            Hit::Filter(i) => {
+            Hit::Filter(i) | Hit::FilterChip(i) => {
                 self.filter = i;
                 self.grid_scroll.reset();
                 if self.page != Page::Mods {
@@ -4922,7 +4923,7 @@ impl ModMenu {
         for (i, (_, label, _)) in FILTERS.iter().enumerate() {
             let width = ui.text_width(label, 4.8, Weight::SemiBold) + 14.0;
             let rect = Rect::new(chip_x, chips_y, width, 11.0);
-            let hit = Hit::Filter(i);
+            let hit = Hit::FilterChip(i);
             let (fill, color) = if self.filter == i {
                 (self.palette.accent_soft, self.palette.accent_text)
             } else if self.is_hovered(hit) {
