@@ -29,7 +29,7 @@ const LIST_MIN_W: f32 = 184.0;
 const LIST_MAX_W: f32 = 380.0;
 const LIST_SHARE: f32 = 0.5;
 const COLUMN_GAP: f32 = 14.0;
-pub(super) const TILE_H: f32 = 92.0;
+pub(super) const TILE_H: f32 = 88.0;
 pub(super) const TILE_W: f32 = 72.0;
 pub(super) const TILE_RADIUS: f32 = 10.0;
 pub(super) const ROW_GAP: f32 = 6.0;
@@ -509,7 +509,7 @@ impl ModMenu {
             TILE_RADIUS,
         );
         ui.stroke(row.x, row.y, row.w, row.h, EDGE, TILE_RADIUS, 0.5);
-        let well = Rect::new(row.x, row.y, row.w, row.h * 0.62);
+        let well = Rect::new(row.x, row.y, row.w, row.h * 0.7);
         if hot || spec.selected {
             corner_accents(ui, row, accent);
         } else if spec.equipped {
@@ -526,7 +526,7 @@ impl ModMenu {
         if self.is_focused(spec.hit) {
             outline(ui, row, accent, TILE_RADIUS);
         }
-        let thumb = Rect::new(well.x + 6.0, well.y + 5.0, well.w - 12.0, well.h - 10.0);
+        let thumb = Rect::new(well.x + 2.0, well.y + 2.0, well.w - 4.0, well.h - 4.0);
         if let Some(hat) = &spec.hat {
             self.hat_thumb(ui, hat, thumb, view, (spec.phase, hot), gui_scale);
         } else {
@@ -543,8 +543,8 @@ impl ModMenu {
         if !spec.open {
             lock_icon(
                 ui,
-                (well.x + well.w - 6.0, well.y + 7.0),
-                2.2,
+                (well.x + well.w - 5.0, well.y + 5.5),
+                1.5,
                 rgba(0xffffff, 0.7),
             );
         }
@@ -552,7 +552,7 @@ impl ModMenu {
         let (name_size, state_size) = (5.8, 4.6);
         let text_x = row.x + 6.0;
         let text_w = (row.w - 12.0).max(0.0);
-        let mut y = well.y + well.h + 4.0;
+        let mut y = well.y + well.h + 3.0;
         let name = fit(ui, spec.name, name_size, Weight::SemiBold, text_w);
         let name_color = if spec.open { rgb(TEXT) } else { rgb(0xc7d2e4) };
         ui.text(text_x, y, &name, name_size, Weight::SemiBold, name_color);

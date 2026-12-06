@@ -106,6 +106,7 @@ pub enum StoreView {
     Explore,
     Collections,
     Creators,
+    Creator(usize),
     Detail(usize),
     Coins,
 }
@@ -721,6 +722,8 @@ enum Hit {
     StoreBack,
     StoreSlide(usize),
     StoreChip(usize),
+    StoreCreator(usize),
+    FilterChip(usize),
     PreviewZoom(i8),
     PreviewReset,
     ClaimField,
@@ -1084,6 +1087,7 @@ pub struct ModMenu {
     store_slide: usize,
     store_slide_time: f32,
     store_chip: usize,
+    avatar_slots: Vec<(Arc<str>, u16)>,
     player_name: String,
     player_skin: Option<u16>,
     player_model: mako_world::SkinModel,
@@ -2256,6 +2260,7 @@ impl ModMenu {
             store_slide: 0,
             store_slide_time: 0.0,
             store_chip: 0,
+            avatar_slots: Vec::new(),
             player_name: String::new(),
             player_skin: None,
             player_model: mako_world::SkinModel::Classic,
@@ -2493,6 +2498,7 @@ impl ModMenu {
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
+        self.pump_avatars(renderer);
         self.peakstone.icons.pump(renderer);
         if let Some(importer) = &mut self.importer {
             importer.pump_icons(renderer);
@@ -3815,6 +3821,10 @@ impl ModMenu {
                 self.store_slide = n;
                 self.store_slide_time = 0.0;
             }
+            Hit::StoreCreator(n) => {
+                self.store_view = StoreView::Creator(n);
+                self.list_scroll.reset();
+            }
             Hit::StoreChip(n) => {
                 self.store_chip = n;
                 self.list_scroll.reset();
@@ -3988,7 +3998,7 @@ impl ModMenu {
                 let back = self.back();
                 outcome.closed = back.closed;
             }
-            Hit::Filter(i) => {
+            Hit::Filter(i) | Hit::FilterChip(i) => {
                 self.filter = i;
                 self.grid_scroll.reset();
                 if self.page != Page::Mods {
@@ -4908,7 +4918,25 @@ impl ModMenu {
         );
         self.draw_profile_chip(ui, chip, mods);
 
-        let top = body.y + SEARCH_H + GAP;
+        let chips_y = body.y + SEARCH_H + 5.0;
+        let mut chip_x = body.x;
+        for (i, (_, label, _)) in FILTERS.iter().enumerate() {
+            let width = ui.text_width(label, 4.8, Weight::SemiBold) + 14.0;
+            let rect = Rect::new(chip_x, chips_y, width, 11.0);
+            let hit = Hit::FilterChip(i);
+            let (fill, color) = if self.filter == i {
+                (self.palette.accent_soft, self.palette.accent_text)
+            } else if self.is_hovered(hit) {
+                (locker::glass(true), rgb(TEXT))
+            } else {
+                (locker::glass(false), self.palette.muted)
+            };
+            ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+            centered_text(ui, rect, label, 4.8, Weight::SemiBold, color);
+            self.push(rect, hit);
+            chip_x += width + 4.0;
+        }
+        let top = chips_y + 11.0 + 6.0;
         let grid = Rect::new(body.x, top, body.w - 8.0, body.y + body.h - top);
         self.visible.clear();
         let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;
@@ -5019,6 +5047,11 @@ impl ModMenu {
         self.store_view = view;
     }
 
+    pub fn scroll_store_to_end(&mut self) {
+        self.list_scroll.by(self.list_scroll.max());
+        self.list_scroll.finish();
+    }
+
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
         let info = &BUILTIN[index];
         let locked = mods.reason(info.id);
@@ -5029,18 +5062,11 @@ impl ModMenu {
             )
         });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
-        if hovered {
-            let Rect { x, y, w, h } = card;
-            ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
-            let edge = if enabled {
-                alpha(self.palette.accent, 0.9)
-            } else {
-                rgba(TEXT, 0.35)
-            };
-            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
-        } else {
-            let Rect { x, y, w, h } = card;
-            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        let Rect { x, y, w, h } = card;
+        ui.rect(x, y, w, h, locker::glass(hovered), CARD_RADIUS);
+        ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        if hovered || enabled {
+            shop::corner_accents(ui, card, self.palette.accent);
         }
         self.push(card, Hit::Card(index));
 
