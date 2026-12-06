@@ -3743,6 +3743,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         snapshot_hats()?;
     }
     let mut mod_scene = mods_scene(scene);
+    if let Some((_, Some(menu))) = &mut mod_scene {
+        menu.pump_icons(&renderer);
+    }
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
     if let Some((mods, _)) = &mut mod_scene {
@@ -3996,7 +3999,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &shown, &mut layout);
         }
         if let Some(menu) = menu {
-            menu.pump_icons(&renderer);
             health_preview = menu.draw(ui, view, mods, &frame);
             locker_preview = menu.locker_preview();
             floating_capes = menu.floating_capes().to_vec();
