@@ -691,6 +691,7 @@ impl ModMenu {
                 size,
                 slot,
                 time,
+                false,
             );
             let name = fit(ui, &creator.name, 5.8, Weight::SemiBold, card.w - 12.0);
             ui.text(
@@ -736,10 +737,11 @@ impl ModMenu {
         size: f32,
         slot: Option<u16>,
         time: f32,
+        still: bool,
     ) {
-        let (lift, sx, sy) = hop(time);
-        let (w, h) = (size * sx, size * sy);
-        let (x, y) = (cx - w / 2.0, cy + size / 2.0 - h + lift);
+        let lift = if still { 0.0 } else { hop(time).0 };
+        let (w, h) = (size, size);
+        let (x, y) = (cx - w / 2.0, cy - h / 2.0 + lift);
         let ring = 1.2;
         ui.rect(
             x - ring,
@@ -834,6 +836,7 @@ impl ModMenu {
             size,
             slot,
             self.cape_clock,
+            true,
         );
         let text_x = area.x + 14.0 + size + 8.0;
         let name = fit(ui, &creator.name, 10.0, Weight::SemiBold, w - 120.0);
