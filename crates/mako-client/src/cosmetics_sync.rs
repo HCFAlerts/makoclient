@@ -508,7 +508,7 @@ fn claim_text(answer: Result<Redeem, AuthError>) -> Claim {
             }
         }
         Ok(Redeem::GrantedCoins { items, coins, .. }) => {
-            let names: Vec<&str> = items.iter().filter_map(|item| item_label(item)).collect();
+            let names: Vec<Arc<str>> = items.iter().filter_map(|item| item_label(item)).collect();
             if names.is_empty() {
                 Claim::Done(format!("Claimed {coins} coins."))
             } else {
@@ -879,8 +879,8 @@ mod tests {
         let (mut sync, inbox, _outbox) = sync();
         sync.next_daily = None;
         let now = Instant::now();
-        sync.tick(now, CapeChoice::None, None, std::iter::empty());
-        sync.tick(now, CapeChoice::None, None, std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, None, std::iter::empty());
+        sync.tick(now, CapeChoice::NONE, None, std::iter::empty());
         let daily = |inbox: &Receiver<Job>| {
             inbox
                 .try_iter()
@@ -890,7 +890,7 @@ mod tests {
         assert_eq!(daily(&inbox), 1);
         sync.tick(
             now + DAILY_EVERY,
-            CapeChoice::None,
+            CapeChoice::NONE,
             None,
             std::iter::empty(),
         );
