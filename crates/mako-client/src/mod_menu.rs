@@ -106,6 +106,7 @@ pub enum StoreView {
     Explore,
     Collections,
     Creators,
+    Creator(usize),
     Detail(usize),
     Coins,
 }
@@ -3819,7 +3820,10 @@ impl ModMenu {
                 self.store_slide = n;
                 self.store_slide_time = 0.0;
             }
-            Hit::StoreCreator(_) => {}
+            Hit::StoreCreator(n) => {
+                self.store_view = StoreView::Creator(n);
+                self.list_scroll.reset();
+            }
             Hit::StoreChip(n) => {
                 self.store_chip = n;
                 self.list_scroll.reset();
@@ -4913,7 +4917,25 @@ impl ModMenu {
         );
         self.draw_profile_chip(ui, chip, mods);
 
-        let top = body.y + SEARCH_H + GAP;
+        let chips_y = body.y + SEARCH_H + 5.0;
+        let mut chip_x = body.x;
+        for (i, (_, label, _)) in FILTERS.iter().enumerate() {
+            let width = ui.text_width(label, 4.8, Weight::SemiBold) + 14.0;
+            let rect = Rect::new(chip_x, chips_y, width, 11.0);
+            let hit = Hit::Filter(i);
+            let (fill, color) = if self.filter == i {
+                (self.palette.accent_soft, self.palette.accent_text)
+            } else if self.is_hovered(hit) {
+                (locker::glass(true), rgb(TEXT))
+            } else {
+                (locker::glass(false), self.palette.muted)
+            };
+            ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+            centered_text(ui, rect, label, 4.8, Weight::SemiBold, color);
+            self.push(rect, hit);
+            chip_x += width + 4.0;
+        }
+        let top = chips_y + 11.0 + 6.0;
         let grid = Rect::new(body.x, top, body.w - 8.0, body.y + body.h - top);
         self.visible.clear();
         let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;

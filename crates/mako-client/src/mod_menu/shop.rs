@@ -28,6 +28,7 @@ struct Entry {
     equipped: bool,
     meta: Option<ItemMeta>,
     how: Arc<str>,
+    id: Arc<str>,
     sub: Cow<'static, str>,
 }
 
@@ -74,6 +75,7 @@ fn entry_at(items: &[Item], index: usize) -> Option<Entry> {
             sub: sub_line(meta.as_ref(), false),
             meta,
             how,
+            id: item.grant.clone(),
         });
     }
     let hats = crate::model_cosmetics::items();
@@ -94,6 +96,7 @@ fn entry_at(items: &[Item], index: usize) -> Option<Entry> {
         equipped: crate::model_cosmetics::effective_hat().as_deref() == Some(&*hat.item),
         sub: sub_line(Some(&hat.meta), true),
         meta: Some(hat.meta.clone()),
+        id: hat.item.clone(),
         how: if owned {
             hat.hint.clone()
         } else {
@@ -119,8 +122,7 @@ fn matches_chip(entry: &Entry, chip: usize) -> bool {
 
 pub(super) const SLIDE_SECONDS: f32 = 5.0;
 const OK: u32 = 0x3fcf8e;
-const HERO_H: f32 = 84.0;
-const SEARCH_H: f32 = 15.0;
+const HERO_H: f32 = 58.0;
 const CAT_H: f32 = 52.0;
 const CHIPS: [&str; 6] = ["All", "Capes", "Hats", "Animated", "HD", "Limited"];
 const BAR_H: f32 = 14.0;
@@ -262,6 +264,9 @@ impl ModMenu {
                 "Themed sets of capes will show up here.",
             ),
             StoreView::Creators => self.draw_store_creators(ui, view),
+            StoreView::Creator(index) => {
+                self.draw_store_creator(ui, view, &items, index, gui_scale)
+            }
             StoreView::Detail(index) => {
                 self.draw_store_detail(ui, view, &items, index, gui_scale);
             }
@@ -278,7 +283,7 @@ impl ModMenu {
             StoreView::Home => Some(0),
             StoreView::Explore => Some(1),
             StoreView::Collections => Some(2),
-            StoreView::Creators => Some(3),
+            StoreView::Creators | StoreView::Creator(_) => Some(3),
             _ => None,
         };
         for (i, label) in TABS.into_iter().enumerate() {
@@ -362,16 +367,15 @@ impl ModMenu {
         let w = view.w - 4.0;
         self.set_clip(ui, Some(view));
         self.draw_store_hero(ui, Rect::new(view.x, y, w, HERO_H), view, items, gui_scale);
-        y += HERO_H + 8.0;
-        self.draw_search_box(ui, Rect::new(view.x, y, w, SEARCH_H));
-        y += SEARCH_H + 8.0;
+        y += HERO_H + 6.0;
+        let search = Rect::new((view.x + w - 130.0).max(view.x), y, 130.0, 12.0);
+        self.draw_search_box(ui, search);
+        y = self.draw_store_chips(ui, y, view) + 6.0;
+        y = self.draw_store_rows(ui, view, y, items, (self.store_chip, None), gui_scale) + 10.0;
         y = self.label(ui, view.x, y, "Categories");
         y = self.draw_store_categories(ui, Rect::new(view.x, y, w, CAT_H), view, items, gui_scale);
         y += 8.0;
-        y = self.draw_coins_strip(ui, Rect::new(view.x, y, w, 36.0)) + 8.0;
-        y = self.label(ui, view.x, y, "New this week");
-        y = self.draw_store_chips(ui, y, view) + 6.0;
-        y = self.draw_store_rows(ui, view, y, items, self.store_chip, gui_scale) + 8.0;
+        y = self.draw_coins_strip(ui, Rect::new(view.x, y, w, 36.0)) + 10.0;
         y = self.label(ui, view.x, y, "Creators");
         y = self.draw_creators(ui, view, y);
         self.finish_scroll(ui, view, y + 4.0, offset);
@@ -381,16 +385,16 @@ impl ModMenu {
         ui.rect(rect.x, rect.y, rect.w, rect.h, glass(false), 7.0);
         let cy = rect.y + rect.h / 2.0;
         let muted = self.palette.muted;
-        super::ring(ui, (rect.x + 9.0, cy - 0.6), 2.6, 0.9, 0.0, TAU, muted);
+        super::ring(ui, (rect.x + 8.0, cy - 0.5), 2.1, 0.8, 0.0, TAU, muted);
         ui.line(
-            (rect.x + 10.9, cy + 1.3),
-            (rect.x + 12.9, cy + 3.3),
+            (rect.x + 9.6, cy + 1.1),
+            (rect.x + 11.2, cy + 2.7),
             0.9,
             muted,
         );
         let size = 5.2;
         ui.text(
-            rect.x + 18.0,
+            rect.x + 15.0,
             cy - ui.line_height(size) / 2.0,
             "Search capes, hats and creators",
             size,
@@ -462,7 +466,7 @@ impl ModMenu {
         ui.rect(button.x, button.y, button.w, button.h, fill, 6.0);
         centered_text(ui, button, "View", 5.2, Weight::SemiBold, rgb(TEXT));
         self.push(button, hit);
-        let h = hero.h * 0.86;
+        let h = hero.h * 0.9;
         let rect = Rect::new(
             hero.x + hero.w * 0.74 - h * 0.4,
             hero.y + (hero.h - h) / 2.0,
@@ -570,14 +574,8 @@ impl ModMenu {
 
     fn draw_coins_strip(&mut self, ui: &mut Ui, strip: Rect) -> f32 {
         ui.rect(strip.x, strip.y, strip.w, strip.h, glass(false), 10.0);
-        ui.rect(
-            strip.x,
-            strip.y,
-            strip.w * 0.55,
-            strip.h,
-            rgba(COIN, 0.1),
-            10.0,
-        );
+        ui.rect(strip.x, strip.y, strip.w, strip.h, rgba(COIN, 0.06), 10.0);
+        ui.stroke(strip.x, strip.y, strip.w, strip.h, EDGE, 10.0, 0.5);
         let cy = strip.y + strip.h / 2.0;
         coin(ui, (strip.x + 16.0, cy), 14.0);
         let x = strip.x + 30.0;
@@ -800,6 +798,80 @@ impl ModMenu {
         }
     }
 
+    fn draw_store_creator(
+        &mut self,
+        ui: &mut Ui,
+        view: Rect,
+        items: &[Item],
+        index: usize,
+        gui_scale: f32,
+    ) {
+        self.back_link(ui, view.x + 1.0, view.y);
+        let creators = crate::cosmetics::creators();
+        let Some(creator) = creators.get(index) else {
+            return;
+        };
+        let area = Rect::new(
+            view.x,
+            view.y + ui.line_height(5.4) + 6.0,
+            view.w,
+            (view.h - ui.line_height(5.4) - 6.0).max(0.0),
+        );
+        let offset = self.list_scroll.offset();
+        self.set_clip(ui, Some(area));
+        let mut y = area.y - offset;
+        let w = area.w - 4.0;
+        let (top, bottom) = backdrop(&creator.name);
+        ui.rect(area.x, y, w, 40.0, rgb(top), 10.0);
+        ui.rect(area.x + w * 0.4, y, w * 0.6, 40.0, rgba(bottom, 0.7), 10.0);
+        ui.rect(area.x, y + 20.0, w, 20.0, rgba(bottom, 0.35), 0.0);
+        let size = 30.0;
+        let slot = self
+            .avatar_slots
+            .iter()
+            .find(|(id, _)| *id == creator.id)
+            .map(|entry| entry.1)
+            .filter(|slot| *slot != NO_SLOT);
+        self.draw_avatar(
+            ui,
+            (area.x + 14.0 + size / 2.0, y + 40.0),
+            size,
+            slot,
+            self.cape_clock,
+        );
+        let text_x = area.x + 14.0 + size + 8.0;
+        let name = fit(ui, &creator.name, 10.0, Weight::SemiBold, w - 120.0);
+        ui.text(text_x, y + 44.0, &name, 10.0, Weight::SemiBold, rgb(TEXT));
+        let sub_y = y + 44.0 + ui.line_height(10.0);
+        let mut sub = String::from("Official creator");
+        if let Some(since) = &creator.since {
+            sub.push_str(&format!("  |  Creator since {since}"));
+        }
+        ui.text(text_x, sub_y, &sub, 4.8, Weight::Regular, rgb(0x9cc9ff));
+        let links = [
+            ("YouTube", creator.links.youtube.is_some()),
+            ("TikTok", creator.links.tiktok.is_some()),
+            ("Twitch", creator.links.twitch.is_some()),
+            ("Discord", creator.links.discord.is_some()),
+        ];
+        let mut right = area.x + w - 4.0;
+        for (label, present) in links.into_iter().rev() {
+            if !present {
+                continue;
+            }
+            let pill = Pill {
+                text: label,
+                color: self.palette.muted,
+                icon: PillIcon::None,
+            };
+            right -= self.draw_pill(ui, right, y + 50.0, &pill) + 4.0;
+        }
+        y += 40.0 + 36.0;
+        let ids: &[Arc<str>] = &creator.items;
+        let end = self.draw_store_rows(ui, area, y, items, (0, Some(ids)), gui_scale);
+        self.finish_scroll(ui, area, end + 4.0, offset);
+    }
+
     fn draw_store_creators(&mut self, ui: &mut Ui, view: Rect) {
         let offset = self.list_scroll.offset();
         self.set_clip(ui, Some(view));
@@ -838,7 +910,7 @@ impl ModMenu {
             x += ui.text_width(label, size, Weight::SemiBold) + 14.0;
         }
         let y = top + ui.line_height(size) + 9.0;
-        let end = self.draw_store_rows(ui, view, y, items, 0, gui_scale);
+        let end = self.draw_store_rows(ui, view, y, items, (0, None), gui_scale);
         self.finish_scroll(ui, view, end, offset);
     }
 
@@ -871,14 +943,13 @@ impl ModMenu {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_store_rows(
         &mut self,
         ui: &mut Ui,
         view: Rect,
         y: f32,
         items: &[Item],
-        chip: usize,
+        (chip, only): (usize, Option<&[Arc<str>]>),
         gui_scale: f32,
     ) -> f32 {
         let columns = (((view.w - 4.0 + ROW_GAP) / (TILE_W + ROW_GAP)).floor() as usize).max(1);
@@ -889,7 +960,7 @@ impl ModMenu {
             let Some(entry) = entry_at(items, n) else {
                 continue;
             };
-            if !matches_chip(&entry, chip) {
+            if !matches_chip(&entry, chip) || only.is_some_and(|ids| !ids.contains(&entry.id)) {
                 continue;
             }
             let k = shown;

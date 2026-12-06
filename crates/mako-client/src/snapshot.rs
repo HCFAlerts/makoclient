@@ -957,7 +957,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" | "store-coins" | "store-explore" => Some(ModPage::Store),
-        "store-creators" => {
+        "store-creators" | "store-creator" => {
             store_creators_catalog();
             Some(ModPage::Store)
         }
@@ -3860,6 +3860,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             Some("store-coins") => menu.open_store_view(crate::mod_menu::StoreView::Coins),
             Some("store-explore") => menu.open_store_view(crate::mod_menu::StoreView::Explore),
             Some("store-creators") => menu.open_store_view(crate::mod_menu::StoreView::Creators),
+            Some("store-creator") => menu.open_store_view(crate::mod_menu::StoreView::Creator(0)),
             _ => {}
         }
         if let Some((x, y)) = scene.cursor {
