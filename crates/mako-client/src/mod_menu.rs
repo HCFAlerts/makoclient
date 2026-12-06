@@ -5047,6 +5047,11 @@ impl ModMenu {
         self.store_view = view;
     }
 
+    pub fn scroll_store_to_end(&mut self) {
+        self.list_scroll.by(self.list_scroll.max());
+        self.list_scroll.finish();
+    }
+
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
         let info = &BUILTIN[index];
         let locked = mods.reason(info.id);

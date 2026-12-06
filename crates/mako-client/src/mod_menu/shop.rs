@@ -122,7 +122,7 @@ fn matches_chip(entry: &Entry, chip: usize) -> bool {
 
 pub(super) const SLIDE_SECONDS: f32 = 5.0;
 const OK: u32 = 0x3fcf8e;
-const HERO_H: f32 = 58.0;
+const HERO_H: f32 = 80.0;
 const CAT_H: f32 = 52.0;
 const CHIPS: [&str; 6] = ["All", "Capes", "Hats", "Animated", "HD", "Limited"];
 const BAR_H: f32 = 14.0;
@@ -367,7 +367,7 @@ impl ModMenu {
         let w = view.w - 4.0;
         self.set_clip(ui, Some(view));
         self.draw_store_hero(ui, Rect::new(view.x, y, w, HERO_H), view, items, gui_scale);
-        y += HERO_H + 6.0;
+        y += HERO_H + 4.0;
         let search = Rect::new((view.x + w - 130.0).max(view.x), y, 130.0, 12.0);
         self.draw_search_box(ui, search);
         y = self.draw_store_chips(ui, y, view) + 6.0;
@@ -456,7 +456,7 @@ impl ModMenu {
             let line = fit(ui, &format!("by {by}"), 5.0, Weight::Regular, text_w);
             ui.text(hero.x + pad, y, &line, 5.0, Weight::Regular, rgb(0xcfd9ea));
         }
-        let button = Rect::new(hero.x + pad, hero.y + hero.h - 20.0, 40.0, 12.0);
+        let button = Rect::new(hero.x + pad, hero.y + hero.h - 25.0, 40.0, 12.0);
         let hit = Hit::StoreCard(index);
         let fill = if self.is_hovered(hit) {
             self.palette.accent_text
@@ -466,7 +466,7 @@ impl ModMenu {
         ui.rect(button.x, button.y, button.w, button.h, fill, 6.0);
         centered_text(ui, button, "View", 5.2, Weight::SemiBold, rgb(TEXT));
         self.push(button, hit);
-        let h = hero.h * 0.9;
+        let h = hero.h - 2.0;
         let rect = Rect::new(
             hero.x + hero.w * 0.74 - h * 0.4,
             hero.y + (hero.h - h) / 2.0,
@@ -480,7 +480,7 @@ impl ModMenu {
         for n in 0..capes {
             let dot = Rect::new(
                 hero.x + pad + n as f32 * 14.0,
-                hero.y + hero.h - 5.5,
+                hero.y + hero.h - 7.0,
                 12.0,
                 1.4,
             );
@@ -671,16 +671,11 @@ impl ModMenu {
             ui.rect(card.x, card.y, card.w, card.h, glass(hot), 10.0);
             ui.stroke(card.x, card.y, card.w, card.h, EDGE, 10.0, 0.5);
             let (top, bottom) = backdrop(&creator.name);
-            ui.rect(card.x, card.y, card.w, 24.0, rgb(top), 10.0);
-            ui.rect(
-                card.x + card.w * 0.4,
-                card.y,
-                card.w * 0.6,
-                24.0,
-                rgba(bottom, 0.7),
+            ui.gradient_rect(
+                (card.x, card.y, card.w, card.h),
+                (rgb(top), rgba(bottom, 0.1)),
                 10.0,
             );
-            ui.rect(card.x, card.y + 12.0, card.w, 12.0, rgba(bottom, 0.35), 0.0);
             let size = 19.0;
             let slot = self
                 .avatar_slots
@@ -714,7 +709,10 @@ impl ModMenu {
                 Weight::Regular,
                 rgb(0x9cc9ff),
             );
-            let count = format!("{} items", creator.items.len());
+            let count = match creator.items.len() {
+                1 => "1 item".to_string(),
+                n => format!("{n} items"),
+            };
             ui.text(
                 card.x + 6.0,
                 card.y + 50.0,
@@ -822,9 +820,7 @@ impl ModMenu {
         let mut y = area.y - offset;
         let w = area.w - 4.0;
         let (top, bottom) = backdrop(&creator.name);
-        ui.rect(area.x, y, w, 40.0, rgb(top), 10.0);
-        ui.rect(area.x + w * 0.4, y, w * 0.6, 40.0, rgba(bottom, 0.7), 10.0);
-        ui.rect(area.x, y + 20.0, w, 20.0, rgba(bottom, 0.35), 0.0);
+        ui.gradient_rect((area.x, y, w, 40.0), (rgb(top), rgb(bottom)), 10.0);
         let size = 30.0;
         let slot = self
             .avatar_slots

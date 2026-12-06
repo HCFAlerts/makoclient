@@ -896,11 +896,40 @@ fn peakstone_scene_menu(menu: &mut ModMenu) {
     }];
 }
 
+fn stand_in_avatar() -> Vec<u8> {
+    const SIZE: u32 = 64;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t = fy / SIZE as f32;
+            let mut pixel = [
+                (0x3b as f32 + (0x8a - 0x3b) as f32 * t) as u8,
+                (0x6f as f32 + (0x4f - 0x6f) as f32 * t) as u8,
+                (0xd8 as f32 + (0xe0 - 0xd8) as f32 * t) as u8,
+                255,
+            ];
+            let head = (fx - 32.0).powi(2) + (fy - 26.0).powi(2) <= 11.0 * 11.0;
+            let body = ((fx - 32.0) / 22.0).powi(2) + ((fy - 64.0) / 22.0).powi(2) <= 1.0;
+            if head || body {
+                pixel = [0xf2, 0xf5, 0xff, 255];
+            }
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, SIZE, SIZE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    if let Ok(mut writer) = encoder.write_header() {
+        let _ = writer.write_image_data(&rgba);
+    }
+    out
+}
+
 fn store_creators_catalog() {
     use crate::cosmetics::{Catalog, Creator, CreatorLinks};
-    let picture: std::sync::Arc<[u8]> = include_bytes!("../assets/capes/pizza-orbit.png")
-        .as_slice()
-        .into();
+    let picture: std::sync::Arc<[u8]> = stand_in_avatar().into();
     let creator = |id: &str, name: &str, avatar: Option<std::sync::Arc<[u8]>>| Creator {
         id: id.into(),
         name: name.into(),
@@ -3857,7 +3886,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             }
             Some("mods-profiles") => menu.show_profile_code_copied(mods),
             Some("store-side") => menu.open_store_view(crate::mod_menu::StoreView::Detail(0)),
-            Some("store-coins") => menu.open_store_view(crate::mod_menu::StoreView::Coins),
+            Some("store-coins") => menu.scroll_store_to_end(),
             Some("store-explore") => menu.open_store_view(crate::mod_menu::StoreView::Explore),
             Some("store-creators") => menu.open_store_view(crate::mod_menu::StoreView::Creators),
             Some("store-creator") => menu.open_store_view(crate::mod_menu::StoreView::Creator(0)),

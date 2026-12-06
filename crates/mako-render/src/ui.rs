@@ -297,7 +297,30 @@ impl Ui {
 
     #[allow(clippy::too_many_arguments)]
     fn rounded(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32, stroke: f32) {
-        if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
+        self.rounded_shape(x, y, w, h, [color; 4], radius, stroke);
+    }
+
+    pub fn gradient_rect(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        (from, to): (Color, Color),
+        radius: f32,
+    ) {
+        self.rounded_shape(x, y, w, h, [from, from, to, to], radius, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rounded_shape(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        colors: [Color; 4],
+        radius: f32,
+        stroke: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || colors.iter().all(|color| color[3] <= 0.0) {
             return;
         }
         let s = self.scale;
@@ -313,7 +336,7 @@ impl Ui {
         ];
         let center = (x + half[0], y + half[1]);
         let base = self.vertices.len() as u32;
-        for (px, py) in corners {
+        for ((px, py), color) in corners.into_iter().zip(colors) {
             self.vertices.push(UiVertex {
                 pos: [px, py],
                 uv: [0.0, 0.0],
