@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use std::f32::consts::TAU;
 
-use mako_render::{Color, Ui, Weight, rgb, rgba};
+use mako_render::{Color, Renderer, Ui, Weight, rgb, rgba};
 
 use super::locker::{
     COIN, COIN_RIM, CapeRow, EDGE, Pill, PillIcon, ROW_GAP, TILE_H, TILE_RADIUS, TILE_W, backdrop,
@@ -187,6 +187,32 @@ pub(super) fn corner_accents(ui: &mut Ui, rect: Rect, color: Color) {
     }
 }
 
+const AVATAR_SLOTS: usize = 12;
+const AVATAR_BASE: u16 = crate::importer::PEAKSTONE_ICON_BASE - AVATAR_SLOTS as u16;
+const NO_SLOT: u16 = u16::MAX;
+const HOP_SECONDS: f32 = 2.4;
+const HOP_LIFT: f32 = 2.4;
+const HOP_KEYS: [(f32, f32, f32, f32); 6] = [
+    (0.0, 0.0, 1.0, 1.0),
+    (0.6, 0.0, 1.0, 1.0),
+    (0.7, 0.0, 1.06, 0.94),
+    (0.8, -HOP_LIFT, 0.97, 1.03),
+    (0.9, 0.0, 1.03, 0.97),
+    (1.0, 0.0, 1.0, 1.0),
+];
+
+fn hop(time: f32) -> (f32, f32, f32) {
+    let t = (time % HOP_SECONDS) / HOP_SECONDS;
+    for pair in HOP_KEYS.windows(2) {
+        let ((t0, l0, x0, y0), (t1, l1, x1, y1)) = (pair[0], pair[1]);
+        if t >= t0 && t <= t1 {
+            let k = (t - t0) / (t1 - t0);
+            return (l0 + (l1 - l0) * k, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k);
+        }
+    }
+    (0.0, 1.0, 1.0)
+}
+
 fn dashed_rect(ui: &mut Ui, rect: Rect, color: Color) {
     let (dash, gap, width) = (4.0, 3.0, 0.7);
     let mut x = rect.x + 4.0;
@@ -235,12 +261,7 @@ impl ModMenu {
                 "No collections yet",
                 "Themed sets of capes will show up here.",
             ),
-            StoreView::Creators => self.draw_store_empty(
-                ui,
-                view,
-                "No creators yet",
-                "Creators who make capes for Mako will show up here.",
-            ),
+            StoreView::Creators => self.draw_store_creators(ui, view),
             StoreView::Detail(index) => {
                 self.draw_store_detail(ui, view, &items, index, gui_scale);
             }
@@ -615,7 +636,7 @@ impl ModMenu {
         let creators = crate::cosmetics::creators();
         let gap = 5.0;
         let card_w = 92.0;
-        let card_h = 58.0;
+        let card_h = 64.0;
         let columns = (((view.w - 4.0 + gap) / (card_w + gap)).floor() as usize).max(1);
         let total = creators.len().min(8) + 1;
         for n in 0..total {
@@ -647,22 +668,41 @@ impl ModMenu {
                 );
                 continue;
             };
-            ui.rect(card.x, card.y, card.w, card.h, glass(false), 10.0);
+            let hit = Hit::StoreCreator(n);
+            let hot = self.is_hovered(hit);
+            ui.rect(card.x, card.y, card.w, card.h, glass(hot), 10.0);
+            ui.stroke(card.x, card.y, card.w, card.h, EDGE, 10.0, 0.5);
             let (top, bottom) = backdrop(&creator.name);
-            ui.rect(card.x, card.y, card.w, 26.0, rgb(top), 10.0);
+            ui.rect(card.x, card.y, card.w, 24.0, rgb(top), 10.0);
             ui.rect(
                 card.x + card.w * 0.4,
                 card.y,
                 card.w * 0.6,
-                26.0,
+                24.0,
                 rgba(bottom, 0.7),
                 10.0,
             );
-            ui.rect(card.x, card.y + 13.0, card.w, 13.0, rgba(bottom, 0.35), 0.0);
+            ui.rect(card.x, card.y + 12.0, card.w, 12.0, rgba(bottom, 0.35), 0.0);
+            let size = 19.0;
+            let slot = self
+                .avatar_slots
+                .iter()
+                .find(|(id, _)| *id == creator.id)
+                .map(|entry| entry.1)
+                .filter(|slot| *slot != NO_SLOT);
+            let speed = if hot { 2.0 } else { 1.0 };
+            let time = self.cape_clock * speed + n as f32 * 0.9;
+            self.draw_avatar(
+                ui,
+                (card.x + 6.0 + size / 2.0, card.y + 24.0),
+                size,
+                slot,
+                time,
+            );
             let name = fit(ui, &creator.name, 5.8, Weight::SemiBold, card.w - 12.0);
             ui.text(
                 card.x + 6.0,
-                card.y + 30.0,
+                card.y + 36.0,
                 &name,
                 5.8,
                 Weight::SemiBold,
@@ -670,7 +710,7 @@ impl ModMenu {
             );
             ui.text(
                 card.x + 6.0,
-                card.y + 38.0,
+                card.y + 43.0,
                 "Official creator",
                 4.2,
                 Weight::Regular,
@@ -679,14 +719,92 @@ impl ModMenu {
             let count = format!("{} items", creator.items.len());
             ui.text(
                 card.x + 6.0,
-                card.y + 45.0,
+                card.y + 50.0,
                 &count,
                 4.2,
                 Weight::Regular,
                 self.palette.muted,
             );
+            if hot {
+                corner_accents(ui, card, self.palette.accent);
+            }
+            self.push(card, hit);
         }
         y + total.div_ceil(columns) as f32 * (card_h + gap) - gap
+    }
+
+    fn draw_avatar(
+        &self,
+        ui: &mut Ui,
+        (cx, cy): (f32, f32),
+        size: f32,
+        slot: Option<u16>,
+        time: f32,
+    ) {
+        let (lift, sx, sy) = hop(time);
+        let (w, h) = (size * sx, size * sy);
+        let (x, y) = (cx - w / 2.0, cy + size / 2.0 - h + lift);
+        let ring = 1.2;
+        ui.rect(
+            x - ring,
+            y - ring,
+            w + 2.0 * ring,
+            h + 2.0 * ring,
+            rgba(0x0b1426, 0.9),
+            (w + 2.0 * ring) / 2.0,
+        );
+        if let Some(slot) = slot {
+            ui.rounded_icon(x, y, w, h, slot, rgb(0xffffff), w / 2.0);
+            return;
+        }
+        let tone = rgba(0xffffff, 0.12);
+        ui.rect(x, y, w, h, tone, w / 2.0);
+        let head = w * 0.32;
+        ui.rect(
+            x + (w - head) / 2.0,
+            y + h * 0.2,
+            head,
+            head,
+            rgba(0xffffff, 0.28),
+            head / 2.0,
+        );
+        ui.rect(
+            x + w * 0.2,
+            y + h * 0.6,
+            w * 0.6,
+            h * 0.22,
+            rgba(0xffffff, 0.28),
+            w * 0.11,
+        );
+    }
+
+    pub(super) fn pump_avatars(&mut self, renderer: &Renderer) {
+        let creators = crate::cosmetics::creators();
+        for creator in creators.iter().take(AVATAR_SLOTS) {
+            if self.avatar_slots.len() >= AVATAR_SLOTS {
+                break;
+            }
+            if self.avatar_slots.iter().any(|(id, _)| *id == creator.id) {
+                continue;
+            }
+            let Some(bytes) = &creator.avatar else {
+                continue;
+            };
+            let slot = AVATAR_BASE + self.avatar_slots.len() as u16;
+            let placed = mako_assets::decode_png(bytes)
+                .ok()
+                .and_then(|image| crate::importer::fit_icon(&image))
+                .is_some_and(|image| renderer.set_server_icon(slot, &image));
+            self.avatar_slots
+                .push((creator.id.clone(), if placed { slot } else { NO_SLOT }));
+        }
+    }
+
+    fn draw_store_creators(&mut self, ui: &mut Ui, view: Rect) {
+        let offset = self.list_scroll.offset();
+        self.set_clip(ui, Some(view));
+        let end = self.draw_creators(ui, view, view.y - offset);
+        self.finish_scroll(ui, view, end + 4.0, offset);
     }
 
     fn draw_store_explore(&mut self, ui: &mut Ui, view: Rect, items: &[Item], gui_scale: f32) {

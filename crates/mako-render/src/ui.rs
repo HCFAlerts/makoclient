@@ -496,6 +496,52 @@ impl Ui {
         self.push_quad(base);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_icon(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        slot: u16,
+        tint: Color,
+        radius: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || slot >= ICON_SLOTS {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let center = (x + half[0], y + half[1]);
+        let slot = u32::from(slot);
+        let (sw, sh) = (ICON_SHEET.0 as f32, ICON_SHEET.1 as f32);
+        let (u0, v0) = (
+            (slot % ICON_COLS * ICON_SIZE) as f32 / sw,
+            (slot / ICON_COLS * ICON_SIZE) as f32 / sh,
+        );
+        let (u1, v1) = (u0 + ICON_SIZE as f32 / sw, v0 + ICON_SIZE as f32 / sh);
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [px - center.0, py - center.1],
+                half: [half[0] + 0.5, half[1] + 0.5],
+                shape: [radius, 5.0],
+                clip: self.clip,
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn cape_face(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
         if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || u32::from(slot) >= CAPE_SLOTS {
             return;

@@ -721,6 +721,7 @@ enum Hit {
     StoreBack,
     StoreSlide(usize),
     StoreChip(usize),
+    StoreCreator(usize),
     PreviewZoom(i8),
     PreviewReset,
     ClaimField,
@@ -1084,6 +1085,7 @@ pub struct ModMenu {
     store_slide: usize,
     store_slide_time: f32,
     store_chip: usize,
+    avatar_slots: Vec<(Arc<str>, u16)>,
     player_name: String,
     player_skin: Option<u16>,
     player_model: mako_world::SkinModel,
@@ -2256,6 +2258,7 @@ impl ModMenu {
             store_slide: 0,
             store_slide_time: 0.0,
             store_chip: 0,
+            avatar_slots: Vec::new(),
             player_name: String::new(),
             player_skin: None,
             player_model: mako_world::SkinModel::Classic,
@@ -2493,6 +2496,7 @@ impl ModMenu {
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
+        self.pump_avatars(renderer);
         self.peakstone.icons.pump(renderer);
         if let Some(importer) = &mut self.importer {
             importer.pump_icons(renderer);
@@ -3815,6 +3819,7 @@ impl ModMenu {
                 self.store_slide = n;
                 self.store_slide_time = 0.0;
             }
+            Hit::StoreCreator(_) => {}
             Hit::StoreChip(n) => {
                 self.store_chip = n;
                 self.list_scroll.reset();

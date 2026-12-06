@@ -896,6 +896,29 @@ fn peakstone_scene_menu(menu: &mut ModMenu) {
     }];
 }
 
+fn store_creators_catalog() {
+    use crate::cosmetics::{Catalog, Creator, CreatorLinks};
+    let picture: std::sync::Arc<[u8]> = include_bytes!("../assets/capes/pizza-orbit.png")
+        .as_slice()
+        .into();
+    let creator = |id: &str, name: &str, avatar: Option<std::sync::Arc<[u8]>>| Creator {
+        id: id.into(),
+        name: name.into(),
+        avatar,
+        banner: None,
+        links: CreatorLinks::default(),
+        since: None,
+        items: std::sync::Arc::from([std::sync::Arc::<str>::from("pizza_orbit")]),
+    };
+    crate::cosmetics::apply_catalog(Catalog {
+        creators: vec![
+            creator("neo", "M00nNeo", Some(picture)),
+            creator("straw", "strawbariz", None),
+        ],
+        ..Catalog::default()
+    });
+}
+
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let (name, help) = match name.strip_suffix("-help") {
@@ -934,6 +957,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
         "store" | "store-coins" | "store-explore" => Some(ModPage::Store),
+        "store-creators" => {
+            store_creators_catalog();
+            Some(ModPage::Store)
+        }
         "store-owned" | "store-side" => {
             use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
             set_owned(Owned::from_items(["beta", "mako_beta"]));
@@ -3829,6 +3856,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             Some("store-side") => menu.open_store_view(crate::mod_menu::StoreView::Detail(0)),
             Some("store-coins") => menu.open_store_view(crate::mod_menu::StoreView::Coins),
             Some("store-explore") => menu.open_store_view(crate::mod_menu::StoreView::Explore),
+            Some("store-creators") => menu.open_store_view(crate::mod_menu::StoreView::Creators),
             _ => {}
         }
         if let Some((x, y)) = scene.cursor {
@@ -3968,6 +3996,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &shown, &mut layout);
         }
         if let Some(menu) = menu {
+            menu.pump_icons(&renderer);
             health_preview = menu.draw(ui, view, mods, &frame);
             locker_preview = menu.locker_preview();
             floating_capes = menu.floating_capes().to_vec();
