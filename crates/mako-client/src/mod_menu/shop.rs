@@ -439,7 +439,7 @@ impl ModMenu {
         let eyebrow = if slide == 0 { "NEW" } else { "FEATURED" };
         let meta = item.cape.and_then(|cape| cape.meta());
         let by = meta.as_ref().and_then(creator_name);
-        let mut y = hero.y + 16.0;
+        let mut y = hero.y + 9.0;
         ui.text(
             hero.x + pad,
             y,
@@ -456,7 +456,7 @@ impl ModMenu {
             let line = fit(ui, &format!("by {by}"), 5.0, Weight::Regular, text_w);
             ui.text(hero.x + pad, y, &line, 5.0, Weight::Regular, rgb(0xcfd9ea));
         }
-        let button = Rect::new(hero.x + pad, hero.y + hero.h - 28.0, 40.0, 12.0);
+        let button = Rect::new(hero.x + pad, hero.y + hero.h - 20.0, 40.0, 12.0);
         let hit = Hit::StoreCard(index);
         let fill = if self.is_hovered(hit) {
             self.palette.accent_text
@@ -480,7 +480,7 @@ impl ModMenu {
         for n in 0..capes {
             let dot = Rect::new(
                 hero.x + pad + n as f32 * 14.0,
-                hero.y + hero.h - 9.0,
+                hero.y + hero.h - 5.5,
                 12.0,
                 1.4,
             );
