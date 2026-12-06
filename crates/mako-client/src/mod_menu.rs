@@ -5034,18 +5034,11 @@ impl ModMenu {
             )
         });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
-        if hovered {
-            let Rect { x, y, w, h } = card;
-            ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
-            let edge = if enabled {
-                alpha(self.palette.accent, 0.9)
-            } else {
-                rgba(TEXT, 0.35)
-            };
-            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
-        } else {
-            let Rect { x, y, w, h } = card;
-            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        let Rect { x, y, w, h } = card;
+        ui.rect(x, y, w, h, locker::glass(hovered), CARD_RADIUS);
+        ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        if hovered || enabled {
+            shop::corner_accents(ui, card, self.palette.accent);
         }
         self.push(card, Hit::Card(index));
 
