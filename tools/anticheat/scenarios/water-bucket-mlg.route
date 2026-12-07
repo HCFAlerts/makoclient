@@ -1,7 +1,9 @@
 # Water bucket MLG: fall from 20 blocks looking down, place water about 3 blocks above the ground, pick it up again.
-# The teleport arrives about 2 ticks after the chat line, so the click comes after 23 ticks of falling (one tick more or
-# less still lands in reach). The water is picked up before it flows (5 ticks): see lava-bucket.route and issue #44.
+# The teleport arrives 1 or 2 ticks after the chat line: with 2 the click comes 3 blocks up, with 1 just after landing.
+# Resistance V keeps a late click from killing the bot. The water is picked up before it flows (issue #44).
 chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
 3
 chat /clear Bot
 3
