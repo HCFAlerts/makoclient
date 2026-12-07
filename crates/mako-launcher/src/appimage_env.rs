@@ -20,10 +20,6 @@ pub fn plan(vars: impl IntoIterator<Item = (OsString, OsString)>, appdir: &Path)
             plan.remove.push(name);
             continue;
         }
-        if Path::new(&value).starts_with(appdir) {
-            plan.remove.push(name);
-            continue;
-        }
         let entries: Vec<PathBuf> = std::env::split_paths(&value).collect();
         let kept: Vec<&PathBuf> = entries
             .iter()
