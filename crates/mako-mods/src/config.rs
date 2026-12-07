@@ -24,7 +24,7 @@ pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
 /// Element ids of Peakstone mods in the HUD editor start with this, followed by the mod id.
 pub const PEAKSTONE_PREFIX: &str = "peakstone:";
-const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
+pub(crate) const MAX_PEAKSTONE_PLACEMENTS: usize = 256;
 const MAX_PEAKSTONE_ID: usize = 64;
 
 pub fn parse_color(text: &str) -> Option<u32> {
@@ -141,6 +141,7 @@ pub struct ModConfig {
     nick_text: String,
     pub hud_editor: HudEditorSettings,
     pub menu_theme: MenuTheme,
+    pub button_style: ButtonStyle,
     pub wallpaper: Wallpaper,
     pub accent: u32,
     pub panel_opacity: f32,
@@ -154,16 +155,18 @@ pub enum MenuTheme {
     Default,
     Sakura,
     Autumn,
+    Winter,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 3] = [Self::Default, Self::Sakura, Self::Autumn];
+    pub const ALL: [Self; 4] = [Self::Default, Self::Sakura, Self::Autumn, Self::Winter];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Sakura => "Sakura",
             Self::Autumn => "Autumn",
+            Self::Winter => "Winter",
         }
     }
 
@@ -172,14 +175,34 @@ impl MenuTheme {
             Self::Default => "graphite",
             Self::Sakura => "sakura",
             Self::Autumn => "autumn",
+            Self::Winter => "winter",
         }
     }
 }
 
-pub const WALLPAPERS: [(&str, &str); 3] = [
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    #[default]
+    Vanilla,
+    Modern,
+}
+
+impl ButtonStyle {
+    pub const ALL: [Self; 2] = [Self::Vanilla, Self::Modern];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Vanilla => "Vanilla",
+            Self::Modern => "Modern",
+        }
+    }
+}
+
+pub const WALLPAPERS: [(&str, &str); 4] = [
     ("graphite", "Graphite"),
     ("sakura", "Sakura"),
     ("autumn", "Autumn"),
+    ("winter", "Winter"),
 ];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +300,7 @@ impl Default for ModConfig {
             nick_text: DEFAULT_NICK.to_string(),
             hud_editor: HudEditorSettings::default(),
             menu_theme: MenuTheme::default(),
+            button_style: ButtonStyle::default(),
             wallpaper: Wallpaper::default(),
             accent: DEFAULT_ACCENT,
             panel_opacity: 0.0,
@@ -361,7 +385,7 @@ fn placement_from(entry: &Map<String, Value>) -> Option<Placement> {
     Some(Placement { x, y, scale }.clamped())
 }
 
-fn placement_to(p: Placement) -> Value {
+pub(crate) fn placement_to(p: Placement) -> Value {
     let mut hud = Map::new();
     for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
         if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
@@ -371,14 +395,14 @@ fn placement_to(p: Placement) -> Value {
     Value::Object(hud)
 }
 
-fn valid_peakstone_id(id: &str) -> bool {
+pub(crate) fn valid_peakstone_id(id: &str) -> bool {
     (1..=MAX_PEAKSTONE_ID).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
+pub(crate) fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
     entry
         .get(key)?
         .as_f64()
@@ -422,6 +446,12 @@ impl ModConfig {
             config.menu_theme = MenuTheme::ALL
                 .into_iter()
                 .find(|preset| preset.name() == theme)
+                .unwrap_or_default();
+        }
+        if let Some(style) = root.get("button_style").and_then(Value::as_str) {
+            config.button_style = ButtonStyle::ALL
+                .into_iter()
+                .find(|preset| preset.name() == style)
                 .unwrap_or_default();
         }
         if let Some(key) = root.get("wallpaper").and_then(Value::as_str) {
@@ -547,6 +577,7 @@ impl ModConfig {
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
         root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
+        root.insert("button_style".into(), Value::from(self.button_style.name()));
         root.insert("wallpaper".into(), Value::from(self.wallpaper.key()));
         root.insert(
             "accent".into(),
@@ -716,6 +747,12 @@ impl ModConfig {
             return self.peakstone_placements.get(mod_id).copied();
         }
         self.states[Self::index(id)?].placement
+    }
+
+    pub(crate) fn peakstone_placements(&self) -> impl Iterator<Item = (&str, Placement)> {
+        self.peakstone_placements
+            .iter()
+            .map(|(id, placement)| (id.as_str(), *placement))
     }
 
     pub fn clear_peakstone_placements(&mut self) {
@@ -980,16 +1017,17 @@ mod tests {
         );
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Autumn), Some("autumn"));
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Winter), Some("winter"));
         assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
         let graphite = Wallpaper::from_key("graphite").unwrap();
         assert_eq!(graphite.picture(MenuTheme::Sakura), Some("graphite"));
         assert_eq!(graphite.label(), "Graphite");
         assert_eq!(
             Wallpaper::from_index(Wallpaper::COUNT - 1),
-            Wallpaper::Picture(2)
+            Wallpaper::Picture(3)
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Picture(2).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::Picture(3).index(), Wallpaper::COUNT - 1);
         for removed in ["aurora", "obsidian", "moonless-coast"] {
             let text = format!("{{\"wallpaper\": \"{removed}\"}}");
             let config = ModConfig::from_json(&text).unwrap();
@@ -1070,6 +1108,24 @@ mod tests {
         }
         let config = ModConfig::from_json("{\"menu_theme\": \"Sakura\"}").unwrap();
         assert_eq!(config.menu_theme, MenuTheme::Sakura);
+    }
+
+    #[test]
+    fn button_style_defaults_to_vanilla_and_rejects_unknown_names() {
+        assert_eq!(ModConfig::default().button_style, ButtonStyle::Vanilla);
+        let modern = ModConfig::from_json("{\"button_style\": \"Modern\"}").unwrap();
+        assert_eq!(modern.button_style, ButtonStyle::Modern);
+        for text in [
+            "{\"button_style\": \"Glass\"}",
+            "{\"button_style\": 3}",
+            "{}",
+        ] {
+            let config = ModConfig::from_json(text).unwrap();
+            assert_eq!(config.button_style, ButtonStyle::Vanilla, "{text}");
+        }
+        let text = modern.to_json();
+        assert!(text.contains("\"button_style\": \"Modern\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), modern);
     }
 
     #[test]

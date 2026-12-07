@@ -19,7 +19,9 @@ use mako_physics::{
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
-use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
+use mako_protocol::play::{
+    ClientPacket, clientbound::ResourcePackSend, serverbound::ResourcePackResult,
+};
 use mako_render::crack::Crack;
 use mako_render::first_person::{Bobbing, HandUse, camera_bob, nausea_warp, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
@@ -37,7 +39,7 @@ use mako_world::entities::META_ALWAYS_NAME;
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, MOB_ENDER_DRAGON, Medium,
     OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate,
     SECTIONS_PER_COLUMN, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
@@ -110,7 +112,7 @@ use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
 use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
-use crate::smooth_scroll::wheel_lines;
+use crate::smooth_scroll::{WheelSteps, wheel_lines};
 use crate::sound::Sounds;
 use crate::survival::{self, Damage, Survival};
 use crate::tab_complete::TabCompletion;
@@ -349,6 +351,9 @@ pub struct App {
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Arc<Skins>,
+    /// The Peakstone mod that builds 3D skin layers now, and the skins still waiting for their mesh.
+    skin_mesher: Option<(String, u64)>,
+    skin_mesh_queue: VecDeque<(u16, mako_assets::Image)>,
     cosmetics_sync: crate::cosmetics_sync::CosmeticsSync,
     health: Option<f32>,
     max_health: f32,
@@ -364,6 +369,7 @@ pub struct App {
     leave_bed: bool,
     shift: bool,
     ctrl: bool,
+    alt: bool,
     perspective: Perspective,
     self_model: SelfModel,
     player_name: String,
@@ -414,6 +420,9 @@ pub struct App {
     background: bool,
     loose_ahead: f32,
     frame_stats: Option<crate::framestats::FrameStats>,
+    perf: Option<crate::perfrec::Recorder>,
+    perf_env: bool,
+    perf_failed: bool,
     turn_trace: Option<crate::turn_trace::TurnTrace>,
     world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
@@ -462,15 +471,18 @@ fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
+thread_local! {
+    static WHEEL: std::cell::Cell<WheelSteps> = const { std::cell::Cell::new(WheelSteps::new()) };
+}
+
+/// Whole list or hotbar steps for a wheel event; small touchpad deltas add up across events.
 fn wheel_notches(delta: MouseScrollDelta) -> i32 {
-    let lines = wheel_lines(delta);
-    if lines >= 0.5 {
-        1
-    } else if lines <= -0.5 {
-        -1
-    } else {
-        0
-    }
+    WHEEL.with(|wheel| {
+        let mut steps = wheel.get();
+        let n = steps.notches(delta, Instant::now());
+        wheel.set(steps);
+        n
+    })
 }
 
 fn version(packs: Vec<ResourcePack>) -> mako_assets::Result<VersionJar> {
@@ -597,6 +609,7 @@ pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_cloud_settings(cloud_settings(options));
     renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
     renderer.set_view_bobbing(options.view_bobbing);
+    renderer.set_render_scale(options.render_scale);
     mako_render::mesh_queue::set_worker_limit(usize::from(options.mesh_threads));
 }
 pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
@@ -1085,8 +1098,10 @@ impl App {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
         crate::cosmetics::set(settings.cape);
+        crate::model_cosmetics::set_hat(settings.hat.as_deref());
         let publish_endpoint = crate::screenshot_upload::endpoint(settings.screenshot_publish);
         let cosmetics_sync = if options.benchmark.is_none() && !options.smoke {
+            crate::cape_catalog::start();
             crate::cosmetics_sync::CosmeticsSync::start(
                 mako_auth::Endpoints::default(),
                 options.session.clone(),
@@ -1232,6 +1247,8 @@ impl App {
             needles: Needles::default(),
             spawn_point: None,
             skins: Arc::new(Skins::new(cache_dir())),
+            skin_mesher: None,
+            skin_mesh_queue: VecDeque::new(),
             cosmetics_sync,
             health: None,
             max_health: MAX_HEALTH,
@@ -1247,6 +1264,7 @@ impl App {
             leave_bed: false,
             shift: false,
             ctrl: false,
+            alt: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
@@ -1313,6 +1331,9 @@ impl App {
                     )
                 })
                 .or_else(crate::framestats::FrameStats::from_env),
+            perf: None,
+            perf_env: crate::perfrec::env_enabled(),
+            perf_failed: false,
             world_start: None,
             difficulty: None,
             server_reduced_debug: false,
@@ -1391,6 +1412,9 @@ impl App {
         let mut failure = None;
         let mut opened = None;
         let candidates = self.options.backends.clone();
+        mako_render::request_gpu_timing(
+            self.frame_stats.is_some() || self.game_options.perf_record || self.perf_env,
+        );
         for (attempt, &backends) in candidates.iter().enumerate() {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
@@ -2280,6 +2304,7 @@ impl App {
                 }
             }
             MenuEvent::Options => self.options_menu.open(false, None),
+            MenuEvent::Store => self.mod_menu.open_store(),
             MenuEvent::Themes => self.mod_menu.open_themes(),
             MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
             MenuEvent::Locker => self.mod_menu.open_locker(),
@@ -2746,13 +2771,14 @@ impl App {
         self.container_shown = open;
         if open {
             self.containers.set_shift(self.shift);
+            self.containers.set_ctrl(self.ctrl);
             self.set_grab(false);
         } else if self.game_focused() && self.in_game {
             self.set_grab(true);
         }
     }
 
-    fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
+    fn send_window_packets(&mut self, packets: Vec<ClientPacket>) {
         if let Some(survival) = self.survival.as_mut() {
             self.local_windows.client_packets(
                 &packets,
@@ -2782,6 +2808,13 @@ impl App {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = *state == ElementState::Pressed;
+                if pressed
+                    && let Some(packets) = self.container_bind(Bind::mouse(*button), None, false)
+                {
+                    self.send_window_packets(packets);
+                    return true;
+                }
                 let code = match button {
                     MouseButton::Left => 0,
                     MouseButton::Right => 1,
@@ -2791,7 +2824,7 @@ impl App {
                 let packets = self.containers.mouse_button(
                     &mut self.world.inventory,
                     code,
-                    *state == ElementState::Pressed,
+                    pressed,
                     &self.lang,
                 );
                 if self.containers.take_clicked() {
@@ -2808,51 +2841,79 @@ impl App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return true;
                 };
+                let text = event.text.as_ref().and_then(|t| t.chars().next());
                 let pressed = event.state == ElementState::Pressed;
-                match code {
-                    KeyCode::ControlLeft | KeyCode::ControlRight => {
-                        self.containers.set_ctrl(pressed);
-                    }
-                    _ => {}
-                }
-                if !pressed || (event.repeat && !self.containers.wants_text()) {
-                    return true;
-                }
-                if self.containers.wants_text()
-                    && let Some(edit) = text_field::edit_key(code, self.ctrl)
-                {
-                    let packets = self.containers.edit(
-                        &self.world.inventory,
-                        edit,
-                        &mut self.clipboard,
-                        &self.lang,
-                    );
-                    self.send_window_packets(packets);
-                    return true;
-                }
-                let action = Bind::key(code).and_then(|b| self.game_options.keys.action_for(b));
-                let key = match (code, action) {
-                    (KeyCode::Escape, _) => Key::Escape,
-                    (_, Some(Action::Inventory)) => Key::Inventory,
-                    (_, Some(Action::Drop)) => Key::Drop,
-                    (_, Some(Action::Hotbar(slot))) => Key::Hotbar(slot),
-                    _ => Key::Other,
-                };
-                let press = KeyPress {
-                    key,
-                    text: event.text.as_ref().and_then(|t| t.chars().next()),
-                    backspace: code == KeyCode::Backspace,
-                    chat: action == Some(Action::Chat),
-                    ctrl: false,
-                };
-                let packets = self
-                    .containers
-                    .key(&mut self.world.inventory, press, &self.lang);
+                let packets = self.container_key(code, text, pressed, event.repeat);
                 self.send_window_packets(packets);
                 true
             }
             _ => false,
         }
+    }
+
+    fn container_key(
+        &mut self,
+        code: KeyCode,
+        text: Option<char>,
+        pressed: bool,
+        repeat: bool,
+    ) -> Vec<ClientPacket> {
+        if !pressed || (repeat && !self.containers.wants_text()) {
+            return Vec::new();
+        }
+        if self.containers.wants_text()
+            && let Some(edit) = text_field::edit_key(code, self.ctrl)
+        {
+            return self.containers.edit(
+                &self.world.inventory,
+                edit,
+                &mut self.clipboard,
+                &self.lang,
+            );
+        }
+        let backspace = code == KeyCode::Backspace;
+        if code == KeyCode::Escape {
+            return self.container_press(Key::Escape, None, false, false);
+        }
+        match self.container_bind(Bind::key(code), text, backspace) {
+            Some(packets) => packets,
+            None => self.container_press(Key::Other, text, backspace, false),
+        }
+    }
+
+    fn container_bind(
+        &mut self,
+        bind: Option<Bind>,
+        text: Option<char>,
+        backspace: bool,
+    ) -> Option<Vec<ClientPacket>> {
+        let action = bind.and_then(|b| self.game_options.keys.action_for(b));
+        let key = match action {
+            Some(Action::Inventory) => Key::Inventory,
+            Some(Action::Drop) => Key::Drop,
+            Some(Action::Hotbar(slot)) => Key::Hotbar(slot),
+            _ if matches!(bind, Some(Bind::Mouse(_))) => return None,
+            _ => Key::Other,
+        };
+        Some(self.container_press(key, text, backspace, action == Some(Action::Chat)))
+    }
+
+    fn container_press(
+        &mut self,
+        key: Key,
+        text: Option<char>,
+        backspace: bool,
+        chat: bool,
+    ) -> Vec<ClientPacket> {
+        let press = KeyPress {
+            key,
+            text,
+            backspace,
+            chat,
+            ctrl: false,
+        };
+        self.containers
+            .key(&mut self.world.inventory, press, &self.lang)
     }
 
     fn open_container(&mut self) {
@@ -2933,9 +2994,14 @@ impl App {
             self.mod_menu.peakstone_view().busy = None;
             match done {
                 Done::Catalog(Ok(catalog)) => {
+                    let folders = self.peakstone.folders().cloned();
                     let view = self.mod_menu.peakstone_view();
                     view.reach = Some(catalog.reach);
                     view.catalog = catalog.catalog;
+                    if let Some(folders) = folders {
+                        let ids = view.catalog.iter().filter(|m| m.has_icon);
+                        view.icons.request(&folders, ids.map(|m| m.id.as_str()));
+                    }
                 }
                 Done::Catalog(Err(_)) => {
                     self.mod_menu.peakstone_view().reach =
@@ -3325,6 +3391,17 @@ impl App {
                         pending,
                     ) {
                         self_model.swing();
+                    }
+                    if mako_mods::use_swing_active(
+                        visual.old.use_swing,
+                        clicker.is_use_held(),
+                        held,
+                    ) {
+                        self_model.swing();
+                        if let Pick::Block { block, face, .. } = picked {
+                            let state = world.block(block[0], block[1], block[2]);
+                            particles.hit(world, block, state, face);
+                        }
                     }
                     clicker.tick(world, &picked, click_input, &env, actions);
                     world.entities.tick_smoothing();
@@ -3987,6 +4064,7 @@ impl App {
     fn save_settings(&mut self) {
         self.settings.capture_sound(self.sounds.volumes());
         self.settings.cape = crate::cosmetics::current();
+        self.settings.hat = crate::model_cosmetics::hat().map(|hat| hat.to_string());
         if let Err(error) = self.settings.save(settings_path().as_deref()) {
             log::warn!("cannot save settings: {error}");
         }
@@ -4423,7 +4501,9 @@ impl App {
     fn sync_modifiers(&mut self, state: ModifiersState) {
         self.shift = state.shift_key();
         self.ctrl = state.control_key() && !state.alt_key();
+        self.alt = state.alt_key();
         self.containers.set_shift(self.shift);
+        self.containers.set_ctrl(self.ctrl);
     }
 
     fn release_held_input(&mut self) {
@@ -4435,7 +4515,6 @@ impl App {
 
     fn focus_lost(&mut self) {
         self.sync_modifiers(ModifiersState::empty());
-        self.containers.set_ctrl(false);
         self.release_held_input();
         self.held_codes.clear();
         self.mod_menu.cancel_capture();
@@ -4547,7 +4626,7 @@ impl App {
                 }
             }
             MenuAction::Achievements | MenuAction::Statistics => {
-                use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
+                use mako_protocol::play::serverbound::ClientStatus;
                 let mut requested = false;
                 if let Some(net) = &mut self.net {
                     match net.send_packets(vec![ClientPacket::ClientStatus(ClientStatus {
@@ -5077,6 +5156,11 @@ impl App {
                     .unwrap_or_default();
                 self.mod_menu.paste_profile_code(&text, &mut self.mods);
             }
+            Some(crate::mod_menu::ClipboardRequest::PasteTheme) => {
+                let text = mako_inventory::text_edit::Clipboard::get(&mut self.clipboard)
+                    .unwrap_or_default();
+                self.mod_menu.paste_theme_code(&text, &mut self.mods);
+            }
             None => {}
         }
         self.apply_mod_menu_options();
@@ -5381,10 +5465,18 @@ impl App {
 
     fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
         let frustum = self.view_frustum(camera);
+        let eye = camera.position;
         move |entity: &Entity| {
             let EntityKind::Mob { kind } = entity.kind else {
                 return false;
             };
+            if kind == MOB_ENDER_DRAGON {
+                let (x, y, z) = entity.pos.to_blocks();
+                let at = Vec3::new(x as f32, y as f32, z as f32);
+                return entity
+                    .render_range()
+                    .is_none_or(|range| at.distance_squared(eye) < range * range);
+            }
             let Some(size) = mob_size(kind) else {
                 return true;
             };
@@ -5680,6 +5772,55 @@ impl App {
         }
     }
 
+    /// Builds 3D skin layers with the Peakstone mod that has `player_skin_mesh`: once per skin slot, at most two
+    /// skins a frame, and all of them again when that mod changes (enabled, disabled, reloaded or turned off by
+    /// the server).
+    fn update_skin_meshes(&mut self) {
+        const PER_FRAME: usize = 2;
+        let Some(gfx) = &mut self.gfx else { return };
+        let policy = &self.mods.policy;
+        let allows = |id: &str| policy.allows(id);
+        let mesher = self.peakstone.skin_mesher(&allows);
+        let uploads = self.skins.take_uploads();
+        if mesher != self.skin_mesher {
+            self.skin_mesher = mesher.clone();
+            gfx.renderer.entities_mut().clear_skin_meshes();
+            self.skin_mesh_queue.clear();
+            if mesher.is_some() {
+                self.skin_mesh_queue.extend(self.skins.skin_images());
+            }
+        }
+        for (slot, image) in uploads {
+            gfx.renderer
+                .entities_mut()
+                .set_skin_mesh(slot, [None, None]);
+            self.skin_mesh_queue.retain(|(s, _)| *s != slot);
+            if let Some(image) = image
+                && mesher.is_some()
+            {
+                self.skin_mesh_queue.push_back((slot, image));
+            }
+        }
+        for _ in 0..PER_FRAME {
+            let Some((slot, image)) = self.skin_mesh_queue.pop_front() else {
+                break;
+            };
+            let [classic, slim] = self.peakstone.build_skin_mesh(&image.rgba, &allows);
+            let mesh = |model, boxes: Vec<peakstone_host::SkinBox>| {
+                let boxes: Vec<_> = boxes.iter().map(skin_mesh_box).collect();
+                let mesh = mako_render::skin_mesh::SkinMesh::new(model, &boxes);
+                (!mesh.is_empty()).then(|| Arc::new(mesh))
+            };
+            gfx.renderer.entities_mut().set_skin_mesh(
+                slot,
+                [
+                    mesh(mako_world::SkinModel::Classic, classic),
+                    mesh(mako_world::SkinModel::Slim, slim),
+                ],
+            );
+        }
+    }
+
     fn finish_deaths(&mut self) {
         let own = self.net.as_ref().map(NetSession::entity_id);
         for id in self.animator.take_dead() {
@@ -5746,10 +5887,18 @@ impl App {
             let margin =
                 Vec3::new(MOB_CULL_MIN, 0.0, MOB_CULL_MIN).max(Vec3::new(reach, 0.0, reach));
             let above = Vec3::Y * MOB_CULL_MIN.max(reach);
-            if !frustum.intersects_aabb(
-                sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
-                sample.position + margin + above,
-            ) {
+            let always_drawn = matches!(
+                entity.kind,
+                EntityKind::Mob {
+                    kind: MOB_ENDER_DRAGON
+                }
+            );
+            if !always_drawn
+                && !frustum.intersects_aabb(
+                    sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
+                    sample.position + margin + above,
+                )
+            {
                 continue;
             }
             let light = lighting.at(&self.world, sample.position + Vec3::Y * (height * 0.66));
@@ -6485,6 +6634,12 @@ impl App {
                     local: false,
                     armour: gear::armour_from(&entity.equipment),
                 };
+                if !hide_skin && self.mods.cosmetics_allowed() {
+                    crate::model_cosmetics::wear(
+                        mesh,
+                        crate::model_cosmetics::hat_of(uuid).as_deref(),
+                    );
+                }
                 mesh.set_ghost(entity.is_invisible());
                 match entity.bed {
                     Some(bed) => mesh.player_sleeping_dressed(
@@ -6577,6 +6732,7 @@ impl App {
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
             let crown = gear::head_item(&self.item_icons, &equipment);
+            self.wear_own_hat(mesh);
             match self.sleeping {
                 Some(bed) => mesh.player_sleeping_dressed(
                     &instance,
@@ -6590,12 +6746,14 @@ impl App {
         }
     }
 
+    fn wear_own_hat(&self, mesh: &mut EntityMesh) {
+        if !self.mods.nick_hides_skin() && self.mods.cosmetics_allowed() {
+            crate::model_cosmetics::wear(mesh, crate::model_cosmetics::effective_hat().as_deref());
+        }
+    }
+
     fn shows_own_name_tag(&self) -> bool {
-        let wanted = match self.mods.nametag {
-            Some(tag) => tag.show_own,
-            None => self.game_options.own_name_tag,
-        };
-        wanted && self.mods.cosmetics_allowed()
+        self.game_options.own_name_tag && self.mods.cosmetics_allowed()
     }
 
     fn name_tag_style(&self) -> LabelStyle {
@@ -6736,7 +6894,7 @@ impl App {
             return Some(slot);
         }
         let (key, png) = choice.texture()?;
-        self.skins.embedded_cape(key, png)
+        self.skins.embedded_cape(&key, &png)
     }
 
     fn own_skin_look(&self) -> Look {
@@ -6829,6 +6987,7 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
+        self.hand.set_swap(self.mods.visual.swap);
         let pose = hand::pose(
             &self.hand,
             sample.swing,
@@ -7005,6 +7164,7 @@ impl App {
                 .as_ref()
                 .and_then(|worn| self.item_icons.held(worn));
             let crown = gear::head_item(&self.item_icons, &equipment);
+            self.wear_own_hat(mesh);
             mesh.inventory_player_items(
                 &self.own_instance(&sample, &equipment),
                 preview.anchor,
@@ -7482,11 +7642,54 @@ impl App {
             )
     }
 
+    fn sync_perf(&mut self, now: Instant) {
+        let wanted = (self.game_options.perf_record || self.perf_env)
+            && self.frame_stats.is_none()
+            && self.options.benchmark.is_none();
+        if !wanted {
+            if self.perf.take().is_some()
+                && let Some(gfx) = &mut self.gfx
+            {
+                gfx.renderer.set_gpu_timing(false);
+            }
+            self.perf_failed = false;
+        } else if self.perf.is_none()
+            && !self.perf_failed
+            && let Some(gfx) = &self.gfx
+        {
+            let renderer = &gfx.renderer;
+            let gpu = crate::perfrec::GpuInfo::new(
+                renderer.adapter_info(),
+                renderer.present_mode(),
+                renderer.gpu_timing_mode(),
+                mako_render::gpu_timing_requested(),
+            );
+            self.perf = crate::perfrec::dir()
+                .and_then(|dir| crate::perfrec::Recorder::start(dir, now, gpu));
+            self.perf_failed = self.perf.is_none();
+        }
+        if self.perf.is_some()
+            && let Some(gfx) = &mut self.gfx
+        {
+            gfx.renderer.set_gpu_timing(true);
+            gfx.renderer.set_gpu_sample_every(1);
+        }
+        let on = self.perf.is_some();
+        if let Some(net) = &mut self.net {
+            net.packets_mut().set_enabled(on);
+        }
+    }
+
     fn step_logic(&mut self, now: Instant) -> (bool, bool) {
         let elapsed = now.duration_since(self.last_logic).as_secs_f32();
         self.last_logic = now;
         if self.in_game {
-            if let Err(error) = self.update_network() {
+            let net_started = self.perf.as_ref().map(|_| Instant::now());
+            let net_result = self.update_network();
+            if let (Some(perf), Some(started)) = (self.perf.as_mut(), net_started) {
+                perf.network(started.elapsed());
+            }
+            if let Err(error) = net_result {
                 let reason = format!("{error:#}");
                 let reason = reason
                     .strip_prefix("disconnected: ")
@@ -7631,6 +7834,7 @@ impl App {
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.session_stats.frame(elapsed, self.in_game);
+        self.hud.frames.push(elapsed);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
@@ -7644,8 +7848,12 @@ impl App {
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
+        self.sync_perf(now);
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);
+        }
+        if let Some(p) = &mut self.perf {
+            p.begin(now);
         }
         self.drive_stats_scene(now);
         let mut t_phase = now;
@@ -7735,10 +7943,17 @@ impl App {
                     .as_secs_f64(),
             );
             self.menu.set_panorama(panorama);
+            self.menu.set_button_style(self.mods.config.button_style);
         }
         self.update_weather(dt);
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(0, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(0, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(0, spent);
+            }
             t_phase = Instant::now();
         }
         self.update_audio();
@@ -7812,6 +8027,7 @@ impl App {
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
+        figures.set_eye(self.camera.position);
         figures.set_glint_tint(self.mods.visual.glint.tint);
         let old = self.mods.visual.old;
         figures.set_old_look(old.third_person_item, old.armour_tint);
@@ -7866,6 +8082,9 @@ impl App {
         let physics_active = self.physics_active();
         let third_person = self.view_perspective() != Perspective::First;
         let peakstone_typing = !self.game_focused();
+        let player_look = self.own_skin_look();
+        self.mod_menu
+            .set_player(&self.player_name, player_look.skin, player_look.model);
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_hand_offset(self.mods.visual.hand_offset);
@@ -7894,8 +8113,14 @@ impl App {
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(1, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(1, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(1, spent);
+            }
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
@@ -8160,8 +8385,14 @@ impl App {
         if let Some(look) = backdrop {
             gfx.renderer.set_background_look(look);
         }
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(2, t_phase.elapsed());
+        if self.frame_stats.is_some() || self.perf.is_some() {
+            let spent = t_phase.elapsed();
+            if let Some(s) = &mut self.frame_stats {
+                s.phase(2, spent);
+            }
+            if let Some(p) = &mut self.perf {
+                p.stage(2, spent);
+            }
             t_phase = Instant::now();
         }
         let glass = self.in_game
@@ -8179,11 +8410,27 @@ impl App {
                 &self.own_skin_look(),
                 self.skins_loaded,
             );
-        } else if let Some(preview) = self.mod_menu.locker_preview() {
+        } else if self.mod_menu.locker_preview().is_some()
+            || !self.mod_menu.floating_capes().is_empty()
+            || !self.mod_menu.floating_hats().is_empty()
+        {
             gui_models.clear();
-            let look = self.own_skin_look();
-            let cape = self.cosmetic_cape(preview.cape()).or(look.cape);
-            preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
+            if let Some(preview) = self.mod_menu.locker_preview() {
+                let look = self.own_skin_look();
+                let cape = self.cosmetic_cape(preview.cape()).or(look.cape);
+                crate::model_cosmetics::wear(&mut gui_models, self.mod_menu.preview_hat());
+                preview.draw(&mut gui_models, &look, cape, self.skins_loaded);
+            }
+            for floating in self.mod_menu.floating_hats() {
+                if let Some(worn) = crate::model_cosmetics::worn(floating.item()) {
+                    floating.draw(&mut gui_models, &worn);
+                }
+            }
+            for floating in self.mod_menu.floating_capes() {
+                if let Some(slot) = self.cosmetic_cape(floating.choice()) {
+                    floating.draw(&mut gui_models, slot);
+                }
+            }
         } else {
             let preview = preview.or_else(|| self.doll_preview().filter(|_| doll_shown));
             self.push_inventory_player(&mut gui_models, preview);
@@ -8219,8 +8466,13 @@ impl App {
             .server_ui
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
+        crate::cosmetics::pump_hd(&mut gfx.renderer);
+        crate::model_cosmetics::pump(&gfx.renderer);
+        self.update_skin_meshes();
+        let Some(gfx) = &mut self.gfx else { return };
         let own_uuid = self.net.as_ref().and_then(NetSession::uuid);
         let allowed = self.mods.cosmetics_allowed();
+        self.cosmetics_sync.play(Instant::now(), self.in_game);
         self.cosmetics_sync.tick(
             Instant::now(),
             crate::cosmetics::current(),
@@ -8246,9 +8498,9 @@ impl App {
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         #[cfg(feature = "frame-log")]
-        let timed = self.frame_stats.is_some() || self.latency_log.is_some();
+        let timed = self.frame_stats.is_some() || self.latency_log.is_some() || self.perf.is_some();
         #[cfg(not(feature = "frame-log"))]
-        let timed = self.frame_stats.is_some();
+        let timed = self.frame_stats.is_some() || self.perf.is_some();
         let before_render = if timed {
             t_phase.elapsed()
         } else {
@@ -8342,6 +8594,18 @@ impl App {
                 }
             });
         }
+        if let Some(p) = &mut self.perf {
+            p.stage(3, before_render + pumped);
+            let t = gfx.renderer.last_timings();
+            p.stage(4, t.acquire);
+            p.stage(5, t.prepare);
+            p.stage(6, t.encode);
+            p.stage(7, t.submit);
+            p.stage(8, t.present);
+            p.stage(9, t.wait);
+            p.stage(12, t.finish);
+            t_phase = Instant::now();
+        }
         if let Some(s) = &mut self.frame_stats {
             s.phase(3, before_render + pumped);
             let t = gfx.renderer.last_timings();
@@ -8419,6 +8683,50 @@ impl App {
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
         }
+        if self.perf.is_some() {
+            let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+            let options = &self.game_options;
+            let context = crate::perfrec::Context {
+                in_game: self.in_game,
+                unfocused: self.window_activity.state().unfocused,
+                gui_open: self.in_game && !self.grabbed,
+                vsync: options.vsync,
+                fullscreen: match (options.fullscreen, options.fullscreen_mode) {
+                    (false, _) => 0,
+                    (true, crate::game_options::FullscreenMode::Borderless) => 1,
+                    (true, crate::game_options::FullscreenMode::Exclusive) => 2,
+                },
+                render_distance: if self.sandbox.is_some() {
+                    options.singleplayer_view()
+                } else {
+                    options.render_distance
+                },
+                fps_limit: options.fps_limit().unwrap_or(0),
+                entities: count(self.world.entities.len()),
+                players: 0,
+                chunks_loaded: count(self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded)),
+                mesh_pending: count(self.mesh_queue.len()),
+            };
+            let meshes = u32::try_from(self.chunk_updates).unwrap_or(u32::MAX);
+            let packets = self.net.as_mut().map(|net| net.packets_mut());
+            if let Some(p) = &mut self.perf {
+                p.stage(10, t_phase.elapsed());
+                gfx.renderer.drain_gpu_frames(|frame| p.gpu(frame));
+                p.set_gpu_frame(gfx.renderer.gpu_frame());
+                if p.end(Instant::now(), context, meshes, packets) {
+                    let players = self
+                        .world
+                        .entities
+                        .iter()
+                        .filter(|(_, entity)| {
+                            matches!(entity.kind, mako_world::EntityKind::Player { .. })
+                        })
+                        .count();
+                    let draw_calls = gfx.renderer.world().stats().draw_calls;
+                    p.set_slow(u32::try_from(players).unwrap_or(u32::MAX), draw_calls);
+                }
+            }
+        }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
@@ -8463,6 +8771,7 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.close_world_save();
         self.wait_for_saves();
+        self.cosmetics_sync.finish();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -8777,6 +9086,14 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::F3 if first => {
                                 self.hud.debug = !self.hud.debug;
+                                // As in 1.8.9: holding Alt while opening F3 adds the frame-time graph.
+                                self.hud.lagometer = self.hud.debug && self.alt;
+                                return;
+                            }
+                            // KDE takes Alt+F3 for its window menu, so F3 held + Alt works too.
+                            KeyCode::AltLeft | KeyCode::AltRight if first && self.f3_held => {
+                                self.hud.debug = true;
+                                self.hud.lagometer = !self.hud.lagometer;
                                 return;
                             }
                             KeyCode::KeyB if first && self.f3_held => {
@@ -8819,12 +9136,8 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. }
                 if matches!(self.hud.screen, Screen::Achievements | Screen::Statistics) =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let notches = if lines > 0.0 { 1 } else { -1 };
+                let notches = wheel_notches(delta).clamp(-1, 1);
+                if notches != 0 {
                     if self.hud.screen == Screen::Achievements {
                         self.hud.achievements.zoom(notches);
                     } else if let Some(gfx) = &mut self.gfx {
@@ -10073,6 +10386,168 @@ mod tests {
         assert!(!app.sneak_input(false));
     }
 
+    fn container_app() -> App {
+        let mut app = zoom_app();
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
+        app.open_container();
+        assert!(app.containers.is_open());
+        app.containers.hover_slot(9);
+        app
+    }
+
+    fn press_in_container(app: &mut App, code: KeyCode) -> Vec<ClientPacket> {
+        app.container_key(code, None, true, false)
+    }
+
+    fn click_triples(packets: &[ClientPacket]) -> Vec<(i16, i8, i8)> {
+        packets
+            .iter()
+            .filter_map(|p| match p {
+                ClientPacket::ClickWindow(c) => Some((c.slot, c.button, c.mode)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closes(packets: &[ClientPacket]) -> bool {
+        packets
+            .iter()
+            .any(|p| matches!(p, ClientPacket::CloseWindow(_)))
+    }
+
+    #[test]
+    fn default_hotbar_keys_swap_the_hovered_slot_in_the_inventory() {
+        let digits = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+        ];
+        for (index, digit) in digits.into_iter().enumerate() {
+            let mut app = container_app();
+            let packets = press_in_container(&mut app, digit);
+            assert_eq!(click_triples(&packets), vec![(9, index as i8, 2)]);
+            assert!(app.containers.is_open());
+        }
+    }
+
+    #[test]
+    fn rebound_hotbar_key_swaps_and_the_old_key_does_nothing() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Hotbar(0), Bind::Key(KeyCode::KeyZ));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyZ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 2)]);
+        let packets = press_in_container(&mut app, KeyCode::Digit1);
+        assert!(click_triples(&packets).is_empty());
+    }
+
+    #[test]
+    fn drop_key_drops_one_and_ctrl_drop_drops_the_stack() {
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+        app.sync_modifiers(ModifiersState::CONTROL);
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 1, 4)]);
+        app.sync_modifiers(ModifiersState::empty());
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+    }
+
+    #[test]
+    fn ctrl_held_before_the_inventory_opens_still_drops_the_stack() {
+        let mut app = zoom_app();
+        app.world
+            .inventory
+            .set_slot(9, Some(mako_world::ItemStack::new(1, 5, 0)));
+        app.sync_modifiers(ModifiersState::CONTROL);
+        app.open_container();
+        app.containers.hover_slot(9);
+        assert!(app.containers.ctrl_down());
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert_eq!(click_triples(&packets), vec![(9, 1, 4)]);
+    }
+
+    #[test]
+    fn rebound_drop_key_works_and_the_old_key_does_nothing() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Drop, Bind::Key(KeyCode::KeyX));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyX);
+        assert_eq!(click_triples(&packets), vec![(9, 0, 4)]);
+        let packets = press_in_container(&mut app, KeyCode::KeyQ);
+        assert!(click_triples(&packets).is_empty());
+    }
+
+    #[test]
+    fn inventory_key_and_escape_close_the_inventory() {
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::KeyE);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+        let mut app = container_app();
+        let packets = press_in_container(&mut app, KeyCode::Escape);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+    }
+
+    #[test]
+    fn rebound_inventory_key_closes_the_inventory_and_the_old_key_does_not() {
+        let mut app = container_app();
+        let set = app
+            .game_options
+            .keys
+            .set(Action::Inventory, Bind::Key(KeyCode::KeyI));
+        assert!(set.is_ok());
+        let packets = press_in_container(&mut app, KeyCode::KeyE);
+        assert!(!closes(&packets));
+        assert!(app.containers.is_open());
+        let packets = press_in_container(&mut app, KeyCode::KeyI);
+        assert!(closes(&packets));
+        assert!(!app.containers.is_open());
+    }
+
+    #[test]
+    fn mouse_button_binds_work_in_the_inventory() {
+        let mut app = container_app();
+        let set = app.game_options.keys.set(Action::Drop, Bind::Mouse(3));
+        assert!(set.is_ok());
+        let set = app.game_options.keys.set(Action::Hotbar(4), Bind::Mouse(4));
+        assert!(set.is_ok());
+        let drop = app.container_bind(Bind::mouse(MouseButton::Back), None, false);
+        assert_eq!(click_triples(&drop.unwrap_or_default()), vec![(9, 0, 4)]);
+        let swap = app.container_bind(Bind::mouse(MouseButton::Forward), None, false);
+        assert_eq!(click_triples(&swap.unwrap_or_default()), vec![(9, 4, 2)]);
+        assert!(
+            app.container_bind(Bind::mouse(MouseButton::Left), None, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn held_key_repeat_does_not_repeat_container_keys() {
+        let mut app = container_app();
+        let packets = app.container_key(KeyCode::KeyQ, None, true, true);
+        assert!(packets.is_empty());
+    }
+
     #[test]
     fn container_shift_follows_the_physical_modifier_state() {
         let mut app = zoom_app();
@@ -10583,26 +11058,71 @@ mod tests {
     }
 
     #[test]
-    fn the_nametag_mod_decides_the_own_name_tag_while_it_is_on() {
+    fn the_nametag_mod_does_not_change_the_own_name_tag_setting() {
         let mut app = zoom_app();
         assert!(app.shows_own_name_tag());
         app.mods.toggle(mako_mods::NAMETAG);
-        assert!(!app.shows_own_name_tag());
-        assert!(app.mods.config.set_value(
-            mako_mods::NAMETAG,
-            "show_own",
-            mako_mods::SettingValue::Bool(true),
-        ));
-        app.mods.sync();
+        assert!(app.mods.nametag.is_some());
         assert!(app.shows_own_name_tag());
         app.game_options.own_name_tag = false;
-        assert!(app.shows_own_name_tag());
+        assert!(!app.shows_own_name_tag());
         app.mods.receive(
             mako_mods::control::CHANNEL,
             br#"{"v":1,"type":"disable","mods":["nametag"]}"#,
         );
-        assert!(!app.shows_own_name_tag());
         assert_eq!(app.name_tag_style(), LabelStyle::default());
+    }
+
+    fn own_tag_app() -> App {
+        let mut app = zoom_app();
+        app.world
+            .players
+            .apply(PlayerListUpdate::Add(vec![PlayerInfo {
+                uuid: LOCAL_PLAYER_UUID,
+                name: app.player_name.clone(),
+                properties: Vec::new(),
+                gamemode: 0,
+                ping: 0,
+                display_name: None,
+                textures: None,
+            }]));
+        let name = app.player_name.clone();
+        app.hud.server_ui.set_local_name(&name);
+        app.hud
+            .server_ui
+            .sync(&app.world, &app.font, &app.lang, 0.0, 427.0, |_| false);
+        app
+    }
+
+    fn own_tag_drawn(app: &mut App) -> bool {
+        let camera = app.render_camera(0.0);
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let mut mesh = EntityMesh::default();
+        app.push_own_name_tag(&mut mesh, (right, up));
+        !mesh.is_empty()
+    }
+
+    #[test]
+    fn the_own_name_tag_is_drawn_in_third_person_only() {
+        let mut app = own_tag_app();
+        app.perspective = Perspective::First;
+        assert!(!own_tag_drawn(&mut app));
+        for perspective in [Perspective::Back, Perspective::Front] {
+            app.perspective = perspective;
+            assert!(own_tag_drawn(&mut app));
+        }
+        app.mods.toggle(mako_mods::NAMETAG);
+        assert!(own_tag_drawn(&mut app));
+        app.game_options.own_name_tag = false;
+        assert!(!own_tag_drawn(&mut app));
+        app.game_options.own_name_tag = true;
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["cosmetics"]}"#,
+        );
+        assert!(!own_tag_drawn(&mut app));
     }
 
     #[test]
@@ -10972,5 +11492,24 @@ mod tests {
         assert!(app.mods.crosshair.is_some());
         assert_eq!(app.mods.nick(), Some("MaskedName"));
         server.join().unwrap();
+    }
+}
+
+pub(crate) fn skin_mesh_box(b: &peakstone_host::SkinBox) -> mako_render::skin_mesh::MeshBox {
+    use mako_render::player_model::PartKind;
+    use peakstone_host::BodyPart;
+    let part = match b.part {
+        BodyPart::Head => PartKind::Head,
+        BodyPart::Body => PartKind::Body,
+        BodyPart::RightArm => PartKind::RightArm,
+        BodyPart::LeftArm => PartKind::LeftArm,
+        BodyPart::RightLeg => PartKind::RightLeg,
+        BodyPart::LeftLeg => PartKind::LeftLeg,
+    };
+    mako_render::skin_mesh::MeshBox {
+        part,
+        min: [b.x, b.y, b.z],
+        size: [b.width, b.height, b.depth],
+        texel: [b.u as u8, b.v as u8],
     }
 }

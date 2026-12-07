@@ -1,12 +1,13 @@
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 use std::time::Instant;
 
 use mako_import::HintState;
 use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_mods::{
-    BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
-    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
-    SettingValue, Wallpaper, codes_to_ampersand,
+    BUILTIN, ButtonStyle, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels,
+    KeyBind, KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS,
+    SettingKind, SettingValue, Wallpaper, codes_to_ampersand,
 };
 use mako_render::{Color, Renderer, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -20,18 +21,20 @@ use crate::hud_mods::{self, HudFrame};
 use crate::importer::{self, Importer, Status};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
-use crate::mod_preview::{self, HealthPreview, LockerPreview};
+use crate::mod_preview::{self, FloatCape, FloatHat, HealthPreview, LockerPreview};
 use crate::mods::Mods;
 use crate::peakstone_mods::{self, Area};
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
-use crate::store::Item as StoreItem;
 use crate::widgets::{Field, Rect};
 
 mod locker;
 mod peakstone;
 mod profiles;
+mod shop;
 pub use profiles::ClipboardRequest;
 mod settings_search;
+mod theme_share;
+use theme_share::ThemeHit;
 
 pub use peakstone::PeakstoneAction;
 
@@ -74,9 +77,6 @@ const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 /// Store tiles: the cape, its name and whether you have it. Click one to open its side panel.
-const STORE_TILE_W: f32 = 78.0;
-const STORE_TILE_H: f32 = 112.0;
-const STORE_SIDE_W: f32 = 190.0;
 const STORE_CLAIM_W: f32 = 240.0;
 const STORE_BUTTON_H: f32 = 17.0;
 const STORE_CLAIM_H: f32 = 12.0;
@@ -99,6 +99,17 @@ const ACCENTS: [u32; 8] = [
     0xa78bfa,
     0xe5e7eb,
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreView {
+    Home,
+    Explore,
+    Collections,
+    Creators,
+    Creator(usize),
+    Detail(usize),
+    Coins,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -227,7 +238,7 @@ enum Filter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Glyph {
+pub(crate) enum Glyph {
     All,
     Heart,
     Check,
@@ -243,6 +254,10 @@ enum Glyph {
     Locker,
     Cart,
     Peak,
+    Person,
+    People,
+    Palette,
+    Power,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -428,10 +443,14 @@ enum Row {
     Wallpaper,
     Accent,
     PanelOpacity,
+    ButtonStyle,
     Blur,
     Guides,
     Snap,
     ResetLayout,
+    ThemeCode,
+    ThemeFile,
+    ThemeEntry(usize),
     Preset,
     Slider(Slider),
     Flag(Flag),
@@ -447,10 +466,22 @@ impl Row {
             }
             Self::Accent => "The color of switches, sliders and highlights in the Mako menus.",
             Self::PanelOpacity => "How dark the menu window is. Lower shows more of the picture.",
+            Self::ButtonStyle => {
+                "Vanilla draws the title screen buttons like Minecraft. Modern draws rounded dark buttons."
+            }
             Self::Blur => "Softens the game behind open menus so the text is easier to read.",
             Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
             Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
             Self::ResetLayout => "Moves every HUD mod back to where it started.",
+            Self::ThemeCode => {
+                "Copy turns your menu look, HUD places and crosshair into a short text to share in chat. Paste applies a code from a friend. Themes change looks only."
+            }
+            Self::ThemeFile => {
+                "Export saves a .makotheme file in the themes folder. Folder opens it. Put a friend's file there to see it below."
+            }
+            Self::ThemeEntry(_) => {
+                "Applies this theme file. It changes colors, wallpaper, HUD places and crosshair only."
+            }
             Self::Preset => {
                 "Sets many speed options at once. Max FPS is for weak laptops. Changing any option after that shows Custom."
             }
@@ -529,10 +560,14 @@ impl Row {
             Self::Wallpaper => ("Wallpaper", "Blurred picture, or the title panorama"),
             Self::Accent => ("Accent color", "Color of switches and highlights"),
             Self::PanelOpacity => ("Panel opacity", "0 % shows only the picture"),
+            Self::ButtonStyle => ("Button style", "Title screen buttons"),
             Self::Blur => ("Blur behind menus", "Blur the game while a menu is open"),
             Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
             Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
             Self::ResetLayout => ("Reset HUD layout", "Every HUD mod back to its place"),
+            Self::ThemeCode => ("Share code", "Copy your look as text, or paste one"),
+            Self::ThemeFile => ("Theme file", "Save your look as a file, or open the folder"),
+            Self::ThemeEntry(_) => ("Theme file", "Saved in the themes folder"),
             Self::Preset => ("Preset", ""),
             Self::Slider(slider) => match slider {
                 Slider::Fov => ("Field of view", "How wide the camera sees"),
@@ -576,14 +611,15 @@ impl Row {
     }
 }
 
-const GENERAL_ROWS: [Row; 5] = [
+const GENERAL_ROWS: [Row; 6] = [
     Row::Theme,
     Row::Wallpaper,
     Row::Accent,
     Row::PanelOpacity,
+    Row::ButtonStyle,
     Row::Blur,
 ];
-const APPEARANCE_ROWS: usize = 4;
+const APPEARANCE_ROWS: usize = 5;
 
 fn section_rows(section: Section) -> &'static [Row] {
     match section {
@@ -650,6 +686,7 @@ enum Hit {
     PeakstoneBind(usize, usize),
     Theme(MenuTheme),
     WallpaperMode(Wallpaper),
+    ButtonStyle(ButtonStyle),
     Preset(ColorTarget, usize),
     Swatch(ColorTarget),
     Slider(SliderTarget),
@@ -675,14 +712,23 @@ enum Hit {
     TabLocker,
     LockerStage,
     LockerTab(usize),
+    Hat(usize),
     CapeButton(CapeChoice),
     Cape(CapeChoice),
     StoreEquip(usize),
-    StoreBuy(usize),
     StoreCard(usize),
-    StoreClose,
+    StoreTab(usize),
+    StoreCoins,
+    StoreBack,
+    StoreSlide(usize),
+    StoreChip(usize),
+    StoreCreator(usize),
+    FilterChip(usize),
+    PreviewZoom(i8),
+    PreviewReset,
     ClaimField,
     ClaimSend,
+    Redeem,
     EditorBlur,
     EditorGuides,
     EditorSnap,
@@ -692,6 +738,7 @@ enum Hit {
     CrosshairTab(bool),
     NickField,
     Profile(profiles::ProfileHit),
+    ThemeShare(theme_share::ThemeHit),
     Flag(Flag),
     Cycle(Cycle, i8),
     Section(usize),
@@ -736,6 +783,7 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::Slider(SliderTarget::PanelOpacity) => Some(Help::Row(Row::PanelOpacity)),
         Hit::Theme(_) => Some(Help::Row(Row::Theme)),
         Hit::WallpaperMode(_) => Some(Help::Row(Row::Wallpaper)),
+        Hit::ButtonStyle(_) => Some(Help::Row(Row::ButtonStyle)),
         Hit::Preset(ColorTarget::Accent, _) | Hit::Swatch(ColorTarget::Accent) => {
             Some(Help::Row(Row::Accent))
         }
@@ -744,6 +792,11 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::EditorSnap => Some(Help::Row(Row::Snap)),
         Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
         Hit::PerfPreset(_) => Some(Help::Row(Row::Preset)),
+        Hit::ThemeShare(action) => Some(Help::Row(match action {
+            theme_share::ThemeHit::Copy | theme_share::ThemeHit::Paste => Row::ThemeCode,
+            theme_share::ThemeHit::Export | theme_share::ThemeHit::Folder => Row::ThemeFile,
+            theme_share::ThemeHit::Apply(n) => Row::ThemeEntry(n),
+        })),
         _ => None,
     }
 }
@@ -798,15 +851,23 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::StoreEquip(_)
-                | Self::StoreBuy(_)
                 | Self::StoreCard(_)
-                | Self::StoreClose
+                | Self::StoreTab(_)
+                | Self::StoreCoins
+                | Self::StoreBack
+                | Self::StoreSlide(_)
+                | Self::StoreChip(_)
+                | Self::PreviewZoom(_)
+                | Self::PreviewReset
                 | Self::ClaimSend
+                | Self::Redeem
                 | Self::LockerTab(_)
+                | Self::Hat(_)
                 | Self::CapeButton(_)
                 | Self::Cape(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
+                | Self::ButtonStyle(_)
                 | Self::Preset(..)
                 | Self::Swatch(_)
                 | Self::KeyChip(..)
@@ -825,6 +886,7 @@ impl Hit {
                 | Self::UseCrosshairShape
                 | Self::CrosshairTab(_)
                 | Self::NickField
+                | Self::ThemeShare(_)
                 | Self::Flag(_)
                 | Self::Cycle(..)
                 | Self::Section(_)
@@ -1011,6 +1073,8 @@ pub struct ModMenu {
     themes_only: bool,
     locker_only: bool,
     locker_from_editor: bool,
+    store_from_title: bool,
+    store_from_tab: bool,
     wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
@@ -1018,10 +1082,15 @@ pub struct ModMenu {
     search: TextEdit,
     claim: TextEdit,
     claim_text: String,
-    /// The store item whose side panel is open.
-    store_pick: Option<usize>,
-    /// The paid item whose checkout was opened in the browser; the panel waits for the purchase.
-    store_buying: Option<usize>,
+    store_view: StoreView,
+    store_zoom: f32,
+    store_slide: usize,
+    store_slide_time: f32,
+    store_chip: usize,
+    avatar_slots: Vec<(Arc<str>, u16)>,
+    player_name: String,
+    player_skin: Option<u16>,
+    player_model: mako_world::SkinModel,
     search_text: String,
     query: String,
     settings_search: settings_search::Search,
@@ -1042,6 +1111,12 @@ pub struct ModMenu {
     locker_pick: CapeChoice,
     locker_tab: usize,
     locker_preview: Option<LockerPreview>,
+    float_capes: Vec<FloatCape>,
+    float_hats: Vec<FloatHat>,
+    locker_hat: Option<Arc<str>>,
+    preview_hat: Option<Arc<str>>,
+    cape_clock: f32,
+    cape_hover: Vec<(CapeChoice, f32)>,
     drawer_pinned: bool,
     drawer_hover: bool,
     rail: Rect,
@@ -1079,6 +1154,7 @@ pub struct ModMenu {
     capture: Option<(usize, usize, KeyCapture)>,
     nick_edit: Option<Field>,
     profiles: profiles::Profiles,
+    theme_share: theme_share::ThemeShare,
     from_editor: bool,
     importer: Option<Importer>,
 }
@@ -1545,7 +1621,7 @@ fn mods_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     }
 }
 
-fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Color) {
+pub(crate) fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Color) {
     let w = (r * 0.2).max(0.9);
     let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
     let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
@@ -1636,7 +1712,38 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
             ui.line(p(-0.95, 0.9), p(0.95, 0.9), w, color);
             ui.line(p(0.95, 0.9), p(0.95, 0.2), w, color);
         }
+        Glyph::Person => person_icon(ui, (cx, cy), r, w, color),
+        Glyph::People => {
+            person_icon(ui, p(0.45, -0.1), r * 0.7, w, color);
+            person_icon(ui, p(-0.3, 0.05), r * 0.9, w, color);
+        }
+        Glyph::Palette => {
+            ring(ui, (cx, cy), r, w, PI * 0.35, PI * 2.05, color);
+            ring(ui, p(0.75, 0.55), r * 0.45, w, PI * 0.73, PI * 1.67, color);
+            for (x, y) in [(-0.45, -0.35), (0.05, -0.55), (-0.5, 0.25)] {
+                dot(ui, p(x, y), r * 0.16);
+            }
+        }
+        Glyph::Power => {
+            ring(
+                ui,
+                (cx, cy + r * 0.1),
+                r * 0.85,
+                w,
+                -PI * 0.3,
+                PI * 1.3,
+                color,
+            );
+            ui.line(p(0.0, -1.0), p(0.0, 0.05), w, color);
+        }
     }
+}
+
+fn person_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, w: f32, color: Color) {
+    ring(ui, (cx, cy - r * 0.4), r * 0.4, w, 0.0, TAU, color);
+    let base = cy + r * 0.95;
+    ring(ui, (cx, base), r * 0.8, w, PI, TAU, color);
+    ui.line((cx - r * 0.8, base), (cx + r * 0.8, base), w, color);
 }
 
 fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
@@ -2139,6 +2246,8 @@ impl ModMenu {
             themes_only: false,
             locker_only: false,
             locker_from_editor: false,
+            store_from_title: false,
+            store_from_tab: false,
             wallpaper: None,
             page: Page::Mods,
             filter: 0,
@@ -2146,8 +2255,15 @@ impl ModMenu {
             search: TextEdit::new(MAX_SEARCH_CHARS),
             claim: TextEdit::new(mako_auth::MAX_CODE_CHARS),
             claim_text: String::new(),
-            store_pick: None,
-            store_buying: None,
+            store_view: StoreView::Home,
+            store_zoom: 1.0,
+            store_slide: 0,
+            store_slide_time: 0.0,
+            store_chip: 0,
+            avatar_slots: Vec::new(),
+            player_name: String::new(),
+            player_skin: None,
+            player_model: mako_world::SkinModel::Classic,
             search_text: String::new(),
             query: String::new(),
             settings_search: settings_search::Search::new(),
@@ -2165,9 +2281,15 @@ impl ModMenu {
             peakstone: peakstone::PeakstoneView::default(),
             locker_yaw: locker::START_YAW,
             locker_drag: None,
-            locker_pick: CapeChoice::None,
+            locker_pick: CapeChoice::NONE,
             locker_tab: 0,
             locker_preview: None,
+            float_capes: Vec::new(),
+            float_hats: Vec::new(),
+            locker_hat: None,
+            preview_hat: None,
+            cape_clock: 0.0,
+            cape_hover: Vec::new(),
             drawer_pinned: false,
             drawer_hover: false,
             rail: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -2205,6 +2327,7 @@ impl ModMenu {
             capture: None,
             nick_edit: None,
             profiles: profiles::Profiles::default(),
+            theme_share: theme_share::ThemeShare::default(),
             from_editor: false,
             importer: None,
         }
@@ -2222,6 +2345,51 @@ impl ModMenu {
 
     pub fn take_save(&mut self) -> bool {
         self.slider.is_none() && std::mem::take(&mut self.pending_save)
+    }
+
+    pub fn set_player(&mut self, name: &str, skin: Option<u16>, model: mako_world::SkinModel) {
+        if self.player_name != name {
+            self.player_name.clear();
+            self.player_name.push_str(name);
+        }
+        self.player_skin = skin;
+        self.player_model = model;
+    }
+
+    fn draw_player_chip(&self, ui: &mut Ui, panel: Rect, close: Rect) {
+        if !self.shop_frame() || self.player_name.is_empty() {
+            return;
+        }
+        let size = 15.0;
+        let head_x = close.x - 10.0 - size;
+        let top = panel.y + (HEADER_H - size) / 2.0;
+        crate::heads::draw_sized(ui, head_x, top, size, self.player_model, self.player_skin);
+        let name_w = ui.text_width(&self.player_name, 5.6, Weight::SemiBold);
+        let ty = panel.y + (HEADER_H - ui.line_height(5.6)) / 2.0;
+        ui.text(
+            head_x - 6.0 - name_w,
+            ty,
+            &self.player_name,
+            5.6,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
+    }
+
+    pub fn floating_hats(&self) -> &[FloatHat] {
+        &self.float_hats
+    }
+
+    pub fn preview_hat(&self) -> Option<&str> {
+        self.preview_hat.as_deref()
+    }
+
+    pub fn set_locker_tab(&mut self, tab: usize) {
+        self.locker_tab = tab;
+    }
+
+    pub fn floating_capes(&self) -> &[FloatCape] {
+        &self.float_capes
     }
 
     pub fn locker_preview(&self) -> Option<LockerPreview> {
@@ -2330,6 +2498,8 @@ impl ModMenu {
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
+        self.pump_avatars(renderer);
+        self.peakstone.icons.pump(renderer);
         if let Some(importer) = &mut self.importer {
             importer.pump_icons(renderer);
         }
@@ -2637,6 +2807,7 @@ impl ModMenu {
         self.themes_only = false;
         self.locker_only = false;
         self.locker_from_editor = false;
+        self.store_from_title = false;
         self.search.clear();
         self.refresh_mod_search();
         self.settings_search.clear();
@@ -2661,9 +2832,16 @@ impl ModMenu {
         self.center_cursor = false;
     }
 
+    pub fn open_store(&mut self) {
+        self.open(Page::Store);
+        self.store_from_title = true;
+        self.center_cursor = false;
+    }
+
     pub fn open_themes(&mut self) {
         self.open(Page::Settings);
         self.themes_only = true;
+        self.theme_share.reset();
         self.center_cursor = false;
     }
 
@@ -2721,6 +2899,14 @@ impl ModMenu {
                 self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
                 self.locker_anim = approach(self.locker_anim, locker, dt / TAB_SECONDS);
                 self.peakstone_anim = approach(self.peakstone_anim, peakstone, dt / TAB_SECONDS);
+                self.step_cape_hover(dt);
+                if self.page == Page::Store && self.store_view == StoreView::Home {
+                    self.store_slide_time += dt;
+                    if self.store_slide_time >= shop::SLIDE_SECONDS {
+                        self.store_slide_time = 0.0;
+                        self.store_slide = self.store_slide.wrapping_add(1);
+                    }
+                }
                 if locker > 0.0 && self.locker_drag.is_none() {
                     self.locker_yaw = (self.locker_yaw + dt * locker::SPIN_DEGREES) % 360.0;
                 }
@@ -2736,8 +2922,12 @@ impl ModMenu {
         }
     }
 
+    fn shop_frame(&self) -> bool {
+        self.locker_only || matches!(self.page, Page::Store | Page::Locker)
+    }
+
     fn has_sidebar(&self) -> bool {
-        self.open && !self.themes_only && self.page != Page::HudEditor
+        self.open && !self.themes_only && self.page != Page::HudEditor && !self.shop_frame()
     }
 
     fn drawer_amount(&self) -> f32 {
@@ -2787,10 +2977,16 @@ impl ModMenu {
         self.crosshair_editor = false;
         if page == Page::Store {
             self.clear_claim();
-            self.store_pick = None;
+            self.store_view = StoreView::Home;
+            self.store_zoom = 1.0;
+            self.list_scroll.reset();
         }
         if !matches!(page, Page::Mod(_)) {
             self.from_editor = false;
+        }
+        if page != Page::Store {
+            self.store_from_title = false;
+            self.store_from_tab = false;
         }
         self.page = page;
         self.search_target = None;
@@ -2805,6 +3001,7 @@ impl ModMenu {
             self.locker_pick = crate::cosmetics::effective();
             self.locker_yaw = locker::START_YAW;
             self.locker_tab = 0;
+            self.locker_hat = crate::model_cosmetics::hat();
         }
         self.hub_opacity = 1.0;
         self.hub_tick = None;
@@ -3317,12 +3514,17 @@ impl ModMenu {
                 self.picker = None;
             }
             Page::Locker | Page::Peakstone => wheel(&mut self.list_scroll),
-            Page::Store => {}
+            Page::Store => wheel(&mut self.list_scroll),
         }
     }
 
     fn back(&mut self) -> Outcome {
         if self.picker.take().is_some() {
+            return Outcome::default();
+        }
+        if self.page == Page::Store && self.store_view != StoreView::Home {
+            self.store_view = StoreView::Home;
+            self.list_scroll.reset();
             return Outcome::default();
         }
         if self.themes_only {
@@ -3363,6 +3565,14 @@ impl ModMenu {
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
             Page::Mod(_) if self.from_settings_search => self.show(Page::Settings),
+            Page::Store if self.store_from_title => {
+                self.close();
+                return Outcome {
+                    closed: true,
+                    ..Outcome::default()
+                };
+            }
+            Page::Store if self.store_from_tab => self.show(Page::Mods),
             Page::Store => self.show(Page::HudEditor),
             Page::Mod(_) | Page::Settings | Page::Locker | Page::Peakstone => self.show(Page::Mods),
         }
@@ -3569,7 +3779,10 @@ impl ModMenu {
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Shop => self.show(Page::Store),
             Hit::Locker => self.open_locker(),
-            Hit::TabLocker => self.show(Page::Locker),
+            Hit::TabLocker => {
+                self.locker_only = true;
+                self.show(Page::Locker);
+            }
             Hit::TabPeakstone => self.show(Page::Peakstone),
             Hit::PeakstoneReload
             | Hit::PeakstoneFolder
@@ -3577,18 +3790,71 @@ impl ModMenu {
             | Hit::PeakstoneRemove(_)
             | Hit::PeakstoneInstall(_)
             | Hit::PeakstoneBind(..) => self.peakstone_hit(hit),
-            Hit::TabStore | Hit::StoreSection => {}
-            Hit::StoreCard(i) => {
-                self.store_pick = if self.store_pick == Some(i) {
-                    None
-                } else {
-                    Some(i)
-                };
+            Hit::TabStore => {
+                if self.page != Page::Store {
+                    let from_hud_editor = self.page == Page::HudEditor;
+                    self.show(Page::Store);
+                    self.store_from_tab = !self.locker_only && !from_hud_editor;
+                }
             }
-            Hit::StoreClose => self.store_pick = None,
+            Hit::StoreSection => {}
+            Hit::StoreCard(i) => {
+                self.store_view = StoreView::Detail(i);
+                self.store_zoom = 1.0;
+                self.locker_yaw = locker::START_YAW;
+                self.list_scroll.reset();
+            }
+            Hit::StoreTab(n) => {
+                self.store_view = match n {
+                    0 => StoreView::Home,
+                    1 | 4 => StoreView::Explore,
+                    2 => StoreView::Collections,
+                    _ => StoreView::Creators,
+                };
+                self.list_scroll.reset();
+            }
+            Hit::StoreCoins => {
+                self.store_view = StoreView::Coins;
+                self.list_scroll.reset();
+            }
+            Hit::StoreSlide(n) => {
+                self.store_slide = n;
+                self.store_slide_time = 0.0;
+            }
+            Hit::StoreCreator(n) => {
+                self.store_view = StoreView::Creator(n);
+                self.list_scroll.reset();
+            }
+            Hit::StoreChip(n) => {
+                self.store_chip = n;
+                self.list_scroll.reset();
+            }
+            Hit::StoreBack => {
+                self.store_view = StoreView::Home;
+                self.list_scroll.reset();
+            }
+            Hit::PreviewZoom(step) => {
+                self.store_zoom = (self.store_zoom + f32::from(step) * 0.2).clamp(0.6, 1.8);
+            }
+            Hit::PreviewReset => {
+                self.store_zoom = 1.0;
+                self.locker_yaw = locker::START_YAW;
+            }
             Hit::LockerTab(n) => {
                 self.locker_tab = n;
                 self.list_scroll.reset();
+            }
+            Hit::Hat(n) => {
+                let key = n.checked_sub(1).and_then(|at| {
+                    crate::model_cosmetics::items()
+                        .get(at)
+                        .map(|m| m.item.clone())
+                });
+                self.locker_hat = key.clone();
+                if key.as_deref().is_none_or(locker::hat_unlocked) {
+                    crate::model_cosmetics::set_hat(key.as_deref());
+                    self.pending_save = true;
+                }
             }
             Hit::LockerStage => {
                 self.locker_drag = Some((self.cursor.0, self.locker_yaw));
@@ -3596,7 +3862,7 @@ impl ModMenu {
             }
             Hit::Cape(choice) => {
                 self.locker_pick = choice;
-                if locker::cape_action(choice, crate::cosmetics::owned())
+                if locker::cape_action(choice, crate::cosmetics::owned().as_ref())
                     == locker::CapeAction::Equip
                 {
                     crate::cosmetics::set(choice);
@@ -3605,7 +3871,7 @@ impl ModMenu {
             }
             Hit::CapeButton(choice) => {
                 self.locker_pick = choice;
-                match locker::cape_action(choice, crate::cosmetics::owned()) {
+                match locker::cape_action(choice, crate::cosmetics::owned().as_ref()) {
                     locker::CapeAction::Equip => {
                         crate::cosmetics::set(choice);
                         self.pending_save = true;
@@ -3614,32 +3880,34 @@ impl ModMenu {
                     locker::CapeAction::Nothing => {}
                 }
             }
-            Hit::StoreBuy(i) => {
-                if let Some(item) = crate::store::ITEMS
-                    .get(i)
-                    .filter(|item| !item.owned() && item.offer == crate::store::Offer::Buy)
-                    && crate::cosmetics::price(item.grant).is_some()
-                {
-                    crate::cosmetics::request_buy(item.grant);
-                    self.store_buying = Some(i);
-                }
-            }
             Hit::StoreEquip(i) => {
-                if let Some(cape) = crate::store::ITEMS
+                let items = crate::store::items();
+                if let Some(cape) = items
                     .get(i)
                     .filter(|item| item.owned())
                     .and_then(|item| item.cape)
                 {
                     let next = if crate::cosmetics::current() == cape {
-                        CapeChoice::None
+                        CapeChoice::NONE
                     } else {
                         cape
                     };
                     crate::cosmetics::set(next);
                     outcome.save_settings = true;
+                } else if let Some(hat) = i
+                    .checked_sub(items.len())
+                    .and_then(|at| crate::model_cosmetics::items().get(at).cloned())
+                    .filter(|hat| {
+                        crate::cosmetics::owned().is_some_and(|owned| owned.has(&hat.item))
+                    })
+                {
+                    let worn = crate::model_cosmetics::hat().is_some_and(|now| now == hat.item);
+                    crate::model_cosmetics::set_hat(if worn { None } else { Some(&*hat.item) });
+                    outcome.save_settings = true;
                 }
             }
             Hit::ClaimSend => self.claim_code(),
+            Hit::Redeem => self.show(Page::Store),
             Hit::Section(n) => {
                 if self.page != Page::Settings {
                     self.show(Page::Settings);
@@ -3670,6 +3938,10 @@ impl ModMenu {
                 mods.config.wallpaper = mode;
                 mods.save();
             }
+            Hit::ButtonStyle(style) => {
+                mods.config.button_style = style;
+                mods.save();
+            }
             Hit::Preset(target, n) => {
                 let color = ACCENTS[n.min(ACCENTS.len() - 1)];
                 let alpha = target.get(mods) & 0xff;
@@ -3696,6 +3968,7 @@ impl ModMenu {
                     profiles::ProfileHit::Panel | profiles::ProfileHit::Name
                 );
             }
+            Hit::ThemeShare(action) => self.theme_action(action, mods),
             Hit::NickField => {
                 let text = codes_to_ampersand(mods.config.nick_text());
                 self.nick_edit = Some(Field::new(&text, MAX_NICK_CHARS));
@@ -3725,7 +3998,7 @@ impl ModMenu {
                 let back = self.back();
                 outcome.closed = back.closed;
             }
-            Hit::Filter(i) => {
+            Hit::Filter(i) | Hit::FilterChip(i) => {
                 self.filter = i;
                 self.grid_scroll.reset();
                 if self.page != Page::Mods {
@@ -3884,6 +4157,9 @@ impl ModMenu {
         frame: &HudFrame,
     ) -> Option<HealthPreview> {
         self.locker_preview = None;
+        self.float_capes.clear();
+        self.float_hats.clear();
+        self.preview_hat = None;
         if !self.open {
             return None;
         }
@@ -3982,7 +4258,7 @@ impl ModMenu {
         gui_scale: f32,
     ) -> Option<HealthPreview> {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let (pw, ph) = if self.locker_only {
+        let (pw, ph) = if self.shop_frame() {
             (
                 (w - 2.0 * LOCKER_MARGIN).max(300.0),
                 (h - 2.0 * LOCKER_MARGIN).max(200.0),
@@ -4010,13 +4286,20 @@ impl ModMenu {
         } else {
             ui.rect(p.x, p.y, p.w, p.h, rgba(0x08090c, 0.96), PANEL_RADIUS);
         }
-        ui.rect(p.x, p.y, p.w, p.h, self.palette.scrim, PANEL_RADIUS);
-        let glass = alpha(self.palette.panel, mods.config.panel_opacity / 0.72);
+        let shop = self.shop_frame();
+        if !shop {
+            ui.rect(p.x, p.y, p.w, p.h, self.palette.scrim, PANEL_RADIUS);
+        }
+        let glass = if shop {
+            rgba(0x040a14, 0.35)
+        } else {
+            alpha(self.palette.panel, mods.config.panel_opacity / 0.72)
+        };
         ui.rect(p.x, p.y, p.w, p.h, glass, PANEL_RADIUS);
         ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
         self.push(p, Hit::Card(usize::MAX));
 
-        let sidebar = !self.themes_only && !self.locker_only;
+        let sidebar = !self.themes_only && !self.shop_frame();
         let left = if sidebar {
             p.x + RAIL_W + (DRAWER_W - RAIL_W) * self.drawer_amount()
         } else {
@@ -4025,13 +4308,12 @@ impl ModMenu {
         let mut x = left + PAD;
         if !sidebar {
             let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
-            x += brand::lockup(
-                ui,
-                (x, p.y + (HEADER_H - brand_h) / 2.0),
-                BRAND_SIZE,
-                true,
-                self.palette.brand,
-            ) + 16.0;
+            let at = (x, p.y + (HEADER_H - brand_h) / 2.0);
+            x += if self.page == Page::Store {
+                brand::lockup_store(ui, at, BRAND_SIZE, self.palette.brand)
+            } else {
+                brand::lockup(ui, at, BRAND_SIZE, true, self.palette.brand)
+            } + 16.0;
         }
         let settings = smoothstep(self.tab_anim);
         let locker = smoothstep(self.locker_anim);
@@ -4065,7 +4347,6 @@ impl ModMenu {
                 self.page == Page::Settings,
                 settings,
             ),
-            // Shown only on the Store page (opened from the cart in the HUD editor), so the page has a name.
             (
                 Hit::TabStore,
                 "Store",
@@ -4075,13 +4356,15 @@ impl ModMenu {
             ),
         ] {
             if (self.themes_only && hit != Hit::TabSettings)
-                || self.locker_only != (hit == Hit::TabLocker)
-                || (hit == Hit::TabStore && self.page != Page::Store)
+                || (self.shop_frame() && !matches!(hit, Hit::TabLocker | Hit::TabStore))
+                || (!self.shop_frame() && hit == Hit::TabLocker)
             {
                 continue;
             }
-            let open = if self.themes_only || self.locker_only || hit == Hit::TabStore {
+            let open = if self.themes_only || self.shop_frame() {
                 1.0
+            } else if hit == Hit::TabStore {
+                if self.page == Page::Store { 1.0 } else { 0.0 }
             } else if self.page == Page::Store {
                 0.0
             } else {
@@ -4095,7 +4378,7 @@ impl ModMenu {
                 TAB_H,
             );
             let hovered = self.is_hovered(hit);
-            if open > 0.0 && !self.locker_only {
+            if open > 0.0 && !self.shop_frame() {
                 let fill = alpha(self.palette.control, open);
                 ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
             }
@@ -4121,6 +4404,16 @@ impl ModMenu {
                 self.set_clip(ui, None);
             }
             self.push(rect, hit);
+            if active && self.shop_frame() {
+                ui.rect(
+                    rect.x + 4.0,
+                    rect.y + rect.h + 1.5,
+                    rect.w - 8.0,
+                    1.0,
+                    self.palette.accent,
+                    0.5,
+                );
+            }
             x += rect.w + 8.0;
         }
 
@@ -4138,6 +4431,7 @@ impl ModMenu {
         };
         close_icon(ui, (close.x + 11.0, close.y + 11.0), 3.4, color);
         self.push(close, Hit::Close);
+        self.draw_player_chip(ui, p, close);
         ui.rect(
             left + 1.0,
             p.y + HEADER_H,
@@ -4162,7 +4456,7 @@ impl ModMenu {
             }
             Page::Settings => self.draw_settings(ui, body, mods),
             Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
-            Page::Store => self.draw_store(ui, body),
+            Page::Store => self.draw_store(ui, body, gui_scale),
             Page::Locker => self.draw_locker(ui, body, mods, gui_scale),
             Page::Peakstone => self.draw_peakstone(ui, body),
             Page::HudEditor => {}
@@ -4459,7 +4753,7 @@ impl ModMenu {
                     "Capes",
                     Glyph::Locker,
                     true,
-                    Some(crate::store::ITEMS.len()),
+                    Some(crate::store::items().len()),
                 ),
                 Page::Locker => {
                     let (label, glyph) = locker::TABS[i];
@@ -4624,7 +4918,25 @@ impl ModMenu {
         );
         self.draw_profile_chip(ui, chip, mods);
 
-        let top = body.y + SEARCH_H + GAP;
+        let chips_y = body.y + SEARCH_H + 5.0;
+        let mut chip_x = body.x;
+        for (i, (_, label, _)) in FILTERS.iter().enumerate() {
+            let width = ui.text_width(label, 4.8, Weight::SemiBold) + 14.0;
+            let rect = Rect::new(chip_x, chips_y, width, 11.0);
+            let hit = Hit::FilterChip(i);
+            let (fill, color) = if self.filter == i {
+                (self.palette.accent_soft, self.palette.accent_text)
+            } else if self.is_hovered(hit) {
+                (locker::glass(true), rgb(TEXT))
+            } else {
+                (locker::glass(false), self.palette.muted)
+            };
+            ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+            centered_text(ui, rect, label, 4.8, Weight::SemiBold, color);
+            self.push(rect, hit);
+            chip_x += width + 4.0;
+        }
+        let top = chips_y + 11.0 + 6.0;
         let grid = Rect::new(body.x, top, body.w - 8.0, body.y + body.h - top);
         self.visible.clear();
         let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;
@@ -4696,63 +5008,6 @@ impl ModMenu {
         );
     }
 
-    fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
-        let items = &crate::store::ITEMS;
-        ui.text(
-            body.x + 1.0,
-            body.y,
-            "Redeem a code",
-            6.4,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        let subtitle_y = body.y + ui.line_height(6.4);
-        let subtitle = fit(
-            ui,
-            "Codes come from the Mako team.",
-            4.6,
-            Weight::Regular,
-            body.w,
-        );
-        ui.text(
-            body.x + 1.0,
-            subtitle_y,
-            &subtitle,
-            4.6,
-            Weight::Regular,
-            self.palette.muted,
-        );
-        let claim_w = body.w.min(STORE_CLAIM_W);
-        let claim_y = subtitle_y + ui.line_height(4.6) + 3.0;
-        let claim = Rect::new(body.x, claim_y, claim_w, STORE_CLAIM_H);
-        let top = self.draw_claim(ui, claim) + 6.0;
-        let picked = self.store_pick.filter(|&i| i < items.len());
-        let grid_w = if picked.is_some() {
-            (body.w - STORE_SIDE_W - GAP).max(STORE_TILE_W)
-        } else {
-            body.w
-        };
-        let columns = (((grid_w + GAP) / (STORE_TILE_W + GAP)).floor() as usize).max(1);
-        for i in 0..items.len() {
-            let tile = Rect::new(
-                body.x + (i % columns) as f32 * (STORE_TILE_W + GAP),
-                top + (i / columns) as f32 * (STORE_TILE_H + GAP),
-                STORE_TILE_W,
-                STORE_TILE_H,
-            );
-            self.draw_store_card(ui, tile, i, picked == Some(i));
-        }
-        if let Some(index) = picked {
-            let side = Rect::new(
-                body.x + body.w - STORE_SIDE_W,
-                top,
-                STORE_SIDE_W,
-                (body.y + body.h - top).max(STORE_TILE_H),
-            );
-            self.draw_store_side(ui, side, index);
-        }
-    }
-
     fn draw_claim(&mut self, ui: &mut Ui, row: Rect) -> f32 {
         let state = crate::cosmetics::claim();
         let busy = matches!(state, Claim::Requested(_) | Claim::Sending);
@@ -4788,188 +5043,13 @@ impl ModMenu {
         y + ui.line_height(5.0)
     }
 
-    /// Opens the side panel of a store item, as a click on its tile does. For the `store-side` scene.
-    pub fn pick_store_item(&mut self, index: usize) {
-        self.store_pick = Some(index);
+    pub fn open_store_view(&mut self, view: StoreView) {
+        self.store_view = view;
     }
 
-    /// What the store says about an item: Equipped, Owned or how to get it, with its colour.
-    fn store_state(&self, item: &StoreItem) -> (String, Color) {
-        let owned = item.owned();
-        let equipped = owned && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
-        match (equipped, owned) {
-            (true, _) => ("Equipped".into(), self.palette.accent),
-            (_, true) => ("Owned".into(), self.palette.accent),
-            _ => (item.note(), self.palette.muted),
-        }
-    }
-
-    fn draw_store_card(&mut self, ui: &mut Ui, card: Rect, index: usize, picked: bool) {
-        let item = &crate::store::ITEMS[index];
-        let hit = Hit::StoreCard(index);
-        let hovered = self.is_hovered(hit);
-        let equipped = item.owned() && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
-        let Rect { x, y, w, h } = card;
-        if self.is_focused(hit) {
-            outline(ui, card, self.palette.accent, CARD_RADIUS);
-        }
-        let fill = if hovered || picked {
-            self.palette.card_hover
-        } else {
-            self.palette.card
-        };
-        ui.rect(x, y, w, h, fill, CARD_RADIUS);
-        if picked {
-            ui.stroke(x, y, w, h, self.palette.accent, CARD_RADIUS, 1.0);
-        } else if equipped {
-            ui.stroke(
-                x,
-                y,
-                w,
-                h,
-                alpha(self.palette.accent, 0.7),
-                CARD_RADIUS,
-                0.6,
-            );
-        } else {
-            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
-        }
-        let pad = 5.0;
-        let (name_size, state_size) = (5.6, 4.8);
-        let info_h = ui.line_height(name_size) + ui.line_height(state_size) + 3.0;
-        let well = Rect::new(x + pad, y + pad, w - 2.0 * pad, h - 2.0 * pad - info_h);
-        self.draw_store_preview(ui, well, item);
-        let text_y = well.y + well.h + 3.0;
-        let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
-        ui.text(
-            x + pad,
-            text_y,
-            &name,
-            name_size,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        let (state, color) = self.store_state(item);
-        let state = fit(ui, &state, state_size, Weight::SemiBold, w - 2.0 * pad);
-        ui.text(
-            x + pad,
-            text_y + ui.line_height(name_size),
-            &state,
-            state_size,
-            Weight::SemiBold,
-            color,
-        );
-        self.push(card, hit);
-    }
-
-    /// The panel beside the tiles: a large preview, the name, the state, the longer text and what you can do.
-    fn draw_store_side(&mut self, ui: &mut Ui, side: Rect, index: usize) {
-        let item = &crate::store::ITEMS[index];
-        let Rect { x, y, w, h } = side;
-        ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
-        ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
-        let pad = 8.0;
-        let close = Rect::new(x + w - pad - 12.0, y + pad - 2.0, 12.0, 12.0);
-        let hovered = self.is_hovered(Hit::StoreClose);
-        if self.is_focused(Hit::StoreClose) {
-            outline(ui, close, self.palette.accent, 3.0);
-        }
-        if hovered {
-            ui.rect(
-                close.x,
-                close.y,
-                close.w,
-                close.h,
-                self.palette.control_hover,
-                3.0,
-            );
-        }
-        let color = if hovered {
-            rgb(TEXT)
-        } else {
-            self.palette.muted
-        };
-        close_icon(ui, (close.x + 6.0, close.y + 6.0), 2.4, color);
-        self.push(close, Hit::StoreClose);
-
-        let text_w = w - 2.0 * pad;
-        let mut at = y + pad;
-        let name = fit(ui, item.name, 7.4, Weight::SemiBold, text_w - 16.0);
-        ui.text(x + pad, at, &name, 7.4, Weight::SemiBold, rgb(TEXT));
-        at += ui.line_height(7.4);
-        let (state, state_color) = self.store_state(item);
-        ui.text(x + pad, at, &state, 5.2, Weight::SemiBold, state_color);
-        at += ui.line_height(5.2) + 6.0;
-
-        let button_h = STORE_BUTTON_H;
-        let foot = y + h - pad - button_h;
-        let about_lines = wrap(ui, item.about, 5.2, text_w);
-        let about_h = about_lines.len() as f32 * ui.line_height(5.2);
-        let well_h = (foot - 8.0 - about_h - 8.0 - at).clamp(30.0, 130.0);
-        let well = Rect::new(x + pad, at, text_w, well_h);
-        self.draw_store_preview(ui, well, item);
-        at += well_h + 8.0;
-        for line in &about_lines {
-            if at + ui.line_height(5.2) > foot - 4.0 {
-                break;
-            }
-            ui.text(x + pad, at, line, 5.2, Weight::Regular, self.palette.muted);
-            at += ui.line_height(5.2);
-        }
-
-        let owned = item.owned();
-        let equipped = owned && item.cape.is_some_and(|c| crate::cosmetics::current() == c);
-        let button = Rect::new(x + pad, foot, text_w, button_h);
-        if owned && item.cape.is_some() {
-            let label = if equipped { "Take off" } else { "Equip" };
-            self.button(ui, button, Hit::StoreEquip(index), label, !equipped);
-        } else if item.offer == crate::store::Offer::Buy {
-            match crate::cosmetics::price(item.grant) {
-                Some(_) if self.store_buying == Some(index) => {
-                    let hint = fit(
-                        ui,
-                        "Finish the payment in your browser. The cape shows up here soon after.",
-                        5.0,
-                        Weight::Regular,
-                        text_w,
-                    );
-                    centered_text(ui, button, &hint, 5.0, Weight::Regular, self.palette.muted);
-                }
-                Some(price) => {
-                    let label = format!("Buy for {price}");
-                    self.button(ui, button, Hit::StoreBuy(index), &label, true);
-                }
-                None => {
-                    let hint = fit(ui, "Not on sale yet.", 5.0, Weight::Regular, text_w);
-                    centered_text(ui, button, &hint, 5.0, Weight::Regular, self.palette.muted);
-                }
-            }
-        } else {
-            let hint = fit(
-                ui,
-                "Type your code above and press Claim.",
-                5.0,
-                Weight::Regular,
-                text_w,
-            );
-            centered_text(ui, button, &hint, 5.0, Weight::Regular, self.palette.muted);
-        }
-    }
-
-    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, item: &StoreItem) {
-        let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
-        let Some(cape) = item.cape else {
-            let height = (well.h * 0.5).min(44.0);
-            let width = height * brand::MARK_ASPECT;
-            brand::mark(
-                ui,
-                (center.0 - width / 2.0, center.1 - height / 2.0),
-                height,
-                self.palette.brand,
-            );
-            return;
-        };
-        locker::cape_art(ui, cape, center, well.h - 8.0, 1.0);
+    pub fn scroll_store_to_end(&mut self) {
+        self.list_scroll.by(self.list_scroll.max());
+        self.list_scroll.finish();
     }
 
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
@@ -4982,18 +5062,11 @@ impl ModMenu {
             )
         });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
-        if hovered {
-            let Rect { x, y, w, h } = card;
-            ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
-            let edge = if enabled {
-                alpha(self.palette.accent, 0.9)
-            } else {
-                rgba(TEXT, 0.35)
-            };
-            ui.stroke(x, y, w, h, edge, CARD_RADIUS, 0.8);
-        } else {
-            let Rect { x, y, w, h } = card;
-            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        let Rect { x, y, w, h } = card;
+        ui.rect(x, y, w, h, locker::glass(hovered), CARD_RADIUS);
+        ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        if hovered || enabled {
+            shop::corner_accents(ui, card, self.palette.accent);
         }
         self.push(card, Hit::Card(index));
 
@@ -5414,13 +5487,18 @@ impl ModMenu {
         }
         let index = self.section.min(SECTIONS.len() - 1);
         let (section, title, _, _) = SECTIONS[index];
+        let themes_rows: Vec<Row>;
         let (rows, column) = if self.themes_only {
             let w = body.w.min(300.0);
             let x = body.x + ((body.w - w) / 2.0).round();
-            (
-                &GENERAL_ROWS[..APPEARANCE_ROWS],
-                Rect::new(x, body.y, w, body.h),
-            )
+            self.theme_sync(mods);
+            themes_rows = GENERAL_ROWS[..APPEARANCE_ROWS]
+                .iter()
+                .copied()
+                .chain([Row::ThemeCode, Row::ThemeFile])
+                .chain((0..self.theme_share.files().len()).map(Row::ThemeEntry))
+                .collect();
+            (&themes_rows[..], Rect::new(x, body.y, w, body.h))
         } else {
             (section_rows(section), body)
         };
@@ -5438,7 +5516,12 @@ impl ModMenu {
         );
         self.info_button(ui, center, Help::Section(index));
         let top = column.y + ui.line_height(8.4) + 8.0;
-        let list = Rect::new(column.x, top, column.w, column.y + column.h - top);
+        let notice = if self.themes_only {
+            self.theme_notice_height(ui, column.w)
+        } else {
+            0.0
+        };
+        let list = Rect::new(column.x, top, column.w, column.y + column.h - top - notice);
         let step = ROW_H + ROW_GAP;
         let content = (rows.len() as f32 * step - ROW_GAP).max(0.0);
         self.list_scroll.set_max(content - list.h);
@@ -5467,6 +5550,10 @@ impl ModMenu {
             self.list_scroll,
             content,
         );
+        if notice > 0.0 {
+            let at = Rect::new(column.x, list.y + list.h + 4.0, column.w, notice - 4.0);
+            self.draw_theme_notice(ui, at);
+        }
     }
 
     fn import_action(&mut self, hit: Hit, mods: &Mods) {
@@ -5827,22 +5914,35 @@ impl ModMenu {
 
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
         let (label, hint) = row.text();
+        let entry = match row {
+            Row::ThemeEntry(n) => self
+                .theme_share
+                .files()
+                .get(n)
+                .map(|file| file.stem.clone()),
+            _ => None,
+        };
+        let label = match &entry {
+            Some(name) => fit(ui, name, 6.0, Weight::Regular, rect.w * 0.45),
+            None => label.to_string(),
+        };
         let status = (row == Row::Preset).then(|| match self.game.performance_preset() {
             Some(preset) => format!("{} is on", preset.label()),
             None => "Custom".to_string(),
         });
         let hint = status.as_deref().unwrap_or(hint);
-        let text = (label, (!hint.is_empty()).then_some(hint));
+        let text = (label.as_str(), (!hint.is_empty()).then_some(hint));
         self.help_row(ui, rect, text, Help::Row(row));
         let editor = mods.config.hud_editor;
         match row {
             Row::Theme => {
-                let seg = Self::right_control(rect, 144.0, 14.0);
+                let seg = Self::right_control(rect, 176.0, 14.0);
                 let themes = MenuTheme::ALL.map(|theme| {
                     let label = match theme {
                         MenuTheme::Default => "Mako",
                         MenuTheme::Sakura => "Sakura",
                         MenuTheme::Autumn => "Autumn",
+                        MenuTheme::Winter => "Winter",
                     };
                     (Hit::Theme(theme), label, mods.config.menu_theme == theme)
                 });
@@ -5891,6 +5991,17 @@ impl ModMenu {
                 let value = self.slider_value(SliderTarget::PanelOpacity, mods);
                 self.slider(ui, track, SliderTarget::PanelOpacity, value, &text);
             }
+            Row::ButtonStyle => {
+                let seg = Self::right_control(rect, 110.0, 14.0);
+                let styles = ButtonStyle::ALL.map(|style| {
+                    (
+                        Hit::ButtonStyle(style),
+                        style.name(),
+                        mods.config.button_style == style,
+                    )
+                });
+                self.segmented(ui, seg, &styles);
+            }
             Row::Blur | Row::Guides | Row::Snap => {
                 let (hit, on) = match row {
                     Row::Blur => (Hit::EditorBlur, editor.blur),
@@ -5903,6 +6014,28 @@ impl ModMenu {
             Row::ResetLayout => {
                 let button = Self::right_control(rect, 52.0, 15.0);
                 self.button(ui, button, Hit::ResetLayout, "Reset", false);
+            }
+            Row::ThemeCode | Row::ThemeFile => {
+                let (first, second) = if row == Row::ThemeCode {
+                    ((ThemeHit::Copy, "Copy"), (ThemeHit::Paste, "Paste"))
+                } else {
+                    ((ThemeHit::Export, "Export"), (ThemeHit::Folder, "Folder"))
+                };
+                let pair = Self::right_control(rect, 108.0, 15.0);
+                for (n, (action, label)) in [first, second].into_iter().enumerate() {
+                    let at = Rect::new(pair.x + n as f32 * 56.0, pair.y, 52.0, pair.h);
+                    self.button(ui, at, Hit::ThemeShare(action), label, false);
+                }
+            }
+            Row::ThemeEntry(n) => {
+                let button = Self::right_control(rect, 52.0, 15.0);
+                self.button(
+                    ui,
+                    button,
+                    Hit::ThemeShare(ThemeHit::Apply(n)),
+                    "Apply",
+                    false,
+                );
             }
             Row::Preset => {
                 let seg = Self::right_control(rect, 150.0, 14.0);
@@ -8138,22 +8271,22 @@ mod tests {
     #[test]
     fn a_cape_button_equips_an_owned_cape_and_opens_the_store_for_a_locked_one() {
         use crate::cosmetics::Owned;
-        let none = Some(Owned::from_items([]));
-        let beta = Some(Owned::from_items(["mako_beta"]));
+        let none = Owned::from_items([]);
+        let beta = Owned::from_items(["mako_beta"]);
         assert_eq!(
-            locker::cape_action(CapeChoice::None, none),
+            locker::cape_action(CapeChoice::NONE, Some(&none)),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, None),
+            locker::cape_action(CapeChoice::MAKO_BETA, None),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, beta),
+            locker::cape_action(CapeChoice::MAKO_BETA, Some(&beta)),
             locker::CapeAction::Equip
         );
         assert_eq!(
-            locker::cape_action(CapeChoice::MakoBeta, none),
+            locker::cape_action(CapeChoice::MAKO_BETA, Some(&none)),
             locker::CapeAction::Store
         );
     }
@@ -8195,25 +8328,26 @@ mod tests {
     }
 
     #[test]
-    fn a_store_tile_opens_its_side_panel_and_close_shuts_it() {
+    fn a_store_row_opens_the_item_page_and_back_returns_home() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open(Page::Store);
         draw(&mut menu, &mods, &fixture);
-        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::StoreCard(1)));
-        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::StoreClose));
-        click(&mut menu, &mut mods, &fixture, Hit::StoreCard(1));
-        assert_eq!(menu.store_pick, Some(1));
+        click(&mut menu, &mut mods, &fixture, Hit::StoreTab(1));
+        assert_eq!(menu.store_view, StoreView::Explore);
         draw(&mut menu, &mods, &fixture);
-        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::StoreClose));
-        click(&mut menu, &mut mods, &fixture, Hit::StoreCard(0));
-        assert_eq!(menu.store_pick, Some(0));
-        click(&mut menu, &mut mods, &fixture, Hit::StoreClose);
-        assert_eq!(menu.store_pick, None);
-        click(&mut menu, &mut mods, &fixture, Hit::StoreCard(0));
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::StoreCard(1)));
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::StoreBack));
+        click(&mut menu, &mut mods, &fixture, Hit::StoreCard(1));
+        assert_eq!(menu.store_view, StoreView::Detail(1));
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::StoreBack));
+        click(&mut menu, &mut mods, &fixture, Hit::StoreBack);
+        assert_eq!(menu.store_view, StoreView::Home);
+        menu.open_store_view(StoreView::Coins);
         menu.show(Page::Store);
-        assert_eq!(menu.store_pick, None);
+        assert_eq!(menu.store_view, StoreView::Home);
     }
 
     #[test]
@@ -8536,8 +8670,8 @@ mod tests {
         for hit in [
             Hit::LockerTab(0),
             Hit::LockerStage,
-            Hit::Cape(CapeChoice::None),
-            Hit::Cape(CapeChoice::MakoBeta),
+            Hit::Cape(CapeChoice::NONE),
+            Hit::Cape(CapeChoice::MAKO_BETA),
         ] {
             assert!(shown(&menu, hit), "{hit:?} is not on screen");
         }
@@ -8550,9 +8684,9 @@ mod tests {
             &mut menu,
             &mut mods,
             &fixture,
-            Hit::Cape(CapeChoice::MakoBeta),
+            Hit::Cape(CapeChoice::MAKO_BETA),
         );
-        assert_eq!(menu.locker_pick, CapeChoice::MakoBeta);
+        assert_eq!(menu.locker_pick, CapeChoice::MAKO_BETA);
         assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert!(!menu.is_open());
     }
@@ -8572,6 +8706,23 @@ mod tests {
         menu.show(Page::Store);
         assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
         assert_eq!(menu.page, Page::Locker);
+    }
+
+    #[test]
+    fn the_store_opened_from_the_title_screen_closes_on_escape() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open_store();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.page, Page::Store);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::TabStore));
+        assert!(menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert!(!menu.is_open());
+        menu.open(Page::HudEditor);
+        menu.show(Page::Store);
+        assert!(!menu.key(KeyCode::Escape, None, false, &mut mods).closed);
+        assert_eq!(menu.page, Page::HudEditor);
     }
 
     #[test]

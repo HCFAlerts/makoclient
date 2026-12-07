@@ -325,7 +325,7 @@ pub struct Run<'a> {
 pub fn report(run: &Run<'_>) -> serde_json::Value {
     json!({
         "tool": "mako-client --benchmark",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("MAKO_RELEASE_VERSION"),
         "build": option_env!("MAKO_BUILD_HASH").unwrap_or("unknown"),
         "unix_time": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -367,6 +367,7 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "culled_sections": run.world.culled_sections,
             "occluded_sections": run.world.occluded_sections,
             "draw_calls": run.world.draw_calls,
+            "draw_api_calls": run.world.draw_api_calls,
             "drawn_quads": run.world.drawn_quads,
         },
         "far_terrain": {
@@ -525,7 +526,7 @@ fn upload_body(run: &Run<'_>) -> Option<serde_json::Value> {
     let ram_gb = gib(ram_bytes()?);
     let refresh_hz = hz_from_millihertz(run.refresh_millihertz?);
     Some(json!({
-        "client_version": env!("CARGO_PKG_VERSION"),
+        "client_version": env!("MAKO_RELEASE_VERSION"),
         "os": std::env::consts::OS,
         "cpu_name": crate::telemetry::cap(&cpu_name(), 128),
         "cpu_cores": std::thread::available_parallelism().map_or(0, |n| n.get()),
@@ -604,12 +605,13 @@ pub fn print(run: &Run<'_>, path: Option<&Path>) {
         run.render_distance
     );
     println!(
-        "terrain: {} sections, {} visible, {} occluded, {} quads in {} draw calls",
+        "terrain: {} sections, {} visible, {} occluded, {} quads in {} draws, {} draw calls",
         run.world.sections,
         run.world.visible_sections,
         run.world.occluded_sections,
         run.world.drawn_quads,
-        run.world.draw_calls
+        run.world.draw_calls,
+        run.world.draw_api_calls
     );
     if run.far_distance > 0 {
         println!(

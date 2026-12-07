@@ -9,8 +9,8 @@ use crate::menu::config_dir;
 
 pub const ENDPOINT: &str = "https://telemetry.makoclient.com";
 const SENDS: bool = !cfg!(any(debug_assertions, feature = "dev"));
-/// The package version alone is 0.1.0 for every build, so reports also carry the commit they were built from.
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAKO_GIT_COMMIT"));
+/// Reports carry the release version and the commit they were built from.
+const VERSION: &str = concat!(env!("MAKO_RELEASE_VERSION"), "+", env!("MAKO_GIT_COMMIT"));
 const MAX_OUTBOX: usize = 50;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_BACKTRACE: usize = 48 * 1024;

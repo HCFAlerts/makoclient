@@ -43,7 +43,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `fov_changer` | FOV changer | Stops sprinting and speed effects from changing your field of view. | Off |
 | `hit_colour` | Hit colour | Changes the colour and strength of the red flash on hurt entities. | Off |
 | `nick_hider` | Nick hider | Replaces your own name with a custom text on your screen. Servers never see it. | Off |
-| `nametag` | Nametag | Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only. | Off |
+| `nametag` | Nametag | Changes how name tags are drawn: the dark box, a text shadow and the size. Drawing only. | Off |
 | `glint_color` | Glint color | Changes the color and speed of the enchantment glint. | Off |
 | `motion_blur` | Motion blur | Blends each frame of the world with the one before it. | Off |
 | `particle_changer` | Particle changer | Shows more or bigger crit and sharpness particles when hits land. | Off |
@@ -72,6 +72,7 @@ The table is generated from the client's mod registry and checked by the `mako-m
 | `environment` | Environment | Sets your own time of day, weather, fog and clouds. Only you see it. | Off |
 | `fullbright` | Fullbright | Lights up dark caves and nights so you can see everything. | Off |
 | `waypoints` | Waypoints | Marks places you save yourself, with a name, a color, the distance and a beacon line. Saved per server and per world. | Off |
+| `smooth_swap` | Smooth item swap | Your held item dips and rises smoothly when you switch items, instead of in straight steps. | Off |
 | `old_animations` | 1.7 animations | Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only. | Off |
 | `reconnect` | Reconnect button | Shows a Reconnect button on the Connection Lost and Failed to connect screens. The player has no setting for it. | On |
 | `cosmetics` | Mako cosmetics | Shows Mako capes on players, the Mako icon on name tags and in the tab list, and the player's own name tag in third person, and asks the Mako backend which players on the server use Mako and which capes they wear. The player's pick stays saved. | On |

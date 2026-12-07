@@ -32,8 +32,23 @@ fn same_item(a: &Option<Carried>, b: &Option<Carried>) -> bool {
     }
 }
 
+/// The Smooth item swap mod: `speed` scales how fast the item dips and rises (1.0 = vanilla), `depth` how far it
+/// dips (1.0 = all the way down), and the dip follows an ease-in-out curve instead of straight steps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwapStyle {
+    pub speed: f32,
+    pub depth: f32,
+}
+
+/// Smoothstep: starts and ends slowly, so the item never jerks at the top or the bottom of the dip.
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HandState {
+    swap: Option<SwapStyle>,
     shown: Option<Carried>,
     previous: f32,
     current: f32,
@@ -65,14 +80,32 @@ impl HandState {
         } else {
             0.0
         };
-        self.current += (target - self.current).clamp(-EQUIP_STEP, EQUIP_STEP);
+        let step = EQUIP_STEP * self.swap.map_or(1.0, |s| s.speed);
+        self.current += (target - self.current).clamp(-step, step);
         if self.current < EQUIP_SWAP {
             self.shown = carried;
         }
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            swap: self.swap,
+            ..Self::default()
+        };
+    }
+
+    /// Turns the Smooth item swap mod on (`Some`) or off.
+    pub fn set_swap(&mut self, swap: Option<SwapStyle>) {
+        self.swap = swap;
+    }
+
+    /// How far the item is lowered as drawn: the vanilla value, or eased and scaled by the Smooth item swap mod.
+    pub fn drawn_lowered(&self, partial: f32) -> f32 {
+        let lowered = self.lowered(partial);
+        match self.swap {
+            Some(swap) => ease(lowered) * swap.depth,
+            None => lowered,
+        }
     }
 
     pub fn pitch(&self) -> f32 {
@@ -133,6 +166,7 @@ pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
         old_bow: old.bow_pose,
         old_rod: old.first_person_items && held.is_some_and(|worn| worn.item == ITEM_FISHING_ROD),
         old_eat: old.eating,
+        use_swing: old.use_swing,
     }
 }
 
@@ -146,7 +180,7 @@ pub fn pose(
 ) -> HandPose {
     HandPose {
         style: hand_style(old, state.shown()),
-        lowered: state.lowered(partial),
+        lowered: state.drawn_lowered(partial),
         swing,
         bobbing,
         using: hand_use(state.shown(), ticks, partial),
@@ -188,9 +222,11 @@ mod tests {
             third_person_item: true,
             armour_tint: true,
             eating: true,
+            use_swing: true,
         };
         let style = hand_style(all, Some(&rod));
         assert!(style.block_swing && style.old_block && style.old_bow && style.old_eat);
+        assert!(style.use_swing);
         assert!(style.old_rod);
         assert!(!hand_style(all, Some(&sword)).old_rod);
         assert!(!hand_style(all, None).old_rod);
@@ -360,5 +396,38 @@ mod tests {
         assert_eq!(bow_model(3.0), "bow_pulling_0");
         assert_eq!(bow_model(14.0), "bow_pulling_1");
         assert_eq!(bow_model(18.0), "bow_pulling_2");
+    }
+
+    #[test]
+    fn smooth_swap_eases_scales_the_dip_and_speeds_it_up() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(1.0), 1.0);
+        assert!((ease(0.5) - 0.5).abs() < 1e-6);
+        // Slow at both ends: a tenth of the way in time is under a tenth of the way in distance.
+        assert!(ease(0.1) < 0.1 && ease(0.9) > 0.9);
+
+        let mut vanilla = HandState::default();
+        run(&mut vanilla, 10, carried(0, 276));
+        vanilla.tick(carried(1, 261));
+        assert!((vanilla.drawn_lowered(1.0) - 0.4).abs() < 1e-5);
+
+        let mut smooth = HandState::default();
+        smooth.set_swap(Some(SwapStyle {
+            speed: 1.5,
+            depth: 0.5,
+        }));
+        run(&mut smooth, 10, carried(0, 276));
+        smooth.tick(carried(1, 261));
+        // 1.5 times the vanilla step: 0.6 lowered after one tick, drawn as ease(0.6) * 0.5.
+        assert!((smooth.lowered(1.0) - 0.6).abs() < 1e-5);
+        assert!((smooth.drawn_lowered(1.0) - ease(0.6) * 0.5).abs() < 1e-5);
+        // Faster: the new item shows after two ticks instead of three.
+        smooth.tick(carried(1, 261));
+        assert_eq!(smooth.shown().map(|w| w.item), Some(261));
+        // Never lower than the depth.
+        run(&mut smooth, 10, carried(1, 261));
+        assert!(smooth.drawn_lowered(0.5) <= 0.5);
+        smooth.reset();
+        assert_eq!(smooth.swap.map(|s| s.depth), Some(0.5));
     }
 }

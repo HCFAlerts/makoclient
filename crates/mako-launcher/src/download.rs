@@ -317,7 +317,7 @@ impl VersionDownloader {
                     attempt.stop()
                 }
             }))
-            .user_agent(concat!("MakoLauncher/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MakoLauncher/", env!("MAKO_RELEASE_VERSION")))
             .build()
             .map_err(|_| DownloadError::Setup)?;
         Ok(Self { http, endpoints })
@@ -814,17 +814,20 @@ impl VersionInstaller {
             bail!("The Minecraft files are already downloading.");
         }
         self.cancel.store(false, Ordering::Release);
-        let downloader = match VersionDownloader::new(DownloadEndpoints::default()) {
-            Ok(downloader) => downloader,
-            Err(error) => {
-                self.running.store(false, Ordering::Release);
-                return Err(anyhow::Error::new(error)
-                    .context("Could not start the Minecraft file download."));
-            }
-        };
         self.set(running(&version_id, DownloadPhase::Manifest, 0, 1, 0, 0));
         let state = Arc::clone(self);
         std::thread::spawn(move || {
+            let downloader = match VersionDownloader::new(DownloadEndpoints::default()) {
+                Ok(downloader) => downloader,
+                Err(err) => {
+                    state.set(Progress::Failed {
+                        version: version_id,
+                        message: err.to_string(),
+                    });
+                    state.running.store(false, Ordering::Release);
+                    return;
+                }
+            };
             let outcome =
                 downloader.install_version(&minecraft_dir, &version_id, &state.cancel, &|p| {
                     state.set(p);

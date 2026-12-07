@@ -499,6 +499,32 @@ impl ChatView {
 }
 
 pub fn draw_tooltip(ui: &mut Ui, font: &BitmapFont, text: &[Span], cursor: (f32, f32)) {
+    draw_tooltip_with(ui, font, text, |screen_w, screen_h, width, height| {
+        let mut x = cursor.0 + 12.0;
+        let mut y = cursor.1 - 12.0;
+        if x + width > screen_w {
+            x -= 28.0 + width;
+        }
+        if y + height + 6.0 > screen_h {
+            y = screen_h - height - 6.0;
+        }
+        (x, y)
+    });
+}
+
+pub fn draw_tooltip_above(ui: &mut Ui, font: &BitmapFont, text: &[Span], target: (f32, f32, f32)) {
+    draw_tooltip_with(ui, font, text, |screen_w, _, width, height| {
+        let x = (target.0 + (target.2 - width) / 2.0).min(screen_w - width - 3.0);
+        (x, target.1 - height - 10.0)
+    });
+}
+
+fn draw_tooltip_with(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    text: &[Span],
+    place: impl FnOnce(f32, f32, f32, f32) -> (f32, f32),
+) {
     let (screen_w, screen_h) = ui.size();
     let lines = wrap_spans(font, text, (screen_w / 2.0).max(HOVER_MIN_WIDTH));
     let width = lines
@@ -506,14 +532,7 @@ pub fn draw_tooltip(ui: &mut Ui, font: &BitmapFont, text: &[Span], cursor: (f32,
         .map(|l| spans_width(font, l))
         .fold(0.0, f32::max);
     let height = lines.len() as f32 * LINE - 1.0;
-    let mut x = cursor.0 + 12.0;
-    let mut y = cursor.1 - 12.0;
-    if x + width > screen_w {
-        x -= 28.0 + width;
-    }
-    if y + height + 6.0 > screen_h {
-        y = screen_h - height - 6.0;
-    }
+    let (mut x, mut y) = place(screen_w, screen_h, width, height);
     x = x.max(4.0);
     y = y.max(4.0);
     ui.rect(

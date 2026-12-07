@@ -255,6 +255,7 @@ pub struct Changes {
     pub statistics: Vec<Vec<(String, i32)>>,
     pub windows: Vec<WindowUpdate>,
     pub dirty: Vec<SectionPos>,
+    dirty_columns: Vec<ColumnPos>,
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
     pub health: Option<f32>,
@@ -343,6 +344,7 @@ pub struct NetSession {
     entity_id: i32,
     dimension: i32,
     stats: NetStats,
+    packets: crate::perfrec::PacketCounter,
     channels: crate::plugin_channels::PluginChannels,
     pose: Pose,
     recording: Option<std::path::PathBuf>,
@@ -377,6 +379,7 @@ impl NetSession {
             entity_id: 0,
             dimension: 0,
             stats: NetStats::default(),
+            packets: Default::default(),
             channels: Default::default(),
             pose: Pose::default(),
             recording,
@@ -432,6 +435,10 @@ impl NetSession {
         Ok(self.connection.set_client_settings(settings)?)
     }
 
+    pub fn packets_mut(&mut self) -> &mut crate::perfrec::PacketCounter {
+        &mut self.packets
+    }
+
     pub fn stats(&self) -> NetStats {
         self.stats
     }
@@ -472,6 +479,7 @@ impl NetSession {
                     break;
                 }
             };
+            self.packets.count(&event);
             self.handle(event, world, &mut changes)?;
             if changes.disconnected.is_some() {
                 break;
@@ -479,6 +487,7 @@ impl NetSession {
         }
         changes.dirty.sort_unstable_by_key(|p| (p.x, p.z, p.y));
         changes.dirty.dedup();
+        expand_columns(&mut changes);
         Ok(changes)
     }
 
@@ -663,13 +672,13 @@ impl NetSession {
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
-                mark_column(pos, &mut changes.dirty);
+                changes.dirty_columns.push(pos);
                 self.stats.chunks_loaded += 1;
             }
             ServerEvent::ChunkUpdated(pos, update) => {
                 let column = merge(world.take_column(pos), update);
                 world.insert_column(pos, column);
-                mark_column(pos, &mut changes.dirty);
+                changes.dirty_columns.push(pos);
             }
             ServerEvent::ChunkUnloaded(pos) => {
                 world.remove_column(pos);
@@ -1557,6 +1566,28 @@ fn merge(existing: Option<Column>, update: Column) -> Column {
     column
 }
 
+fn expand_columns(changes: &mut Changes) {
+    if changes.dirty_columns.is_empty() {
+        return;
+    }
+    let mut ring: Vec<(i32, i32)> = Vec::with_capacity(changes.dirty_columns.len() * 9);
+    for pos in changes.dirty_columns.drain(..) {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                ring.push((pos.x + dx, pos.z + dz));
+            }
+        }
+    }
+    ring.sort_unstable();
+    ring.dedup();
+    changes.dirty.reserve(ring.len() * SECTIONS_PER_COLUMN);
+    for (x, z) in ring {
+        for y in 0..SECTIONS_PER_COLUMN as i32 {
+            changes.dirty.push(SectionPos { x, y, z });
+        }
+    }
+}
+
 fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
     for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
         for y in 0..SECTIONS_PER_COLUMN as i32 {
@@ -2197,6 +2228,19 @@ pub(crate) mod tests {
         assert!(merged.sections[0].is_some());
         assert!(merged.sections[3].is_some());
         assert!(merged.sections[1].is_none());
+    }
+
+    #[test]
+    fn loaded_columns_expand_once_for_a_burst() {
+        let mut changes = Changes::default();
+        for x in 0..64 {
+            for z in 0..64 {
+                changes.dirty_columns.push(ColumnPos { x, z });
+            }
+        }
+        expand_columns(&mut changes);
+        assert_eq!(changes.dirty.len(), 66 * 66 * SECTIONS_PER_COLUMN);
+        assert!(changes.dirty_columns.is_empty());
     }
 
     #[test]

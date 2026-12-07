@@ -25,17 +25,50 @@ pub struct Link {
     pub log: Box<dyn Write + Send>,
 }
 
+/// Shows the launcher window, building it again from the config when it was closed while the game ran.
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    let window = match app.get_webview_window(MAIN_WINDOW) {
+        Some(window) => window,
+        None => {
+            let Some(config) = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == MAIN_WINDOW)
+            else {
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(app, config)
+                .and_then(|builder| builder.build())
+            {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("Could not open the launcher window again: {error}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
 
-pub fn hide_until_exit(app: &AppHandle, running: fn(&AppHandle) -> bool) {
+/// Closes the launcher window while the game runs and opens it again when the game exits. Closing (not hiding)
+/// ends the window's web view, which held about 100 MB of RAM for the whole game (WebKitGTK on Linux, WebView2 on
+/// Windows). The launcher process stays: it answers the game's account requests. `main` keeps the app alive while
+/// the game runs, because closing the last window would otherwise quit it.
+pub fn close_until_exit(app: &AppHandle, running: fn(&AppHandle) -> bool) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.hide();
+        // WebKitGTK keeps the web process of a closed window alive (about 200 MB RSS measured) and starts a new one
+        // when the window opens again, so end it first.
+        #[cfg(target_os = "linux")]
+        let _ = window.with_webview(|webview| {
+            use webkit2gtk::WebViewExt;
+            webview.inner().terminate_web_process();
+        });
+        let _ = window.destroy();
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

@@ -131,7 +131,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
     let mut player = kit();
     if matches!(
         scene.name,
-        Some("player-head-skins" | "inventory-head-skins")
+        Some("player-head-skins" | "inventory-head-skins" | "skull-items")
     ) {
         player[5] = Some(head_sample(1));
         player[9] = Some(head_sample(0));
@@ -140,6 +140,23 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
         player[36] = Some(head_sample(0));
         player[37] = Some(head_sample(1));
         player[38] = player[11].clone();
+    }
+    if scene.name == Some("skull-items") {
+        let heads = [
+            stack(ITEM_SKULL, 1, 0, &[]),
+            stack(ITEM_SKULL, 1, 1, &[]),
+            stack(ITEM_SKULL, 1, 2, &[]),
+            stack(ITEM_SKULL, 1, i16::from(PLAYER_SKULL), &[]),
+            stack(ITEM_SKULL, 1, 4, &[]),
+            Some(head_sample(0)),
+            Some(head_sample(1)),
+        ];
+        for (index, head) in heads.into_iter().enumerate() {
+            player[9 + index] = head.clone();
+            if index < 6 {
+                player[36 + index] = head;
+            }
+        }
     }
     if scene.name == Some("tile-items") {
         for (slot, (item, damage)) in [
@@ -214,7 +231,8 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             | "tile-items"
             | "item-glint"
             | "item-glint-green"
-            | "inventory-head-skins",
+            | "inventory-head-skins"
+            | "skull-items",
         ) => {
             ui.open_inventory(inv);
         }
@@ -321,6 +339,7 @@ fn video_scene_options(name: Option<&str>) -> Option<GameOptions> {
     let mut options = GameOptions::default();
     match name? {
         "video-fancy" => {}
+        "video-scale-50" => options.render_scale = 50,
         "video-fast" => {
             options.fancy_graphics = false;
             options.smooth_lighting = SmoothLighting::Off;
@@ -738,6 +757,197 @@ const SCENE_POTIONS: [PotionLine; 3] = [
 
 const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},{"id":"coordinates","reason":"Coordinates are hidden during UHC."}]}"#;
 
+fn peakstone_scene_mod(
+    id: &str,
+    name: &str,
+    author: &str,
+    summary: &str,
+    categories: &[&str],
+    (version, installed): (Option<&str>, Option<&str>),
+    has_icon: bool,
+) -> mako_peakstone::mods::ModView {
+    mako_peakstone::mods::ModView {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+        author: author.to_owned(),
+        categories: categories.iter().map(|c| (*c).to_owned()).collect(),
+        permissions: Vec::new(),
+        version: version.map(str::to_owned),
+        installed: installed.map(str::to_owned),
+        local: false,
+        has_icon,
+    }
+}
+
+fn peakstone_scene_catalog() -> Vec<mako_peakstone::mods::ModView> {
+    vec![
+        peakstone_scene_mod(
+            "nether-coords",
+            "Nether Coords",
+            "Peakstone",
+            "Shows your Nether position next to your Overworld one.",
+            &["HUD", "utility", "Hud"],
+            (Some("1.2.0"), None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "combo-sounds",
+            "Combo Sounds",
+            "mako_dev",
+            "A soft click sound for every hit in a combo.",
+            &["Audio", "PvP"],
+            (Some("1.0.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "potion-timer",
+            "Potion Timer",
+            "Peakstone",
+            "Counts down every active potion effect, with a warning colour when it is about to run out and a sound.",
+            &["HUD", "PvP", "Utility", "Extra"],
+            (Some("1.1.0"), Some("1.0.0")),
+            true,
+        ),
+        peakstone_scene_mod(
+            "zoom-plus",
+            "Zoom Plus",
+            "Peakstone",
+            "Smooth zoom with the scroll wheel.",
+            &["Camera"],
+            (Some("0.9.0"), None),
+            false,
+        ),
+        peakstone_scene_mod(
+            "old-radar",
+            "Old Radar",
+            "someone",
+            "Made for another Minecraft version.",
+            &["HUD"],
+            (None, None),
+            true,
+        ),
+        peakstone_scene_mod(
+            "bare",
+            "Bare Minimum",
+            "",
+            "",
+            &[],
+            (Some("1.0.0"), None),
+            false,
+        ),
+    ]
+}
+
+fn peakstone_scene_icons() -> Vec<(String, mako_assets::Image)> {
+    let size = mako_render::ui::ICON_SIZE;
+    let tint = |base: [u8; 3], top: [u8; 3]| {
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let centre = size as i32 / 2;
+                let diamond =
+                    (x as i32 - centre).abs() + (y as i32 - centre).abs() < size as i32 / 4;
+                let colour = if diamond { top } else { base };
+                let fade = 255 - (y * 70 / size) as u8;
+                rgba.extend_from_slice(&[
+                    (u16::from(colour[0]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[1]) * u16::from(fade) / 255) as u8,
+                    (u16::from(colour[2]) * u16::from(fade) / 255) as u8,
+                    255,
+                ]);
+            }
+        }
+        mako_assets::Image {
+            width: size,
+            height: size,
+            rgba,
+        }
+    };
+    vec![
+        (
+            "nether-coords".to_owned(),
+            tint([0x8e, 0x2b, 0x2b], [0xf5, 0xb0, 0x5a]),
+        ),
+        (
+            "combo-sounds".to_owned(),
+            tint([0x2b, 0x4e, 0x8e], [0x7d, 0xd3, 0xfc]),
+        ),
+        (
+            "potion-timer".to_owned(),
+            tint([0x3b, 0x7a, 0x3b], [0xd9, 0xf2, 0x9a]),
+        ),
+    ]
+}
+
+fn peakstone_scene_menu(menu: &mut ModMenu) {
+    let view = menu.peakstone_view();
+    view.reach = Some(mako_peakstone::mods::Reach::Fresh);
+    view.catalog = peakstone_scene_catalog();
+    view.installed = vec![crate::peakstone_mods::Status {
+        id: "peakstone:combo-sounds".to_owned(),
+        name: "Combo Sounds".to_owned(),
+        version: "1.0.0".to_owned(),
+        local: false,
+        enabled: true,
+        permissions: Vec::new(),
+        problem: None,
+        binds: Vec::new(),
+    }];
+}
+
+fn stand_in_avatar() -> Vec<u8> {
+    const SIZE: u32 = 64;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t = fy / SIZE as f32;
+            let mut pixel = [
+                (0x3b as f32 + (0x8a - 0x3b) as f32 * t) as u8,
+                (0x6f as f32 + (0x4f - 0x6f) as f32 * t) as u8,
+                (0xd8 as f32 + (0xe0 - 0xd8) as f32 * t) as u8,
+                255,
+            ];
+            let head = (fx - 32.0).powi(2) + (fy - 26.0).powi(2) <= 11.0 * 11.0;
+            let body = ((fx - 32.0) / 22.0).powi(2) + ((fy - 64.0) / 22.0).powi(2) <= 1.0;
+            if head || body {
+                pixel = [0xf2, 0xf5, 0xff, 255];
+            }
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, SIZE, SIZE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    if let Ok(mut writer) = encoder.write_header() {
+        let _ = writer.write_image_data(&rgba);
+    }
+    out
+}
+
+fn store_creators_catalog() {
+    use crate::cosmetics::{Catalog, Creator, CreatorLinks};
+    let picture: std::sync::Arc<[u8]> = stand_in_avatar().into();
+    let creator = |id: &str, name: &str, avatar: Option<std::sync::Arc<[u8]>>| Creator {
+        id: id.into(),
+        name: name.into(),
+        avatar,
+        banner: None,
+        links: CreatorLinks::default(),
+        since: None,
+        items: std::sync::Arc::from([std::sync::Arc::<str>::from("pizza_orbit")]),
+    };
+    crate::cosmetics::apply_catalog(Catalog {
+        creators: vec![
+            creator("neo", "M00nNeo", Some(picture)),
+            creator("straw", "strawbariz", None),
+        ],
+        ..Catalog::default()
+    });
+}
+
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let (name, help) = match name.strip_suffix("-help") {
@@ -746,6 +956,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
+        "peakstone-catalog" => Some(ModPage::Peakstone),
         "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
         | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
@@ -774,16 +985,27 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "inventory-hud-editor"
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
-        "store" => Some(ModPage::Store),
+        "store" | "store-coins" | "store-explore" => Some(ModPage::Store),
+        "store-creators" | "store-creator" => {
+            store_creators_catalog();
+            Some(ModPage::Store)
+        }
         "store-owned" | "store-side" => {
             use crate::cosmetics::{CapeChoice, Claim, Owned, set, set_claim, set_owned};
             set_owned(Owned::from_items(["beta", "mako_beta"]));
-            set(CapeChoice::MakoBeta);
+            set(CapeChoice::from_item("mako_beta").unwrap_or_default());
             set_claim(Claim::Done("Claimed: Beta access, Mako Beta.".into()));
             Some(ModPage::Store)
         }
-        "locker" => {
-            crate::cosmetics::set(crate::cosmetics::CapeChoice::MakoBeta);
+        "locker" | "locker-hats" => {
+            crate::cosmetics::set(
+                crate::cosmetics::CapeChoice::from_item("mako_beta").unwrap_or_default(),
+            );
+            if name == "locker-hats" {
+                use crate::cosmetics::{Owned, set_owned};
+                set_owned(Owned::from_items(["mako_beta", "hat_top_hat", "hat_halo"]));
+                crate::model_cosmetics::set_hat(Some("hat_top_hat"));
+            }
             Some(ModPage::Locker)
         }
         "import" | "import-plan" | "import-done" | "import-empty" => Some(ModPage::Settings),
@@ -901,10 +1123,16 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         let mut menu = ModMenu::new();
         if name == "themes-title" {
             menu.open_themes();
-        } else if name == "locker" {
+        } else if name == "locker" || name == "locker-hats" {
             menu.open_locker();
+            if name == "locker-hats" {
+                menu.set_locker_tab(1);
+            }
         } else {
             menu.open(page);
+        }
+        if name == "peakstone-catalog" {
+            peakstone_scene_menu(&mut menu);
         }
         menu.pin_sidebar(name == "mods-sidebar");
         menu.set_crosshair_editor(name == "crosshair-editor");
@@ -1268,8 +1496,9 @@ fn interaction_particles(
 
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
+const FLOAT_SLOT_BASE: u16 = 2;
 
-fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
+fn load_custom(renderer: &mut Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
     let mut slots = (None, None);
     if let Some(path) = scene.skin {
         let bytes =
@@ -1278,6 +1507,9 @@ fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Optio
         slots.0 = renderer
             .set_skin_slot(SKIN_SLOT, &image)
             .then_some(SKIN_SLOT);
+        if let Some(mpk) = std::env::var_os("MAKO_SNAPSHOT_SKIN_MESH") {
+            skin_mesh_from_mod(renderer, Path::new(&mpk), &image)?;
+        }
     }
     if let Some(path) = scene.cape {
         let bytes =
@@ -1288,6 +1520,44 @@ fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Optio
             .then_some(CAPE_SLOT);
     }
     Ok(slots)
+}
+
+/// Dev check for 3D skin layer mods: loads the `.mpk` at `MAKO_SNAPSHOT_SKIN_MESH` like a dropped mod, builds the
+/// custom skin's meshes with it and gives them to the custom skin's slot. Example:
+/// `MAKO_SNAPSHOT_SKIN_MESH=3d-skin-layers-1.0.0.mpk mako-client --screenshot p.png --scene players --skin s.png`.
+fn skin_mesh_from_mod(
+    renderer: &mut Renderer,
+    mpk: &Path,
+    image: &mako_assets::Image,
+) -> Result<()> {
+    let root = std::env::temp_dir().join(format!("mako-skin-mesh-{}", std::process::id()));
+    let folders = mako_peakstone::mods::Folders::at(&root);
+    std::fs::create_dir_all(&folders.drop)?;
+    std::fs::copy(mpk, folders.drop.join("skin-mesh.mpk"))
+        .with_context(|| format!("cannot read {}", mpk.display()))?;
+    let mut mods = crate::peakstone_mods::PeakstoneMods::new(Some(root.clone()));
+    mods.reload(&BitmapFont::from_atlas(&[]));
+    for message in mods.take_messages() {
+        log::info!("skin mesh mod: {message}");
+    }
+    let [classic, slim] = mods.build_skin_mesh(&image.rgba, &|_| true);
+    log::info!(
+        "skin mesh mod: {} classic boxes, {} slim boxes",
+        classic.len(),
+        slim.len()
+    );
+    let mesh = |model, boxes: Vec<peakstone_host::SkinBox>| {
+        let boxes: Vec<_> = boxes.iter().map(crate::app::skin_mesh_box).collect();
+        let mesh = mako_render::skin_mesh::SkinMesh::new(model, &boxes);
+        (!mesh.is_empty()).then(|| Arc::new(mesh))
+    };
+    let meshes = [
+        mesh(SkinModel::Classic, classic),
+        mesh(SkinModel::Slim, slim),
+    ];
+    renderer.entities_mut().set_skin_mesh(SKIN_SLOT, meshes);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }
 
 fn snapshot_player(
@@ -1331,15 +1601,25 @@ struct Fighter {
 
 fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
     let old = HandStyle {
-        old_block: name == "hand-block-old",
+        old_block: matches!(name, "hand-block-old" | "hand-block-swing"),
         old_bow: name == "hand-bow-old",
-        old_eat: name == "hand-eat-old",
+        old_eat: matches!(
+            name,
+            "hand-eat-old" | "hand-gapple-old" | "hand-gapple-swing" | "hand-drink-old"
+        ),
+        use_swing: matches!(
+            name,
+            "hand-eat-swing" | "hand-gapple-swing" | "hand-block-swing"
+        ),
         ..HandStyle::default()
     };
     let using = match name {
-        "hand-block-old" | "hand-block-new" | "hand-block-hit" => HandUse::Block,
+        "hand-block-old" | "hand-block-new" | "hand-block-hit" | "hand-block-swing" => {
+            HandUse::Block
+        }
         "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
-        "hand-eat-old" | "hand-eat-new" | "hand-drink" => HandUse::Eat {
+        "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" | "hand-drink" | "hand-drink-old"
+        | "hand-gapple-old" | "hand-gapple-new" | "hand-gapple-swing" => HandUse::Eat {
             remaining: 12.0,
             total: 32.0,
         },
@@ -1349,8 +1629,13 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         style: old,
         using,
         lowered: if name == "hand-equip" { 0.25 } else { 0.0 },
-        swing: if matches!(name, "hand-swing" | "hand-block-hit") {
+        swing: if matches!(
+            name,
+            "hand-swing" | "hand-block-hit" | "hand-eat-swing" | "hand-gapple-swing"
+        ) {
             0.35
+        } else if name == "hand-block-swing" {
+            0.12
         } else {
             0.0
         },
@@ -1424,13 +1709,13 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     }
     let worn = match name {
         "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" | "hand-block-old"
-        | "hand-block-new" | "hand-block-hit" | "hand-swing" | "hand-equip" => {
-            Some(Worn::plain(276))
-        }
+        | "hand-block-new" | "hand-block-hit" | "hand-block-swing" | "hand-swing"
+        | "hand-equip" => Some(Worn::plain(276)),
         "hand-bow-idle" | "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
-        "hand-apple" | "hand-eat-old" | "hand-eat-new" => Some(Worn::plain(260)),
+        "hand-apple" | "hand-eat-old" | "hand-eat-new" | "hand-eat-swing" => Some(Worn::plain(260)),
+        "hand-gapple-old" | "hand-gapple-new" | "hand-gapple-swing" => Some(Worn::plain(322)),
         "hand-pickaxe" => Some(Worn::plain(278)),
-        "hand-potion" | "hand-drink" => Some(Worn {
+        "hand-potion" | "hand-drink" | "hand-drink-old" => Some(Worn {
             damage: 8194,
             ..Worn::plain(373)
         }),
@@ -1662,6 +1947,146 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
         custom,
         textured,
     ));
+    Ok(())
+}
+
+const HATS_DIR: &str = "brand/cosmetics/hats";
+const HATS_PER_SHOT: usize = 3;
+
+struct HatShot {
+    side: bool,
+    group: usize,
+}
+
+fn snapshot_hats() -> Result<()> {
+    let dir = std::env::var_os("MAKO_HATS_DIR").map_or_else(
+        || std::path::PathBuf::from(HATS_DIR),
+        std::path::PathBuf::from,
+    );
+    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("geometry.json").is_file())
+        .collect();
+    folders.sort();
+    let mut items = Vec::new();
+    for folder in folders {
+        let read = |name: &str| {
+            std::fs::read(folder.join(name))
+                .with_context(|| format!("cannot read {}/{name}", folder.display()))
+        };
+        let meta: serde_json::Value = serde_json::from_slice(&read("item.json")?)?;
+        let attach = meta["attach"]
+            .as_str()
+            .and_then(mako_render::Attach::from_name)
+            .context("item.json needs a valid attach")?;
+        let (model, image) = crate::model_cosmetics::read_art(
+            &read("geometry.json")?,
+            &read("texture.png")?,
+            attach,
+        )?;
+        let text = |key: &str| -> Arc<str> { meta[key].as_str().unwrap_or_default().into() };
+        let source = match meta["source"].as_str() {
+            Some("coins") => crate::cosmetics::Source::Coins,
+            Some("free") => crate::cosmetics::Source::Free,
+            _ => crate::cosmetics::Source::Code,
+        };
+        let id = text("item");
+        items.push(crate::model_cosmetics::ModelItem {
+            item: id.clone(),
+            label: text("label"),
+            hint: text("hint"),
+            locked: text("locked"),
+            about: text("about"),
+            order: meta["order"].as_i64().unwrap_or(0),
+            key: id,
+            attach,
+            over_armour: meta["over_armour"].as_bool().unwrap_or(false),
+            model: Arc::new(model),
+            texture: Arc::new(image),
+            meta: crate::cosmetics::ItemMeta {
+                source,
+                price_coins: meta["price_coins"]
+                    .as_u64()
+                    .and_then(|price| u32::try_from(price).ok()),
+                added: meta["added"].as_str().map(Arc::from),
+                ..crate::cosmetics::ItemMeta::default()
+            },
+        });
+    }
+    crate::model_cosmetics::apply(items);
+    Ok(())
+}
+
+fn hat_shot(name: Option<&str>) -> Option<HatShot> {
+    let (view, group) = name?.strip_prefix("hats-")?.split_once('-')?;
+    let side = match view {
+        "front" => false,
+        "side" => true,
+        _ => return None,
+    };
+    let group = usize::from(group.bytes().next()?.checked_sub(b'a')?);
+    Some(HatShot { side, group })
+}
+
+fn hats_scene(renderer: &mut Renderer, shot: &HatShot, textured: bool) -> Result<()> {
+    let dir = std::env::var_os("MAKO_HATS_DIR").map_or_else(
+        || std::path::PathBuf::from(HATS_DIR),
+        std::path::PathBuf::from,
+    );
+    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("geometry.json").is_file())
+        .collect();
+    folders.sort();
+    let group = folders
+        .chunks(HATS_PER_SHOT)
+        .nth(shot.group)
+        .unwrap_or_default();
+    let mut worn = Vec::new();
+    for (index, folder) in group.iter().enumerate() {
+        let read = |name: &str| {
+            std::fs::read(folder.join(name))
+                .with_context(|| format!("cannot read {}/{name}", folder.display()))
+        };
+        let item: serde_json::Value = serde_json::from_slice(&read("item.json")?)?;
+        let attach = item["attach"]
+            .as_str()
+            .and_then(mako_render::Attach::from_name)
+            .context("item.json needs a valid attach")?;
+        let (model, image) = crate::model_cosmetics::read_art(
+            &read("geometry.json")?,
+            &read("texture.png")?,
+            attach,
+        )?;
+        let texture = u16::try_from(index)?;
+        anyhow::ensure!(
+            renderer.set_cosmetic_texture(texture, &image),
+            "cannot upload the texture of {}",
+            folder.display()
+        );
+        worn.push(mako_render::WornModel {
+            model: Arc::new(model),
+            texture,
+            over_armour: item["over_armour"].as_bool().unwrap_or(false),
+        });
+    }
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let yaw = if shot.side { 90.0 } else { 180.0 };
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for (index, item) in worn.into_iter().enumerate() {
+        let at = Vec3::new(x + (index as f32 - 1.0) * 1.1, y, z + 2.6);
+        mesh.wear(item);
+        mesh.player(&snapshot_player(
+            at,
+            yaw,
+            SkinModel::Classic,
+            (None, None),
+            textured,
+        ));
+    }
     Ok(())
 }
 
@@ -1955,7 +2380,8 @@ fn trees_world(second: bool) -> SceneStart {
     (world, (0.5, 62.0, -10.0, 0.0, 5.0))
 }
 
-const OBJECT_SCENES: [&str; 11] = [
+const OBJECT_SCENES: [&str; 12] = [
+    "objects-skulls",
     "objects-maps",
     "objects-projectiles",
     "objects-glint",
@@ -2373,6 +2799,33 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 day,
             );
         }
+        "objects-skulls" => {
+            let skull = |damage: i16| {
+                icons.held(&Worn {
+                    damage,
+                    ..Worn::plain(397)
+                })
+            };
+            for damage in 0..5i16 {
+                let dx = f32::from(damage) * 1.2;
+                if let Some(item) = skull(damage) {
+                    let at = Vec3::new(x - 4.0 + dx, lift + 1.9, z + 5.0);
+                    mesh.item_entity(at, 0.6 + dx, 0.1, 1, &item, day);
+                    let floor = Vec3::new(at.x, lift, z + 3.8);
+                    mesh.item_entity_resting(floor, dx, 1, &item, day);
+                }
+            }
+            if let Some(item) = skull(3) {
+                let player = snapshot_player(
+                    Vec3::new(x + 3.0, lift, z + 5.0),
+                    165.0,
+                    SkinModel::Classic,
+                    (None, None),
+                    textured,
+                );
+                mesh.player_held(&player, Some(&item));
+            }
+        }
         "objects-glint" => {
             let mut sword = Worn::plain(276);
             sword.enchanted = true;
@@ -2528,6 +2981,47 @@ fn nametag_scene(renderer: &mut Renderer, font: &BitmapFont) {
             style,
         );
     }
+}
+
+fn own_nametag_scene(renderer: &mut Renderer, font: &BitmapFont, textured: bool) {
+    let mut world = mako_world::World::new();
+    world.players.apply(mako_world::PlayerListUpdate::Add(vec![
+        mako_world::PlayerInfo {
+            uuid: 0,
+            name: "Mako".to_string(),
+            properties: Vec::new(),
+            gamemode: 0,
+            ping: 0,
+            display_name: None,
+            textures: None,
+        },
+    ]));
+    let mut tags = crate::server_ui::NameTags::default();
+    tags.sync(&world, "Mako", None);
+    let Some(tag) = tags.get(0) else {
+        return;
+    };
+    let feet = Vec3::new(SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32 + 4.0);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    mesh.player(&snapshot_player(
+        feet,
+        180.0,
+        SkinModel::Classic,
+        (None, None),
+        textured,
+    ));
+    mesh.label_styled(
+        mako_render::name_tag_anchor(feet, false),
+        (Vec3::NEG_X, Vec3::Y),
+        crate::text::spans_width(font, &tag.name),
+        (
+            crate::text::colored_glyphs(font, &tag.name),
+            crate::text::span_lines(font, &tag.name),
+        ),
+        (false, false),
+        LabelStyle::default(),
+    );
 }
 
 fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
@@ -2715,7 +3209,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut hud = Hud::new(font.clone());
     let head_scene = matches!(
         scene.name,
-        Some("player-head-skins" | "inventory-head-skins")
+        Some("player-head-skins" | "inventory-head-skins" | "skull-items")
     );
     let skins = Arc::new(Skins::default());
     if let Some((gui, icons)) = load_gui_atlas() {
@@ -3177,8 +3671,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     ) {
         push_players(&mut renderer, scene, textured)?;
     }
+    if let Some(shot) = hat_shot(scene.name) {
+        hats_scene(&mut renderer, &shot, textured)?;
+    }
     if scene.name == Some("nametag-mod") {
         nametag_scene(&mut renderer, &font);
+    }
+    if scene.name == Some("own-nametag") {
+        own_nametag_scene(&mut renderer, &font, textured);
     }
     if scene.name == Some("world-border") {
         let mut border = mako_world::Border::default();
@@ -3227,10 +3727,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         | "hand-block-old"
         | "hand-block-new"
         | "hand-block-hit"
+        | "hand-block-swing"
+        | "hand-gapple-old"
+        | "hand-gapple-new"
+        | "hand-gapple-swing"
         | "hand-bow-old"
         | "hand-bow-new"
         | "hand-eat-old"
+        | "hand-eat-swing"
         | "hand-drink"
+        | "hand-drink-old"
         | "hand-eat-new"),
     ) = scene.name
     {
@@ -3258,8 +3764,17 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             head_scene_entities(&mut renderer, &icons, textured);
         }
     }
-    let custom = load_custom(&renderer, scene)?;
+    let custom = load_custom(&mut renderer, scene)?;
+    if scene
+        .name
+        .is_some_and(|name| name.starts_with("locker") || name.starts_with("store"))
+    {
+        snapshot_hats()?;
+    }
     let mut mod_scene = mods_scene(scene);
+    if let Some((_, Some(menu))) = &mut mod_scene {
+        menu.pump_icons(&renderer);
+    }
     let scale = gui_scale(width, height);
     let view = Viewport::new(width, height, scale);
     if let Some((mods, _)) = &mut mod_scene {
@@ -3304,6 +3819,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         doll: false,
         sample: false,
     };
+    if let Some((_, Some(menu))) = &mut mod_scene
+        && scene.name == Some("peakstone-catalog")
+    {
+        for (id, image) in peakstone_scene_icons() {
+            menu.peakstone_view().icons.place(&renderer, id, &image);
+        }
+    }
     if let Some((mods, Some(menu))) = &mut mod_scene {
         menu.set_wallpaper(load_wallpaper(
             &mut renderer,
@@ -3315,6 +3837,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let title_theme = match scene.name {
         Some("title-sakura") => mako_mods::MenuTheme::Sakura,
         Some("title-autumn") => mako_mods::MenuTheme::Autumn,
+        Some("title-winter") => mako_mods::MenuTheme::Winter,
         _ => mako_mods::MenuTheme::default(),
     };
     let panorama_scene = matches!(scene.name, Some("title-panorama" | "servers-panorama"));
@@ -3324,7 +3847,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let title_wallpaper = if matches!(
         scene.name,
-        Some("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode")
+        Some(
+            "title"
+                | "title-modern"
+                | "title-hover"
+                | "title-sakura"
+                | "title-autumn"
+                | "title-winter"
+                | "title-import"
+                | "title-safe-mode"
+        )
     ) || (scene.name == Some("title-panorama") && !panorama_ready)
     {
         load_wallpaper(
@@ -3353,7 +3885,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 }
             }
             Some("mods-profiles") => menu.show_profile_code_copied(mods),
-            Some("store-side") => menu.pick_store_item(0),
+            Some("store-side") => menu.open_store_view(crate::mod_menu::StoreView::Detail(0)),
+            Some("store-coins") => menu.scroll_store_to_end(),
+            Some("store-explore") => menu.open_store_view(crate::mod_menu::StoreView::Explore),
+            Some("store-creators") => menu.open_store_view(crate::mod_menu::StoreView::Creators),
+            Some("store-creator") => menu.open_store_view(crate::mod_menu::StoreView::Creator(0)),
             _ => {}
         }
         if let Some((x, y)) = scene.cursor {
@@ -3479,6 +4015,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let mut health_preview = None;
     let mut locker_preview = None;
+    let mut floating_capes = Vec::new();
+    let mut floating_hats = Vec::new();
+    let mut preview_hat: Option<String> = None;
     if let Some((mods, menu)) = &mut mod_scene {
         let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
         if menu.is_none() || live {
@@ -3492,6 +4031,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some(menu) = menu {
             health_preview = menu.draw(ui, view, mods, &frame);
             locker_preview = menu.locker_preview();
+            floating_capes = menu.floating_capes().to_vec();
+            floating_hats = menu.floating_hats().to_vec();
+            preview_hat = menu.preview_hat().map(str::to_owned);
         }
     }
     if scene.name == Some("screenshot-panel") {
@@ -3548,21 +4090,31 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(
-        name @ ("title" | "title-sakura" | "title-autumn" | "title-import" | "title-safe-mode"
-        | "servers" | "servers-drag" | "servers-hover" | "servers-long" | "title-panorama"
-        | "servers-panorama" | "worlds" | "worlds-create" | "worlds-delete" | "accounts"
-        | "accounts-remove" | "accounts-adding" | "accounts-code"),
+        name @ ("title" | "title-modern" | "title-hover" | "title-sakura" | "title-autumn"
+        | "title-winter" | "title-import" | "title-safe-mode" | "servers" | "servers-drag"
+        | "servers-hover" | "servers-long" | "title-panorama" | "servers-panorama"
+        | "worlds" | "worlds-create" | "worlds-delete" | "accounts" | "accounts-remove"
+        | "accounts-adding" | "accounts-code"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
         title.set_panorama(panorama_ready);
+        if name == "title-modern" {
+            title.set_button_style(mako_mods::ButtonStyle::Modern);
+        }
         if name == "title-import" {
             title.set_import_offer(Some(
                 crate::importer::OFFER.replace("{label}", "Lunar Client"),
             ));
         }
         title.set_safe_mode_notice(name == "title-safe-mode");
+        if name == "title-hover"
+            && let Some((x, y)) =
+                title.button_center((width as f32 / scale, height as f32 / scale), "Mods")
+        {
+            title.set_cursor(x, y);
+        }
         if name.starts_with("accounts") {
             accounts_scene(
                 &mut title,
@@ -3615,8 +4167,45 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             textured,
         );
     }
+    let mut float_slots: Vec<(crate::cosmetics::CapeChoice, u16)> = Vec::new();
+    for floating in &floating_capes {
+        let choice = floating.choice();
+        let known = float_slots.iter().find(|(c, _)| *c == choice).map(|e| e.1);
+        let hd = crate::cosmetics::hd_slot(choice);
+        let slot = hd.or(known).or_else(|| {
+            let slot = FLOAT_SLOT_BASE + float_slots.len() as u16;
+            let (_, png) = choice.texture()?;
+            let image = mako_assets::player_cape(&png).ok()?;
+            let placed = renderer.set_skin_slot(slot, &image);
+            placed.then(|| float_slots.push((choice, slot)))?;
+            Some(slot)
+        });
+        if let Some(slot) = slot {
+            floating.draw(renderer.gui_entities_mut(), slot);
+        }
+    }
+    for _ in 0..4 {
+        for hat in &floating_hats {
+            let _ = crate::model_cosmetics::worn(hat.item());
+        }
+        if let Some(hat) = &preview_hat {
+            let _ = crate::model_cosmetics::worn(hat);
+        }
+        crate::model_cosmetics::pump(&renderer);
+    }
+    for hat in &floating_hats {
+        if let Some(worn) = crate::model_cosmetics::worn(hat.item()) {
+            hat.draw(renderer.gui_entities_mut(), &worn);
+        }
+    }
     if let Some(preview) = locker_preview {
-        let hd = crate::cosmetics::hd_slot(preview.cape());
+        crate::model_cosmetics::wear(renderer.gui_entities_mut(), preview_hat.as_deref());
+        let worn = crate::cosmetics::hd_slot(preview.cape()).or_else(|| {
+            float_slots
+                .iter()
+                .find(|(choice, _)| *choice == preview.cape())
+                .map(|entry| entry.1)
+        });
         preview.draw(
             renderer.gui_entities_mut(),
             &crate::skins::Look {
@@ -3624,7 +4213,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 skin: custom.0,
                 cape: None,
             },
-            custom.1.or(hd),
+            custom.1.or(worn),
             textured,
         );
     }

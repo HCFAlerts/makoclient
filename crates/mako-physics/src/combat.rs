@@ -295,6 +295,7 @@ pub struct Clicker {
     synced_slot: u8,
     right_delay: i32,
     using: Option<Using>,
+    use_slot: Option<usize>,
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
     particles: Vec<ClickParticle>,
@@ -333,6 +334,7 @@ impl Default for Clicker {
             synced_slot: 0,
             right_delay: 0,
             using: None,
+            use_slot: None,
             hit_sound_ticks: 0,
             sounds: Vec::new(),
             particles: Vec::new(),
@@ -380,6 +382,10 @@ impl Clicker {
         self.using.is_some()
     }
 
+    pub fn is_use_held(&self) -> bool {
+        self.using.is_some() || self.use_slot.is_some()
+    }
+
     pub fn use_ticks(&self) -> Option<UseTicks> {
         self.using.map(|using| UseTicks {
             remaining: using.count,
@@ -409,6 +415,11 @@ impl Clicker {
             *ticks -= 1;
             *ticks > 0
         });
+        if self.use_slot.is_some_and(|slot| {
+            !input.use_held || world.inventory.held_identity().map(|(held, _)| held) != Some(slot)
+        }) {
+            self.use_slot = None;
+        }
         if self.is_using() {
             if !input.use_held {
                 out.push(ClickAction::ReleaseUse);
@@ -1302,6 +1313,7 @@ impl Clicker {
             count,
             max: count,
         });
+        self.use_slot = self.using.map(|using| using.slot);
     }
 
     fn stop_using(&mut self, world: &mut World, creative: bool) {
@@ -3419,6 +3431,48 @@ mod interaction_tests {
                 damage: 0,
                 count: 5
             }));
+    }
+
+    #[test]
+    fn the_use_key_stays_held_when_the_server_resends_the_slot() {
+        let mut world = world_with(1, ItemStack::new(322, 3, 0));
+        let mut clicker = Clicker::default();
+        let held = ClickInput {
+            use_held: true,
+            ..ClickInput::default()
+        };
+        let tick = |world: &mut World, clicker: &mut Clicker, input| {
+            clicker.tick(world, &Pick::None, input, &env(), &mut Vec::new());
+        };
+        assert!(!clicker.is_use_held());
+        tick(&mut world, &mut clicker, held);
+        assert!(clicker.is_using() && clicker.is_use_held());
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(322, 3, 0)))
+        );
+        tick(&mut world, &mut clicker, held);
+        tick(&mut world, &mut clicker, held);
+        assert!(!clicker.is_using());
+        assert!(clicker.is_use_held());
+        tick(&mut world, &mut clicker, ClickInput::default());
+        assert!(!clicker.is_use_held());
+    }
+
+    #[test]
+    fn the_use_key_is_dropped_when_the_held_slot_changes() {
+        let mut world = world_with(1, ItemStack::new(267, 1, 0));
+        let mut clicker = Clicker::default();
+        let held = ClickInput {
+            use_held: true,
+            ..ClickInput::default()
+        };
+        clicker.tick(&mut world, &Pick::None, held, &env(), &mut Vec::new());
+        assert!(clicker.is_use_held());
+        world.inventory.select(1);
+        clicker.tick(&mut world, &Pick::None, held, &env(), &mut Vec::new());
+        assert!(!clicker.is_use_held());
     }
 
     fn named_tag(name: &str) -> ItemStack {

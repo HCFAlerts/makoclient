@@ -1,0 +1,17 @@
+{
+  "item": "hat_gold_crown",
+  "label": "Gold Crown",
+  "hint": "Small, shiny and very royal",
+  "locked": "Buy it in the Store",
+  "about": "A gold crown with a band, eight points, a ruby and sapphires set into it and pearl tips.",
+  "order": 110,
+  "tags": [
+    "gold",
+    "royal"
+  ],
+  "source": "coins",
+  "price_coins": 900,
+  "category": "hat",
+  "attach": "head",
+  "added": "2026-12-04"
+}

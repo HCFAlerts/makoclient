@@ -18,10 +18,11 @@ use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
-use crate::visibility::{facing_mask, for_each_run};
+use crate::visibility::{facing_mask, for_each_run, layout_mask};
 
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 18;
+const CUTOUT: usize = 1;
 const TRANSLUCENT: usize = 2;
 const PALETTE_ENTRIES: u32 = 1 << 23;
 pub const PAGE_VERTICES: u32 = 1 << 22;
@@ -199,6 +200,7 @@ pub struct WorldStats {
     pub occluded_sections: u32,
     pub occlusion_active: bool,
     pub draw_calls: u32,
+    pub draw_api_calls: u32,
     pub drawn_quads: u64,
 }
 
@@ -211,6 +213,7 @@ struct Page {
 struct GpuSection {
     pos: SectionPos,
     min: Vec3,
+    bounds: [[i8; 3]; 2],
     page: u32,
     offset: u32,
     len: u32,
@@ -225,6 +228,43 @@ struct Visible {
     slot: u32,
     page: u32,
     faces: u8,
+    cutout_faces: u8,
+}
+
+impl Visible {
+    fn mask(&self, kind: usize) -> u8 {
+        if kind == CUTOUT {
+            self.cutout_faces
+        } else {
+            self.faces
+        }
+    }
+}
+
+impl GpuSection {
+    fn tight_box(&self) -> (Vec3, Vec3) {
+        let [lo, hi] = self.bounds.map(|b| self.min + Vec3::from(b.map(f32::from)));
+        (lo, hi)
+    }
+
+    fn visible(&self, slot: u32, eye: Vec3) -> Visible {
+        let max = self.min + Vec3::splat(SECTION_EXTENT);
+        let center = self.min + Vec3::splat(SECTION_EXTENT * 0.5);
+        let (lo, hi) = self.tight_box();
+        Visible {
+            dist: (center - eye).length_squared(),
+            slot,
+            page: self.page,
+            faces: facing_mask(eye, lo, hi),
+            cutout_faces: facing_mask(eye, self.min, max),
+        }
+    }
+}
+
+fn pack_bounds(bounds: [i8; 3]) -> u32 {
+    bounds.iter().enumerate().fold(0, |word, (axis, &b)| {
+        word | (u32::from((b as u8).wrapping_add(16)) << (8 * axis))
+    })
 }
 
 pub struct WorldRenderer {
@@ -904,6 +944,7 @@ impl WorldRenderer {
         self.slots[slot as usize] = Some(GpuSection {
             pos,
             min,
+            bounds: mesh.bounds,
             page: page as u32,
             offset,
             len,
@@ -1092,7 +1133,8 @@ impl WorldRenderer {
             offset: s.offset,
             counts: s.counts,
             faces,
-            pad: [0; 3],
+            bounds: s.bounds.map(pack_bounds),
+            pad: 0,
         }
     }
 
@@ -1162,6 +1204,10 @@ impl WorldRenderer {
 
     pub fn culls_on_gpu(&self) -> bool {
         self.culling_now
+    }
+
+    pub fn culls_this_frame(&self) -> bool {
+        self.culling_now && self.cull.as_ref().is_some_and(GpuCull::runs)
     }
 
     pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -1312,6 +1358,9 @@ impl WorldRenderer {
         let frustum = Frustum::from_view_proj(view_proj);
         self.culling_now = gpu_culling_for(self.gpu_culling, self.integrated, self.render_distance)
             && self.cull.as_ref().is_some_and(GpuCull::has_depth);
+        if let (false, Some(cull)) = (self.culling_now, &mut self.cull) {
+            cull.forget();
+        }
         if let (true, Some(cull)) = (self.culling_now, &mut self.cull) {
             cull.prepare(
                 &self.queue,
@@ -1353,19 +1402,14 @@ impl WorldRenderer {
                 let Some(s) = &self.slots[slot as usize] else {
                     continue;
                 };
+                let (lo, hi) = s.tight_box();
                 if !within_render_distance(s.pos, eye, self.render_distance)
-                    || !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT))
+                    || !frustum.intersects_aabb(lo, hi)
                     || reached.is_some_and(|r| !r.contains(s.pos))
                 {
                     continue;
                 }
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot,
-                    page: s.page,
-                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-                });
+                self.visible.push(s.visible(slot, eye));
             }
             if occlusion_active && self.occlusion.is_stale() {
                 self.prepared = None;
@@ -1402,20 +1446,15 @@ impl WorldRenderer {
                 {
                     continue;
                 }
-                if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                let (lo, hi) = s.tight_box();
+                if !frustum.intersects_aabb(lo, hi) {
                     continue;
                 }
                 if reached.is_some_and(|r| !r.contains(s.pos)) {
                     occluded += 1;
                     continue;
                 }
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot,
-                    page: s.page,
-                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-                });
+                self.visible.push(s.visible(slot, eye));
             }
         }
         if occlusion_active && self.occlusion.is_stale() {
@@ -1424,17 +1463,17 @@ impl WorldRenderer {
         self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
         self.sort_by_page();
 
-        let (draw_calls, quads) = if self.multi_draw {
-            let groups = self.build_indirect(0..2);
-            let quads: u64 = self
-                .indirect
-                .iter()
-                .map(|draw| u64::from(draw.index_count / 6))
-                .sum();
+        let (draw_calls, draw_api_calls, quads) = if self.multi_draw {
+            let groups = self.build_indirect();
             let (translucent_draws, translucent_quads) = self.translucent_draws();
-            (groups + translucent_draws, quads + translucent_quads)
+            (
+                self.indirect.len() as u32 + translucent_draws,
+                groups + translucent_draws,
+                self.indirect_quads() + translucent_quads,
+            )
         } else {
-            self.count_direct_draws()
+            let (draws, quads) = self.count_direct_draws();
+            (draws, draws, quads)
         };
         self.stats = WorldStats {
             sections,
@@ -1446,6 +1485,7 @@ impl WorldRenderer {
             occluded_sections: occluded,
             occlusion_active,
             draw_calls,
+            draw_api_calls,
             drawn_quads: quads,
         };
     }
@@ -1457,6 +1497,10 @@ impl WorldRenderer {
         let gpu = cull.stats();
         let sections = self.lookup.len() as u32;
         let (translucent_draws, translucent_quads) = self.translucent_draws();
+        let culled_api_calls: usize = (0..2)
+            .flat_map(|kind| (0..2).map(move |phase| (kind, phase)))
+            .map(|(kind, phase)| cull.draws(kind, phase).count())
+            .sum();
         self.stats = WorldStats {
             sections,
             resident_vertices: self.resident_vertices,
@@ -1467,6 +1511,7 @@ impl WorldRenderer {
             occluded_sections: gpu.occluded,
             occlusion_active: self.occlusion_enabled,
             draw_calls: gpu.draws + translucent_draws,
+            draw_api_calls: culled_api_calls as u32 + translucent_draws,
             drawn_quads: u64::from(gpu.quads) + translucent_quads,
         };
     }
@@ -1488,6 +1533,7 @@ impl WorldRenderer {
                 slot: 0,
                 page: 0,
                 faces: 0,
+                cutout_faces: 0,
             },
         );
         for v in &self.visible {
@@ -1522,13 +1568,24 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for_each_run(&s.face_counts[TRANSLUCENT], v.faces, |_, len| {
-                    draw_calls += 1;
-                    quads += u64::from(len / 4);
-                });
+                for_each_run(
+                    &s.face_counts[TRANSLUCENT],
+                    layout_mask(TRANSLUCENT, v.mask(TRANSLUCENT)),
+                    |_, len| {
+                        draw_calls += 1;
+                        quads += u64::from(len / 4);
+                    },
+                );
             }
         }
         (draw_calls, quads)
+    }
+
+    fn indirect_quads(&self) -> u64 {
+        self.indirect
+            .iter()
+            .map(|draw| u64::from(draw.index_count / 6))
+            .sum()
     }
 
     fn count_direct_draws(&self) -> (u32, u64) {
@@ -1536,8 +1593,8 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for counts in &s.face_counts {
-                    let mask = v.faces;
+                for (kind, counts) in s.face_counts.iter().enumerate() {
+                    let mask = layout_mask(kind, v.mask(kind));
                     for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
@@ -1566,7 +1623,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = v.faces;
+        let mask = layout_mask(kind, v.mask(kind));
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -1581,12 +1638,12 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self, kinds: std::ops::Range<usize>) -> u32 {
+    fn build_indirect(&mut self) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
         }
-        for kind in kinds {
+        for kind in 0..TRANSLUCENT {
             for i in 0..self.by_page.len() {
                 let v = self.by_page[i];
                 self.push_section_draws(kind, &v);
@@ -1665,7 +1722,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = v.faces;
+                let mask = layout_mask(kind, v.mask(kind));
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -1839,6 +1896,7 @@ mod tests {
                 face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
                 connectivity: Connectivity::OPEN,
                 tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
+                bounds: crate::mesher::SECTION_BOUNDS,
             },
         );
         assert_eq!(r.section_count(), 1);
@@ -1861,6 +1919,7 @@ mod tests {
             face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
             connectivity: Connectivity::OPEN,
             tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
+            bounds: crate::mesher::SECTION_BOUNDS,
         }
     }
 
@@ -1907,6 +1966,12 @@ mod tests {
         r.cull_early(&mut encoder);
         let _ = r.cull_late(&mut encoder);
         r.queue.raw().submit([encoder.finish()]);
+        r.prepare(&mut uniforms, &view, eye);
+        assert!(r.culls_on_gpu());
+        assert!(!r.culls_this_frame());
+        let moved = eye + Vec3::new(0.5, 0.0, 0.0);
+        r.prepare(&mut uniforms, &view, moved);
+        assert!(r.culls_this_frame());
         let listed = |r: &WorldRenderer| {
             r.cull.as_ref().map(|c| {
                 let mut slots = c.listed(0).to_vec();
@@ -2122,11 +2187,12 @@ mod tests {
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
         r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
-        assert_eq!(r.stats().draw_calls, 3);
+        assert_eq!(r.stats().draw_calls, 6);
+        assert_eq!(r.stats().draw_api_calls, 3);
     }
 
     #[test]
-    fn translucent_sections_are_drawn_directly() {
+    fn translucent_sections_are_drawn_directly_from_back_to_front() {
         let mut r = renderer();
         r.page_vertices = 8;
         r.multi_draw = true;
@@ -2149,6 +2215,7 @@ mod tests {
         assert!(r.indirect.iter().all(|draw| draw.index_count == 6));
         assert_eq!(r.indirect.len(), 1);
         assert_eq!(r.stats().draw_calls, 1 + 4);
+        assert_eq!(r.stats().draw_api_calls, 1 + 4);
         assert_eq!(r.stats().drawn_quads, 5);
     }
 

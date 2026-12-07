@@ -31,6 +31,11 @@ tokio = { version = "1", features = ["time"] }
 url = "2"
 zeroize = "1"
 
+# Ends the launcher window's web process while the game runs (process::close_until_exit); WebKitGTK otherwise keeps
+# it after the window closes. Same crate and version as Tauri's own; 2.34 is older than Ubuntu 22.04's WebKitGTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2.0.2", features = ["v2_34"] }
+
 [build-dependencies]
 tauri-build = "2.7.4"
 

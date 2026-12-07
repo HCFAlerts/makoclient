@@ -19,6 +19,10 @@ const COMMANDS: &[&str] = &[
     "add_own_mod",
     "remove_mod",
     "mod_icon",
+    "pack_search",
+    "install_pack",
+    "remove_pack",
+    "pack_icon",
     "sign_in",
     "cancel_sign_in",
     "sign_out",
@@ -51,7 +55,21 @@ const BUILD_ENV: &[&str] = &[
     "MAKO_MSA_CLIENT_ID",
 ];
 
+fn release_version() -> String {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+    println!("cargo:rerun-if-changed={}", config.display());
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| {
+            let rest = text.split("\"version\"").nth(1)?;
+            let value = rest.split('"').nth(1)?;
+            Some(value.to_owned())
+        })
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap_or_default())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rustc-env=MAKO_RELEASE_VERSION={}", release_version());
     for name in BUILD_ENV {
         println!("cargo:rerun-if-env-changed={name}");
     }

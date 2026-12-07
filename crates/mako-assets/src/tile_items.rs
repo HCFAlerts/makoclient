@@ -12,6 +12,7 @@ const TEXTURES: &str = "assets/minecraft/textures/";
 const SPAN: f32 = 64.0;
 const COPY_ROWS: u32 = 32;
 const SKULL_SCALE: f32 = 2.0;
+const SKULL_GUI_SCALE: f32 = 0.75;
 
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -255,6 +256,14 @@ impl VersionJar {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|json| json.get("display").cloned())
             .filter(|display| display.get("gui").is_some())
+            .map(|mut display| {
+                if name.starts_with("skull_") {
+                    let scale = SKULL_GUI_SCALE;
+                    display["gui"]["scale"] = json!([scale, scale, scale]);
+                    display["gui"]["translation"] = json!([0.0, -4.0 * scale, 0.0]);
+                }
+                display
+            })
             .unwrap_or_else(block_display)
     }
 

@@ -1117,17 +1117,11 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::NAMETAG,
         name: "Nametag",
-        description: "Changes how name tags are drawn: your own tag in third person, the dark box, a text shadow and the size. Drawing only.",
+        description: "Changes how name tags are drawn: the dark box, a text shadow and the size. Drawing only.",
         category: Category::Visual,
         new: true,
         hud: None,
         settings: &[
-            toggle(
-                "show_own",
-                "Show own nametag",
-                "Draws your own name tag above your head in third person. Only you see it.",
-                false,
-            ),
             toggle(
                 "background",
                 "Background",
@@ -1967,6 +1961,30 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::SMOOTH_SWAP,
+        name: "Smooth item swap",
+        description: "Your held item dips and rises smoothly when you switch items, instead of in straight steps.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            range(
+                "speed",
+                "Speed",
+                "How fast the swap is. 100 % takes as long as vanilla.",
+                (50.0, 300.0, 10.0),
+                150.0,
+            ),
+            range(
+                "depth",
+                "Depth",
+                "How far the item dips. 100 % goes all the way down, as in vanilla.",
+                (10.0, 100.0, 5.0),
+                60.0,
+            ),
+        ],
+    },
+    ModInfo {
         id: crate::OLD_ANIMATIONS,
         name: "1.7 animations",
         description: "Brings back the 1.7 look of blocking, the bow, held items, eating and the red armor flash. Drawing only.",
@@ -2015,6 +2033,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "1.7 eating and drinking",
                 "Uses the 1.7 eating and drinking motion.",
                 true,
+            ),
+            toggle(
+                "use_swing",
+                "Swing while using items",
+                "Arm keeps swinging while you hold attack and use an item. Client only.",
+                false,
             ),
         ],
     },

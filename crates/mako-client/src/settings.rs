@@ -15,6 +15,8 @@ pub struct Settings {
     pub sound: BTreeMap<String, f32>,
     #[serde(default)]
     pub cape: CapeChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hat: Option<String>,
     #[serde(default)]
     pub screenshot_publish: bool,
     #[serde(flatten)]
@@ -111,15 +113,20 @@ mod tests {
     fn the_cape_choice_round_trips_through_the_file() {
         let dir = scratch("cape");
         let path = dir.join("settings.json");
-        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::None);
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::NONE);
         let settings = Settings {
-            cape: CapeChoice::MakoBeta,
+            cape: CapeChoice::MAKO_BETA,
             ..Settings::default()
         };
         settings.save(Some(&path)).unwrap();
-        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::MakoBeta);
-        std::fs::write(&path, r#"{"cape":"unknown_cape"}"#).unwrap();
-        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::None);
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::MAKO_BETA);
+        std::fs::write(&path, r#"{"cape":"contributor"}"#).unwrap();
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::CONTRIBUTOR);
+        std::fs::write(&path, r#"{"cape":"later_cape"}"#).unwrap();
+        let later = Settings::load(Some(&path)).cape;
+        assert_eq!(later.item().as_deref(), Some("later_cape"));
+        std::fs::write(&path, r#"{"cape":"Not a cape!"}"#).unwrap();
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::NONE);
         let _ = std::fs::remove_dir_all(dir);
     }
 

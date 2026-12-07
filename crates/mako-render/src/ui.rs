@@ -12,7 +12,7 @@ const GUI_WIDTH: u32 = mako_assets::GUI_ATLAS_SIZE;
 const GUI_HEIGHT: u32 = mako_assets::GUI_ATLAS_HEIGHT;
 pub const ICON_SIZE: u32 = 64;
 const ICON_COLS: u32 = 8;
-const ICON_ROWS: u32 = 9;
+const ICON_ROWS: u32 = 12;
 pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
 const CAPE_FACE: (u32, u32) = crate::entities::HD_CAPE_FRONT;
 const CAPE_SLOTS: u32 = crate::entities::HD_CAPES as u32;
@@ -297,7 +297,30 @@ impl Ui {
 
     #[allow(clippy::too_many_arguments)]
     fn rounded(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32, stroke: f32) {
-        if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
+        self.rounded_shape(x, y, w, h, [color; 4], radius, stroke);
+    }
+
+    pub fn gradient_rect(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        (from, to): (Color, Color),
+        radius: f32,
+    ) {
+        self.rounded_shape(x, y, w, h, [from, from, to, to], radius, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rounded_shape(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        colors: [Color; 4],
+        radius: f32,
+        stroke: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || colors.iter().all(|color| color[3] <= 0.0) {
             return;
         }
         let s = self.scale;
@@ -313,7 +336,7 @@ impl Ui {
         ];
         let center = (x + half[0], y + half[1]);
         let base = self.vertices.len() as u32;
-        for (px, py) in corners {
+        for ((px, py), color) in corners.into_iter().zip(colors) {
             self.vertices.push(UiVertex {
                 pos: [px, py],
                 uv: [0.0, 0.0],
@@ -490,6 +513,52 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 5.0],
+                clip: self.clip,
+            });
+        }
+        self.push_quad(base);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_icon(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        slot: u16,
+        tint: Color,
+        radius: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || slot >= ICON_SLOTS {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let center = (x + half[0], y + half[1]);
+        let slot = u32::from(slot);
+        let (sw, sh) = (ICON_SHEET.0 as f32, ICON_SHEET.1 as f32);
+        let (u0, v0) = (
+            (slot % ICON_COLS * ICON_SIZE) as f32 / sw,
+            (slot / ICON_COLS * ICON_SIZE) as f32 / sh,
+        );
+        let (u1, v1) = (u0 + ICON_SIZE as f32 / sw, v0 + ICON_SIZE as f32 / sh);
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [px - center.0, py - center.1],
+                half: [half[0] + 0.5, half[1] + 0.5],
+                shape: [radius, 5.0],
                 clip: self.clip,
             });
         }

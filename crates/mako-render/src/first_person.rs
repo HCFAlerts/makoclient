@@ -33,6 +33,7 @@ pub struct HandStyle {
     pub old_bow: bool,
     pub old_rod: bool,
     pub old_eat: bool,
+    pub use_swing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -174,20 +175,13 @@ fn item_base(lowered: f32, swing: f32) -> Mat4 {
         * Mat4::from_scale(Vec3::splat(0.4))
 }
 
-fn eat_shake(remaining: f32, total: f32, old: bool) -> Mat4 {
+fn eat_shake(remaining: f32, total: f32) -> Mat4 {
     let fraction = remaining / total.max(1.0);
     let mut bounce = cos(remaining / 4.0 * PI).abs() * 0.1;
     if fraction >= EAT_FADE_START {
         bounce = 0.0;
     }
     let tuck = 1.0 - f64::from(fraction).powf(EAT_EXPONENT) as f32;
-    if old {
-        return shift(0.0, bounce, 0.0)
-            * shift(tuck * OLD_EAT_PULL.0, tuck * OLD_EAT_PULL.1, 0.0)
-            * rot_y(tuck * 60.0)
-            * rot_x(tuck * 20.0)
-            * rot_z(tuck * 20.0);
-    }
     shift(0.0, bounce, 0.0)
         * shift(tuck * 0.6, tuck * -0.5, 0.0)
         * rot_y(tuck * 90.0)
@@ -195,7 +189,9 @@ fn eat_shake(remaining: f32, total: f32, old: bool) -> Mat4 {
         * rot_z(tuck * 30.0)
 }
 
-const OLD_EAT_PULL: (f32, f32) = (0.4, -0.3);
+fn old_eat_tilt() -> Mat4 {
+    rot_z(-10.0)
+}
 
 fn block_pose(old: bool) -> Mat4 {
     if old {
@@ -303,6 +299,14 @@ impl HandPose {
         }
     }
 
+    fn used_base(&self, swinging: bool, swing_offset: Mat4) -> Mat4 {
+        if swinging {
+            swing_offset * item_base(self.lowered, self.swing)
+        } else {
+            item_base(self.lowered, 0.0)
+        }
+    }
+
     pub fn item(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
         let swing_offset = shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2);
@@ -316,14 +320,21 @@ impl HandPose {
                     held
                 }
             }
-            HandUse::Block if style.block_swing => {
+            HandUse::Block if style.block_swing || style.use_swing => {
                 swing_offset * item_base(self.lowered, self.swing) * block_pose(style.old_block)
             }
             HandUse::Block => item_base(self.lowered, 0.0) * block_pose(style.old_block),
-            HandUse::Eat { remaining, total } => {
-                eat_shake(remaining, total, style.old_eat) * item_base(self.lowered, 0.0)
+            HandUse::Eat { remaining, total } if style.old_eat => {
+                eat_shake(remaining, total)
+                    * self.used_base(style.use_swing, swing_offset)
+                    * old_eat_tilt()
             }
-            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn, style.old_bow),
+            HandUse::Eat { remaining, total } => {
+                eat_shake(remaining, total) * self.used_base(style.use_swing, swing_offset)
+            }
+            HandUse::Bow { drawn } => {
+                self.used_base(style.use_swing, swing_offset) * bow_pose(drawn, style.old_bow)
+            }
         };
         self.bob() * held
     }
@@ -548,6 +559,39 @@ mod tests {
     }
 
     #[test]
+    fn use_swing_moves_the_eating_and_bow_hand_only_when_on() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let off = HandStyle::default();
+        let on = HandStyle {
+            use_swing: true,
+            ..off
+        };
+        for using in [
+            HandUse::Eat {
+                remaining: 10.0,
+                total: 32.0,
+            },
+            HandUse::Bow { drawn: 10.0 },
+        ] {
+            let pose = |style, swing| {
+                at(
+                    HandPose {
+                        style,
+                        swing,
+                        using,
+                        ..HandPose::default()
+                    }
+                    .item(),
+                    tip,
+                )
+            };
+            assert_eq!(pose(off, 0.5), pose(off, 0.0));
+            assert!((pose(on, 0.5) - pose(on, 0.0)).length() > 0.1);
+            assert!((pose(on, 0.0) - pose(off, 0.0)).length() < 1e-4);
+        }
+    }
+
+    #[test]
     fn the_old_block_pose_sits_lower_and_further_right() {
         let new = at(blocking(HandStyle::default(), 0.0).item(), Vec3::ZERO);
         let old = at(
@@ -597,6 +641,41 @@ mod tests {
         assert_eq!(moved(pose(old_eat, bow), pose(vanilla, bow)), 0.0);
         assert!(moved(pose(old_rod, HandUse::None), pose(vanilla, HandUse::None)) > 0.02);
         assert_eq!(moved(pose(old_rod, bow), pose(vanilla, bow)), 0.0);
+    }
+
+    #[test]
+    fn old_eating_moves_toward_the_centre_like_1_8() {
+        let held = |style, using| {
+            at(
+                HandPose {
+                    style,
+                    using,
+                    ..HandPose::default()
+                }
+                .item(),
+                Vec3::ZERO,
+            )
+        };
+        let eat = |remaining| HandUse::Eat {
+            remaining,
+            total: 32.0,
+        };
+        let vanilla = HandStyle::default();
+        let old = HandStyle {
+            old_eat: true,
+            ..vanilla
+        };
+        let rest = held(vanilla, HandUse::None);
+        assert!((held(old, eat(32.0)) - rest).length() < 1e-4);
+        for remaining in [20.0, 12.0, 6.0, 2.0] {
+            let old_at = held(old, eat(remaining));
+            let vanilla_at = held(vanilla, eat(remaining));
+            assert!((old_at - vanilla_at).length() < 1e-3, "{remaining}");
+            assert!(
+                old_at.x < rest.x && old_at.z > -1.0,
+                "{remaining}: {old_at}"
+            );
+        }
     }
 
     #[test]

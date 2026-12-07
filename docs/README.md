@@ -11,6 +11,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
 | [anticheat-testing.md](anticheat-testing.md) | Grim test run results and missing bot scenarios |
 | [packet-recorder.md](packet-recorder.md) | Record what a server sends and replay it locally (founder guide) |
+| [performance-recording.md](performance-recording.md) | Record frame timings while you play and find what slows the game (local only) |
 | [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
 | [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
 | [open-source-release.md](open-source-release.md) | Audit and plan for releasing the client under GPL-3.0 |
@@ -26,6 +27,7 @@ Status (2026-11-23): The 1.8.9 client is playable online. Real-account sign-in a
 | [17-minecraft-1-21-11.md](17-minecraft-1-21-11.md) | Minecraft 1.21.11: what it needs, how versions are separated, slices |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
 | [plans/2026-11-20-client-importer.md](plans/2026-11-20-client-importer.md) | Plan: import settings, sounds, servers, resource packs, mods and HUD positions from Lunar, Feather, Dawn, Badlion, LabyMod and vanilla |
+| [plans/vulkan-backend.md](plans/vulkan-backend.md) | Plan: wgpu-side FPS wins first, then a go/no-go for an opt-in raw Vulkan backend |
 | [decisions.md](decisions.md) | Every decision, with date |
 
 ## Now (phase 0)

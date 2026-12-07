@@ -23,7 +23,7 @@ use crate::first_person::{
 };
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
-use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
+use crate::gpu_timing::{GpuFrame, GpuTimer, GpuTimings, Readback, Section, TimingMode};
 use crate::lod::{LodRenderer, LodStats};
 use crate::lod_layout::{FarDetail, LodConfig, lod_cull_projection, lod_projection};
 use crate::lod_mesh::{LodPalette, SurfaceSource};
@@ -33,6 +33,7 @@ use crate::pacing::{InFlight, PresentPacer, frames_in_flight};
 use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN, Writes};
+use crate::render_scale::{self, ScaledScene};
 use crate::screen_overlay::{OverlayView, ScreenOverlay};
 use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
@@ -188,6 +189,8 @@ pub struct Renderer {
     lod: LodRenderer,
     started: Instant,
     depth_view: wgpu::TextureView,
+    render_scale: u8,
+    scaled: Option<ScaledScene>,
     cull_readback: Option<Readback>,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -603,10 +606,28 @@ fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
 }
 
+static GPU_TIMING_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_gpu_timing(requested: bool) {
+    GPU_TIMING_REQUESTED.store(requested, Ordering::Relaxed);
+}
+
+pub fn gpu_timing_requested() -> bool {
+    GPU_TIMING_REQUESTED.load(Ordering::Relaxed)
+}
+
+fn timing_features() -> wgpu::Features {
+    if gpu_timing_requested() {
+        TimingMode::features()
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     let optional = (wgpu::Features::INDIRECT_FIRST_INSTANCE
         | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-        | TimingMode::features())
+        | timing_features())
         & adapter.features();
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
@@ -990,6 +1011,8 @@ impl Renderer {
             lod,
             started: Instant::now(),
             depth_view,
+            render_scale: render_scale::FULL_PERCENT,
+            scaled: None,
             cull_readback: None,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -1181,6 +1204,18 @@ impl Renderer {
 
     pub fn reset_gpu_timings(&mut self) {
         self.gpu_timer.reset();
+    }
+
+    pub fn set_gpu_sample_every(&mut self, frames: u64) {
+        self.gpu_timer.set_sample_every(frames);
+    }
+
+    pub fn gpu_frame(&self) -> u64 {
+        self.gpu_timer.frame()
+    }
+
+    pub fn drain_gpu_frames(&mut self, each: impl FnMut(&GpuFrame)) {
+        self.gpu_timer.drain_frames(each);
     }
 
     pub fn present_mode(&self) -> wgpu::PresentMode {
@@ -1463,6 +1498,11 @@ impl Renderer {
         }
     }
 
+    pub fn set_cosmetic_texture(&self, index: u16, image: &Image) -> bool {
+        self.entity_renderer
+            .set_cosmetic_texture(&self.queue, index, image)
+    }
+
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
         if !self.entity_renderer.set_slot(&self.queue, slot, image) {
             return false;
@@ -1659,12 +1699,52 @@ impl Renderer {
             surface.configure(&self.device, &self.config);
         }
         self.depth_view = create_depth_view(&self.device, self.config.width, self.config.height);
-        self.world
-            .set_depth(&self.depth_view, self.config.width, self.config.height);
+        self.rebuild_scene_targets();
         if let Some(pacing) = &mut self.pacing {
             pacing.unpresented = create_unpresented_view(&self.device, &self.config);
         }
         self.offscreen = None;
+    }
+
+    pub fn set_render_scale(&mut self, percent: u8) {
+        let percent = render_scale::clamp_percent(percent);
+        if percent == self.render_scale {
+            return;
+        }
+        self.render_scale = percent;
+        self.gate.wait_idle();
+        self.queue.flush_deferred();
+        self.rebuild_scene_targets();
+    }
+
+    pub fn render_scale(&self) -> u8 {
+        self.render_scale
+    }
+
+    pub fn scene_size(&self) -> (u32, u32) {
+        self.scaled
+            .as_ref()
+            .map_or_else(|| self.size(), ScaledScene::size)
+    }
+
+    fn rebuild_scene_targets(&mut self) {
+        self.scaled = None;
+        if self.render_scale < render_scale::FULL_PERCENT {
+            let size = render_scale::scaled_size(self.size(), self.render_scale);
+            let depth = create_depth_view(&self.device, size.0, size.1);
+            self.scaled = Some(ScaledScene::new(
+                &self.device,
+                self.config.format,
+                size,
+                depth,
+            ));
+        }
+        let (width, height) = self.scene_size();
+        let depth = self
+            .scaled
+            .as_ref()
+            .map_or(&self.depth_view, |scaled| &scaled.depth);
+        self.world.set_depth(depth, width, height);
     }
 
     fn draw_frame(
@@ -1721,10 +1801,16 @@ impl Renderer {
             }
             None => self.motion_blur = None,
         }
-        let world_view = match (&self.motion_blur, blur) {
+        let scene_view = match (&self.motion_blur, blur) {
             (Some(motion), _) => &motion.scene,
             (None, Some(blur)) => &blur.scene,
             (None, None) => view,
+        };
+        let scaled = self.scaled.as_ref();
+        let scene_size = scaled.map_or((self.config.width, self.config.height), ScaledScene::size);
+        let (world_view, world_depth) = match scaled {
+            Some(scaled) => (&scaled.color, &scaled.depth),
+            None => (scene_view, &self.depth_view),
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll)
@@ -1872,7 +1958,7 @@ impl Renderer {
         self.outline.prepare(
             &mut self.frame_uniforms,
             &view_proj,
-            (self.config.width, self.config.height),
+            scene_size,
             self.outline_target,
         );
         let (gui_width, gui_height) = self.ui.size();
@@ -1901,6 +1987,7 @@ impl Renderer {
         );
         let merge_overlay = blur.is_none()
             && motion.is_none()
+            && scaled.is_none()
             && !(self.panorama_active && self.entity_renderer.has_gui());
         self.ui_renderer.prepare(
             &self.queue,
@@ -1921,8 +2008,12 @@ impl Renderer {
             b: f64::from(environment.fog[2]),
             a: 1.0,
         };
-        let split = self.world.culls_on_gpu();
-        self.world.cull_early(&mut encoder);
+        let gpu_culled = self.world.culls_on_gpu();
+        let split = self.world.culls_this_frame();
+        if split {
+            self.world.cull_early(&mut encoder);
+            timer.mark_encoder(&mut encoder, Section::Cull);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
@@ -1936,7 +2027,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: world_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
                         store: if split {
@@ -1968,6 +2059,7 @@ impl Renderer {
             if split {
                 drop(pass);
                 self.cull_readback = self.world.cull_late(&mut encoder);
+                timer.mark_encoder(&mut encoder, Section::Cull);
                 pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("world late"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1980,7 +2072,7 @@ impl Renderer {
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
+                        view: world_depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Discard,
@@ -1990,6 +2082,9 @@ impl Renderer {
                     timestamp_writes: timer.pass_writes(Section::World),
                     ..Default::default()
                 });
+                self.world.draw_late(&mut pass);
+                timer.mark(&mut pass, Section::TerrainCutout);
+            } else if gpu_culled {
                 self.world.draw_late(&mut pass);
                 timer.mark(&mut pass, Section::TerrainCutout);
             }
@@ -2056,7 +2151,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: world_depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -2073,7 +2168,10 @@ impl Renderer {
             self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);
         }
-        let post = motion.is_some() || self.panorama_active || blur.is_some();
+        if let Some(scaled) = scaled {
+            scaled.draw(&mut encoder, scene_view);
+        }
+        let post = motion.is_some() || self.panorama_active || blur.is_some() || scaled.is_some();
         if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
             motion.draw(&mut encoder, &self.queue, view, weight);
         }

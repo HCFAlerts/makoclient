@@ -183,6 +183,10 @@ struct Inner {
     profile_requested: bool,
     skull_profiles: SkullProfiles,
     others: FxHashMap<String, Other>,
+    /// Slots written since the last [`Skins::take_uploads`]: the 64 x 64 skin, or `None` for anything else.
+    uploads: Vec<(u16, Option<Image>)>,
+    /// The 64 x 64 skin in each skin slot, for building 3D skin layers again when the mod changes.
+    skin_images: FxHashMap<u16, Image>,
 }
 
 #[derive(Debug)]
@@ -330,6 +334,8 @@ impl Skins {
                 profile_requested: false,
                 skull_profiles: SkullProfiles::default(),
                 others: FxHashMap::default(),
+                uploads: Vec::new(),
+                skin_images: FxHashMap::default(),
             }),
         }
     }
@@ -384,7 +390,7 @@ impl Skins {
         }
     }
 
-    pub fn embedded_cape(&self, name: &'static str, png: &[u8]) -> Option<u16> {
+    pub fn embedded_cape(&self, name: &str, png: &[u8]) -> Option<u16> {
         let inner = &mut *self.inner.lock().ok()?;
         let frame = inner.frame;
         match inner.states.get(Kind::Cape, name) {
@@ -535,6 +541,13 @@ impl Skins {
                 continue;
             };
             if renderer.set_skin_slot(slot, &image) {
+                let skin = (key.0 == Kind::Skin && image.width == 64 && image.height == 64)
+                    .then(|| image.clone());
+                match &skin {
+                    Some(image) => inner.skin_images.insert(slot, image.clone()),
+                    None => inner.skin_images.remove(&slot),
+                };
+                inner.uploads.push((slot, skin));
                 if key.0 == Kind::Skin
                     && let (Some(face), Some(origin)) =
                         (heads::face(&image), heads::slot_origin(slot))
@@ -553,6 +566,30 @@ impl Skins {
                 inner.states.insert(key, State::Missing);
             }
         }
+    }
+
+    /// Skin slots written since the last call: the 64 x 64 skin, or `None` when the slot now holds something else.
+    pub fn take_uploads(&self) -> Vec<(u16, Option<Image>)> {
+        self.inner
+            .lock()
+            .map(|mut inner| std::mem::take(&mut inner.uploads))
+            .unwrap_or_default()
+    }
+
+    /// Every skin slot that holds a 64 x 64 skin now.
+    pub fn skin_images(&self) -> Vec<(u16, Image)> {
+        self.inner
+            .lock()
+            .map(|inner| {
+                let mut all: Vec<_> = inner
+                    .skin_images
+                    .iter()
+                    .map(|(slot, image)| (*slot, image.clone()))
+                    .collect();
+                all.sort_by_key(|(slot, _)| *slot);
+                all
+            })
+            .unwrap_or_default()
     }
 
     pub(crate) fn seed_skin(&self, url: &str, image: Image) -> bool {

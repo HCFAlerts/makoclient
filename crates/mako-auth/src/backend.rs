@@ -8,6 +8,9 @@ const MAX_TOKEN_LEN: usize = 512;
 const MAX_ITEMS: usize = 256;
 const MAX_ITEM_LEN: usize = 64;
 pub const MAX_LOOKUP: usize = 64;
+pub const MAX_PLAY_REPORT: u32 = 60;
+const MAX_COINS: u64 = 1_000_000_000;
+const MAX_RULES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct BackendConfig {
@@ -22,17 +25,109 @@ pub struct Me {
     pub cosmetics: Vec<String>,
     #[serde(default)]
     pub equipped: Equipped,
+    #[serde(default)]
+    pub coins: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EarnRule {
+    pub id: String,
+    #[serde(default)]
+    pub coins: Option<u64>,
+    #[serde(default)]
+    pub max: Option<u64>,
+    #[serde(default)]
+    pub step: Option<u64>,
+    #[serde(default)]
+    pub every: Option<String>,
+    #[serde(default)]
+    pub per_minutes: Option<u64>,
+    #[serde(default)]
+    pub max_per_day: Option<u64>,
+    #[serde(default)]
+    pub via: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CoinStatus {
+    pub balance: u64,
+    pub earned_today: u64,
+    pub daily_cap: u64,
+    pub streak: u32,
+    pub daily_claimed: bool,
+    pub next_daily_at: u64,
+    pub next_daily_coins: u64,
+    pub earn: Vec<EarnRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Daily {
+    Claimed {
+        coins: u64,
+        streak: u32,
+        balance: u64,
+    },
+    Already {
+        balance: u64,
+        next_at: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Played {
+    pub coins: u64,
+    pub minutes: u64,
+    pub today: u64,
+    pub cap: u64,
+    pub balance: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purchase {
+    Bought { balance: u64 },
+    NotEnough { price: u64, balance: u64 },
+    Owned,
+    NotForSale,
+}
+
+#[derive(Deserialize)]
+struct DailyReply {
+    claimed: bool,
+    #[serde(default)]
+    coins: u64,
+    #[serde(default)]
+    streak: u32,
+    balance: u64,
+    #[serde(default)]
+    next_at: u64,
+}
+
+#[derive(Deserialize)]
+struct BuyReply {
+    item: String,
+    balance: u64,
+}
+
+#[derive(Deserialize)]
+struct NotEnoughReply {
+    error: String,
+    #[serde(default)]
+    price: u64,
+    #[serde(default)]
+    balance: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Equipped {
     #[serde(default)]
     pub cape: Option<String>,
+    #[serde(default)]
+    pub hat: Option<String>,
 }
 
 impl Equipped {
     fn valid(&self) -> bool {
-        self.cape.as_deref().is_none_or(valid_item)
+        self.cape.as_deref().is_none_or(valid_item) && self.hat.as_deref().is_none_or(valid_item)
     }
 }
 
@@ -41,38 +136,8 @@ pub struct PlayerCosmetics {
     pub uuid: String,
     #[serde(default)]
     pub cape: Option<String>,
-}
-
-/// Something the in-game Store can sell: the item, the price as display text and the Stripe payment link address.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct StoreOffer {
-    pub item: String,
-    pub price: String,
-    pub url: String,
-}
-
-const MAX_OFFERS: usize = 32;
-const MAX_PRICE_LEN: usize = 16;
-const CHECKOUT: &str = "https://buy.stripe.com/";
-
-impl StoreOffer {
-    fn valid(&self) -> bool {
-        valid_item(&self.item)
-            && (1..=MAX_PRICE_LEN).contains(&self.price.chars().count())
-            && !self.price.chars().any(char::is_control)
-            && self.url.len() <= 256
-            && self.url.strip_prefix(CHECKOUT).is_some_and(|rest| {
-                !rest.is_empty()
-                    && rest
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-            })
-    }
-}
-
-#[derive(Deserialize)]
-struct StoreReply {
-    offers: Vec<StoreOffer>,
+    #[serde(default)]
+    pub hat: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +192,11 @@ pub const MAX_CODE_CHARS: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Redeem {
     Granted(Vec<String>),
+    GrantedCoins {
+        items: Vec<String>,
+        coins: u64,
+        balance: u64,
+    },
     Invalid,
     Used,
     Owned,
@@ -135,6 +205,10 @@ pub enum Redeem {
 #[derive(Deserialize)]
 struct RedeemReply {
     granted: Vec<String>,
+    #[serde(default)]
+    coins: u64,
+    #[serde(default)]
+    balance: u64,
 }
 
 #[derive(Deserialize)]
@@ -204,14 +278,20 @@ impl Auth {
             || !items_ok(&me.entitlements)
             || !items_ok(&me.cosmetics)
             || !me.equipped.valid()
+            || me.coins > MAX_COINS
         {
             return Err(AuthError::Unexpected(BACKEND));
         }
         Ok(me)
     }
 
-    pub fn backend_equip(&self, token: &Secret, cape: Option<&str>) -> Result<Equipped, AuthError> {
-        if cape.is_some_and(|item| !valid_item(item)) {
+    pub fn backend_equip(
+        &self,
+        token: &Secret,
+        cape: Option<&str>,
+        hat: Option<&str>,
+    ) -> Result<Equipped, AuthError> {
+        if cape.into_iter().chain(hat).any(|item| !valid_item(item)) {
             return Err(AuthError::Unexpected(BACKEND));
         }
         let url = format!("{}/v1/me/equipped", self.endpoints().backend);
@@ -219,7 +299,7 @@ impl Auth {
             self.http()
                 .put(url)
                 .bearer_auth(token.expose())
-                .json(&json!({ "cape": cape })),
+                .json(&json!({ "cape": cape, "hat": hat })),
         )?;
         match reply.status.as_u16() {
             200..=299 => {}
@@ -246,12 +326,25 @@ impl Auth {
         )?;
         match reply.status.as_u16() {
             200..=299 => {
-                let RedeemReply { granted } = reply.json(BACKEND)?;
-                if granted.is_empty()
+                let RedeemReply {
+                    granted,
+                    coins,
+                    balance,
+                } = reply.json(BACKEND)?;
+                if (granted.is_empty() && coins == 0)
                     || granted.len() > MAX_ITEMS
                     || !granted.iter().all(|item| valid_item(item))
+                    || coins > MAX_COINS
+                    || balance > MAX_COINS
                 {
                     return Err(AuthError::Unexpected(BACKEND));
+                }
+                if coins > 0 {
+                    return Ok(Redeem::GrantedCoins {
+                        items: granted,
+                        coins,
+                        balance,
+                    });
                 }
                 Ok(Redeem::Granted(granted))
             }
@@ -267,17 +360,115 @@ impl Auth {
         }
     }
 
-    /// The Store's offers (`GET /v1/store`). Offers that are not a plain Stripe payment link are dropped.
-    pub fn backend_store(&self) -> Result<Vec<StoreOffer>, AuthError> {
-        let url = format!("{}/v1/store", self.endpoints().backend);
-        let reply = self.send(self.http().get(url))?;
-        if !reply.status.is_success() {
-            return Err(status_error(reply.status.as_u16()));
+    pub fn backend_coins(&self, token: &Secret) -> Result<CoinStatus, AuthError> {
+        let url = format!("{}/v1/me/coins", self.endpoints().backend);
+        let reply = self.send(self.http().get(url).bearer_auth(token.expose()))?;
+        match reply.status.as_u16() {
+            200..=299 => {}
+            401 => return Err(AuthError::InvalidSession),
+            status => return Err(status_error(status)),
         }
-        let StoreReply { mut offers } = reply.json(BACKEND)?;
-        offers.truncate(MAX_OFFERS);
-        offers.retain(StoreOffer::valid);
-        Ok(offers)
+        let status: CoinStatus = reply.json(BACKEND)?;
+        if status.balance > MAX_COINS
+            || status.earn.len() > MAX_RULES
+            || !status.earn.iter().all(|rule| valid_item(&rule.id))
+        {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(status)
+    }
+
+    pub fn backend_daily(&self, token: &Secret) -> Result<Daily, AuthError> {
+        let url = format!("{}/v1/me/coins/daily", self.endpoints().backend);
+        let reply = self.send(
+            self.http()
+                .post(url)
+                .bearer_auth(token.expose())
+                .json(&json!({})),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => {}
+            401 => return Err(AuthError::InvalidSession),
+            status => return Err(status_error(status)),
+        }
+        let answer: DailyReply = reply.json(BACKEND)?;
+        if answer.balance > MAX_COINS || answer.coins > MAX_COINS {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(if answer.claimed {
+            Daily::Claimed {
+                coins: answer.coins,
+                streak: answer.streak,
+                balance: answer.balance,
+            }
+        } else {
+            Daily::Already {
+                balance: answer.balance,
+                next_at: answer.next_at,
+            }
+        })
+    }
+
+    pub fn backend_playtime(&self, token: &Secret, minutes: u32) -> Result<Played, AuthError> {
+        if minutes == 0 || minutes > MAX_PLAY_REPORT {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        let url = format!("{}/v1/me/coins/playtime", self.endpoints().backend);
+        let reply = self.send(
+            self.http()
+                .post(url)
+                .bearer_auth(token.expose())
+                .json(&json!({ "minutes": minutes })),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => {}
+            401 => return Err(AuthError::InvalidSession),
+            status => return Err(status_error(status)),
+        }
+        let played: Played = reply.json(BACKEND)?;
+        if played.balance > MAX_COINS || played.coins > MAX_COINS {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        Ok(played)
+    }
+
+    pub fn backend_buy(&self, token: &Secret, item: &str) -> Result<Purchase, AuthError> {
+        if !valid_item(item) {
+            return Err(AuthError::Unexpected(BACKEND));
+        }
+        let url = format!("{}/v1/me/buy", self.endpoints().backend);
+        let reply = self.send(
+            self.http()
+                .post(url)
+                .bearer_auth(token.expose())
+                .json(&json!({ "item": item })),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => {
+                let bought: BuyReply = reply.json(BACKEND)?;
+                if bought.item != item || bought.balance > MAX_COINS {
+                    return Err(AuthError::Unexpected(BACKEND));
+                }
+                Ok(Purchase::Bought {
+                    balance: bought.balance,
+                })
+            }
+            401 => Err(AuthError::InvalidSession),
+            429 => Err(AuthError::RateLimited),
+            status @ (400 | 402 | 409) => {
+                let refused: NotEnoughReply = reply.json(BACKEND)?;
+                match refused.error.as_str() {
+                    "not_enough_coins" => Ok(Purchase::NotEnough {
+                        price: refused.price,
+                        balance: refused.balance,
+                    }),
+                    "already_owned" => Ok(Purchase::Owned),
+                    "not_for_sale" => Ok(Purchase::NotForSale),
+                    _ => Err(status_error(status)),
+                }
+            }
+            status => Err(status_error(status)),
+        }
     }
 
     pub fn backend_lookup(&self, uuids: &[String]) -> Result<Vec<PlayerCosmetics>, AuthError> {
@@ -301,6 +492,7 @@ impl Auth {
                 .iter()
                 .any(|uuid| uuid.eq_ignore_ascii_case(&player.uuid))
                 && player.cape.as_deref().is_none_or(valid_item)
+                && player.hat.as_deref().is_none_or(valid_item)
         });
         Ok(players)
     }
@@ -466,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn me_reads_the_equipped_cape() {
+    fn me_reads_the_equipped_cape_and_hat() {
         let server = MockServer::start(|_| {
             json(
                 200,
@@ -475,7 +667,7 @@ mod tests {
                     "name": "Notch",
                     "entitlements": [],
                     "cosmetics": ["mako_beta"],
-                    "equipped": {"cape": "mako_beta"}
+                    "equipped": {"cape": "mako_beta", "hat": "mako_crown"}
                 }),
             )
         });
@@ -483,28 +675,39 @@ mod tests {
             .backend_me(&Secret::new("m1.a.b".into()))
             .unwrap();
         assert_eq!(me.equipped.cape.as_deref(), Some("mako_beta"));
+        assert_eq!(me.equipped.hat.as_deref(), Some("mako_crown"));
     }
 
     #[test]
-    fn equip_sends_the_cape_with_the_token() {
+    fn equip_sends_the_cape_and_the_hat_with_the_token() {
         let server = MockServer::start(|request| {
             assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
-            assert_eq!(request.json(), serde_json::json!({"cape": "mako_beta"}));
-            json(200, serde_json::json!({"equipped": {"cape": "mako_beta"}}))
+            assert_eq!(
+                request.json(),
+                serde_json::json!({"cape": "mako_beta", "hat": "mako_crown"})
+            );
+            json(
+                200,
+                serde_json::json!({"equipped": {"cape": "mako_beta", "hat": "mako_crown"}}),
+            )
         });
         let token = Secret::new("m1.a.b".into());
         let equipped = auth(&server)
-            .backend_equip(&token, Some("mako_beta"))
+            .backend_equip(&token, Some("mako_beta"), Some("mako_crown"))
             .unwrap();
         assert_eq!(equipped.cape.as_deref(), Some("mako_beta"));
+        assert_eq!(equipped.hat.as_deref(), Some("mako_crown"));
         assert_eq!(server.paths(), ["PUT /v1/me/equipped"]);
 
         let server = MockServer::start(|request| {
-            assert_eq!(request.json(), serde_json::json!({"cape": null}));
+            assert_eq!(
+                request.json(),
+                serde_json::json!({"cape": null, "hat": null})
+            );
             json(200, serde_json::json!({"equipped": {"cape": null}}))
         });
         assert_eq!(
-            auth(&server).backend_equip(&token, None),
+            auth(&server).backend_equip(&token, None, None),
             Ok(Equipped::default())
         );
     }
@@ -554,7 +757,7 @@ mod tests {
         let token = Secret::new("m1.a.b".into());
         let server = MockServer::start(|_| json(403, serde_json::json!({"error": "not_owned"})));
         assert_eq!(
-            auth(&server).backend_equip(&token, Some("mako_beta")),
+            auth(&server).backend_equip(&token, Some("mako_beta"), None),
             Err(AuthError::Status {
                 service: BACKEND,
                 status: 403
@@ -562,12 +765,16 @@ mod tests {
         );
         let server = MockServer::start(|_| json(401, serde_json::json!({})));
         assert_eq!(
-            auth(&server).backend_equip(&token, None),
+            auth(&server).backend_equip(&token, None, None),
             Err(AuthError::InvalidSession)
         );
         let server = MockServer::start(|_| panic!("must not be called"));
         assert_eq!(
-            auth(&server).backend_equip(&token, Some("Bad Item")),
+            auth(&server).backend_equip(&token, Some("Bad Item"), None),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+        assert_eq!(
+            auth(&server).backend_equip(&token, None, Some("Bad Item")),
             Err(AuthError::Unexpected(BACKEND))
         );
     }
@@ -581,7 +788,7 @@ mod tests {
             json(
                 200,
                 serde_json::json!({"players": [
-                    {"uuid": UUID.to_uppercase(), "cape": "mako_beta"},
+                    {"uuid": UUID.to_uppercase(), "cape": "mako_beta", "hat": "mako_crown"},
                     {"uuid": "e".repeat(32), "cape": "mako_beta"}
                 ]}),
             )
@@ -593,7 +800,8 @@ mod tests {
             players,
             [PlayerCosmetics {
                 uuid: UUID.to_lowercase(),
-                cape: Some("mako_beta".into())
+                cape: Some("mako_beta".into()),
+                hat: Some("mako_crown".into())
             }]
         );
     }
@@ -614,8 +822,283 @@ mod tests {
             players,
             [PlayerCosmetics {
                 uuid: other,
-                cape: None
+                cape: None,
+                hat: None
             }]
+        );
+    }
+
+    #[test]
+    fn me_reads_the_coin_balance_and_defaults_to_zero() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID, "name": "Notch",
+                    "entitlements": [], "cosmetics": [], "coins": 125
+                }),
+            )
+        });
+        assert_eq!(auth(&server).backend_me(&token).unwrap().coins, 125);
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID, "name": "Notch", "entitlements": [], "cosmetics": []
+                }),
+            )
+        });
+        assert_eq!(auth(&server).backend_me(&token).unwrap().coins, 0);
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "uuid": UUID, "name": "Notch",
+                    "entitlements": [], "cosmetics": [], "coins": 5_000_000_000u64
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_me(&token).err(),
+            Some(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn coin_status_reads_the_numbers_and_the_earn_rules() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            json(
+                200,
+                serde_json::json!({
+                    "balance": 80, "earned_today": 35, "daily_cap": 60, "streak": 2,
+                    "daily_claimed": true, "next_daily_at": 1_800_000_000u64,
+                    "next_daily_coins": 35,
+                    "earn": [
+                        {"id": "daily", "coins": 25, "max": 50, "step": 5, "every": "day"},
+                        {"id": "playtime", "coins": 10, "per_minutes": 30, "max_per_day": 60},
+                        {"id": "bug_report", "via": "code"}
+                    ]
+                }),
+            )
+        });
+        let status = auth(&server).backend_coins(&token).unwrap();
+        assert_eq!(status.balance, 80);
+        assert_eq!(status.streak, 2);
+        assert!(status.daily_claimed);
+        assert_eq!(status.earn.len(), 3);
+        assert_eq!(status.earn[1].per_minutes, Some(30));
+        assert_eq!(status.earn[2].via.as_deref(), Some("code"));
+        assert_eq!(server.paths(), ["GET /v1/me/coins"]);
+
+        let server = MockServer::start(|_| json(401, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_coins(&token).err(),
+            Some(AuthError::InvalidSession)
+        );
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "balance": 1, "earned_today": 0, "daily_cap": 60, "streak": 0,
+                    "daily_claimed": false, "next_daily_at": 0, "next_daily_coins": 25,
+                    "earn": [{"id": "Bad Rule"}]
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_coins(&token).err(),
+            Some(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn daily_reads_both_answers() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            json(
+                200,
+                serde_json::json!({
+                    "claimed": true, "coins": 30, "streak": 2, "next_at": 9, "balance": 55
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_daily(&token),
+            Ok(Daily::Claimed {
+                coins: 30,
+                streak: 2,
+                balance: 55
+            })
+        );
+        assert_eq!(server.paths(), ["POST /v1/me/coins/daily"]);
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({
+                    "claimed": false, "streak": 2, "next_at": 86400, "balance": 55
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_daily(&token),
+            Ok(Daily::Already {
+                balance: 55,
+                next_at: 86400
+            })
+        );
+        let server = MockServer::start(|_| json(429, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_daily(&token),
+            Err(AuthError::RateLimited)
+        );
+        let server = MockServer::start(|_| json(401, serde_json::json!({})));
+        assert_eq!(
+            auth(&server).backend_daily(&token),
+            Err(AuthError::InvalidSession)
+        );
+    }
+
+    #[test]
+    fn playtime_sends_the_minutes_and_refuses_bad_ones() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|request| {
+            assert_eq!(request.json(), serde_json::json!({"minutes": 10}));
+            json(
+                200,
+                serde_json::json!({
+                    "coins": 3, "minutes": 10, "today": 3, "cap": 60, "balance": 103
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_playtime(&token, 10),
+            Ok(Played {
+                coins: 3,
+                minutes: 10,
+                today: 3,
+                cap: 60,
+                balance: 103
+            })
+        );
+        assert_eq!(server.paths(), ["POST /v1/me/coins/playtime"]);
+        let server = MockServer::start(|_| panic!("must not be called"));
+        for minutes in [0, MAX_PLAY_REPORT + 1] {
+            assert_eq!(
+                auth(&server).backend_playtime(&token, minutes),
+                Err(AuthError::Unexpected(BACKEND))
+            );
+        }
+        let server = MockServer::start(|_| json(429, serde_json::json!({"error": "too_fast"})));
+        assert_eq!(
+            auth(&server).backend_playtime(&token, 5),
+            Err(AuthError::RateLimited)
+        );
+    }
+
+    #[test]
+    fn buy_sends_the_item_and_reads_every_answer() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|request| {
+            assert_eq!(request.header("authorization"), Some("Bearer m1.a.b"));
+            assert_eq!(request.json(), serde_json::json!({"item": "some_cape"}));
+            json(
+                200,
+                serde_json::json!({
+                    "item": "some_cape", "price": 500, "balance": 20, "cosmetics": ["some_cape"]
+                }),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_buy(&token, "some_cape"),
+            Ok(Purchase::Bought { balance: 20 })
+        );
+        assert_eq!(server.paths(), ["POST /v1/me/buy"]);
+
+        for (status, body, expected) in [
+            (
+                402,
+                serde_json::json!({"error": "not_enough_coins", "price": 500, "balance": 12}),
+                Ok(Purchase::NotEnough {
+                    price: 500,
+                    balance: 12,
+                }),
+            ),
+            (
+                409,
+                serde_json::json!({"error": "already_owned"}),
+                Ok(Purchase::Owned),
+            ),
+            (
+                400,
+                serde_json::json!({"error": "not_for_sale"}),
+                Ok(Purchase::NotForSale),
+            ),
+            (
+                400,
+                serde_json::json!({"error": "invalid"}),
+                Err(AuthError::Status {
+                    service: BACKEND,
+                    status: 400,
+                }),
+            ),
+            (
+                401,
+                serde_json::json!({"error": "unauthorized"}),
+                Err(AuthError::InvalidSession),
+            ),
+            (
+                429,
+                serde_json::json!({"error": "rate_limited"}),
+                Err(AuthError::RateLimited),
+            ),
+        ] {
+            let server = MockServer::start(move |_| json(status, body.clone()));
+            assert_eq!(auth(&server).backend_buy(&token, "some_cape"), expected);
+        }
+
+        let server =
+            MockServer::start(|_| json(200, serde_json::json!({"item": "other", "balance": 1})));
+        assert_eq!(
+            auth(&server).backend_buy(&token, "some_cape"),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+        let server = MockServer::start(|_| panic!("must not be called"));
+        assert_eq!(
+            auth(&server).backend_buy(&token, "Bad Item"),
+            Err(AuthError::Unexpected(BACKEND))
+        );
+    }
+
+    #[test]
+    fn redeem_reads_coins_from_a_code() {
+        let token = Secret::new("m1.a.b".into());
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({"granted": [], "coins": 100, "balance": 130}),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_redeem(&token, "MAKO-1"),
+            Ok(Redeem::GrantedCoins {
+                items: Vec::new(),
+                coins: 100,
+                balance: 130
+            })
+        );
+        let server = MockServer::start(|_| {
+            json(
+                200,
+                serde_json::json!({"granted": [], "coins": 0, "balance": 5}),
+            )
+        });
+        assert_eq!(
+            auth(&server).backend_redeem(&token, "MAKO-1"),
+            Err(AuthError::Unexpected(BACKEND))
         );
     }
 
@@ -643,28 +1126,5 @@ mod tests {
             auth(&server).backend_lookup(&[UUID.to_string()]),
             Err(AuthError::RateLimited)
         );
-    }
-    #[test]
-    fn store_offers_keep_only_stripe_payment_links() {
-        let server = MockServer::start(|_| {
-            json(
-                200,
-                serde_json::json!({"offers": [
-                    {"item": "mako_storm", "price": "€2.99", "url": "https://buy.stripe.com/abc_123"},
-                    {"item": "mako_koi", "price": "€2.99", "url": "https://evil.example/pay"},
-                    {"item": "Bad Item", "price": "€2.99", "url": "https://buy.stripe.com/x"},
-                    {"item": "mako_abyss", "price": "", "url": "https://buy.stripe.com/y"}
-                ]}),
-            )
-        });
-        assert_eq!(
-            auth(&server).backend_store(),
-            Ok(vec![StoreOffer {
-                item: "mako_storm".into(),
-                price: "€2.99".into(),
-                url: "https://buy.stripe.com/abc_123".into(),
-            }])
-        );
-        assert_eq!(server.paths(), ["GET /v1/store"]);
     }
 }

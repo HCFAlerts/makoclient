@@ -39,6 +39,10 @@ pub struct Limits {
     pub stack_bytes: usize,
     /// Draw calls in one `render`; more are dropped. Default 1000.
     pub draws_per_render: u32,
+    /// Fuel for each `build-skin-mesh`. It runs once per skin, not per frame. Default 30 000 000.
+    pub skin_mesh_fuel: u64,
+    /// Boxes one `build-skin-mesh` may add; more are dropped. Default 4096.
+    pub skin_boxes: u32,
 }
 
 impl Default for Limits {
@@ -54,6 +58,8 @@ impl Default for Limits {
             max_call_depth: 1000,
             stack_bytes: 1 << 20,
             draws_per_render: 1000,
+            skin_mesh_fuel: 30_000_000,
+            skin_boxes: 4096,
         }
     }
 }

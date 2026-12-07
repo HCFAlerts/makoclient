@@ -19,6 +19,8 @@ use crate::keybinds::code_label;
 pub const OFFER: &str =
     "Coming from {label}? Import your settings and play like you always do, with better FPS.";
 pub const ICON_SLOT_BASE: u16 = ICON_SLOTS - 1 - Client::ALL.len() as u16;
+pub const PEAKSTONE_ICON_SLOTS: u16 = 24;
+pub const PEAKSTONE_ICON_BASE: u16 = ICON_SLOT_BASE - PEAKSTONE_ICON_SLOTS;
 const MAX_ICON_BYTES: usize = 1024 * 1024;
 const MAX_ICON_EDGE: u32 = 1024;
 
@@ -254,7 +256,7 @@ fn summary(plan: &ImportPlan, applied: &[String]) -> String {
     )
 }
 
-fn decode_client_icon(bytes: &[u8]) -> Option<Image> {
+pub(crate) fn decode_client_icon(bytes: &[u8]) -> Option<Image> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         return None;
     }
@@ -274,7 +276,7 @@ fn decode_client_icon(bytes: &[u8]) -> Option<Image> {
     fit_icon(&image)
 }
 
-fn fit_icon(image: &Image) -> Option<Image> {
+pub(crate) fn fit_icon(image: &Image) -> Option<Image> {
     let (w, h) = (image.width, image.height);
     if w == 0 || h == 0 || image.rgba.len() != (w * h * 4) as usize {
         return None;
@@ -1020,6 +1022,7 @@ mod tests {
             assert!(seen.insert(slot));
         }
         const { assert!(ICON_SLOT_BASE > 64) };
+        const { assert!(PEAKSTONE_ICON_BASE > 32) };
     }
 
     #[test]

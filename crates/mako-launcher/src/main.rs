@@ -4,6 +4,7 @@ mod account;
 #[cfg(test)]
 mod acl_tests;
 mod beta;
+mod client_binary;
 mod client_log;
 mod crash;
 mod delta;
@@ -12,6 +13,7 @@ mod import;
 mod keychain;
 mod link;
 mod mods;
+mod packs;
 mod peakstone;
 mod preferences;
 mod process;
@@ -31,7 +33,7 @@ use anyhow::{Context, Result};
 use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use update::Updates;
 
 struct Launcher {
@@ -461,6 +463,79 @@ async fn mod_icon(id: String, local: bool, game_version: String) -> Option<Strin
         .flatten()
 }
 
+fn pack_places(state: State<'_, Mutex<Launcher>>) -> std::result::Result<PathBuf, String> {
+    with_launcher(state, |launcher| Ok(launcher.minecraft_dir.clone()))
+}
+
+/// The launcher's pack record sits beside its own Minecraft folder; packs go where the game will read them.
+fn resolve_pack_places(own_dir: &std::path::Path) -> packs::Places {
+    let game_dir = match resolve_game_files(own_dir) {
+        download::GameFiles::Existing => mako_assets::MinecraftDir::locate()
+            .map(|dir| dir.root().to_path_buf())
+            .unwrap_or_else(|_| own_dir.to_path_buf()),
+        download::GameFiles::Own(dir) => dir,
+        download::GameFiles::Missing => own_dir.to_path_buf(),
+    };
+    packs::Places {
+        manifest: own_dir.with_file_name("modrinth-packs.json"),
+        pack_dir: mako_assets::MinecraftDir::at(game_dir).resource_pack_dir(),
+    }
+}
+
+#[tauri::command]
+async fn pack_search(
+    state: State<'_, Mutex<Launcher>>,
+    query: String,
+    sort: String,
+    offset: u32,
+) -> std::result::Result<packs::Page, String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let places = resolve_pack_places(&own_dir);
+        let http = packs::Http::new().map_err(|error| format!("{error:#}"))?;
+        Ok(packs::search(&http, &places, &query, &sort, offset))
+    })
+    .await
+    .map_err(|_| "Could not load the packs.".to_string())?
+}
+
+#[tauri::command]
+async fn install_pack(
+    state: State<'_, Mutex<Launcher>>,
+    id: String,
+    title: String,
+    license: String,
+) -> std::result::Result<String, String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let places = resolve_pack_places(&own_dir);
+        packs::install(&packs::Http::new()?, &places, &id, &title, &license)
+    })
+    .await
+    .map_err(|_| "Could not install the pack.".to_string())?
+    .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn remove_pack(
+    state: State<'_, Mutex<Launcher>>,
+    id: String,
+) -> std::result::Result<(), String> {
+    let own_dir = pack_places(state)?;
+    tauri::async_runtime::spawn_blocking(move || packs::remove(&resolve_pack_places(&own_dir), &id))
+        .await
+        .map_err(|_| "Could not remove the pack.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn pack_icon(url: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || packs::icon(&packs::Http::new().ok()?, &url))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tauri::command]
 async fn ping_server(address: String) -> std::result::Result<servers::Reach, String> {
     tauri::async_runtime::spawn_blocking(move || servers::ping(&address))
@@ -541,7 +616,7 @@ async fn start_client(
         launcher.snapshot()
     })?;
     if !snapshot.preferences.keep_open {
-        process::hide_until_exit(&app, client_running);
+        process::close_until_exit(&app, client_running);
     }
     Ok(snapshot)
 }
@@ -808,9 +883,10 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool)
         return false;
     }
     let channel = launcher.preferences.update_channel;
+    let auto_update = launcher.preferences.auto_update;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel, manual).await;
+        update::run_check(&app, &updates, channel, auto_update, manual).await;
     });
     true
 }
@@ -922,9 +998,7 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
                         eprintln!("Automatic update failed: {error:#}");
                     }
                 }
-                if !auto {
-                    last_check = None;
-                } else if update::auto_check_due(
+                if update::check_due(
                     auto,
                     last_check.map(|at| now.duration_since(at)),
                     launcher.updates.failed(),
@@ -973,10 +1047,11 @@ fn main() -> Result<()> {
                     let file_name = format!("mako-client{}", std::env::consts::EXE_SUFFIX);
                     let beside = std::env::current_exe()?.with_file_name(&file_name);
                     let bundled = app.path().resource_dir().map(|dir| dir.join(&file_name));
-                    match bundled {
+                    let base = match bundled {
                         Ok(bundled) if !beside.is_file() && bundled.is_file() => bundled,
                         _ => beside,
-                    }
+                    };
+                    client_binary::choose(base, client_binary::cpu_supports_v3())
                 }
             };
             let minecraft_dir = config_path.with_file_name("minecraft");
@@ -1016,6 +1091,10 @@ fn main() -> Result<()> {
                 Updates::new(settings, can_self_update, current_version)
                     .with_delta_dir(delta_dir),
             );
+            let update_events = app.handle().clone();
+            updates.set_emitter(Box::new(move |view| {
+                let _ = update_events.emit("update-status", view);
+            }));
             let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(
@@ -1063,7 +1142,17 @@ fn main() -> Result<()> {
                 std::thread::spawn(move || accounts.warm_session());
             }
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
-        .run(tauri::generate_context!())
-        .context("Could not run Mako launcher.")
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, add_server, edit_server, remove_server, ping_server, version_art, mod_catalog, install_mod, add_own_mod, remove_mod, mod_icon, pack_search, install_pack, remove_pack, pack_icon, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update, ensure_game_files, download_version, cancel_download, import_detect, import_preview, import_apply, import_undo, import_hint, import_hint_mark, start_quick_setup, cancel_quick_setup, undo_quick_setup])
+        .build(tauri::generate_context!())
+        .context("Could not start Mako launcher.")?
+        .run(|app, event| {
+            // The window is closed while the game runs (`process::close_until_exit`); stay alive for the game's
+            // account requests and to open the window again when it exits. A real quit (`exit(code)`) still ends.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event
+                && client_running(app)
+            {
+                api.prevent_exit();
+            }
+        });
+    Ok(())
 }

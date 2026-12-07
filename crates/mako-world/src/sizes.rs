@@ -67,6 +67,7 @@ const fn build_mobs() -> [Option<EntitySize>; 256] {
     t[60] = solid(0.4, 0.3, true);
     t[61] = solid(0.6, 1.8, true);
     t[62] = solid(0.51000005, 0.51000005, false);
+    t[63] = passive(16.0, 8.0);
     t[64] = solid(0.9, 3.5, true);
     t[65] = solid(0.5, 0.9, true);
     t[66] = solid(0.6, 1.95, true);
@@ -271,6 +272,14 @@ mod tests {
     fn with_meta(mut entity: Entity, index: usize, value: i32) -> Entity {
         entity.meta[index] = value;
         entity
+    }
+
+    #[test]
+    fn ender_dragon_body_is_16_by_8_and_not_targetable() {
+        let dragon = super::mob_size(63).unwrap();
+        assert_eq!((dragon.width, dragon.height), (16.0, 8.0));
+        assert!(!dragon.targetable);
+        assert!(mob(63).target_size().is_none());
     }
 
     #[test]

@@ -21,7 +21,8 @@ use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
 pub use backend::{
-    BackendConfig, Equipped, MAX_CODE_CHARS, MAX_LOOKUP, Me, PlayerCosmetics, Redeem, StoreOffer,
+    BackendConfig, CoinStatus, Daily, EarnRule, Equipped, MAX_CODE_CHARS, MAX_LOOKUP,
+    MAX_PLAY_REPORT, Me, Played, PlayerCosmetics, Purchase, Redeem,
 };
 pub use browser::BrowserSignIn;
 pub use certificates::PlayerCertificates;
@@ -101,7 +102,7 @@ impl Auth {
             .timeout(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("MakoClient/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MakoClient/", env!("MAKO_RELEASE_VERSION")))
             .build()
             .map_err(|_| AuthError::Setup)?;
         Ok(Self { http, endpoints })

@@ -97,7 +97,11 @@ fn shade(v: VertexOut) -> vec4<f32> {
     }
     if (v.shape.y > 4.5) {
         let texel = textureSampleLevel(icons, glyph_sampler, v.uv, 0.0);
-        return texel * v.color;
+        var cover = 1.0;
+        if (v.half_size.x > 0.0) {
+            cover = rounded_coverage(v);
+        }
+        return texel * v.color * vec4<f32>(1.0, 1.0, 1.0, cover);
     }
     if (v.shape.y > 3.5) {
         let texel = textureSampleLevel(theme, linear_sampler, v.uv, 0.0);
