@@ -446,6 +446,8 @@ impl QuickSetup {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        crate::appimage_env::clean(&mut command);
         if let Some(dir) = &job.minecraft_dir {
             command.env("MAKO_MINECRAFT_DIR", dir);
         }
