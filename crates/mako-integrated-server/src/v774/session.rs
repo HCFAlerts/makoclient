@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
@@ -14,6 +14,7 @@ use mako_protocol::v774::login::{LoginAcknowledged, LoginStart, LoginSuccess};
 use mako_protocol::v774::play::clientbound as play_cb;
 use mako_protocol::v774::play::serverbound as play_sb;
 use mako_protocol::v774::play::{BlockPos, GlobalPos, SpawnInfo};
+use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_world_v774::{AIR, Dimension};
 use thiserror::Error;
 
@@ -32,6 +33,8 @@ const ABILITIES_CREATIVE: i8 = 0x0d;
 const GAME_EVENT_WAIT_FOR_CHUNKS: u8 = 13;
 const MAX_COORDINATE: f64 = 3.0e7;
 const ACTION_START_DESTROY: i32 = 0;
+const HOTBAR_FIRST_SLOT: i16 = 36;
+const MAIN_HAND: i32 = 0;
 const EYE_HEIGHT: f64 = 1.62;
 const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
 
@@ -55,6 +58,7 @@ pub struct ServerConfig {
     pub dimension: Dimension,
     pub view_distance: i32,
     pub place_state: u32,
+    pub item_blocks: HashMap<i32, u32>,
 }
 
 impl Default for ServerConfig {
@@ -64,6 +68,7 @@ impl Default for ServerConfig {
             dimension: Dimension::OVERWORLD,
             view_distance: 8,
             place_state: 1,
+            item_blocks: HashMap::new(),
         }
     }
 }
@@ -123,6 +128,8 @@ pub struct Session {
     radius: i32,
     loaded: HashSet<(i32, i32)>,
     next_teleport: i32,
+    hotbar: [i32; 9],
+    held: usize,
 }
 
 impl Session {
@@ -140,6 +147,8 @@ impl Session {
             radius: 0,
             loaded: HashSet::new(),
             next_teleport: 1,
+            hotbar: [0; 9],
+            held: 0,
         }
     }
 
@@ -472,6 +481,28 @@ impl Session {
                 }
                 Ok(())
             }
+            SetCreativeModeSlot::ID => {
+                let set = SetCreativeModeSlot::decode(payload)?;
+                if let Some(index) = set.slot.checked_sub(HOTBAR_FIRST_SLOT)
+                    && let Some(cell) = usize::try_from(index)
+                        .ok()
+                        .and_then(|i| self.hotbar.get_mut(i))
+                {
+                    *cell = if set.item.is_empty() {
+                        0
+                    } else {
+                        set.item.item_id
+                    };
+                }
+                Ok(())
+            }
+            play_sb::SetHeldSlot::ID => {
+                let held = play_sb::SetHeldSlot::decode(payload)?;
+                if let Some(slot) = usize::try_from(held.slot).ok().filter(|&s| s < 9) {
+                    self.held = slot;
+                }
+                Ok(())
+            }
             UseItemOn::ID => {
                 let action = UseItemOn::decode(payload)?;
                 self.place_block(&action, world, out)
@@ -546,6 +577,19 @@ impl Session {
         out.send(&AcknowledgeBlockChange { sequence })
     }
 
+    fn held_state(&self, hand: i32) -> Option<u32> {
+        if self.config.item_blocks.is_empty() {
+            return Some(self.config.place_state);
+        }
+        if hand != MAIN_HAND {
+            return None;
+        }
+        self.config
+            .item_blocks
+            .get(&self.hotbar[self.held])
+            .copied()
+    }
+
     fn place_block(
         &mut self,
         action: &UseItemOn,
@@ -567,8 +611,12 @@ impl Session {
             z: action.location.z + dz,
         };
         let free = world.block(target.x, target.y, target.z) == Some(AIR);
-        if free && self.within_reach(target) {
-            self.change_block(target, self.config.place_state, world, out)?;
+        let state = self.held_state(action.hand);
+        if let Some(state) = state
+            && free
+            && self.within_reach(target)
+        {
+            self.change_block(target, state, world, out)?;
         } else {
             self.resend_block(target, world, out)?;
         }
@@ -1051,5 +1099,70 @@ mod tests {
         let mut client = World::new(Dimension::OVERWORLD);
         client.load_chunk(&packet).unwrap();
         assert_eq!(client.block(1, -61, 0), Some(AIR));
+    }
+
+    fn with_items() -> (Session, FlatWorld) {
+        let mut config = ServerConfig::default();
+        config.item_blocks.insert(77, 1234);
+        let mut session = Session::new(config);
+        let mut world = world();
+        join(&mut session, &mut world);
+        (session, world)
+    }
+
+    fn give(session: &mut Session, world: &mut FlatWorld, slot: i16, item_id: i32) {
+        feed(
+            session,
+            world,
+            &SetCreativeModeSlot {
+                slot,
+                item: mako_protocol::v774::slot::Slot {
+                    count: 1,
+                    item_id,
+                    ..Default::default()
+                },
+            },
+        );
+    }
+
+    #[test]
+    fn placing_uses_the_held_item() {
+        let (mut session, mut world) = with_items();
+        give(&mut session, &mut world, 38, 77);
+        feed(&mut session, &mut world, &play_sb::SetHeldSlot { slot: 2 });
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
+        assert_eq!(world.block(2, -60, 0), Some(1234));
+        assert_eq!(
+            play_cb::BlockUpdate::decode(&out.broadcast[0])
+                .unwrap()
+                .block_state,
+            1234
+        );
+    }
+
+    #[test]
+    fn placing_with_an_empty_or_unknown_item_is_refused() {
+        let (mut session, mut world) = with_items();
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
+        assert!(out.broadcast.is_empty());
+        assert_eq!(world.block(2, -60, 0), Some(AIR));
+        give(&mut session, &mut world, 36, 5);
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 2);
+        assert!(out.broadcast.is_empty());
+        give(&mut session, &mut world, 36, 77);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &UseItemOn {
+                hand: 1,
+                location: pos(2, -61, 0),
+                direction: 1,
+                cursor: [0.5; 3],
+                inside_block: false,
+                world_border_hit: false,
+                sequence: 3,
+            },
+        );
+        assert!(out.broadcast.is_empty());
     }
 }
