@@ -8,11 +8,13 @@ use mako_protocol::v774::chunk::UnloadChunk;
 use mako_protocol::v774::configuration::KnownPack;
 use mako_protocol::v774::configuration::clientbound as cfg_cb;
 use mako_protocol::v774::configuration::serverbound as cfg_sb;
+use mako_protocol::v774::entities::clientbound::AcknowledgeBlockChange;
+use mako_protocol::v774::entities::serverbound::{PlayerAction, UseItemOn};
 use mako_protocol::v774::login::{LoginAcknowledged, LoginStart, LoginSuccess};
 use mako_protocol::v774::play::clientbound as play_cb;
 use mako_protocol::v774::play::serverbound as play_sb;
 use mako_protocol::v774::play::{BlockPos, GlobalPos, SpawnInfo};
-use mako_world_v774::Dimension;
+use mako_world_v774::{AIR, Dimension};
 use thiserror::Error;
 
 use super::registries;
@@ -29,6 +31,9 @@ const PREVIOUS_GAME_MODE_NONE: u8 = 255;
 const ABILITIES_CREATIVE: i8 = 0x0d;
 const GAME_EVENT_WAIT_FOR_CHUNKS: u8 = 13;
 const MAX_COORDINATE: f64 = 3.0e7;
+const ACTION_START_DESTROY: i32 = 0;
+const EYE_HEIGHT: f64 = 1.62;
+const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -460,6 +465,17 @@ impl Session {
                 let m = play_sb::MovePlayerPosRot::decode(payload)?;
                 self.moved([m.x, m.y, m.z], world, out)
             }
+            PlayerAction::ID => {
+                let action = PlayerAction::decode(payload)?;
+                if action.status == ACTION_START_DESTROY {
+                    self.break_block(action.location, action.sequence, world, out)?;
+                }
+                Ok(())
+            }
+            UseItemOn::ID => {
+                let action = UseItemOn::decode(payload)?;
+                self.place_block(&action, world, out)
+            }
             play_sb::ConfirmTeleport::ID => {
                 play_sb::ConfirmTeleport::decode(payload)?;
                 Ok(())
@@ -474,6 +490,91 @@ impl Session {
             }
             _ => Ok(()),
         }
+    }
+
+    fn within_reach(&self, pos: BlockPos) -> bool {
+        let dx = f64::from(pos.x) + 0.5 - self.position[0];
+        let dy = f64::from(pos.y) + 0.5 - (self.position[1] + EYE_HEIGHT);
+        let dz = f64::from(pos.z) + 0.5 - self.position[2];
+        dx * dx + dy * dy + dz * dz <= MAX_EDIT_DISTANCE_SQ
+    }
+
+    fn change_block(
+        &mut self,
+        pos: BlockPos,
+        state: u32,
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if world.set_block(pos.x, pos.y, pos.z, state) {
+            out.send_all(&play_cb::BlockUpdate {
+                location: pos,
+                block_state: state as i32,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn resend_block(
+        &mut self,
+        pos: BlockPos,
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if let Some(state) = world.block(pos.x, pos.y, pos.z) {
+            out.send(&play_cb::BlockUpdate {
+                location: pos,
+                block_state: state as i32,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn break_block(
+        &mut self,
+        pos: BlockPos,
+        sequence: i32,
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        match world.block(pos.x, pos.y, pos.z) {
+            Some(state) if state != AIR && self.within_reach(pos) => {
+                self.change_block(pos, AIR, world, out)?;
+            }
+            _ => self.resend_block(pos, world, out)?,
+        }
+        out.send(&AcknowledgeBlockChange { sequence })
+    }
+
+    fn place_block(
+        &mut self,
+        action: &UseItemOn,
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let (dx, dy, dz) = match action.direction {
+            0 => (0, -1, 0),
+            1 => (0, 1, 0),
+            2 => (0, 0, -1),
+            3 => (0, 0, 1),
+            4 => (-1, 0, 0),
+            5 => (1, 0, 0),
+            _ => return Ok(()),
+        };
+        let target = BlockPos {
+            x: action.location.x + dx,
+            y: action.location.y + dy,
+            z: action.location.z + dz,
+        };
+        let free = world.block(target.x, target.y, target.z) == Some(AIR);
+        if free && self.within_reach(target) {
+            self.change_block(target, self.config.place_state, world, out)?;
+        } else {
+            self.resend_block(target, world, out)?;
+        }
+        out.send(&AcknowledgeBlockChange {
+            sequence: action.sequence,
+        })
     }
 }
 
@@ -816,5 +917,139 @@ mod tests {
             .handle(&[0x7e, 1, 2, 3], &mut world, &mut out)
             .unwrap();
         assert!(out.own.is_empty());
+    }
+
+    fn pos(x: i32, y: i32, z: i32) -> BlockPos {
+        BlockPos { x, y, z }
+    }
+
+    fn dig(session: &mut Session, world: &mut FlatWorld, at: BlockPos, sequence: i32) -> Output {
+        feed(
+            session,
+            world,
+            &PlayerAction {
+                status: 0,
+                location: at,
+                face: 1,
+                sequence,
+            },
+        )
+    }
+
+    fn place(
+        session: &mut Session,
+        world: &mut FlatWorld,
+        on: BlockPos,
+        direction: i32,
+        sequence: i32,
+    ) -> Output {
+        feed(
+            session,
+            world,
+            &UseItemOn {
+                hand: 0,
+                location: on,
+                direction,
+                cursor: [0.5, 1.0, 0.5],
+                inside_block: false,
+                world_border_hit: false,
+                sequence,
+            },
+        )
+    }
+
+    #[test]
+    fn breaking_a_block_updates_everyone_and_acknowledges() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = dig(&mut session, &mut world, pos(1, -61, 0), 7);
+        assert_eq!(world.block(1, -61, 0), Some(AIR));
+        assert_eq!(out.broadcast.len(), 1);
+        let update = play_cb::BlockUpdate::decode(&out.broadcast[0]).unwrap();
+        assert_eq!(update.location, pos(1, -61, 0));
+        assert_eq!(update.block_state, 0);
+        assert_eq!(out.own.len(), 1);
+        assert_eq!(
+            AcknowledgeBlockChange::decode(&out.own[0])
+                .unwrap()
+                .sequence,
+            7
+        );
+    }
+
+    #[test]
+    fn breaking_air_resends_the_real_block() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = dig(&mut session, &mut world, pos(1, -59, 0), 3);
+        assert!(out.broadcast.is_empty());
+        assert_eq!(
+            ids(&out),
+            [play_cb::BlockUpdate::ID, AcknowledgeBlockChange::ID]
+        );
+        let update = play_cb::BlockUpdate::decode(&out.own[0]).unwrap();
+        assert_eq!(update.block_state, 0);
+    }
+
+    #[test]
+    fn far_blocks_are_not_broken() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = dig(&mut session, &mut world, pos(40, -61, 0), 4);
+        assert!(out.broadcast.is_empty());
+        assert_eq!(world.block(40, -61, 0), Some(FlatBlocks::default().grass));
+        let update = play_cb::BlockUpdate::decode(&out.own[0]).unwrap();
+        assert_eq!(update.block_state, FlatBlocks::default().grass as i32);
+    }
+
+    #[test]
+    fn placing_fills_the_block_next_to_the_clicked_face() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 9);
+        assert_eq!(world.block(2, -60, 0), Some(1));
+        let update = play_cb::BlockUpdate::decode(&out.broadcast[0]).unwrap();
+        assert_eq!(update.location, pos(2, -60, 0));
+        assert_eq!(update.block_state, 1);
+        assert_eq!(
+            AcknowledgeBlockChange::decode(&out.own[0])
+                .unwrap()
+                .sequence,
+            9
+        );
+
+        let out = place(&mut session, &mut world, pos(2, -60, 0), 5, 10);
+        assert_eq!(world.block(3, -60, 0), Some(1));
+        assert_eq!(out.broadcast.len(), 1);
+    }
+
+    #[test]
+    fn placing_into_a_solid_block_is_refused() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 0, 11);
+        assert!(out.broadcast.is_empty());
+        assert_eq!(world.block(2, -62, 0), Some(FlatBlocks::default().dirt));
+        assert_eq!(
+            ids(&out),
+            [play_cb::BlockUpdate::ID, AcknowledgeBlockChange::ID]
+        );
+    }
+
+    #[test]
+    fn edits_reach_chunks_streamed_later() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        dig(&mut session, &mut world, pos(1, -61, 0), 1);
+        let packet = world.chunk_packet(0, 0);
+        let mut client = World::new(Dimension::OVERWORLD);
+        client.load_chunk(&packet).unwrap();
+        assert_eq!(client.block(1, -61, 0), Some(AIR));
     }
 }
