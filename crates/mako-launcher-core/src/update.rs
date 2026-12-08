@@ -6,9 +6,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::utils::config::BundleType;
-use tauri::{AppHandle, Runtime};
-use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use thiserror::Error;
 use url::Url;
 
@@ -20,7 +17,6 @@ pub const SCHEDULER_TICK: Duration = Duration::from_secs(2);
 pub const INSTALL_HANDOFF_DELAY: Duration = Duration::from_secs(2);
 pub const INSTALL_MARKER: &str = "update-target";
 const AUTO_INSTALL_DELAY: Duration = Duration::from_secs(4);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_TOKEN: &str = "{channel}";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -52,7 +48,7 @@ pub enum SettingsError {
 pub struct Settings {
     endpoint: String,
     pub pubkey: String,
-    allow_insecure: bool,
+    pub allow_insecure: bool,
 }
 
 impl Settings {
@@ -104,21 +100,24 @@ impl Settings {
     }
 }
 
-pub fn can_self_update(bundle: Option<BundleType>, appimage_env: bool) -> bool {
-    match bundle {
-        Some(BundleType::Nsis) => cfg!(windows),
-        Some(BundleType::AppImage) => cfg!(target_os = "linux") && appimage_env,
-        _ => false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallKind {
+    Nsis,
+    AppImage,
+    Other,
+}
+
+pub fn can_self_update(kind: InstallKind, appimage_env: bool) -> bool {
+    match kind {
+        InstallKind::Nsis => cfg!(windows),
+        InstallKind::AppImage => cfg!(target_os = "linux") && appimage_env,
+        InstallKind::Other => false,
     }
 }
 
-pub fn delta_install_dir(
-    bundle: Option<BundleType>,
-    can_self_update: bool,
-    exe: &Path,
-) -> Option<PathBuf> {
-    match bundle {
-        Some(BundleType::Nsis) if can_self_update => exe.parent().map(Path::to_path_buf),
+pub fn delta_install_dir(kind: InstallKind, can_self_update: bool, exe: &Path) -> Option<PathBuf> {
+    match kind {
+        InstallKind::Nsis if can_self_update => exe.parent().map(Path::to_path_buf),
         _ => None,
     }
 }
@@ -137,10 +136,6 @@ pub fn check_due(auto_update: bool, since_last_check: Option<Duration>, last_fai
 
 pub fn should_download(auto_update: bool, manual: bool) -> bool {
     auto_update || manual
-}
-
-pub fn is_offline(error: &UpdaterError) -> bool {
-    matches!(error, UpdaterError::Reqwest(_) | UpdaterError::Network(_))
 }
 
 pub fn should_emit(previous: &Phase, next: &Phase) -> bool {
@@ -220,8 +215,12 @@ pub struct View {
     pub phase: Phase,
 }
 
+pub trait FullInstall: Send {
+    fn install(self: Box<Self>) -> Result<(), String>;
+}
+
 enum Payload {
-    Full { update: Box<Update>, bytes: Vec<u8> },
+    Full(Box<dyn FullInstall>),
     Files(Prepared),
 }
 
@@ -245,15 +244,26 @@ fn hand_off(prepared: &Prepared, launcher: &Path) -> Result<(), DeltaError> {
 }
 
 impl Staged {
+    pub fn full(version: String, installer: Box<dyn FullInstall>) -> Self {
+        Self {
+            version,
+            payload: Payload::Full(installer),
+        }
+    }
+
+    pub fn files(version: String, prepared: Prepared) -> Self {
+        Self {
+            version,
+            payload: Payload::Files(prepared),
+        }
+    }
+
     pub fn install(self, marker: &Path, launcher: &Path) -> Result<Installed, String> {
         if let Err(error) = record_install(marker, &self.version) {
             eprintln!("Could not record the update target: {error}");
         }
         let result = match self.payload {
-            Payload::Full { update, bytes } => update
-                .install(&bytes)
-                .map(|()| Installed::Restart)
-                .map_err(|error| friendly(&error)),
+            Payload::Full(installer) => installer.install().map(|()| Installed::Restart),
             Payload::Files(prepared) => hand_off(&prepared, launcher)
                 .map(|()| Installed::HandedOff)
                 .map_err(|error| {
@@ -285,11 +295,6 @@ pub fn retry_plan(failed: Option<&str>, version: &str, manual: bool) -> Retry {
         (true, false) => Retry::Skip,
         (true, true) => Retry::FullOnly,
     }
-}
-
-pub fn delta_lookup() -> Option<(Vec<String>, String)> {
-    let target = tauri_plugin_updater::target()?;
-    Some((delta_platform_keys(&target), target))
 }
 
 pub fn delta_fallback(result: Result<Prepared, DeltaError>) -> Option<Prepared> {
@@ -394,6 +399,22 @@ impl Updates {
         self.settings.is_some()
     }
 
+    pub fn settings(&self) -> Option<&Settings> {
+        self.settings.as_ref()
+    }
+
+    pub fn can_install(&self) -> bool {
+        self.can_install
+    }
+
+    pub fn failed_version(&self) -> Option<&str> {
+        self.failed_version.as_deref()
+    }
+
+    pub fn delta_dir(&self) -> Option<&Path> {
+        self.delta_dir.as_deref()
+    }
+
     pub fn superseded(&self) -> bool {
         self.superseded.load(Ordering::Relaxed)
     }
@@ -460,7 +481,7 @@ impl Updates {
         }
     }
 
-    fn set_phase(&self, phase: Phase) {
+    pub fn set_phase(&self, phase: Phase) {
         self.with_live_inner(|inner| inner.phase = phase);
     }
 
@@ -504,7 +525,7 @@ impl Updates {
         matches!(self.view().phase, Phase::Failed { .. } | Phase::Offline)
     }
 
-    fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
+    pub fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
         self.with_live_inner(|inner| {
             let already = match &inner.phase {
                 Phase::Downloading { downloaded, .. } => *downloaded,
@@ -518,7 +539,7 @@ impl Updates {
         });
     }
 
-    fn restart_progress(&self, version: &str, total: Option<u64>) {
+    pub fn restart_progress(&self, version: &str, total: Option<u64>) {
         self.set_phase(Phase::Downloading {
             version: version.to_string(),
             downloaded: 0,
@@ -526,7 +547,7 @@ impl Updates {
         });
     }
 
-    fn stage(&self, staged: Staged) {
+    pub fn stage(&self, staged: Staged) {
         self.with_live_inner(|inner| {
             inner.phase = Phase::Ready {
                 version: staged.version.clone(),
@@ -558,157 +579,6 @@ impl Updates {
         });
         Ok(staged)
     }
-}
-
-fn friendly(error: &UpdaterError) -> String {
-    match error {
-        UpdaterError::Minisign(_)
-        | UpdaterError::Base64(_)
-        | UpdaterError::SignatureUtf8(_)
-        | UpdaterError::SignedVersionMismatch { .. } => {
-            "The update did not pass the signature check and was discarded."
-        }
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) | UpdaterError::ReleaseNotFound => {
-            "Could not reach the update server."
-        }
-        UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_) => {
-            "No update is published for this system."
-        }
-        UpdaterError::Io(_)
-        | UpdaterError::TempDirNotFound
-        | UpdaterError::TempDirNotOnSameMountPoint => "The update could not be written to disk.",
-        _ => "The update could not be installed.",
-    }
-    .to_string()
-}
-
-pub async fn run_check<R: Runtime>(
-    app: &AppHandle<R>,
-    updates: &Arc<Updates>,
-    channel: Channel,
-    auto_update: bool,
-    manual: bool,
-) {
-    if let Err(message) = check_and_download(app, updates, channel, auto_update, manual).await {
-        updates.fail(message);
-    }
-}
-
-async fn check_and_download<R: Runtime>(
-    app: &AppHandle<R>,
-    updates: &Arc<Updates>,
-    channel: Channel,
-    auto_update: bool,
-    manual: bool,
-) -> Result<(), String> {
-    let settings = updates
-        .settings
-        .as_ref()
-        .ok_or_else(|| "Updates are not available in this build.".to_string())?;
-    let endpoints = settings
-        .endpoints_for(channel)
-        .map_err(|error| error.to_string())?;
-    let updater = app
-        .updater_builder()
-        .pubkey(settings.pubkey.clone())
-        .endpoints(endpoints)
-        .and_then(|builder| builder.timeout(REQUEST_TIMEOUT).build())
-        .map_err(|error| friendly(&error))?;
-    let checked = match updater.check().await {
-        Ok(checked) => checked,
-        Err(error) if is_offline(&error) => {
-            updates.set_phase(Phase::Offline);
-            return Ok(());
-        }
-        Err(error) => return Err(friendly(&error)),
-    };
-    let Some(update) = checked else {
-        updates.set_phase(Phase::UpToDate);
-        return Ok(());
-    };
-    if updates.superseded() {
-        return Ok(());
-    }
-    if !updates.can_install {
-        updates.set_phase(Phase::Available {
-            version: update.version.clone(),
-        });
-        return Ok(());
-    }
-    let plan = retry_plan(updates.failed_version.as_deref(), &update.version, manual);
-    if plan == Retry::Skip || !should_download(auto_update, manual) {
-        updates.set_phase(Phase::Available {
-            version: update.version.clone(),
-        });
-        return Ok(());
-    }
-    let version = update.version.clone();
-    updates.progress(&version, 0, None);
-    if let Some(install_dir) = updates.delta_dir.clone().filter(|_| plan == Retry::Normal) {
-        let prepared = try_delta(&update, settings, install_dir, updates.clone()).await;
-        if let Some(prepared) = delta_fallback(prepared) {
-            updates.stage(Staged {
-                version,
-                payload: Payload::Files(prepared),
-            });
-            return Ok(());
-        }
-        if updates.superseded() {
-            return Ok(());
-        }
-        updates.restart_progress(&version, None);
-    }
-    let bytes = update
-        .download(
-            |chunk, total| updates.progress(&version, chunk, total),
-            || {},
-        )
-        .await
-        .map_err(|error| friendly(&error))?;
-    updates.stage(Staged {
-        version,
-        payload: Payload::Full {
-            update: Box::new(update),
-            bytes,
-        },
-    });
-    Ok(())
-}
-
-async fn try_delta(
-    update: &Update,
-    settings: &Settings,
-    install_dir: PathBuf,
-    updates: Arc<Updates>,
-) -> Result<Prepared, DeltaError> {
-    let (keys, target) = delta_lookup().ok_or(DeltaError::NotPublished)?;
-    let raw_json = update.raw_json.clone();
-    let version = update.version.clone();
-    let current_version = update.current_version.clone();
-    let pubkey = settings.pubkey.clone();
-    let allow_insecure = settings.allow_insecure;
-    tauri::async_runtime::spawn_blocking(move || {
-        let request = delta::Request {
-            raw_json: &raw_json,
-            platform_keys: &keys,
-            target: &target,
-            version: &version,
-            current_version: &current_version,
-            pubkey: &pubkey,
-            allow_insecure,
-            install_dir: &install_dir,
-        };
-        let fetch = delta::HttpFetch::new()?;
-        delta::prepare(&request, &fetch, &mut |done, total| {
-            updates.set_phase(Phase::Downloading {
-                version: version.clone(),
-                downloaded: done,
-                total: Some(total),
-            });
-        })
-    })
-    .await
-    .map_err(|_| DeltaError::Network("the update".into()))?
 }
 
 #[cfg(test)]
@@ -763,19 +633,14 @@ mod tests {
 
     #[test]
     fn only_nsis_and_appimage_installs_update_themselves() {
-        assert!(!can_self_update(None, false));
-        assert!(!can_self_update(None, true));
-        assert!(!can_self_update(Some(BundleType::Deb), true));
-        assert!(!can_self_update(Some(BundleType::Msi), false));
+        assert!(!can_self_update(InstallKind::Other, false));
+        assert!(!can_self_update(InstallKind::Other, true));
+        assert_eq!(can_self_update(InstallKind::Nsis, false), cfg!(windows));
         assert_eq!(
-            can_self_update(Some(BundleType::Nsis), false),
-            cfg!(windows)
-        );
-        assert_eq!(
-            can_self_update(Some(BundleType::AppImage), true),
+            can_self_update(InstallKind::AppImage, true),
             cfg!(target_os = "linux")
         );
-        assert!(!can_self_update(Some(BundleType::AppImage), false));
+        assert!(!can_self_update(InstallKind::AppImage, false));
     }
 
     #[test]
@@ -966,49 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn release_manifest_offers_its_file_list_to_the_default_updater_target()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context
-            .config_mut()
-            .plugins
-            .0
-            .insert("updater".into(), serde_json::json!({ "pubkey": "key" }));
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(context)?;
-        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-        let entry = serde_json::json!({
-            "url": "https://updates.example.test/stable/9.9.9/setup.exe",
-            "signature": "installer",
-            "files": {
-                "url": format!("https://updates.example.test/stable/9.9.9/files-{platform}.json"),
-                "signature": "list",
-            },
-        });
-        let raw_json = serde_json::json!({
-            "version": "9.9.9",
-            "platforms": { format!("{platform}-nsis"): entry, platform.clone(): entry },
-        });
-        let update = app
-            .updater_builder()
-            .pubkey("key")
-            .endpoints(vec!["https://updates.example.test/latest.json".parse()?])?
-            .build()?
-            .restore_update(raw_json.clone())?
-            .ok_or("9.9.9 is not offered as an update")?;
-        let (keys, target) = delta_lookup().ok_or("no delta target")?;
-        assert_eq!(update.version, "9.9.9");
-        assert_eq!(target, platform);
-        assert!(
-            keys.iter()
-                .any(|key| raw_json["platforms"][key]["files"].is_object()),
-            "{keys:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
     fn a_check_from_before_a_channel_change_cannot_stage_or_report() {
         let old = enabled();
         assert!(old.begin_check());
@@ -1056,13 +878,6 @@ mod tests {
         assert!(should_download(false, true));
         assert!(should_download(true, true));
         assert!(!should_download(false, false));
-    }
-
-    #[test]
-    fn only_network_errors_count_as_offline() {
-        assert!(is_offline(&UpdaterError::Network("down".into())));
-        assert!(!is_offline(&UpdaterError::ReleaseNotFound));
-        assert!(!is_offline(&UpdaterError::TempDirNotFound));
     }
 
     fn downloading(downloaded: u64, total: Option<u64>) -> Phase {
