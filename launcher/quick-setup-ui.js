@@ -20,6 +20,12 @@ export const MODES = [
 
 export const DEFAULT_MODE = "max";
 
+export const QUICK_SETUP_WAIT = "Sign in and let the game files download first.";
+
+export function canOfferQuickSetup({ clientAvailable, signedIn, devBuild, filesPresent }) {
+  return Boolean(clientAvailable && (signedIn || devBuild) && filesPresent);
+}
+
 export function modeLabel(id) {
   return (MODES.find((mode) => mode.id === id) ?? MODES[0]).label;
 }

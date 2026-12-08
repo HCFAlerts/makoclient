@@ -45,6 +45,8 @@ import {
 } from "./import-ui.js";
 import {
   API_NAMES,
+  QUICK_SETUP_WAIT,
+  canOfferQuickSetup,
   resultLine,
   validMode,
 } from "./quick-setup-ui.js";
@@ -2234,6 +2236,15 @@ function quickSetup() {
   );
 }
 
+function quickSetupReady() {
+  return canOfferQuickSetup({
+    clientAvailable: state?.client_available,
+    signedIn: signedIn(),
+    devBuild: account().dev_build,
+    filesPresent: gameFiles().present,
+  });
+}
+
 function quickSetupRunning() {
   return quickSetup().progress.state === "running";
 }
@@ -2263,8 +2274,10 @@ function renderQuickSetup() {
   const info = quickSetup();
   const progress = info.progress;
   $("#quick-setup-not-working").hidden = !info.can_undo;
+  const ready = quickSetupReady();
   $("#open-quick-setup").disabled =
-    quickSetupRunning() || state?.session.running || !state?.client_available;
+    quickSetupRunning() || state?.session.running || !ready;
+  $("#open-quick-setup").title = ready ? "" : QUICK_SETUP_WAIT;
   $("#quick-setup-battery").hidden = !info.on_battery;
   if (!quickDialog.open) return;
   if (progress.state === "running") {
@@ -2443,6 +2456,7 @@ async function refresh() {
     }
     renderAccount();
     updateSession();
+    offerQuickSetup();
   } catch (error) {
     if (actionPending() || version !== stateVersion) return;
     pollFailed = true;
@@ -2457,6 +2471,7 @@ function previewGameFiles(mode) {
   if (mode === "downloading")
     return {
       ready: false,
+      present: false,
       progress: {
         state: "running",
         version: "1.8.9",
@@ -2471,13 +2486,14 @@ function previewGameFiles(mode) {
   if (mode === "failed")
     return {
       ready: false,
+      present: false,
       progress: {
         state: "failed",
         version: "1.8.9",
         message: "network error while downloading: connection refused",
       },
     };
-  return { ready: true, progress: { state: "idle" } };
+  return { ready: true, present: true, progress: { state: "idle" } };
 }
 
 function previewUpdate() {
@@ -2800,9 +2816,30 @@ async function continueFirstRun() {
   } else continueToQuickSetup();
 }
 
+let firstRunReached = false;
+
+function quickSetupBlocked() {
+  return (
+    !state ||
+    document.body.dataset.page !== "play" ||
+    Boolean(document.querySelector("dialog[open]")) ||
+    pending === "launch" ||
+    launchAfterSignIn ||
+    state.session.running ||
+    filesRunning() ||
+    quickSetupRunning()
+  );
+}
+
 function continueToQuickSetup() {
-  if (!state.preferences.quick_setup_offered && state.client_available)
-    openQuickSetup();
+  firstRunReached = true;
+  offerQuickSetup();
+}
+
+function offerQuickSetup() {
+  if (!firstRunReached || state.preferences.quick_setup_offered) return;
+  if (!quickSetupReady() || quickSetupBlocked()) return;
+  openQuickSetup();
 }
 
 async function savedImportHint() {
