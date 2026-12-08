@@ -3,20 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mako Client – Minecraft 1.8.9 PvP client built in Rust</title>
-<meta name="description" content="Mako Client is a Minecraft: Java Edition PvP client built from scratch in Rust. Out now, free for Windows and Linux: Minecraft 1.8.9, 61 built-in mods, in the menu in 1.7 seconds.">
+<title>Mako Client – Rust Minecraft 1.8.9 PvP Client</title>
+<meta name="description" content="Mako Client is a free, open-source Minecraft client written in Rust for 1.8.9 PvP. No Java needed. 62 built-in mods for Windows and Linux.">
 <meta name="theme-color" content="#02060f">
 <meta name="msvalidate.01" content="B60443F4BE5954B6738052D2BA4B6CE9">
-<meta property="og:title" content="Mako Client">
-<meta property="og:description" content="The #1 PvP optimized client, built in Rust.">
+<meta property="og:title" content="Mako Client – Rust Minecraft 1.8.9 PvP Client">
+<meta property="og:description" content="Mako Client is a free, open-source Minecraft client written in Rust for 1.8.9 PvP. No Java needed. 62 built-in mods for Windows and Linux.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mako Client">
 <meta property="og:url" content="https://makoclient.com/">
 <meta property="og:image" content="https://makoclient.com/assets/og-image-1200x630.png?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Mako Client logo over a pixel-art night sea: The #1 PvP optimized client, built in Rust.">
+<meta property="og:image:alt" content="Mako Client logo over a pixel-art night sea: a free, open-source Minecraft client written in Rust.">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Mako Client – Rust Minecraft 1.8.9 PvP Client">
+<meta name="twitter:description" content="Mako Client is a free, open-source Minecraft client written in Rust for 1.8.9 PvP. No Java needed. 62 built-in mods for Windows and Linux.">
 <meta name="twitter:image" content="https://makoclient.com/assets/og-image-1200x630.png?v=2">
 <link rel="canonical" href="https://makoclient.com/">
 <link rel="icon" href="assets/mako-favicon.svg" type="image/svg+xml">
@@ -61,7 +63,7 @@
   "applicationCategory": "GameApplication",
   "applicationSubCategory": "Minecraft client",
   "operatingSystem": "Windows, Linux",
-  "description": "A Minecraft: Java Edition PvP client built from scratch in Rust, with 61 built-in mods. Released and free to download for Minecraft 1.8.9.",
+  "description": "A Minecraft: Java Edition PvP client built from scratch in Rust, with 62 built-in mods. Released and free to download for Minecraft 1.8.9.",
   "softwareVersion": "0.1.18",
   "datePublished": "2026-11-29",
   "downloadUrl": "https://makoclient.com/download",
@@ -78,6 +80,60 @@
    "url": "https://makoclient.com/download",
    "availability": "https://schema.org/InStock"
   }
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+   {
+    "@type": "Question",
+    "name": "Do I need to own Minecraft?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes — sign in with a Microsoft account that owns Minecraft: Java Edition."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is it allowed on servers?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes. No cheats, vanilla 1.8.9 physics, and every feature can be disabled by servers."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is it out yet?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes, it is released and updated often. Mako is free: download it or build it from the source code."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Who makes Mako Client?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "One independent developer in Czechia, with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests. Not affiliated with Mojang or Microsoft."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is Mako a Minecraft client written in Rust?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes. Mako is built from scratch in Rust with its own engine, so you do not need Java. Minecraft assets load from your own install."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Which Minecraft version does Mako support?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Minecraft: Java Edition 1.8.9. It works on servers like Hypixel with a real Microsoft account."
+    }
+   }
+  ]
  }
 ]
 </script>
@@ -92,7 +148,7 @@
   .hero a, .hero button { cursor: pointer; }
   h1 { margin: 0; font-size: calc(var(--lh) * 0.71); line-height: 1; font-weight: 600; white-space: nowrap; letter-spacing: normal; text-shadow: none; filter: drop-shadow(0 0 28px rgba(7, 114, 254, 0.42)); }
   h1 img { height: var(--lh); width: auto; vertical-align: calc(var(--lh) * -0.246); }
-  h1 span { color: var(--blue); margin-left: calc(var(--lh) * 0.16); letter-spacing: -0.01em; }
+  h1 span:not(.visually-hidden) { color: var(--blue); margin-left: calc(var(--lh) * 0.16); letter-spacing: -0.01em; }
   .tagline { margin: calc(var(--lh) * 0.34) 0 0; font-size: clamp(17px, 2vw, 22px); color: var(--muted); text-shadow: 0 2px 16px rgba(2, 6, 15, 0.9); }
   .tagline strong { color: var(--text); font-weight: 600; }
   .rust { color: #f2783e; font-weight: 600; white-space: nowrap; }
@@ -224,20 +280,20 @@
       <a href="#menu">In game</a>
       <a href="#why">Why Mako</a>
       <a class="wide-only" href="#faq">FAQ</a>
-      <a class="wide-only" href="server-control.html">For servers</a>
+      <a class="wide-only" href="/server-control">For servers</a>
       <a class="nav-icon" href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></a>
       <a class="nav-icon" href="https://github.com/makoclient/makoclient" rel="noopener noreferrer" aria-label="Source code on GitHub" title="Source code on GitHub"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
     </div>
-    <a class="btn btn-sm" href="download.html"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download</a>
+    <a class="btn btn-sm" href="/download"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download</a>
   </div>
 </nav>
 
 <header class="hero" id="top">
-  <h1><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span></h1>
-  <p class="tagline">The only <strong>PvP client</strong> you'll ever need, built in <span class="rust">Rust</span>.</p>
+  <h1><img src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298"><span>client</span><span class="visually-hidden"> – Rust Minecraft client for 1.8.9</span></h1>
+  <p class="tagline">A free <strong>Minecraft client written in <span class="rust">Rust</span></strong> for 1.8.9 PvP.</p>
   <p class="hero-meta">Out now · Free &amp; open source · 1.8.9 · Windows &amp; Linux</p>
   <div class="ctas">
-    <a class="btn" href="download.html"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download free</a>
+    <a class="btn" href="/download"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Download free</a>
     <a class="btn ghost" href="https://github.com/makoclient/makoclient" rel="noopener noreferrer"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Source code</a>
   </div>
   <a class="more" href="#menu">Dive in ↓</a>
@@ -249,7 +305,7 @@
     <div class="showcase-top">
       <div>
         <h2>Press Right Shift.</h2>
-        <p class="lead">61 built-in mods, themes, and accent colors.</p>
+        <p class="lead">62 built-in mods, themes, and accent colors.</p>
       </div>
       <div class="tabs" role="tablist" aria-label="In-game preview">
         <button type="button" role="tab" aria-selected="true" data-tab="mods">Mods</button>
@@ -357,7 +413,7 @@
         <span class="pt-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>
         <div>
           <h3>Make it yours</h3>
-          <p>61 built-in mods, a HUD editor, a crosshair editor, 8 themes and your own accent colour.</p>
+          <p>62 built-in mods, a HUD editor, a crosshair editor, 8 themes and your own accent colour.</p>
         </div>
       </li>
       <li>
@@ -398,7 +454,7 @@
       <li>
         <span class="pt-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="6"/><circle cx="16" cy="12" r="3"/></svg></span>
         <div>
-          <h3><a class="pt-link" href="server-control.html">Server-controllable<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a></h3>
+          <h3><a class="pt-link" href="/server-control">Server-controllable<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a></h3>
           <p>No cheats. Servers can disable any feature.</p>
         </div>
       </li>
@@ -473,7 +529,7 @@
           <li><strong>One command</strong> on any Linux distro</li>
           <li>Sign in with your Microsoft account</li>
         </ul>
-        <a class="btn" href="download.html"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Choose your system</a>
+        <a class="btn" href="/download"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M2.5 13.5h11"/></svg>Choose your system</a>
       </div>
       <div class="beta-col">
         <h3>Source code</h3>
@@ -488,7 +544,7 @@
     </div>
     <p class="beta-note">
       <strong>Only download from makoclient.com or our GitHub</strong> — fake sites spread malware.<br>
-      Found a bug? Tell us on <a href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Discord</a> or <a href="https://github.com/makoclient/makoclient/issues" rel="noopener noreferrer">GitHub</a> · <a href="privacy.html">Privacy</a> · <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a> (ÚOOÚ)
+      Found a bug? Tell us on <a href="https://discord.gg/nRaSdfs26F" rel="noopener noreferrer">Discord</a> or <a href="https://github.com/makoclient/makoclient/issues" rel="noopener noreferrer">GitHub</a> · <a href="/privacy">Privacy</a> · <a href="mailto:privacy@makoclient.com">privacy@makoclient.com</a> (ÚOOÚ)
     </p>
   </section>
 
@@ -502,15 +558,23 @@
       </details>
       <details>
         <summary>Is it allowed on servers?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
-        <p>Yes. No cheats, vanilla 1.8.9 physics, and every feature <a href="server-control.html">can be disabled by servers</a>.</p>
+        <p>Yes. No cheats, vanilla 1.8.9 physics, and every feature <a href="/server-control">can be disabled by servers</a>.</p>
       </details>
       <details>
         <summary>Is it out yet?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
-        <p>Yes, it is released and updated often. Mako is free: <a href="download.html">download it</a> or build it from the <a href="https://github.com/makoclient/makoclient" rel="noopener noreferrer">source code</a>.</p>
+        <p>Yes, it is released and updated often. Mako is free: <a href="/download">download it</a> or build it from the <a href="https://github.com/makoclient/makoclient" rel="noopener noreferrer">source code</a>.</p>
       </details>
       <details>
         <summary>Who makes Mako Client?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
         <p>One independent developer in Czechia, with a lot of help from AI coding tools. Every movement and combat change is checked against the real 1.8.9 client with automated tests. Not affiliated with Mojang or Microsoft.</p>
+      </details>
+      <details>
+        <summary>Is Mako a Minecraft client written in Rust?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
+        <p>Yes. Mako is built from scratch in Rust with its own engine, so you do not need Java. Minecraft assets load from your own install.</p>
+      </details>
+      <details>
+        <summary>Which Minecraft version does Mako support?<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></summary>
+        <p>Minecraft: Java Edition 1.8.9. It works on servers like Hypixel with a real Microsoft account.</p>
       </details>
     </div>
   </section>
@@ -533,14 +597,14 @@
       <b class="foot-h">Client</b>
       <a href="#menu">In game</a>
       <a href="#why">Why Mako</a>
-      <a href="download.html">Download</a>
+      <a href="/download">Download</a>
       <a href="https://github.com/makoclient/makoclient" rel="noopener noreferrer">Source code</a>
     </nav>
     <nav aria-label="Trust and servers">
       <b class="foot-h">Trust &amp; Servers</b>
-      <a href="server-control.html">For servers</a>
-      <a href="privacy.html">Privacy</a>
-      <a href="download.html">Official downloads</a>
+      <a href="/server-control">For servers</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/download">Official downloads</a>
       <a href="#faq">FAQ</a>
     </nav>
     <nav aria-label="Community">

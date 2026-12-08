@@ -17,7 +17,8 @@ const types = {
 
 createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
-  const file = normalize(join(root, path.endsWith("/") ? path + "index.html" : path));
+  const target = path.endsWith("/") ? path + "index.html" : extname(path) ? path : path + ".html";
+  const file = normalize(join(root, target));
   if (!file.startsWith(root)) {
     res.writeHead(403).end();
     return;
