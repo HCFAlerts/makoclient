@@ -688,7 +688,7 @@ main {
   border: 1px solid var(--edge);
 }
 .hero {
-  --play-h: clamp(3.75rem, 7.5vh, 4.75rem);
+  --play-h: clamp(4.875rem, 9.75vh, 6.25rem);
   display: flex;
   align-items: center;
   gap: 1.25rem;
@@ -815,9 +815,9 @@ main {
   align-items: flex-start;
   justify-content: center;
   gap: 0.125rem;
-  min-width: clamp(14rem, 19vw, 18rem);
+  min-width: clamp(18.25rem, 24.75vw, 23.5rem);
   height: 100%;
-  padding: 0 2rem 0 1.375rem;
+  padding: 0 2.625rem 0 1.75rem;
   overflow: hidden;
   background: var(--accent);
   border-radius: 12px 0 0 12px;
