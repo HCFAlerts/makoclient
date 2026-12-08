@@ -12,7 +12,7 @@ mod overworld;
 mod physics;
 mod save;
 mod server;
-mod v774;
+pub mod v774;
 mod worldgen;
 
 pub use arena::{PIT_CENTER, PrewarmedArena, SPAWN_POS};
@@ -38,6 +38,5 @@ pub use save::{
     write_chunks, write_meta, write_player, write_tiles,
 };
 pub use server::IntegratedServerHandle;
-pub use v774::{FlatBlocks, FlatWorld};
 pub use worldgen::trees::{AXIS_Y, TreePart, TreeShape, build as grow_tree};
 pub use worldgen::{CrownColumn, Forest};
