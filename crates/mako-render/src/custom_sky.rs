@@ -101,14 +101,13 @@ impl Fade {
             Some(t) => rel(t),
             None => end_out_rel - end_in_rel,
         };
-        (end_out_rel > 0.0 && end_in_rel <= start_out_rel && start_out_rel <= end_out_rel).then(
-            || Self {
+        (end_out_rel > 0.0 && end_in_rel <= start_out_rel && start_out_rel <= end_out_rel)
+            .then_some(Self {
                 start_in,
                 end_in: end_in_rel,
                 start_out: start_out_rel,
                 end_out: end_out_rel,
-            },
-        )
+            })
     }
 
     pub fn at(&self, ticks: f64) -> f32 {
