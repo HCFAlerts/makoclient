@@ -13,7 +13,7 @@ test("the page names the real number of mods", () => {
 });
 
 test("the page links the server feature list", () => {
-  assert.match(file("index.html"), /href="server-control.html">For servers/);
+  assert.match(file("index.html"), /href="\/server-control">For servers/);
 });
 
 test("the page loads scripts and images only from this site", () => {
