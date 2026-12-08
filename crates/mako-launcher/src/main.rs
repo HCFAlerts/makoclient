@@ -3,6 +3,8 @@
 mod account;
 #[cfg(test)]
 mod acl_tests;
+#[cfg(target_os = "linux")]
+mod appimage_env;
 mod beta;
 mod client_binary;
 mod client_log;

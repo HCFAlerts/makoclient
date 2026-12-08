@@ -339,6 +339,8 @@ impl ClientProcess {
             .args(args)
             .stdout(writer.try_clone()?)
             .stderr(writer);
+        #[cfg(target_os = "linux")]
+        crate::appimage_env::clean(&mut command);
         if let Some(dir) = minecraft_dir {
             command.env("MAKO_MINECRAFT_DIR", dir);
         }
