@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-use crate::{Image, Result, VersionJar};
+use crate::{DecodedBlocks, Image, Result, VersionJar};
 
 pub const ICON: u32 = 16;
 const CELL: u32 = ICON + 2;
@@ -95,26 +98,43 @@ impl ItemModels {
     }
 }
 
-pub fn place_icons(
+pub(crate) fn place_icons_with_blocks(
     jar: &mut VersionJar,
     rgba: &mut [u8],
     size: u32,
     top: u32,
+    decoded_blocks: Option<&DecodedBlocks>,
 ) -> Result<HashMap<String, [f32; 2]>> {
+    let block_map: FxHashMap<&str, &Image> = decoded_blocks
+        .map(|decoded| {
+            decoded
+                .tiles
+                .iter()
+                .map(|(stem, img)| (stem.as_str(), img))
+                .collect()
+        })
+        .unwrap_or_default();
+    let block_dir = decoded_blocks.map(|d| d.dir);
+
     let mut sorted: Vec<String> = jar
         .entry_names()
-        .into_iter()
+        .iter()
         .filter(|n| {
             ICON_DIRS
                 .iter()
                 .any(|(dir, _)| icon_key(n, dir, "").is_some())
         })
+        .cloned()
         .collect();
     sorted.sort();
     let cols = size / CELL;
     let rows = (size - top) / CELL;
+    let max_icons = (cols * rows) as usize;
     let mut icons = HashMap::new();
-    let mut index = 0u32;
+    let mut pending_raw: Vec<(usize, String, Vec<u8>)> = Vec::new();
+    let mut entries: Vec<(String, Option<&Image>)> =
+        Vec::with_capacity(sorted.len().min(max_icons));
+
     for name in &sorted {
         let Some(key) = ICON_DIRS
             .iter()
@@ -122,29 +142,77 @@ pub fn place_icons(
         else {
             continue;
         };
-        if index >= cols * rows {
+        if entries.len() >= max_icons {
             log::warn!("gui atlas full, skipping icon {key}");
             break;
         }
-        let image = match crate::decode_png(&jar.read(name)?) {
-            Ok(image) if image.width > 0 && image.height >= image.width => image,
-            Ok(_) => continue,
-            Err(e) => {
-                log::warn!("skipping icon {name}: {e}");
-                continue;
-            }
+        let cached = block_dir
+            .and_then(|dir| name.strip_prefix(dir))
+            .and_then(|rest| rest.strip_suffix(".png"))
+            .and_then(|stem| block_map.get(stem).copied());
+        let slot = entries.len();
+        if cached.is_some() {
+            entries.push((key, cached));
+        } else {
+            let bytes = jar.read(name)?;
+            pending_raw.push((slot, name.clone(), bytes));
+            entries.push((key, None));
+        }
+    }
+
+    let decoded_raw: Vec<(usize, Option<Image>)> = pending_raw
+        .into_par_iter()
+        .map(|(slot, name, bytes)| {
+            let img = match crate::decode_png(&bytes) {
+                Ok(image) if image.width > 0 && image.height >= image.width => Some(image),
+                Ok(_) => None,
+                Err(e) => {
+                    log::warn!("skipping icon {name}: {e}");
+                    None
+                }
+            };
+            (slot, img)
+        })
+        .collect();
+    let mut decoded_slots: Vec<Option<Image>> = vec![None; entries.len()];
+    for (slot, img) in decoded_raw {
+        decoded_slots[slot] = img;
+    }
+
+    let mut animated_sources: [Option<Image>; ANIMATED_ICONS.len()] = [None, None];
+    let mut index = 0u32;
+    for (slot, (key, cached)) in entries.iter().enumerate() {
+        let img = cached.or(decoded_slots[slot].as_ref());
+        let Some(image) = img else {
+            continue;
         };
+        if image.width == 0 || image.height < image.width {
+            continue;
+        }
+        if let Some(pos) = ANIMATED_ICONS
+            .iter()
+            .position(|stem| key.strip_prefix("items/") == Some(*stem))
+        {
+            animated_sources[pos] = Some((*image).clone());
+        }
         let x0 = (index % cols) * CELL;
         let y0 = top + (index / cols) * CELL;
-        blit_padded(rgba, size, &image, x0, y0);
-        icons.insert(key, [(x0 + 1) as f32, (y0 + 1) as f32]);
+        blit_padded(rgba, size, image, x0, y0);
+        icons.insert(key.clone(), [(x0 + 1) as f32, (y0 + 1) as f32]);
         index += 1;
     }
-    for stem in ANIMATED_ICONS {
-        let path = format!("assets/minecraft/textures/items/{stem}.png");
-        let Ok(bytes) = jar.read(&path) else { continue };
-        let Ok(image) = crate::decode_png(&bytes) else {
-            continue;
+
+    for (pos, stem) in ANIMATED_ICONS.iter().enumerate() {
+        let image = match animated_sources[pos].take() {
+            Some(img) => img,
+            None => {
+                let path = format!("assets/minecraft/textures/items/{stem}.png");
+                let Ok(bytes) = jar.read(&path) else { continue };
+                let Ok(image) = crate::decode_png(&bytes) else {
+                    continue;
+                };
+                image
+            }
         };
         if image.width == 0 || image.rgba.len() != (image.width * image.height * 4) as usize {
             continue;
@@ -213,8 +281,9 @@ impl VersionJar {
             .collect();
         let mut models = HashMap::new();
         let mut held = HashMap::new();
+        let mut json_cache: FxHashMap<String, Arc<Value>> = FxHashMap::default();
         for name in names {
-            match self.bake_item(&name, icons, atlas, atlas_size) {
+            match self.bake_item(&name, icons, atlas, atlas_size, &mut json_cache) {
                 Ok(Some((model, hand))) => {
                     held.insert(name.clone(), hand);
                     models.insert(name, model);
@@ -226,10 +295,21 @@ impl VersionJar {
         ItemModels { models, held }
     }
 
-    fn model_json(&mut self, path: &str) -> Result<Value> {
+    fn model_json_cached(
+        &mut self,
+        path: &str,
+        cache: &mut FxHashMap<String, Arc<Value>>,
+    ) -> Result<Arc<Value>> {
+        if let Some(cached) = cache.get(path) {
+            return Ok(Arc::clone(cached));
+        }
         let bytes = self.read(&format!("assets/minecraft/models/{path}.json"))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| crate::Error::UnsupportedImage(format!("{path}: {e}")))
+        let parsed: Arc<Value> = Arc::new(
+            serde_json::from_slice(&bytes)
+                .map_err(|e| crate::Error::UnsupportedImage(format!("{path}: {e}")))?,
+        );
+        cache.insert(path.to_string(), Arc::clone(&parsed));
+        Ok(parsed)
     }
 
     fn bake_item(
@@ -238,8 +318,9 @@ impl VersionJar {
         icons: &HashMap<String, [f32; 2]>,
         atlas: &[u8],
         atlas_size: u32,
+        json_cache: &mut FxHashMap<String, Arc<Value>>,
     ) -> Result<Option<(ItemModel, HeldModel)>> {
-        let mut chain = vec![self.model_json(&format!("item/{name}"))?];
+        let mut chain = vec![self.model_json_cached(&format!("item/{name}"), json_cache)?];
         let mut generated = false;
         while chain.len() < MAX_PARENTS {
             let Some(parent) = chain
@@ -256,7 +337,7 @@ impl VersionJar {
                     break;
                 }
                 "builtin/entity" => return Ok(None),
-                path => chain.push(self.model_json(path)?),
+                path => chain.push(self.model_json_cached(path, json_cache)?),
             }
         }
         let textures = merged_textures(&chain);
@@ -323,7 +404,7 @@ impl VersionJar {
     }
 }
 
-fn merged_textures(chain: &[Value]) -> HashMap<String, String> {
+fn merged_textures(chain: &[Arc<Value>]) -> HashMap<String, String> {
     let mut textures = HashMap::new();
     for model in chain.iter().rev() {
         if let Some(map) = model.get("textures").and_then(Value::as_object) {

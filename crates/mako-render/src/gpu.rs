@@ -2193,7 +2193,12 @@ impl Renderer {
             );
         }
         if let Some(blur) = blur {
-            blur.draw(&mut encoder, view, full_blur);
+            blur.draw(
+                &mut encoder,
+                view,
+                full_blur,
+                self.blur_regions && self.ui.has_blur(),
+            );
         }
         let timer = &self.gpu_timer;
         if post {

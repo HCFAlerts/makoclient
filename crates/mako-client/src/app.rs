@@ -679,7 +679,7 @@ fn set_footprint(renderer: &mut Renderer, footprint: Option<&Image>) {
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<_> {
         let mut jar = version(Vec::new())?;
-        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let (mut gui, icons) = gui_assets(&mut jar, None, None, None)?;
         let skins = jar.default_skins()?;
         heads::paste(&mut gui, &skins.0, &skins.1);
         Ok((gui, icons))
@@ -693,8 +693,13 @@ pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     }
 }
 
-fn gui_assets(jar: &mut VersionJar) -> mako_assets::Result<(Vec<u8>, ItemIcons)> {
-    let mut atlas = jar.gui_atlas()?;
+fn gui_assets(
+    jar: &mut VersionJar,
+    decoded_blocks: Option<&mako_assets::DecodedBlocks>,
+    grass_map: Option<&Image>,
+    foliage_map: Option<&Image>,
+) -> mako_assets::Result<(Vec<u8>, ItemIcons)> {
+    let mut atlas = jar.gui_atlas_with(decoded_blocks, grass_map, foliage_map)?;
     let mut models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
     let tile_items = jar.tile_item_models(&mut atlas.image.rgba, &mut models);
     log::info!("added {tile_items} tile entity item models");
@@ -718,6 +723,11 @@ struct ClientAssets {
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
     pack_sky: Vec<mako_render::custom_sky::PackLayer>,
+    mobs: Vec<Option<Image>>,
+    glint: Option<Image>,
+    map_art: Option<[Image; 3]>,
+    shadow: Option<Image>,
+    panorama: Option<[Image; 6]>,
 }
 
 impl ClientAssets {
@@ -725,16 +735,34 @@ impl ClientAssets {
         let mut jar = version(packs.clone())?;
         let unicode = crate::unicode_font::UnicodeFont::open(packs);
         crate::startup::mark("assets: jar and fonts opened");
-        let atlas = if checker {
-            checker_atlas()
+        let (decoded_blocks, atlas, colormaps) = if checker {
+            (None, checker_atlas(), None)
         } else {
             mako_render::block_models::install_from_jar(&mut jar);
-            mako_render::biome_colors::install_from_jar(&mut jar);
+            let colormaps = match jar.biome_colormaps() {
+                Ok((grass, foliage)) => {
+                    mako_render::biome_colors::install_from_images(&grass, &foliage);
+                    Some((grass, foliage))
+                }
+                Err(error) => {
+                    log::warn!(
+                        "cannot load the biome colour maps, plains colours are used: {error}"
+                    );
+                    None
+                }
+            };
             crate::startup::mark("assets: block models read");
-            jar.block_atlas()?
+            let decoded = jar.decode_block_textures()?;
+            let atlas = jar.block_atlas_from(&decoded)?;
+            (Some(decoded), atlas, colormaps)
         };
         crate::startup::mark("assets: block atlas packed");
-        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let (grass_map, foliage_map) = match &colormaps {
+            Some((grass, foliage)) => (Some(grass), Some(foliage)),
+            None => (None, None),
+        };
+        let (mut gui, icons) =
+            gui_assets(&mut jar, decoded_blocks.as_ref(), grass_map, foliage_map)?;
         crate::startup::mark("assets: gui atlas and item models built");
         let skins = jar.default_skins()?;
         heads::paste(&mut gui, &skins.0, &skins.1);
@@ -765,7 +793,12 @@ impl ClientAssets {
             None
         } else {
             jar.particle_sheet()
-                .map(|sheet| (sheet, jar.block_animations(&atlas)))
+                .map(|sheet| {
+                    (
+                        sheet,
+                        jar.block_animations_from(&atlas, decoded_blocks.as_ref()),
+                    )
+                })
                 .map_err(|e| log::warn!("cannot load 1.8.9 particle and animation data: {e}"))
                 .ok()
         };
@@ -776,7 +809,22 @@ impl ClientAssets {
                 .map_err(|e| log::warn!("cannot load the 1.8.9 footprint texture: {e}"))
                 .ok()
         };
-        crate::startup::mark("assets: particles and animations read");
+        let mobs = jar.mob_textures();
+        let glint = jar.glint_texture();
+        let map_art = jar.map_art();
+        let shadow = jar
+            .shadow_texture()
+            .map_err(|e| {
+                log::warn!("cannot load the 1.8.9 shadow texture, shadows are not drawn: {e}")
+            })
+            .ok();
+        let panorama = jar
+            .panorama_textures()
+            .map_err(|e| {
+                log::warn!("cannot load 1.8.9 panorama textures, the theme wallpaper is used: {e}")
+            })
+            .ok();
+        crate::startup::mark("assets: particles, animations and extra textures read");
         Ok(Self {
             atlas,
             gui,
@@ -793,6 +841,11 @@ impl ClientAssets {
             particles,
             footprint,
             pack_sky,
+            mobs,
+            glint,
+            map_art,
+            shadow,
+            panorama,
         })
     }
 
@@ -800,7 +853,14 @@ impl ClientAssets {
         self,
         renderer: &mut Renderer,
         skin_cache: Arc<Skins>,
-    ) -> (BitmapFont, Arc<ItemIcons>, Arc<Translations>, bool) {
+    ) -> (
+        BitmapFont,
+        Arc<ItemIcons>,
+        Arc<Translations>,
+        bool,
+        bool,
+        bool,
+    ) {
         renderer.set_gui_atlas(&self.gui);
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
         renderer.set_sky_textures(&self.sky.0, &self.sky.1);
@@ -828,13 +888,51 @@ impl ClientAssets {
             renderer.set_block_animations(mako_assets::Animator::new(animations));
         }
         set_footprint(renderer, self.footprint.as_ref());
+        if let Some(glint) = &self.glint {
+            renderer.set_glint_texture(glint);
+        }
+        if let Some(art) = &self.map_art {
+            renderer.set_map_art(art);
+        }
+        renderer.set_mob_textures(&self.mobs);
+        let mobs_loaded = self.mobs.iter().any(Option::is_some);
+        if let Some(shadow) = &self.shadow {
+            renderer.set_shadow_texture(shadow);
+        }
+        let panorama_loaded = self
+            .panorama
+            .as_ref()
+            .is_some_and(|faces| renderer.set_panorama_textures(faces));
         (
             BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
             Arc::new(self.icons.with_skins(skin_cache)),
             Arc::new(self.lang),
             skins,
+            mobs_loaded,
+            panorama_loaded,
         )
     }
+}
+
+fn open_selected_packs(names: &[String]) -> Vec<ResourcePack> {
+    let Ok(dir) = MinecraftDir::locate() else {
+        return Vec::new();
+    };
+    let pack_dir = dir.resource_pack_dir();
+    names
+        .iter()
+        .rev()
+        .filter(|name| {
+            !name.is_empty() && *name != "." && *name != ".." && !name.contains(['/', '\\', '\0'])
+        })
+        .filter_map(|name| match ResourcePack::open(&pack_dir.join(name)) {
+            Ok(pack) => Some(pack),
+            Err(error) => {
+                log::warn!("cannot open selected resource pack {name}: {error}");
+                None
+            }
+        })
+        .collect()
 }
 
 fn selected_packs(inventory: &[ResourcePack], names: &[String]) -> Vec<ResourcePack> {
@@ -1026,19 +1124,19 @@ fn object_drawn(kind: EntityKind) -> bool {
 }
 
 pub fn load_mobs(renderer: &Renderer) -> bool {
-    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.mob_textures()) };
+    let load = || -> Result<_> {
+        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
+        let textures = jar.mob_textures();
+        let glint = jar.glint_texture();
+        let art = jar.map_art();
+        Ok((textures, glint, art))
+    };
     match load() {
-        Ok(textures) => {
-            if let Ok(dir) = MinecraftDir::locate()
-                && let Ok(mut jar) = dir.version("1.8.9")
-                && let Some(glint) = jar.glint_texture()
-            {
+        Ok((textures, glint, art)) => {
+            if let Some(glint) = glint {
                 renderer.set_glint_texture(&glint);
             }
-            if let Ok(dir) = MinecraftDir::locate()
-                && let Ok(mut jar) = dir.version("1.8.9")
-                && let Some(art) = jar.map_art()
-            {
+            if let Some(art) = art {
                 renderer.set_map_art(&art);
             }
             renderer.set_mob_textures(&textures);
@@ -1079,7 +1177,7 @@ fn load_game_assets(names: &[String], checker: bool, code: &str) -> LoadedAssets
     let mut local_packs = if names.is_empty() {
         Vec::new()
     } else {
-        selected_packs(&pack_inventory(), names)
+        open_selected_packs(names)
     };
     let assets = ClientAssets::load(local_packs.clone(), checker, code).or_else(|error| {
         if local_packs.is_empty() {
@@ -1533,22 +1631,12 @@ impl App {
                 if !self.options.checker {
                     load_particle_assets(&mut renderer, atlas);
                 }
+                self.mobs_loaded = load_mobs(&renderer);
+                load_shadow_texture(&mut renderer);
+                self.panorama_loaded = load_panorama_textures(&mut renderer);
             }
         }
         crate::startup::mark("client assets uploaded");
-        self.mobs_loaded = load_mobs(&renderer);
-        load_shadow_texture(&mut renderer);
-        self.options_menu.set_languages(
-            crate::language::available_languages()
-                .into_iter()
-                .map(|info| {
-                    let display = info.display();
-                    (info.code, display)
-                })
-                .collect(),
-        );
-        self.panorama_loaded = load_panorama_textures(&mut renderer);
-        crate::startup::mark("extra textures loaded");
         if let Some(target) = self.options.connect.clone() {
             let address = format!("{}:{}", target.host, target.port);
             self.menu.set_connected_server(&address);
@@ -1572,8 +1660,14 @@ impl App {
     }
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
-        (self.font, self.item_icons, self.lang, self.skins_loaded) =
-            assets.apply(renderer, self.skins.clone());
+        (
+            self.font,
+            self.item_icons,
+            self.lang,
+            self.skins_loaded,
+            self.mobs_loaded,
+            self.panorama_loaded,
+        ) = assets.apply(renderer, self.skins.clone());
         self.particles.set_items(self.item_icons.clone());
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
@@ -1598,7 +1692,6 @@ impl App {
             self.particles
                 .set_tiles(mako_render::BlockTiles::new(&assets.atlas));
             self.tile_view = TileView::load(&assets.atlas, &gfx.renderer);
-            self.mobs_loaded = load_mobs(&gfx.renderer);
             self.apply_assets(assets, &mut gfx.renderer);
             self.reload_pack_audio(packs);
         }
@@ -3314,9 +3407,7 @@ impl App {
                         survival.set_difficulty(difficulty);
                         survival.set_thundering(thundering);
                         mobs.tick(world, player, survival, &mut blasted);
-                        for [x, y, z] in blasted {
-                            world.relight_block(x, y, z, broken);
-                        }
+                        world.relight_blocks(&blasted, broken);
                     }
                     if let Some(ticks) = block_ticks {
                         ticks.set_difficulty(difficulty);
@@ -3422,9 +3513,7 @@ impl App {
                                 BURP_PITCH,
                             );
                         }
-                        for [x, y, z] in changed {
-                            world.relight_block(x, y, z, broken);
-                        }
+                        world.relight_blocks(&changed, broken);
                     }
                     let own = [player.x, player.y, player.z];
                     for effect in clicker.drain_particles() {
@@ -4132,6 +4221,17 @@ impl App {
             self.hud
                 .set_chat_settings(ChatSettings::new(&self.game_options, self.mods.ui.chat));
             self.send_client_settings();
+        }
+        if self.options_menu.needs_languages() {
+            self.options_menu.set_languages(
+                crate::language::available_languages()
+                    .into_iter()
+                    .map(|info| {
+                        let display = info.display();
+                        (info.code, display)
+                    })
+                    .collect(),
+            );
         }
         if outcome.language {
             self.reload_language();

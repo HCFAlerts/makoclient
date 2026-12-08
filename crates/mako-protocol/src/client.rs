@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
@@ -7,6 +6,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use rustc_hash::FxHashSet;
 
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
@@ -18,7 +19,7 @@ use crate::chunk::has_sky_light;
 use crate::codec::write_string;
 use crate::crypto::{self, CipherReader, CipherWriter};
 use crate::error::{Error, Result};
-use crate::frame::FrameCodec;
+use crate::frame::{FrameCodec, FrameScratch};
 use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
@@ -74,8 +75,8 @@ pub enum ServerEvent {
         pitch: f32,
         flags: u8,
     },
-    ChunkLoaded(ColumnPos, Column),
-    ChunkUpdated(ColumnPos, Column),
+    ChunkLoaded(ColumnPos, Box<Column>),
+    ChunkUpdated(ColumnPos, Box<Column>),
     ChunkUnloaded(ColumnPos),
     BlockChanged {
         x: i32,
@@ -184,7 +185,7 @@ pub enum ServerEvent {
     },
     EntitySpawned {
         id: i32,
-        entity: Entity,
+        entity: Box<Entity>,
     },
     EntityMoved {
         id: i32,
@@ -645,7 +646,7 @@ fn connect(
     stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
 
-    let mut reader = CipherReader::new(BufReader::new(stream.try_clone()?));
+    let mut reader = CipherReader::new(BufReader::with_capacity(64 * 1024, stream.try_clone()?));
     let mut login_stream = CipherWriter::new(stream.try_clone()?);
     let mut codec = FrameCodec::new();
 
@@ -732,9 +733,10 @@ fn connect(
                 events: event_tx,
                 shared: Arc::clone(&shared),
                 dimension: 0,
-                bosses: HashSet::new(),
+                bosses: FxHashSet::default(),
                 recorder,
                 world_start: WorldStart::default(),
+                read_scratch: FrameScratch::new(),
             };
             move || ctx.run()
         })?;
@@ -770,21 +772,43 @@ fn error_reason(error: &Error) -> String {
     }
 }
 
+const WRITE_BATCH_BYTES: usize = 16 * 1024;
+
 fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
-    let mut buf = Vec::new();
-    while let Ok(message) = rx.recv() {
-        match message {
-            Outgoing::Packet(payload) => {
-                buf.clear();
-                if codec.encode(&payload, &mut buf).is_err() {
-                    continue;
+    let mut buf = Vec::with_capacity(4096);
+    let mut scratch = FrameScratch::new();
+    while let Ok(first) = rx.recv() {
+        buf.clear();
+        let mut stop = false;
+        let mut next = Some(first);
+        while let Some(message) = next.take() {
+            match message {
+                Outgoing::Packet(payload) => {
+                    let _ = codec.encode_with(&payload, &mut buf, &mut scratch);
+                    if buf.len() < WRITE_BATCH_BYTES {
+                        next = rx.try_recv().ok();
+                    }
                 }
-                if stream.write_all(&buf).is_err() {
+                Outgoing::Compression(threshold) => {
+                    if !buf.is_empty() && stream.write_all(&buf).is_err() {
+                        stop = true;
+                        break;
+                    }
+                    buf.clear();
+                    codec.set_compression(threshold);
+                    next = rx.try_recv().ok();
+                }
+                Outgoing::Shutdown => {
+                    stop = true;
                     break;
                 }
             }
-            Outgoing::Compression(threshold) => codec.set_compression(threshold),
-            Outgoing::Shutdown => break,
+        }
+        if !buf.is_empty() && stream.write_all(&buf).is_err() {
+            break;
+        }
+        if stop {
+            break;
         }
     }
     let _ = stream.get_ref().shutdown(Shutdown::Both);
@@ -797,9 +821,10 @@ struct ReadLoop {
     events: Sender<ServerEvent>,
     shared: Arc<Shared>,
     dimension: i32,
-    bosses: HashSet<i32>,
+    bosses: FxHashSet<i32>,
     recorder: Option<Recorder>,
     world_start: WorldStart,
+    read_scratch: FrameScratch,
 }
 
 #[derive(Default)]
@@ -843,18 +868,20 @@ impl ReadLoop {
 
     fn pump(&mut self) -> Result<Option<String>> {
         loop {
-            let payload = self.codec.read_frame(&mut self.reader)?;
+            self.codec
+                .read_frame_into(&mut self.reader, &mut self.read_scratch)?;
+            let payload = self.read_scratch.payload();
             if let Some(next) = self.shared.take_recorder() {
                 if let Some(recorder) = &next {
                     self.world_start.replay_into(recorder);
                 }
                 self.recorder = next;
             }
-            self.world_start.note(&payload);
+            self.world_start.note(payload);
             if let Some(recorder) = &self.recorder {
-                recorder.record(&payload);
+                recorder.record(payload);
             }
-            let packet = ClientboundPacket::decode(&payload)?;
+            let packet = ClientboundPacket::decode(payload)?;
             if let Some(reason) = self.handle(packet)? {
                 return Ok(Some(reason));
             }
@@ -973,7 +1000,7 @@ impl ReadLoop {
                 if p.is_unload() {
                     self.emit(ServerEvent::ChunkUnloaded(pos))?;
                 } else {
-                    let column = p.column(has_sky_light(self.dimension))?;
+                    let column = Box::new(p.column(has_sky_light(self.dimension))?);
                     if p.ground_up {
                         self.emit(ServerEvent::ChunkLoaded(pos, column))?;
                     } else {
@@ -983,7 +1010,7 @@ impl ReadLoop {
             }
             ClientboundPacket::MapChunkBulk(p) => {
                 for (pos, column) in p.columns()? {
-                    self.emit(ServerEvent::ChunkLoaded(pos, column))?;
+                    self.emit(ServerEvent::ChunkLoaded(pos, Box::new(column)))?;
                 }
             }
             ClientboundPacket::MultiBlockChange(p) => {
@@ -1078,7 +1105,7 @@ impl ReadLoop {
                 }
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
-                    entity,
+                    entity: Box::new(entity),
                 })?;
                 if let Ok(entries) = metadata_entries(&p.metadata)
                     && !entries.is_empty()
@@ -1102,7 +1129,7 @@ impl ReadLoop {
                 entity.velocity = p.velocity.unwrap_or_default();
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
-                    entity,
+                    entity: Box::new(entity),
                 })?;
             }
             ClientboundPacket::SpawnPainting(p) => {
@@ -1114,7 +1141,7 @@ impl ReadLoop {
                     };
                     self.emit(ServerEvent::EntitySpawned {
                         id: p.entity_id,
-                        entity: Entity::new(
+                        entity: Box::new(Entity::new(
                             EntityKind::Painting {
                                 motive,
                                 direction: p.direction & 3,
@@ -1122,13 +1149,18 @@ impl ReadLoop {
                             pos,
                             0,
                             0,
-                        ),
+                        )),
                     })?;
                 }
             }
             ClientboundPacket::SpawnExperienceOrb(p) => self.emit(ServerEvent::EntitySpawned {
                 id: p.entity_id,
-                entity: Entity::new(EntityKind::XpOrb { count: p.count }, p.pos, 0, 0),
+                entity: Box::new(Entity::new(
+                    EntityKind::XpOrb { count: p.count },
+                    p.pos,
+                    0,
+                    0,
+                )),
             })?,
             ClientboundPacket::SpawnMob(p) => {
                 let mut entity = Entity::new(spawned_mob_kind(p.kind), p.pos, p.yaw, p.pitch);
@@ -1136,7 +1168,7 @@ impl ReadLoop {
                 entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
-                    entity,
+                    entity: Box::new(entity),
                 })?;
                 if let Ok(entries) = metadata_entries(&p.metadata)
                     && !entries.is_empty()
@@ -2408,7 +2440,7 @@ mod tests {
         loop {
             match expect_event(&conn) {
                 ServerEvent::EntitySpawned { id, entity } => {
-                    entities.spawn(id, entity);
+                    entities.spawn(id, *entity);
                 }
                 ServerEvent::EntityFlags { id, flags } => entities.set_flags(id, flags),
                 ServerEvent::EntityMeta { id, entries } => {

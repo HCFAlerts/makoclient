@@ -80,13 +80,22 @@ fn occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {
     var hi = vec2<f32>(-1e30);
     var nearest = 1.0;
     var behind = false;
+    let d = mx - mn;
+    let c000 = params.view_proj * vec4<f32>(mn, 1.0);
+    let dx = params.view_proj[0] * d.x;
+    let dy = params.view_proj[1] * d.y;
+    let dz = params.view_proj[2] * d.z;
     for (var i = 0u; i < 8u; i++) {
-        let corner = vec3<f32>(
-            select(mn.x, mx.x, (i & 1u) != 0u),
-            select(mn.y, mx.y, (i & 2u) != 0u),
-            select(mn.z, mx.z, (i & 4u) != 0u),
-        );
-        let clip = params.view_proj * vec4<f32>(corner, 1.0);
+        var clip = c000;
+        if (i & 1u) != 0u {
+            clip += dx;
+        }
+        if (i & 2u) != 0u {
+            clip += dy;
+        }
+        if (i & 4u) != 0u {
+            clip += dz;
+        }
         behind = behind || clip.w <= 1e-4;
         let ndc = clip.xyz / max(clip.w, 1e-4);
         lo = min(lo, ndc.xy);
@@ -229,7 +238,9 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 if seen && (params.hiz.w & 1u) != 0u
                     && occluded(mn - vec3<f32>(1.0), mx + vec3<f32>(1.0)) {
                     seen = false;
-                    atomicAdd(&counts[STAT_OCCLUDED], 1u);
+                    if (params.hiz.w & 2u) != 0u {
+                        atomicAdd(&counts[STAT_OCCLUDED], 1u);
+                    }
                 }
                 draw = seen && visible[slot] == 0u;
                 visible[slot] = select(0u, 1u, seen);
@@ -302,7 +313,9 @@ fn write(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
     let local = vec2<u32>(entry.z & 0xFFFFu, entry.z >> 16u);
     var quads = write_runs(slot, 0u, mask.x, start0 + entries[run].w + local.x, start0 + info.commands.y);
     quads += write_runs(slot, 1u, mask.y, start1 + entries[run + 1u].w + local.y, start1 + info.commands.w);
-    atomicAdd(&counts[STAT_VISIBLE], 1u);
-    atomicAdd(&counts[STAT_DRAWS], (entry.y & 0xFFFFu) + ((entry.y >> 16u) & 0x7FFFu));
-    atomicAdd(&counts[STAT_QUADS], quads);
+    if (params.hiz.w & 2u) != 0u {
+        atomicAdd(&counts[STAT_VISIBLE], 1u);
+        atomicAdd(&counts[STAT_DRAWS], (entry.y & 0xFFFFu) + ((entry.y >> 16u) & 0x7FFFu));
+        atomicAdd(&counts[STAT_QUADS], quads);
+    }
 }

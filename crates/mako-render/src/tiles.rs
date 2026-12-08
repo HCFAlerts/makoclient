@@ -177,13 +177,13 @@ impl TileRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("tiles.wgsl"));
-        let make = |label, fragment, blend, depth_write| {
+        let make = |label, vertex, fragment, blend, depth_write| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(vertex),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: VERTEX_SIZE,
@@ -216,9 +216,10 @@ impl TileRenderer {
                 cache: None,
             })
         };
-        let opaque_pipeline = make("tile entities", "fs_main", None, true);
+        let opaque_pipeline = make("tile entities", "vs_main", "fs_main", None, true);
         let beam_pipeline = make(
             "beacon beams",
+            "vs_beam",
             "fs_beam",
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,

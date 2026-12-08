@@ -671,12 +671,12 @@ impl NetSession {
                 changes.lightning.push([x as f32, y as f32, z as f32]);
             }
             ServerEvent::ChunkLoaded(pos, column) => {
-                world.insert_column(pos, column);
+                world.insert_column(pos, *column);
                 changes.dirty_columns.push(pos);
                 self.stats.chunks_loaded += 1;
             }
             ServerEvent::ChunkUpdated(pos, update) => {
-                let column = merge(world.take_column(pos), update);
+                let column = merge(world.take_column(pos), *update);
                 world.insert_column(pos, column);
                 changes.dirty_columns.push(pos);
             }
@@ -815,7 +815,7 @@ impl NetSession {
                 }
             }
             ServerEvent::EntitySpawned { id, entity } => {
-                if !world.entities.spawn(id, entity) {
+                if !world.entities.spawn(id, *entity) {
                     log::warn!("entity limit reached, ignoring entity {id}");
                 }
             }
@@ -1025,9 +1025,13 @@ impl NetSession {
                     radius,
                     blocks: blocks.clone(),
                 });
+                let mut positions = Vec::with_capacity(blocks.len());
                 for (x, y, z) in blocks {
-                    world.set_block_lit(x, y, z, BlockState::AIR, &mut changes.dirty);
+                    if world.set_block(x, y, z, BlockState::AIR).is_some() {
+                        positions.push([x, y, z]);
+                    }
                 }
+                world.relight_blocks(&positions, &mut changes.dirty);
                 changes
                     .player
                     .push(PlayerUpdate::AddMotion(player_motion.map(f64::from)));

@@ -19,6 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 flate2.workspace = true
 mako-world.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 divan.workspace = true

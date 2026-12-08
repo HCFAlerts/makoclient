@@ -1,4 +1,9 @@
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 use serde_json::Value;
+
+pub type ModelJsonCache = FxHashMap<String, Option<Arc<Value>>>;
 
 const MAX_PARENTS: usize = 16;
 const MAX_WHEN_DEPTH: usize = 8;
@@ -349,11 +354,27 @@ pub fn bake(
     read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     variant: &Variant,
 ) -> Option<BakedModel> {
-    let mut chain: Vec<Value> = Vec::new();
+    let mut cache = ModelJsonCache::default();
+    bake_cached(read, variant, &mut cache)
+}
+
+pub fn bake_cached(
+    read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    variant: &Variant,
+    cache: &mut ModelJsonCache,
+) -> Option<BakedModel> {
+    let mut chain: Vec<Arc<Value>> = Vec::new();
     let mut path = normalize_model_path(&variant.model, true)?;
     while chain.len() < MAX_PARENTS {
-        let bytes = read(&model_path(&path))?;
-        let json: Value = serde_json::from_slice(&bytes).ok()?;
+        let json = if let Some(cached) = cache.get(&path) {
+            cached.as_ref()?.clone()
+        } else {
+            let parsed = read(&model_path(&path))
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .map(Arc::new);
+            cache.insert(path.clone(), parsed.clone());
+            parsed?
+        };
         let parent = json
             .get("parent")
             .and_then(Value::as_str)
@@ -400,12 +421,21 @@ pub fn bake_variants(
     read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     variants: &[&Variant],
 ) -> Option<BakedModel> {
+    let mut cache = ModelJsonCache::default();
+    bake_variants_cached(read, variants, &mut cache)
+}
+
+pub fn bake_variants_cached(
+    read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    variants: &[&Variant],
+    cache: &mut ModelJsonCache,
+) -> Option<BakedModel> {
     let mut quads = Vec::new();
     let mut ambient_occlusion = None;
     let mut particle = None;
     let mut any = false;
     for variant in variants {
-        let Some(baked) = bake(read, variant) else {
+        let Some(baked) = bake_cached(read, variant, cache) else {
             continue;
         };
         any = true;
