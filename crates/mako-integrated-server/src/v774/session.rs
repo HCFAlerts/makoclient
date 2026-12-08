@@ -1,15 +1,22 @@
+use std::collections::HashSet;
+
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
 use mako_protocol::packet::{Handshake, NextState, Packet, packet_id};
 use mako_protocol::v774::PROTOCOL;
+use mako_protocol::v774::chunk::UnloadChunk;
 use mako_protocol::v774::configuration::KnownPack;
 use mako_protocol::v774::configuration::clientbound as cfg_cb;
 use mako_protocol::v774::configuration::serverbound as cfg_sb;
 use mako_protocol::v774::login::{LoginAcknowledged, LoginStart, LoginSuccess};
+use mako_protocol::v774::play::clientbound as play_cb;
+use mako_protocol::v774::play::serverbound as play_sb;
+use mako_protocol::v774::play::{BlockPos, GlobalPos, SpawnInfo};
 use mako_world_v774::Dimension;
 use thiserror::Error;
 
 use super::registries;
+use super::world::FlatWorld;
 
 const BRAND_CHANNEL: &str = "minecraft:brand";
 const MAX_BRAND_CHARS: usize = 256;
@@ -17,6 +24,11 @@ const FEATURE_VANILLA: &str = "minecraft:vanilla";
 const CORE_PACK_NAMESPACE: &str = "minecraft";
 const CORE_PACK_ID: &str = "core";
 const GAME_VERSION: &str = "1.21.11";
+const GAME_MODE_CREATIVE: i8 = 1;
+const PREVIOUS_GAME_MODE_NONE: u8 = 255;
+const ABILITIES_CREATIVE: i8 = 0x0d;
+const GAME_EVENT_WAIT_FOR_CHUNKS: u8 = 13;
+const MAX_COORDINATE: f64 = 3.0e7;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -36,6 +48,8 @@ pub enum SessionError {
 pub struct ServerConfig {
     pub brand: String,
     pub dimension: Dimension,
+    pub view_distance: i32,
+    pub place_state: u32,
 }
 
 impl Default for ServerConfig {
@@ -43,6 +57,8 @@ impl Default for ServerConfig {
         Self {
             brand: "mako".into(),
             dimension: Dimension::OVERWORLD,
+            view_distance: 8,
+            place_state: 1,
         }
     }
 }
@@ -96,6 +112,12 @@ pub struct Session {
     name: String,
     client_view_distance: i8,
     client_brand: Option<String>,
+    entity_id: i32,
+    position: [f64; 3],
+    center: (i32, i32),
+    radius: i32,
+    loaded: HashSet<(i32, i32)>,
+    next_teleport: i32,
 }
 
 impl Session {
@@ -107,6 +129,12 @@ impl Session {
             name: String::new(),
             client_view_distance: 8,
             client_brand: None,
+            entity_id: 1,
+            position: [0.0; 3],
+            center: (0, 0),
+            radius: 0,
+            loaded: HashSet::new(),
+            next_teleport: 1,
         }
     }
 
@@ -133,14 +161,27 @@ impl Session {
         }
     }
 
-    pub fn handle(&mut self, payload: &[u8], out: &mut Output) -> Result<(), SessionError> {
+    pub fn position(&self) -> [f64; 3] {
+        self.position
+    }
+
+    pub fn loaded_chunks(&self) -> usize {
+        self.loaded.len()
+    }
+
+    pub fn handle(
+        &mut self,
+        payload: &[u8],
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
         let id = packet_id(payload)?;
         match self.phase {
             Phase::Handshake => self.handshake(id, payload),
             Phase::Login => self.login(id, payload, out),
             Phase::AwaitLoginAcknowledged => self.login_acknowledged(id, payload, out),
-            Phase::Configuration => self.configuration(id, payload, out),
-            Phase::Play => Ok(()),
+            Phase::Configuration => self.configuration(id, payload, world, out),
+            Phase::Play => self.play(id, payload, world, out),
             Phase::Closed => Err(SessionError::Closed),
         }
     }
@@ -213,6 +254,7 @@ impl Session {
         &mut self,
         id: i32,
         payload: &[u8],
+        world: &mut FlatWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         match id {
@@ -242,10 +284,195 @@ impl Session {
             cfg_sb::AcknowledgeFinishConfiguration::ID => {
                 cfg_sb::AcknowledgeFinishConfiguration::decode(payload)?;
                 self.phase = Phase::Play;
-                Ok(())
+                self.enter_play(world, out)
             }
             cfg_sb::KeepAlive::ID | cfg_sb::Pong::ID | cfg_sb::ResourcePackResponse::ID => Ok(()),
             _ => Err(self.unexpected(id)),
+        }
+    }
+
+    fn enter_play(&mut self, world: &mut FlatWorld, out: &mut Output) -> Result<(), SessionError> {
+        let dimension = self.config.dimension;
+        let client = i32::from(self.client_view_distance).max(2);
+        self.radius = self.config.view_distance.clamp(2, 32).min(client);
+        let surface = world.surface_y();
+        self.position = [0.5, f64::from(surface), 0.5];
+        self.center = (0, 0);
+        out.send(&play_cb::Login {
+            entity_id: self.entity_id,
+            hardcore: false,
+            world_names: vec![registries::OVERWORLD.into()],
+            max_players: 20,
+            view_distance: self.radius,
+            simulation_distance: self.radius,
+            reduced_debug_info: false,
+            respawn_screen: true,
+            limited_crafting: false,
+            spawn: SpawnInfo {
+                dimension_type: 0,
+                dimension: registries::OVERWORLD.into(),
+                hashed_seed: 0,
+                game_mode: GAME_MODE_CREATIVE,
+                previous_game_mode: PREVIOUS_GAME_MODE_NONE,
+                debug: false,
+                flat: true,
+                death: None,
+                portal_cooldown: 0,
+                sea_level: dimension.min_y + 63,
+            },
+            enforces_secure_chat: false,
+        })?;
+        out.send(&play_cb::PlayerAbilities {
+            flags: ABILITIES_CREATIVE,
+            flying_speed: 0.05,
+            walking_speed: 0.1,
+        })?;
+        out.send(&play_cb::SetDefaultSpawnPosition {
+            global_pos: GlobalPos {
+                dimension: registries::OVERWORLD.into(),
+                position: BlockPos {
+                    x: 0,
+                    y: surface,
+                    z: 0,
+                }
+                .to_packed(),
+            },
+            yaw: 0.0,
+            pitch: 0.0,
+        })?;
+        out.send(&play_cb::UpdateTime {
+            world_age: 0,
+            time_of_day: 6000,
+            tick_day_time: false,
+        })?;
+        self.send_position(out)?;
+        out.send(&play_cb::GameEvent {
+            reason: GAME_EVENT_WAIT_FOR_CHUNKS,
+            value: 0.0,
+        })?;
+        out.send(&play_cb::SetChunkCacheCenter {
+            chunk_x: self.center.0,
+            chunk_z: self.center.1,
+        })?;
+        out.send(&play_cb::SetChunkCacheRadius {
+            view_distance: self.radius,
+        })?;
+        self.stream_chunks(world, out)
+    }
+
+    fn send_position(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        let teleport_id = self.next_teleport;
+        self.next_teleport += 1;
+        out.send(&play_cb::SyncPosition {
+            teleport_id,
+            position: self.position,
+            motion: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relative: 0,
+        })
+    }
+
+    fn stream_chunks(
+        &mut self,
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let (cx, cz) = self.center;
+        let r = self.radius;
+        let mut wanted = Vec::new();
+        for dx in -r..=r {
+            for dz in -r..=r {
+                wanted.push((cx + dx, cz + dz));
+            }
+        }
+        wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
+        let wanted_set: HashSet<(i32, i32)> = wanted.iter().copied().collect();
+        let mut stale: Vec<(i32, i32)> = self
+            .loaded
+            .iter()
+            .copied()
+            .filter(|c| !wanted_set.contains(c))
+            .collect();
+        stale.sort_unstable();
+        for (x, z) in stale {
+            self.loaded.remove(&(x, z));
+            out.send(&UnloadChunk { x, z })?;
+        }
+        let fresh: Vec<(i32, i32)> = wanted
+            .into_iter()
+            .filter(|c| !self.loaded.contains(c))
+            .collect();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        out.send(&play_cb::ChunkBatchStart)?;
+        for &(x, z) in &fresh {
+            out.send(&world.chunk_packet(x, z))?;
+            self.loaded.insert((x, z));
+        }
+        out.send(&play_cb::ChunkBatchFinished {
+            size: fresh.len() as i32,
+        })
+    }
+
+    fn moved(
+        &mut self,
+        position: [f64; 3],
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if !position
+            .iter()
+            .all(|v| v.is_finite() && v.abs() < MAX_COORDINATE)
+        {
+            return Ok(());
+        }
+        self.position = position;
+        let center = (
+            (position[0].floor() as i32) >> 4,
+            (position[2].floor() as i32) >> 4,
+        );
+        if center != self.center {
+            self.center = center;
+            out.send(&play_cb::SetChunkCacheCenter {
+                chunk_x: center.0,
+                chunk_z: center.1,
+            })?;
+            self.stream_chunks(world, out)?;
+        }
+        Ok(())
+    }
+
+    fn play(
+        &mut self,
+        id: i32,
+        payload: &[u8],
+        world: &mut FlatWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        match id {
+            play_sb::MovePlayerPos::ID => {
+                let m = play_sb::MovePlayerPos::decode(payload)?;
+                self.moved([m.x, m.y, m.z], world, out)
+            }
+            play_sb::MovePlayerPosRot::ID => {
+                let m = play_sb::MovePlayerPosRot::decode(payload)?;
+                self.moved([m.x, m.y, m.z], world, out)
+            }
+            play_sb::ConfirmTeleport::ID => {
+                play_sb::ConfirmTeleport::decode(payload)?;
+                Ok(())
+            }
+            play_sb::ChunkBatchReceived::ID => {
+                play_sb::ChunkBatchReceived::decode(payload)?;
+                Ok(())
+            }
+            play_sb::KeepAlive::ID => {
+                play_sb::KeepAlive::decode(payload)?;
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -253,9 +480,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mako_protocol::v774::login::LoginStart;
+    use mako_protocol::v774::chunk::ChunkData;
+    use mako_world_v774::World;
+
+    use crate::v774::world::FlatBlocks;
 
     const UUID: u128 = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+
+    fn world() -> FlatWorld {
+        FlatWorld::classic(FlatBlocks::default())
+    }
 
     fn handshake(protocol: i32, next: NextState) -> Vec<u8> {
         Handshake {
@@ -268,28 +502,50 @@ mod tests {
         .unwrap()
     }
 
-    fn start(session: &mut Session, out: &mut Output) {
+    fn feed(session: &mut Session, world: &mut FlatWorld, packet: &impl Packet) -> Output {
+        let mut out = Output::default();
         session
-            .handle(&handshake(774, NextState::Login), out)
+            .handle(&packet.encode().unwrap(), world, &mut out)
             .unwrap();
+        out
+    }
+
+    fn ids(out: &Output) -> Vec<i32> {
+        out.own.iter().map(|p| packet_id(p).unwrap()).collect()
+    }
+
+    fn start(session: &mut Session, world: &mut FlatWorld) -> Output {
+        let mut out = Output::default();
         session
-            .handle(
-                &LoginStart {
-                    name: "Tester".into(),
-                    uuid: UUID,
-                }
-                .encode()
-                .unwrap(),
-                out,
-            )
+            .handle(&handshake(774, NextState::Login), world, &mut out)
             .unwrap();
+        feed(
+            session,
+            world,
+            &LoginStart {
+                name: "Tester".into(),
+                uuid: UUID,
+            },
+        )
+    }
+
+    fn join(session: &mut Session, world: &mut FlatWorld) -> Output {
+        start(session, world);
+        feed(session, world, &LoginAcknowledged);
+        feed(session, world, &cfg_sb::ClientInformation::default());
+        feed(session, world, &cfg_sb::KnownPacks { packs: Vec::new() });
+        feed(session, world, &cfg_sb::AcknowledgeFinishConfiguration)
     }
 
     #[test]
     fn rejects_other_protocols() {
         let mut session = Session::new(ServerConfig::default());
         let err = session
-            .handle(&handshake(47, NextState::Login), &mut Output::default())
+            .handle(
+                &handshake(47, NextState::Login),
+                &mut world(),
+                &mut Output::default(),
+            )
             .unwrap_err();
         assert!(matches!(err, SessionError::UnsupportedProtocol(47)));
     }
@@ -298,7 +554,11 @@ mod tests {
     fn status_is_refused() {
         let mut session = Session::new(ServerConfig::default());
         let err = session
-            .handle(&handshake(774, NextState::Status), &mut Output::default())
+            .handle(
+                &handshake(774, NextState::Status),
+                &mut world(),
+                &mut Output::default(),
+            )
             .unwrap_err();
         assert!(matches!(err, SessionError::StatusUnsupported));
     }
@@ -306,8 +566,7 @@ mod tests {
     #[test]
     fn login_answers_with_success() {
         let mut session = Session::new(ServerConfig::default());
-        let mut out = Output::default();
-        start(&mut session, &mut out);
+        let out = start(&mut session, &mut world());
         assert_eq!(out.own.len(), 1);
         let success = LoginSuccess::decode(&out.own[0]).unwrap();
         assert_eq!(success.uuid, UUID);
@@ -319,7 +578,11 @@ mod tests {
     fn packets_out_of_order_are_errors() {
         let mut session = Session::new(ServerConfig::default());
         let err = session
-            .handle(&LoginAcknowledged.encode().unwrap(), &mut Output::default())
+            .handle(
+                &LoginAcknowledged.encode().unwrap(),
+                &mut world(),
+                &mut Output::default(),
+            )
             .unwrap_err();
         assert!(matches!(err, SessionError::Unexpected { .. }));
     }
@@ -327,16 +590,12 @@ mod tests {
     #[test]
     fn configuration_runs_in_order() {
         let mut session = Session::new(ServerConfig::default());
-        let mut out = Output::default();
-        start(&mut session, &mut out);
-        out.own.clear();
-        session
-            .handle(&LoginAcknowledged.encode().unwrap(), &mut out)
-            .unwrap();
+        let mut world = world();
+        start(&mut session, &mut world);
+        let out = feed(&mut session, &mut world, &LoginAcknowledged);
         assert_eq!(session.phase(), Phase::Configuration);
-        let ids: Vec<i32> = out.own.iter().map(|p| packet_id(p).unwrap()).collect();
         assert_eq!(
-            ids,
+            ids(&out),
             [
                 cfg_cb::PluginMessage::ID,
                 cfg_cb::FeatureFlags::ID,
@@ -346,35 +605,28 @@ mod tests {
 
         let mut brand = Vec::new();
         write_string(&mut brand, "mako", 256).unwrap();
-        session
-            .handle(
-                &cfg_sb::PluginMessage {
-                    channel: BRAND_CHANNEL.into(),
-                    data: brand,
-                }
-                .encode()
-                .unwrap(),
-                &mut Output::default(),
-            )
-            .unwrap();
-        session
-            .handle(
-                &cfg_sb::ClientInformation::default().encode().unwrap(),
-                &mut Output::default(),
-            )
-            .unwrap();
+        feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::PluginMessage {
+                channel: BRAND_CHANNEL.into(),
+                data: brand,
+            },
+        );
+        feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::ClientInformation::default(),
+        );
         assert_eq!(session.client_brand(), Some("mako"));
 
-        let mut out = Output::default();
-        session
-            .handle(
-                &cfg_sb::KnownPacks { packs: Vec::new() }.encode().unwrap(),
-                &mut out,
-            )
-            .unwrap();
-        let ids: Vec<i32> = out.own.iter().map(|p| packet_id(p).unwrap()).collect();
+        let out = feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::KnownPacks { packs: Vec::new() },
+        );
         assert_eq!(
-            ids,
+            ids(&out),
             [
                 cfg_cb::RegistryData::ID,
                 cfg_cb::RegistryData::ID,
@@ -385,12 +637,184 @@ mod tests {
         let dimension = cfg_cb::RegistryData::decode(&out.own[0]).unwrap();
         assert_eq!(dimension.registry.id, registries::REGISTRY_DIMENSION_TYPE);
 
-        session
-            .handle(
-                &cfg_sb::AcknowledgeFinishConfiguration.encode().unwrap(),
-                &mut Output::default(),
-            )
-            .unwrap();
+        feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::AcknowledgeFinishConfiguration,
+        );
         assert_eq!(session.phase(), Phase::Play);
+    }
+
+    #[test]
+    fn play_entry_sends_login_position_and_a_chunk_batch() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        let ids = ids(&out);
+        assert_eq!(ids[0], play_cb::Login::ID);
+        let position = ids
+            .iter()
+            .position(|&i| i == play_cb::SyncPosition::ID)
+            .unwrap();
+        let batch_start = ids
+            .iter()
+            .position(|&i| i == play_cb::ChunkBatchStart::ID)
+            .unwrap();
+        assert!(position < batch_start);
+        assert_eq!(*ids.last().unwrap(), play_cb::ChunkBatchFinished::ID);
+
+        let login = play_cb::Login::decode(&out.own[0]).unwrap();
+        assert_eq!(login.view_distance, 8);
+        assert_eq!(login.spawn.game_mode, 1);
+        assert!(login.spawn.flat);
+
+        let chunks = ids.iter().filter(|&&i| i == ChunkData::ID).count();
+        assert_eq!(chunks, 17 * 17);
+        let finished = play_cb::ChunkBatchFinished::decode(out.own.last().unwrap()).unwrap();
+        assert_eq!(finished.size, 17 * 17);
+        assert_eq!(session.loaded_chunks(), 17 * 17);
+
+        let sync = play_cb::SyncPosition::decode(&out.own[position]).unwrap();
+        assert_eq!(sync.position, [0.5, -60.0, 0.5]);
+    }
+
+    #[test]
+    fn the_first_chunks_are_the_closest() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        let first = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == ChunkData::ID)
+            .unwrap();
+        let chunk = ChunkData::decode(first).unwrap();
+        assert_eq!((chunk.x, chunk.z), (0, 0));
+    }
+
+    #[test]
+    fn client_view_distance_limits_the_radius() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        start(&mut session, &mut world);
+        feed(&mut session, &mut world, &LoginAcknowledged);
+        feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::ClientInformation {
+                view_distance: 3,
+                ..Default::default()
+            },
+        );
+        feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::KnownPacks { packs: Vec::new() },
+        );
+        let out = feed(
+            &mut session,
+            &mut world,
+            &cfg_sb::AcknowledgeFinishConfiguration,
+        );
+        assert_eq!(
+            play_cb::Login::decode(&out.own[0]).unwrap().view_distance,
+            3
+        );
+        assert_eq!(session.loaded_chunks(), 7 * 7);
+    }
+
+    #[test]
+    fn the_sent_chunks_load_in_the_client_world() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        let mut client = World::new(Dimension::OVERWORLD);
+        for payload in &out.own {
+            if packet_id(payload).unwrap() == ChunkData::ID {
+                client
+                    .load_chunk(&ChunkData::decode(payload).unwrap())
+                    .unwrap();
+            }
+        }
+        let blocks = FlatBlocks::default();
+        assert_eq!(client.len(), 17 * 17);
+        assert_eq!(client.block(0, -61, 0), Some(blocks.grass));
+        assert_eq!(client.block(100, -64, -100), Some(blocks.bedrock));
+    }
+
+    #[test]
+    fn moving_to_a_new_chunk_streams_the_edge() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &play_sb::MovePlayerPos {
+                x: 20.5,
+                y: -60.0,
+                z: 0.5,
+                flags: 1,
+            },
+        );
+        let ids = ids(&out);
+        assert_eq!(ids[0], play_cb::SetChunkCacheCenter::ID);
+        let loaded = ids.iter().filter(|&&i| i == ChunkData::ID).count();
+        let unloaded = ids.iter().filter(|&&i| i == UnloadChunk::ID).count();
+        assert_eq!(loaded, 17);
+        assert_eq!(unloaded, 17);
+        assert_eq!(session.loaded_chunks(), 17 * 17);
+        assert_eq!(session.position(), [20.5, -60.0, 0.5]);
+    }
+
+    #[test]
+    fn moving_inside_a_chunk_sends_nothing() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &play_sb::MovePlayerPosRot {
+                x: 5.0,
+                y: -60.0,
+                z: 5.0,
+                yaw: 10.0,
+                pitch: 5.0,
+                flags: 1,
+            },
+        );
+        assert!(out.own.is_empty());
+    }
+
+    #[test]
+    fn broken_positions_are_ignored() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &play_sb::MovePlayerPos {
+                x: f64::NAN,
+                y: 0.0,
+                z: 0.0,
+                flags: 0,
+            },
+        );
+        assert!(out.own.is_empty());
+        assert_eq!(session.position(), [0.5, -60.0, 0.5]);
+    }
+
+    #[test]
+    fn unknown_play_packets_are_skipped() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let mut out = Output::default();
+        session
+            .handle(&[0x7e, 1, 2, 3], &mut world, &mut out)
+            .unwrap();
+        assert!(out.own.is_empty());
     }
 }
