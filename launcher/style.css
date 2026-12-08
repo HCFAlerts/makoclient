@@ -193,10 +193,20 @@ svg {
   background-image: url("assets/ocean.png");
 }
 [data-art="reef"] {
-  background-image: url("assets/reef.webp");
+  background-image: url("assets/reef-1920.webp");
   background-size: cover;
   background-position: center;
   image-rendering: auto;
+}
+@media (min-width: 1700px), (min-resolution: 1.5dppx) {
+  [data-art="reef"] {
+    background-image: url("assets/reef-2720.webp");
+  }
+}
+@media (min-width: 2500px), (min-width: 1700px) and (min-resolution: 1.5dppx), (min-resolution: 2.5dppx) {
+  [data-art="reef"] {
+    background-image: url("assets/reef-3840.webp");
+  }
 }
 [data-art="isle"] {
   background-image: url("assets/isle.png");
