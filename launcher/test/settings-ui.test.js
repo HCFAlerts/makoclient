@@ -12,16 +12,15 @@ test("segmented control is used for 2 to 4 choices", () => {
   assert.equal(useSegmented(5), false);
 });
 
-test("the active section is the last one that reached the top", () => {
+test("the active section is the one that covers most of the view", () => {
   const sections = [
-    { id: "a", top: -300 },
-    { id: "b", top: -10 },
-    { id: "c", top: 200 },
+    { id: "a", top: -400, bottom: 50 },
+    { id: "b", top: 50, bottom: 500 },
+    { id: "c", top: 500, bottom: 900 },
   ];
-  assert.equal(activeSection(sections, 0), "b");
-  assert.equal(activeSection(sections, 250), "c");
-  assert.equal(activeSection([{ id: "a", top: 50 }], 0), "a");
-  assert.equal(activeSection([], 0), null);
+  assert.equal(activeSection(sections, 600), "b");
+  assert.equal(activeSection([{ id: "a", top: 0, bottom: 300 }], 600), "a");
+  assert.equal(activeSection([], 600), null);
 });
 
 test("last Optimize result shows the API and the best FPS", () => {

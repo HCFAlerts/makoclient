@@ -311,15 +311,15 @@ const settingsSections = () =>
 function syncSettingsMenu() {
   if (document.body.dataset.page !== "settings") return;
   const top = $("main").getBoundingClientRect().top;
-  const sections = settingsSections().map((section) => ({
-    id: section.id,
-    top: section.getBoundingClientRect().top - top,
-  }));
+  const sections = settingsSections().map((section) => {
+    const box = section.getBoundingClientRect();
+    return { id: section.id, top: box.top - top, bottom: box.bottom - top };
+  });
   const main = $("main");
   const atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
   const id = atEnd && sections.length
     ? sections[sections.length - 1].id
-    : activeSection(sections, 80);
+    : activeSection(sections, $("main").clientHeight);
   for (const link of settingsMenu.querySelectorAll("a[data-section]")) {
     const on = link.dataset.section === id;
     link.classList.toggle("active", on);
@@ -610,7 +610,6 @@ function renderUpdate() {
   if (!update) return;
   const version = update.current_version;
   $("#about-version").textContent = version;
-  $("#settings-menu-version").textContent = version;
   $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
   const badge = environment(version);
