@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
-use mako_protocol::packet::{Handshake, NextState, Packet, packet_id};
+use mako_protocol::packet::{
+    Handshake, NextState, Packet, Ping, Pong, StatusRequest, StatusResponse, packet_id,
+};
 use mako_protocol::v774::PROTOCOL;
 use mako_protocol::v774::chunk::UnloadChunk;
 use mako_protocol::v774::configuration::KnownPack;
@@ -44,8 +46,6 @@ pub enum SessionError {
     Protocol(#[from] ProtocolError),
     #[error("client protocol {0} is not 774")]
     UnsupportedProtocol(i32),
-    #[error("status requests are not supported")]
-    StatusUnsupported,
     #[error("unexpected packet {id:#04x} in {phase}")]
     Unexpected { id: i32, phase: &'static str },
     #[error("the connection is closed")]
@@ -59,6 +59,8 @@ pub struct ServerConfig {
     pub view_distance: i32,
     pub place_state: u32,
     pub item_blocks: HashMap<i32, u32>,
+    pub motd: String,
+    pub max_players: u32,
 }
 
 impl Default for ServerConfig {
@@ -69,6 +71,8 @@ impl Default for ServerConfig {
             view_distance: 8,
             place_state: 1,
             item_blocks: HashMap::new(),
+            motd: "Mako Client".into(),
+            max_players: 8,
         }
     }
 }
@@ -76,6 +80,7 @@ impl Default for ServerConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Handshake,
+    Status,
     Login,
     AwaitLoginAcknowledged,
     Configuration,
@@ -87,6 +92,7 @@ impl Phase {
     fn name(self) -> &'static str {
         match self {
             Phase::Handshake => "handshake",
+            Phase::Status => "status",
             Phase::Login => "login",
             Phase::AwaitLoginAcknowledged => "login (waiting for acknowledgement)",
             Phase::Configuration => "configuration",
@@ -130,6 +136,7 @@ pub struct Session {
     next_teleport: i32,
     hotbar: [i32; 9],
     held: usize,
+    online: usize,
 }
 
 impl Session {
@@ -149,6 +156,7 @@ impl Session {
             next_teleport: 1,
             hotbar: [0; 9],
             held: 0,
+            online: 0,
         }
     }
 
@@ -175,6 +183,10 @@ impl Session {
         }
     }
 
+    pub fn set_online(&mut self, online: usize) {
+        self.online = online;
+    }
+
     pub fn position(&self) -> [f64; 3] {
         self.position
     }
@@ -192,6 +204,7 @@ impl Session {
         let id = packet_id(payload)?;
         match self.phase {
             Phase::Handshake => self.handshake(id, payload),
+            Phase::Status => self.status(id, payload, out),
             Phase::Login => self.login(id, payload, out),
             Phase::AwaitLoginAcknowledged => self.login_acknowledged(id, payload, out),
             Phase::Configuration => self.configuration(id, payload, world, out),
@@ -205,20 +218,47 @@ impl Session {
             return Err(self.unexpected(id));
         }
         let handshake = Handshake::decode(payload)?;
-        if handshake.protocol_version != PROTOCOL {
-            return Err(SessionError::UnsupportedProtocol(
-                handshake.protocol_version,
-            ));
-        }
         match handshake.next_state {
+            NextState::Status => {
+                self.phase = Phase::Status;
+                Ok(())
+            }
             NextState::Login => {
+                if handshake.protocol_version != PROTOCOL {
+                    return Err(SessionError::UnsupportedProtocol(
+                        handshake.protocol_version,
+                    ));
+                }
                 self.phase = Phase::Login;
                 Ok(())
             }
-            NextState::Status => Err(SessionError::StatusUnsupported),
         }
     }
 
+    fn status(&mut self, id: i32, payload: &[u8], out: &mut Output) -> Result<(), SessionError> {
+        match id {
+            StatusRequest::ID => {
+                StatusRequest::decode(payload)?;
+                let json = serde_json::json!({
+                    "version": {"name": GAME_VERSION, "protocol": PROTOCOL},
+                    "players": {"max": self.config.max_players, "online": self.online},
+                    "description": {"text": self.config.motd},
+                });
+                out.send(&StatusResponse {
+                    json: json.to_string(),
+                })
+            }
+            Ping::ID => {
+                let ping = Ping::decode(payload)?;
+                out.send(&Pong {
+                    payload: ping.payload,
+                })?;
+                self.phase = Phase::Closed;
+                Ok(())
+            }
+            _ => Err(self.unexpected(id)),
+        }
+    }
     fn login(&mut self, id: i32, payload: &[u8], out: &mut Output) -> Result<(), SessionError> {
         if id != LoginStart::ID {
             return Err(self.unexpected(id));
@@ -700,18 +740,26 @@ mod tests {
     }
 
     #[test]
-    fn status_is_refused() {
+    fn status_replies_with_version_motd_and_pong() {
         let mut session = Session::new(ServerConfig::default());
-        let err = session
-            .handle(
-                &handshake(774, NextState::Status),
-                &mut world(),
-                &mut Output::default(),
-            )
-            .unwrap_err();
-        assert!(matches!(err, SessionError::StatusUnsupported));
+        let mut world = world();
+        let mut out = Output::default();
+        session
+            .handle(&handshake(47, NextState::Status), &mut world, &mut out)
+            .unwrap();
+        session.set_online(3);
+        let out = feed(&mut session, &mut world, &StatusRequest);
+        let response = StatusResponse::decode(&out.own[0]).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&response.json).unwrap();
+        assert_eq!(json["version"]["protocol"], 774);
+        assert_eq!(json["version"]["name"], "1.21.11");
+        assert_eq!(json["players"]["online"], 3);
+        assert_eq!(json["players"]["max"], 8);
+        assert_eq!(json["description"]["text"], "Mako Client");
+        let out = feed(&mut session, &mut world, &Ping { payload: 99 });
+        assert_eq!(Pong::decode(&out.own[0]).unwrap().payload, 99);
+        assert_eq!(session.phase(), Phase::Closed);
     }
-
     #[test]
     fn login_answers_with_success() {
         let mut session = Session::new(ServerConfig::default());

@@ -145,9 +145,15 @@ impl State {
     }
 
     fn packet(&mut self, id: u64, payload: &[u8]) {
+        let online = self
+            .peers
+            .values()
+            .filter(|p| p.session.phase() == Phase::Play)
+            .count();
         let Some(peer) = self.peers.get_mut(&id) else {
             return;
         };
+        peer.session.set_online(online);
         let mut out = Output::default();
         match peer.session.handle(payload, &mut self.world, &mut out) {
             Ok(()) => {
