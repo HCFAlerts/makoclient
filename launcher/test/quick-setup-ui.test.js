@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   DEFAULT_MODE,
   MODES,
+  QUICK_SETUP_WAIT,
+  canOfferQuickSetup,
   describeCap,
   modeLabel,
   resultLine,
@@ -69,4 +71,21 @@ test("the dialog has the three modes and no target FPS picker", () => {
   assert.ok(!/target fps/i.test(html));
   assert.ok(!app.includes("quick-setup-target"));
   assert.ok(!app.includes("target_fps"));
+});
+
+test("quick setup is offered only when signed in and the game files are present", () => {
+  const ready = { clientAvailable: true, signedIn: true, devBuild: false, filesPresent: true };
+  assert.equal(canOfferQuickSetup(ready), true);
+  assert.equal(canOfferQuickSetup({ ...ready, signedIn: false }), false);
+  assert.equal(canOfferQuickSetup({ ...ready, signedIn: false, devBuild: true }), true);
+  assert.equal(canOfferQuickSetup({ ...ready, filesPresent: false }), false);
+  assert.equal(canOfferQuickSetup({ ...ready, filesPresent: undefined }), false);
+  assert.equal(canOfferQuickSetup({ ...ready, clientAvailable: false }), false);
+  assert.match(QUICK_SETUP_WAIT, /Sign in/);
+});
+
+test("the first-run offer waits for the same condition", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.ok(app.includes("if (!quickSetupReady() || quickSetupBlocked()) return;"));
+  assert.ok(app.includes('$("#open-quick-setup").title'));
 });

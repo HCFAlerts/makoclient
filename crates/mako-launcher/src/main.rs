@@ -54,11 +54,13 @@ struct Launcher {
     downloader: Arc<download::VersionInstaller>,
     minecraft_dir: PathBuf,
     game_files_ready: bool,
+    game_files_present: bool,
 }
 
 #[derive(Serialize)]
 struct GameFilesView {
     ready: bool,
+    present: bool,
     progress: download::Progress,
 }
 
@@ -104,6 +106,10 @@ struct QuickSetupView {
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
         self.track_crashes()?;
+        if !self.game_files_present {
+            self.game_files_present = !self.needs_game_files()
+                || resolve_game_files(&self.minecraft_dir) != download::GameFiles::Missing;
+        }
         let installed_versions = mako_assets::MinecraftDir::default_root()
             .map(|root| {
                 versions::VERSIONS
@@ -132,6 +138,7 @@ impl Launcher {
             },
             game_files: GameFilesView {
                 ready: self.game_files_ready,
+                present: self.game_files_present,
                 progress: self.downloader.progress(),
             },
             download: self.downloader.progress(),
@@ -1127,6 +1134,7 @@ fn main() -> Result<()> {
                 downloader: Arc::default(),
                 minecraft_dir,
                 game_files_ready: false,
+                game_files_present: false,
             }));
             if updates_enabled {
                 spawn_update_scheduler(app.handle().clone());
