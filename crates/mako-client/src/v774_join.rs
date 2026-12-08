@@ -2,12 +2,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mako_auth::{Auth, Endpoints};
-use mako_protocol::v774::{self, ConnectOptions, PlayEvent};
+use mako_protocol::v774::{self, ConnectOptions, PlayEvent, PlaySession};
 
 use crate::net::{Target, parse_uuid};
 
-pub fn run(target: &Target, seconds: u64) -> Result<()> {
-    let options = ConnectOptions::default();
+pub fn connect(target: &Target, options: &ConnectOptions) -> Result<PlaySession> {
     let configured = match &target.session {
         Some(session) => {
             let auth = Auth::new(Endpoints::default())?;
@@ -22,13 +21,18 @@ pub fn run(target: &Target, seconds: u64) -> Result<()> {
                 &session.name,
                 uuid,
                 Some(&join),
-                &options,
+                options,
             )
         }
-        None => v774::connect(&target.host, target.port, &target.name, 0, None, &options),
+        None => v774::connect(&target.host, target.port, &target.name, 0, None, options),
     }
     .with_context(|| format!("cannot configure {}:{}", target.host, target.port))?;
-    let mut play = configured.play().context("cannot enter the play state")?;
+    configured.play().context("cannot enter the play state")
+}
+
+pub fn run(target: &Target, seconds: u64) -> Result<()> {
+    let options = ConnectOptions::default();
+    let mut play = connect(target, &options)?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut chunks = 0usize;
     let mut result = Ok(());
