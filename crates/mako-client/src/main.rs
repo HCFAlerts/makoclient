@@ -131,6 +131,7 @@ mod trade_ui;
 mod turn_trace;
 mod ui_style;
 mod unicode_font;
+mod v774_join;
 mod view;
 mod view_bob;
 mod view_hurt;
@@ -148,6 +149,7 @@ mod world_start;
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
 use mako_auth::GameSession;
+use mako_protocol::ProtocolVersion;
 use net::Target;
 use winit::event_loop::{ControlFlow, EventLoop};
 
@@ -245,6 +247,23 @@ fn main() -> Result<()> {
         .map(|address| Target::parse(address, name))
         .transpose()?
         .map(|target| target.with_session(session.clone()));
+
+    let game_version = match value("--game-version") {
+        None => ProtocolVersion::V1_8_9,
+        Some(id) => ProtocolVersion::from_game_version(id)
+            .with_context(|| format!("unknown --game-version {id}; use 1.8.9 or 1.21.11"))?,
+    };
+    if game_version == ProtocolVersion::V1_21_11 {
+        let target = connect
+            .as_ref()
+            .context("--game-version 1.21.11 needs --connect <host[:port]>")?;
+        let seconds = value("--seconds")
+            .map(str::parse)
+            .transpose()
+            .context("invalid --seconds")?
+            .unwrap_or(15);
+        return v774_join::run(target, seconds);
+    }
 
     if let Some(path) = value("--screenshot") {
         let size = value("--size").unwrap_or("1280x720");
