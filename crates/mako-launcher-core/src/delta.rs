@@ -237,7 +237,7 @@ fn checked_url(raw: &str, base: Option<&Url>, allow_insecure: bool) -> DeltaResu
     Ok(parsed)
 }
 
-fn decode_base64_text(value: &str) -> DeltaResult<String> {
+pub(crate) fn decode_base64_text(value: &str) -> DeltaResult<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(value.trim())
         .map_err(|_| DeltaError::Signature)?;
