@@ -660,3 +660,13 @@ Until 0.1.16 no Linux build updated itself: CI built the AppImages `--unsigned` 
 - **Icons.** The launcher fetches icons itself (only from `cdn.modrinth.com`, at most 512 KB) and gives the page a `data:` URL, so the CSP stays `img-src 'self' data:`.
 - **Offline.** "Modrinth is offline. Packs you installed still work." The Installed view works offline.
 - **Code.** `crates/mako-launcher/src/packs.rs` (tests in `packs_tests.rs` use a fake network), commands `pack_search`, `install_pack`, `remove_pack` and `pack_icon` in `main.rs`, page helpers in `launcher/packs-ui.js` (tested in `launcher/test/packs-ui.test.js`).
+
+## Settings redesign (2026-12-08)
+
+- **Layout.** A narrow side menu on the left (Game, Performance, Privacy, Updates, Import, About, and the launcher version at the bottom). A click scrolls to the section and the active item follows the scroll. On the right is one column, at most 760 px wide. Under 900 px the menu shows only icons; under 760 px it sits above the sections.
+- **Sections.** Each section has a small muted title above one soft box (`--surface`, 1 px border, 14 px radius). Rows are 56 px high and split by a thin line.
+- **Rows.** A row shows only the setting name and a small "i" icon. The old description text is in the icon's tooltip (`info-tips.js`), on hover and on keyboard focus. Choices with 4 or fewer options are segmented buttons (built from the real `select` in `app.js`; with more options, for example many saved servers, the `select` shows instead). Toggles are blue when on and grey when off.
+- **Performance.** "Optimize for your PC" shows the last result as muted text (for example "Vulkan · 1,240 FPS") and a "Run again" button; it says "Optimize" until a run has finished. It is still disabled until you are signed in and the game files are present.
+- **Privacy.** Three toggles, then "See everything we send" (opens the full list) and "Turn all off".
+- **Hooks.** Every element ID and setting key is unchanged. Helpers live in `launcher/settings-ui.js` (tests in `launcher/test/settings-ui.test.js`).
+- **Preview.** `node tools/serve.mjs launcher 4330`, open `http://127.0.0.1:4330/?update=idle&dev`, then click Settings. `update=idle` shows the Updates section, `dev` shows Player name and Checker textures.
