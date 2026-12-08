@@ -111,6 +111,24 @@ Decision (2026-11-13, see `decisions.md`):
 7. **Launcher and client wiring (7a downloader done, 7b client pending):** `mako-assets` resolves `default_root`, `version_jar_path`/`version_json_path`, `asset_index_for_version`, `blocks_report_path`, and `read_language_json`. `mako-launcher::download` fetches Mojang `version_manifest_v2.json`, version metadata, client jar, asset index, and deduplicated asset objects over HTTPS allowlisted Mojang hosts with SHA-1 verification and atomic replacement (`versions.rs` keeps `1.21.11` with `available: false` until Slice 6 and 7b finish). Slice 7b (2026-12-08): the block tile table now holds 4096 tiles (the packed vertex format has 12 bits per tile) and lives in a read-only storage buffer instead of a uniform buffer, so it no longer depends on the uniform size limit. `mako-client --game-version 1.21.11 --connect <host[:port]>` runs a headless 1.21.11 session (configuration, play entry, chunk batches, chat to the log) through `mako-protocol::v774`; it opens no window. Remaining: a windowed 1.21.11 game loop (world, mesher, physics and input wired into `App`), and enabling `1.21.11` in the launcher after gameplay verification.
 8. **Secure chat and online servers (done):** `mako-auth::Auth::fetch_certificates` fetches Mojang RSA key pairs (`PlayerCertificates` with redacted `SecretBytes` private DER and RFC 3339 timestamps) from `POST /player/certificates`; `PlayerCertificates::to_chat_keys` converts the bundle into `v774::ChatKeys` (v2 signature → `key_signature`; `signature_v1` and `refresh_after_ms` stay on the auth side, the latter driving `needs_refresh_at` refresh decisions). `ConnectOptions.chat_keys` feeds `ConfiguredSession` → `PlaySession`: a `ChatSessionUpdate` is announced on Joined only when keys exist, expired keys are never announced and chat falls back to unsigned packets, and `PlaySession::needs_certificate_refresh`/`update_chat_keys` let a caller rotate keys mid-session (refetch through `fetch_certificates`, convert, call `update_chat_keys`). `mako-protocol::v774::chat_sign` implements `ChatSigner` (RSA-SHA256 signing for `ChatSessionUpdate`, `ChatMessage`, and `ChatCommandSigned` across chained message indices), `LastSeenTracker` (20-slot ring buffer, bitset, Java-compatible `compute_last_seen_checksum`, `ChatAck`), `SignatureCache`, and signature verification. Still open: no adapter produces real certificates yet — the client does not drive the v774 session, the `GameSession` launcher handoff does not carry certificates, and `fetch_certificates` has no caller outside tests.
 
+## Movement difftest and how to record traces
+
+The recorder is `tools/oracle-1211` (Fabric mod, Mojang mappings, runs the real 1.21.11 client from the player's own install; nothing from Minecraft is committed). Scenarios live in `crates/mako-difftest/scenarios/1.21.11` (16 movement scenarios: walk, sprint jump, strafe and turns, sneak at an edge, ice, blue ice, soul sand, honey, slab step, cobweb, water, swim sprint, wall hits, fall). Traces go to `crates/mako-difftest/traces/1.21.11/<name>.json`.
+
+The test is `crates/mako-difftest/tests/movement_1211.rs`:
+
+- `scenarios_are_well_formed_and_run_on_the_rust_player` runs always. It parses every scenario and runs `mako-physics-v774` over it.
+- `movement_matches_vanilla_1_21_11_tick_for_tick` is `#[ignore]` until the traces exist. It replays each scenario and compares, per tick, position, motion, yaw, pitch, eye height (raw bits), on-ground, sprinting, horizontal collision, pose, input bits, fall distance (when recorded) and the move and input packets the client would send.
+
+How to record (needs Java 21 and a display; use Xvfb on Linux):
+
+1. Option A, on GitHub: run the `Oracle traces` workflow (`oracle: oracle-1211`, `scenarios: crates/mako-difftest/scenarios/1.21.11`). Download the artifact.
+2. Option B, local: `cd tools/oracle-1211 && ./gradlew --no-daemon runClient -PoracleScenarios=<abs path to the scenarios folder> -PoracleOut=<abs path to crates/mako-difftest/traces/1.21.11>`.
+3. Check that the log has no `[mako-oracle] FAILED` line and that 16 JSON files were written.
+4. Remove `#[ignore]` from the test, run `cargo test -p mako-difftest --test movement_1211`, and fix `mako-physics-v774` where it differs. Never edit a trace by hand.
+
+The test world maps block names to physics by hand (stone, air, water, lava, cobweb, ice, packed ice, blue ice, soul sand, honey, slime, stone slab). A scenario with another block fails loudly until the map is extended. Combat, elytra, riptide and vehicles have no scenarios yet.
+
 ## Decision: separate world for 1.21.11 (2026-11-20)
 
 The founder asked for a separate place for the 1.21.11 world and left the details to the agent. Chosen: option B for now.
