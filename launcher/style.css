@@ -192,6 +192,12 @@ svg {
 [data-art="ocean"] {
   background-image: url("assets/ocean.png");
 }
+[data-art="reef"] {
+  background-image: url("assets/reef.webp");
+  background-size: cover;
+  background-position: center;
+  image-rendering: auto;
+}
 [data-art="isle"] {
   background-image: url("assets/isle.png");
 }
@@ -659,7 +665,7 @@ main {
   flex: 1 1 auto;
   min-height: 17rem;
   display: grid;
-  place-items: end start;
+  place-items: center;
   padding: clamp(1.25rem, 4vh, 2.5rem) clamp(1.25rem, 3vw, 2.5rem);
   border-radius: var(--radius-lg);
 }

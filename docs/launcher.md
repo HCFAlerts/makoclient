@@ -622,6 +622,11 @@ From the founder's UI review of PR #519.
 
 - **Hero background.** The founder disliked the pixel moon and shark pictures, so the Play hero card and the Servers and Mods strips are now drawn in CSS only: dark navy, a soft brand-blue glow and faint grain, no picture. `HEROES` in `launcher/heroes.js` has `glow` (default), `grid` and `plain`; `?hero=<id>` selects one in the browser preview. The old art files stay for the news cards and dialogs.
 
+## Reef hero and centred PLAY (2026-12-08)
+
+- **Hero background.** The Play hero card shows the founder's underwater reef picture (`launcher/assets/reef.webp`, 1920x1080, made with Gemini from the founder's prompt, with two Mako players). It is a smooth picture, so `[data-art="reef"]` uses `background-size: cover` and normal image scaling instead of `fitArt`. `reef` is the first entry in `HEROES` and the default; `ocean`, `glow`, `grid` and `plain` stay selectable with `?hero=<id>`.
+- **PLAY in the middle.** The PLAY split button sits in the centre of the hero card, between the two players. Client Log and Game Settings stay bottom right, status lines top left.
+
 ## Top bar wordmark (2026-11-29)
 
 The top bar reads "MAKO CLIENT", with "Client" in `--accent-bright`, like the in-game logo. The account button no longer shows the Microsoft logo.
