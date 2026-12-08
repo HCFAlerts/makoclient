@@ -13,7 +13,7 @@ Status: 2026-11-20. Slices 1–5, 7a (`mako-assets` version/report/JSON language
 | `mako-physics-v774` | Math, `Aabb`, attributes, collision, player tick, combat foundation | 1.21.11 Java oracle and `mako-difftest` tests |
 | `mako-render::v774` | Model baking, mesher, mob models, 4096-tile table (Slice 7b) | Wiring into the world renderer for a live 1.21.11 world |
 | `mako-assets` | 1.21.11 paths, models, blockstates, language | Entity models and sounds |
-| `mako-client` | `--game-version 1.21.11 --connect` opens a window with terrain and a free camera (`v774_game.rs`); `--headless` keeps the old headless join | Physics and sent movement, HUD, entities, inventory, singleplayer, integration into `App` |
+| `mako-client` | `--game-version 1.21.11 --connect` opens a window with terrain and a real player (`v774_game.rs`, `v774_player.rs`): fixed 20 TPS physics, input and movement packets, teleports, abilities, velocity; `--freecam` keeps the old free camera; `--headless` keeps the old headless join | Server attributes and effects for the player, HUD, entities, inventory, death and respawn, singleplayer, integration into `App`, vanilla trace check |
 | Launcher | Mojang downloader; `1.21.11` listed as `available: false` | Enable after gameplay verification |
 
 Tracker: GitHub issue 21 (what is missing for 1.21.11) and issue 22 (rules for every version). This file is the technical plan behind them.

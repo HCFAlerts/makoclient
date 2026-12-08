@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_physics_v774::{Input, WorldCollider};
 use mako_protocol::v774::play::clientbound::SyncPosition;
-use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySession};
+use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
 use mako_render::v774::{MesherV774, ModelSetV774};
 use mako_render::{Camera, MoveInput, Renderer, TerrainSettings};
 use mako_world::SectionPos;
@@ -21,6 +22,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::net::Target;
 use crate::v774_join;
+use crate::v774_player::{LocalPlayer, Outgoing};
 
 const VERSION_ID: &str = "1.21.11";
 const EYE_HEIGHT: f64 = 1.62;
@@ -69,6 +71,19 @@ impl Keys {
         }
     }
 
+    fn input(&self) -> Input {
+        Input {
+            forward: self.forward,
+            backward: self.back,
+            left: self.left,
+            right: self.right,
+            jump: self.up,
+            shift: self.down,
+            sprint: self.fast,
+            using_item: false,
+        }
+    }
+
     fn movement(&self) -> MoveInput {
         let axis = |positive: bool, negative: bool| f32::from(positive) - f32::from(negative);
         MoveInput {
@@ -98,13 +113,18 @@ struct Game {
     gfx: Option<Gfx>,
     failure: Option<anyhow::Error>,
     render_distance: u32,
+    freecam: bool,
+    local: LocalPlayer,
+    sender: PlaySender,
+    outgoing: Vec<Outgoing>,
 }
 
-pub fn run(target: &Target) -> Result<()> {
+pub fn run(target: &Target, freecam: bool) -> Result<()> {
     let assets = load_assets()?;
     let options = ConnectOptions::default();
     log::info!("connecting to {}:{}", target.host, target.port);
     let play = v774_join::connect(target, &options)?;
+    let sender = play.sender();
     let (tx, rx) = mpsc::channel();
     spawn_network(play, options, tx)?;
 
@@ -124,6 +144,10 @@ pub fn run(target: &Target) -> Result<()> {
         gfx: None,
         failure: None,
         render_distance: DEFAULT_RENDER_DISTANCE,
+        freecam,
+        local: LocalPlayer::new(),
+        sender,
+        outgoing: Vec::new(),
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -336,9 +360,21 @@ impl Game {
                     login.view_distance
                 );
                 self.set_render_distance(login.view_distance);
+                self.local.join(login.entity_id);
             }
             PlayEvent::ViewDistance(chunks) => self.set_render_distance(chunks),
-            PlayEvent::Position(sync) => self.teleport(&sync),
+            PlayEvent::Position(sync) if self.freecam => self.teleport(&sync),
+            PlayEvent::Position(sync) => self.local.apply_position(&sync, &mut self.outgoing),
+            PlayEvent::PlayerRotation(rotation) => self.local.apply_rotation(&rotation),
+            PlayEvent::Abilities(abilities) => self.local.apply_abilities(
+                abilities.flags,
+                abilities.flying_speed,
+                abilities.walking_speed,
+            ),
+            PlayEvent::EntityMotion(motion) => self
+                .local
+                .apply_velocity(motion.entity_id, motion.velocity.0),
+            PlayEvent::Health(health) => self.local.set_food(health.food),
             PlayEvent::Chunk(chunk) => match self.world.load_chunk(&chunk) {
                 Ok(()) => self.mark_column(chunk.x, chunk.z),
                 Err(error) => log::warn!("bad chunk {} {}: {error}", chunk.x, chunk.z),
@@ -369,7 +405,10 @@ impl Game {
                     self.mark_column(update.chunk_x, update.chunk_z);
                 }
             }
-            PlayEvent::Respawn(_) => self.dirty.clear(),
+            PlayEvent::Respawn(_) => {
+                self.dirty.clear();
+                self.local.join(self.local.entity_id());
+            }
             PlayEvent::Chat { text, .. } => log::info!("chat: {text}"),
             PlayEvent::PlayerChat(chat) => log::info!("chat: {}", chat.plain_text()),
             _ => {}
@@ -530,17 +569,45 @@ impl Game {
         }
     }
 
+    fn step_player(&mut self, dt: f32) {
+        let input = if self.grabbed {
+            self.keys.input()
+        } else {
+            Input::default()
+        };
+        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        self.local.advance(dt, input, &collider, &mut self.outgoing);
+        for packet in self.outgoing.drain(..) {
+            if let Err(error) = packet.send(&self.sender) {
+                log::warn!("cannot send a movement packet: {error}");
+                break;
+            }
+        }
+        self.outgoing.clear();
+        if self.local.is_positioned() {
+            self.camera.set_eye(self.local.eye());
+            self.camera.yaw = (180.0 - self.local.yaw()).to_radians();
+            self.camera.pitch = (-self.local.pitch())
+                .clamp(-MAX_PITCH_DEGREES, MAX_PITCH_DEGREES)
+                .to_radians();
+        }
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         self.drain_network(event_loop);
-        let speed = if self.keys.fast {
-            FLY_SPEED * FAST_FLY_FACTOR
+        if self.freecam {
+            let speed = if self.keys.fast {
+                FLY_SPEED * FAST_FLY_FACTOR
+            } else {
+                FLY_SPEED
+            };
+            self.camera.translate(self.keys.movement(), dt, speed);
         } else {
-            FLY_SPEED
-        };
-        self.camera.translate(self.keys.movement(), dt, speed);
+            self.step_player(dt);
+        }
         self.mesh_dirty();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.render(&self.camera);
@@ -594,7 +661,11 @@ impl ApplicationHandler for Game {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.grabbed
         {
-            self.camera.rotate(delta.0 as f32, delta.1 as f32);
+            if self.freecam {
+                self.camera.rotate(delta.0 as f32, delta.1 as f32);
+            } else {
+                self.local.turn(delta.0 as f32, delta.1 as f32);
+            }
         }
     }
 
