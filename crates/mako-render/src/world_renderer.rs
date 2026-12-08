@@ -281,6 +281,7 @@ pub struct WorldRenderer {
     index_buffer: wgpu::Buffer,
     section_ids: wgpu::Buffer,
     atlas: BlockAtlas,
+    tile_override: Option<Vec<[f32; 4]>>,
     terrain: TerrainSettings,
     pages: Vec<Page>,
     spare_page: Option<std::sync::mpsc::Receiver<wgpu::Buffer>>,
@@ -763,6 +764,7 @@ impl WorldRenderer {
             index_buffer,
             section_ids: instance_ids(device, MAX_SECTION_SLOTS as u32),
             atlas: atlas.clone(),
+            tile_override: None,
             terrain,
             pages: Vec::new(),
             spare_page: None,
@@ -1103,10 +1105,23 @@ impl WorldRenderer {
         self.atlas_view = view;
     }
 
+    pub fn set_tile_table(&mut self, tiles: Vec<[f32; 4]>) {
+        self.tile_override = Some(tiles);
+        self.update_tiles();
+    }
+
     fn update_tiles(&mut self) {
-        let statics = StaticsUniform {
-            tiles: tile_table(&self.atlas, self.terrain.fancy),
+        let tiles = match &self.tile_override {
+            Some(table) => {
+                let mut out = [table.first().copied().unwrap_or([0.0, 0.0, 1.0, 1.0]); MAX_TILES];
+                for (slot, rect) in out.iter_mut().zip(table) {
+                    *slot = *rect;
+                }
+                out
+            }
+            None => tile_table(&self.atlas, self.terrain.fancy),
         };
+        let statics = StaticsUniform { tiles };
         self.queue
             .write_buffer(&self.statics_buffer, 0, bytemuck::bytes_of(&statics));
     }
