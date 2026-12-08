@@ -57,6 +57,7 @@ jobs:
       - run: node --test
         working-directory: launcher
       - run: node --test tools/release-files.test.mjs
+      - run: node --test tools/world-draw.test.mjs
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:

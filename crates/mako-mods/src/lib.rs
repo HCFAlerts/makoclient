@@ -115,6 +115,7 @@ pub const ITEM_PHYSICS: &str = "item_physics";
 pub const KILL_SOUNDS: &str = "kill_sounds";
 pub const SCROLL_TOOLTIPS: &str = "scroll_tooltips";
 pub const ENVIRONMENT: &str = "environment";
+pub const CUSTOM_SKY: &str = "custom_sky";
 pub const SPEEDOMETER: &str = "speedometer";
 pub const SATURATION: &str = "saturation";
 pub const COMPASS: &str = "compass";

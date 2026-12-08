@@ -95,3 +95,71 @@ fn fs_body(v: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(body, body_sampler, v.uv);
     return vec4<f32>(texel.rgb, texel.a * sky.params.z);
 }
+
+struct Layer {
+    rotation: mat4x4<f32>,
+    params: vec4<f32>,
+};
+
+@group(1) @binding(0) var<uniform> layer: Layer;
+
+fn cube_uv(d: vec3<f32>, size: vec2<f32>) -> vec2<f32> {
+    let a = abs(d);
+    var face = 0u;
+    var st = vec2<f32>(0.0);
+    if a.y >= a.x && a.y >= a.z {
+        if d.y < 0.0 {
+            face = 0u;
+            st = vec2<f32>(d.x, d.z) / a.y;
+        } else {
+            face = 1u;
+            st = vec2<f32>(d.x, -d.z) / a.y;
+        }
+    } else if a.z >= a.x {
+        if d.z > 0.0 {
+            face = 2u;
+            st = vec2<f32>(-d.x, -d.y) / a.z;
+        } else {
+            face = 4u;
+            st = vec2<f32>(d.x, -d.y) / a.z;
+        }
+    } else if d.x < 0.0 {
+        face = 3u;
+        st = vec2<f32>(-d.z, -d.y) / a.x;
+    } else {
+        face = 5u;
+        st = vec2<f32>(d.z, -d.y) / a.x;
+    }
+    let inset = 0.5 / (size / vec2<f32>(3.0, 2.0));
+    let local = clamp(st * 0.5 + 0.5, inset, vec2<f32>(1.0) - inset);
+    let cell = vec2<f32>(f32(face % 3u), f32(face / 3u));
+    return (cell + local) / vec2<f32>(3.0, 2.0);
+}
+
+@fragment
+fn fs_layer(v: VertexOut) -> @location(0) vec4<f32> {
+    let origin = unproject(v.pos.xy, 0.0);
+    let dir = unproject(v.pos.xy, 1.0) - origin;
+    let local = (layer.rotation * vec4<f32>(dir, 0.0)).xyz;
+    let size = vec2<f32>(textureDimensions(body));
+    let texel = textureSampleLevel(body, body_sampler, cube_uv(local, size), 0.0);
+    let rgb = texel.rgb * layer.params.z;
+    let f = texel.a * layer.params.x;
+    var out = vec4<f32>(rgb, f);
+    switch u32(layer.params.y) {
+        case 2u: {
+            out = vec4<f32>(mix(vec3<f32>(1.0), rgb, f), 1.0);
+        }
+        case 3u, 4u, 5u: {
+            out = vec4<f32>(rgb * f, 1.0);
+        }
+        case 6u: {
+            out = vec4<f32>(rgb, select(0.0, texel.a, layer.params.x > 0.0));
+        }
+        case 7u: {
+            out = vec4<f32>(mix(vec3<f32>(0.5), rgb, f), 1.0);
+        }
+        default: {}
+    }
+    return out;
+}

@@ -1345,6 +1345,14 @@ impl Renderer {
         self.sky.set_textures(sun, moon_phases)
     }
 
+    pub fn set_pack_sky(&mut self, layers: &[crate::custom_sky::PackLayer]) {
+        self.sky.set_pack_layers(layers);
+    }
+
+    pub fn set_custom_sky(&mut self, look: Option<crate::custom_sky::CustomSkyLook>) {
+        self.sky.set_custom(look);
+    }
+
     pub fn set_water_overlay_texture(&mut self, image: &Image) -> bool {
         self.water_overlay
             .set_texture(&self.device, &self.queue, image)
@@ -1876,6 +1884,7 @@ impl Renderer {
             &camera.sky_view_proj_with(aspect, SKY_NEAR, SKY_FAR, bob),
             &environment,
             self.sky_state.time,
+            self.started.elapsed().as_secs_f32(),
         );
         self.clouds.prepare(
             &mut self.frame_uniforms,

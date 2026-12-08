@@ -1752,7 +1752,7 @@ fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
     }
 }
 
-pub(crate) const PIXEL_ICONS: [(&str, &[u8]); 5] = [
+pub(crate) const PIXEL_ICONS: [(&str, &[u8]); 6] = [
     (
         mako_mods::ITEMS_2D,
         include_bytes!("../../../brand/icons/items-2d-16.png"),
@@ -1772,6 +1772,10 @@ pub(crate) const PIXEL_ICONS: [(&str, &[u8]); 5] = [
     (
         "action_bar",
         include_bytes!("../../../brand/icons/action-bar-16.png"),
+    ),
+    (
+        mako_mods::CUSTOM_SKY,
+        include_bytes!("../../../brand/icons/custom-sky-16.png"),
     ),
 ];
 
@@ -2152,6 +2156,7 @@ fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
         (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => {
             if (info.id == mako_mods::ZOOM && def.key == "fov_percent")
                 || (info.id == mako_mods::KILL_SOUNDS && def.key == "volume")
+                || info.id == mako_mods::CUSTOM_SKY
             {
                 format!("{v:.0}%")
             } else {
@@ -6842,6 +6847,7 @@ mod tests {
             mako_mods::KILL_SOUNDS,
             mako_mods::NAMETAG,
             "action_bar",
+            mako_mods::CUSTOM_SKY,
         ] {
             ui.begin(320, 180, 1.0);
             mod_icon(&mut ui, id, (16.0, 16.0), 8.0, rgb(TEXT));
