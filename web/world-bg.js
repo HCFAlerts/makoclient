@@ -3,7 +3,6 @@
   const ctx = canvas.getContext("2d", { alpha: false });
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   const FRAME_MS = 83;
-  const SCROLL_MS = 50;
   let world = null;
   let last = 0;
   let frac = 0;
@@ -42,14 +41,11 @@
   function loop(now) {
     if (!running) return;
     if (world) {
-      const age = now - last;
       if (scrolled) {
-        if (age >= SCROLL_MS) {
-          scrolled = false;
-          readFrac();
-          if (camOf() !== drawnCam) render(now);
-        }
-      } else if (!reduce.matches && age >= FRAME_MS) {
+        scrolled = false;
+        readFrac();
+        if (camOf() !== drawnCam) render(now);
+      } else if (!reduce.matches && now - last >= FRAME_MS) {
         render(now);
       }
     }
