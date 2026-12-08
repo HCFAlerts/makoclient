@@ -319,7 +319,7 @@ function syncSettingsMenu() {
   const atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
   const id = atEnd && sections.length
     ? sections[sections.length - 1].id
-    : activeSection(sections, $("main").clientHeight);
+    : activeSection(sections, $("main").clientHeight * 0.3);
   for (const link of settingsMenu.querySelectorAll("a[data-section]")) {
     const on = link.dataset.section === id;
     link.classList.toggle("active", on);

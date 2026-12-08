@@ -4,17 +4,12 @@ export function useSegmented(count) {
   return count >= 2 && count <= SEGMENT_MAX;
 }
 
-export function activeSection(sections, height) {
-  let best = null;
-  let most = -1;
+export function activeSection(sections, line) {
+  let current = sections[0] ?? null;
   for (const section of sections) {
-    const seen = Math.min(section.bottom, height) - Math.max(section.top, 0);
-    if (seen > most) {
-      most = seen;
-      best = section.id;
-    }
+    if (section.top <= line) current = section;
   }
-  return best;
+  return current ? current.id : null;
 }
 
 export function lastResultText(progress, apiNames) {
