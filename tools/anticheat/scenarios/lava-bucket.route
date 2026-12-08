@@ -1,4 +1,6 @@
 # Place a lava bucket in front on the ground and pick it up again, standing and walking, plus a water bucket the same way.
+# The water is picked up before it flows (5 ticks). Draining water moves the bot by less than 0.03 per tick, which sends
+# no position, and Grim's RotationPlace rays from the last sent position, so a vanilla client flags too (issue #44).
 chat /effect Bot clear
 3
 chat /effect Bot 11 100000 4
@@ -17,7 +19,7 @@ repeat 4
 1 rclick
 10
 1 slot=1 pitch=45 rclick
-10
+2
 1 rclick
 10 forward
 end
