@@ -8,7 +8,6 @@ use anyhow::{Context, Result, bail};
 use mako_auth::GameSession;
 use mako_auth::channel::LINK_ENV;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
 use crate::client_log::{self, ClientLog};
 use crate::crash;
@@ -16,7 +15,6 @@ use crate::link::{self, Provider};
 use crate::preferences::Preferences;
 use crate::versions;
 
-pub const MAIN_WINDOW: &str = "main";
 const EXIT_POLL: Duration = Duration::from_millis(500);
 const CLOCK_GRACE: Duration = Duration::from_secs(2);
 
@@ -25,61 +23,29 @@ pub struct Link {
     pub log: Box<dyn Write + Send>,
 }
 
-/// Shows the launcher window, building it again from the config when it was closed while the game ran.
-pub fn show_main_window(app: &AppHandle) {
-    let window = match app.get_webview_window(MAIN_WINDOW) {
-        Some(window) => window,
-        None => {
-            let Some(config) = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == MAIN_WINDOW)
-            else {
-                return;
-            };
-            match tauri::WebviewWindowBuilder::from_config(app, config)
-                .and_then(|builder| builder.build())
-            {
-                Ok(window) => window,
-                Err(error) => {
-                    eprintln!("Could not open the launcher window again: {error}");
-                    return;
-                }
-            }
-        }
-    };
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+pub trait WindowControl: Send + Sync {
+    fn close(&self);
+    fn show(&self);
 }
 
 /// Closes the launcher window while the game runs and opens it again when the game exits. Closing (not hiding)
 /// ends the window's web view, which held about 100 MB of RAM for the whole game (WebKitGTK on Linux, WebView2 on
-/// Windows). The launcher process stays: it answers the game's account requests. `main` keeps the app alive while
-/// the game runs, because closing the last window would otherwise quit it.
-pub fn close_until_exit(app: &AppHandle, running: fn(&AppHandle) -> bool) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        // WebKitGTK keeps the web process of a closed window alive (about 200 MB RSS measured) and starts a new one
-        // when the window opens again, so end it first.
-        #[cfg(target_os = "linux")]
-        let _ = window.with_webview(|webview| {
-            use webkit2gtk::WebViewExt;
-            webview.inner().terminate_web_process();
-        });
-        let _ = window.destroy();
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        wait_for_exit(|| running(&app), EXIT_POLL).await;
-        show_main_window(&app);
+/// Windows). The launcher process stays: it answers the game's account requests. The binary keeps the app alive
+/// while the game runs, because closing the last window would otherwise quit it.
+pub fn close_until_exit(
+    window: Arc<dyn WindowControl>,
+    running: impl Fn() -> bool + Send + 'static,
+) {
+    window.close();
+    std::thread::spawn(move || {
+        wait_for_exit(running, EXIT_POLL);
+        window.show();
     });
 }
 
-async fn wait_for_exit(mut running: impl FnMut() -> bool, tick: Duration) {
+fn wait_for_exit(mut running: impl FnMut() -> bool, tick: Duration) {
     while running() {
-        tokio::time::sleep(tick).await;
+        std::thread::sleep(tick);
     }
 }
 
@@ -672,13 +638,13 @@ mod tests {
     #[test]
     fn waits_until_the_client_stops_running() {
         let mut checks = 0;
-        tauri::async_runtime::block_on(wait_for_exit(
+        wait_for_exit(
             || {
                 checks += 1;
                 checks < 3
             },
             Duration::from_millis(1),
-        ));
+        );
         assert_eq!(checks, 3);
     }
 

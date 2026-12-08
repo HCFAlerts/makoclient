@@ -1,30 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod account;
 #[cfg(test)]
 mod acl_tests;
-#[cfg(target_os = "linux")]
-mod appimage_env;
-mod beta;
-mod client_binary;
-mod client_log;
-mod crash;
-mod delta;
-mod download;
-mod import;
-mod keychain;
-mod link;
-mod mods;
-mod packs;
-mod peakstone;
-mod preferences;
-mod process;
-mod quick_setup;
-mod roster;
-mod servers;
-mod update;
-mod version_art;
-mod versions;
+mod tauri_update;
+mod window;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -32,6 +11,10 @@ use std::time::Instant;
 
 use account::Accounts;
 use anyhow::{Context, Result};
+use mako_launcher_core::{
+    account, client_binary, crash, delta, download, import, keychain, link, mods, packs, peakstone,
+    preferences, process, quick_setup, servers, update, version_art, versions,
+};
 use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
@@ -625,7 +608,10 @@ async fn start_client(
         launcher.snapshot()
     })?;
     if !snapshot.preferences.keep_open {
-        process::close_until_exit(&app, client_running);
+        let watched = app.clone();
+        process::close_until_exit(Arc::new(window::MainWindow(app)), move || {
+            client_running(&watched)
+        });
     }
     Ok(snapshot)
 }
@@ -895,7 +881,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool)
     let auto_update = launcher.preferences.auto_update;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel, auto_update, manual).await;
+        tauri_update::run_check(&app, &updates, channel, auto_update, manual).await;
     });
     true
 }
@@ -1032,7 +1018,7 @@ fn main() -> Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            process::show_main_window(app);
+            window::show_main_window(app);
         }))
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("preferences.json");
@@ -1070,11 +1056,11 @@ fn main() -> Result<()> {
                 &config_path.with_file_name(update::INSTALL_MARKER),
                 &current_version,
             );
-            let bundle = tauri::utils::platform::bundle_type();
+            let kind = tauri_update::install_kind(tauri::utils::platform::bundle_type());
             let can_self_update =
-                update::can_self_update(bundle.clone(), std::env::var_os("APPIMAGE").is_some());
+                update::can_self_update(kind, std::env::var_os("APPIMAGE").is_some());
             let delta_dir =
-                update::delta_install_dir(bundle, can_self_update, &std::env::current_exe()?);
+                update::delta_install_dir(kind, can_self_update, &std::env::current_exe()?);
             if let Some(dir) = &delta_dir {
                 match delta::resume(dir, &current_version) {
                     Ok(delta::Resumed::Busy) => std::process::exit(0),

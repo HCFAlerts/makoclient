@@ -3365,6 +3365,27 @@ name = "mako-launcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mako-assets",
+ "mako-auth",
+ "mako-import",
+ "mako-launcher-core",
+ "mako-peakstone",
+ "mako-sysmem",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tokio",
+ "webkit2gtk",
+]
+
+[[package]]
+name = "mako-launcher-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "keyring",
  "mako-assets",
@@ -3381,15 +3402,9 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.11.1",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "url",
- "webkit2gtk",
  "zeroize",
  "zip",
 ]
