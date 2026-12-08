@@ -1,6 +1,7 @@
 import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
 import { startInfoTips } from "./info-tips.js";
+import { activeSection, lastResultText, useSegmented } from "./settings-ui.js";
 import {
   ACTION_COMMANDS,
   UP_TO_DATE_MS,
@@ -234,7 +235,7 @@ function fillSettings(includeName = true) {
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
-  syncStateLabels();
+  syncSegmented();
 }
 
 function fillSelect(select, choices, value) {
@@ -260,15 +261,96 @@ function fillLaunchSettings() {
   $("#keep-open").value = keep_open ? "keep" : "hide";
 }
 
-function syncStateLabels() {
-  for (const box of document.querySelectorAll(
-    ".setting-control input[type=checkbox]",
-  )) {
-    const label = box.nextElementSibling;
-    if (label?.classList.contains("state-label"))
-      label.textContent = box.checked ? "On" : "Off";
+function syncSegmented() {
+  for (const select of document.querySelectorAll("select[data-segmented]")) {
+    const options = [...select.options];
+    const segmented = useSegmented(options.length);
+    let group = select.nextElementSibling;
+    if (!group?.classList.contains("segmented")) {
+      group = document.createElement("div");
+      group.className = "segmented";
+      group.setAttribute("role", "group");
+      select.after(group);
+    }
+    select.hidden = segmented;
+    group.hidden = !segmented;
+    const name = document.querySelector(`label[for="${select.id}"]`)?.textContent;
+    if (name) group.setAttribute("aria-label", name);
+    if (!segmented) continue;
+    group.replaceChildren(
+      ...options.map((option) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = option.textContent;
+        button.dataset.value = option.value;
+        button.disabled = select.disabled;
+        button.setAttribute("aria-pressed", String(option.value === select.value));
+        return button;
+      }),
+    );
   }
 }
+document.addEventListener("click", (event) => {
+  const button =
+    event.target instanceof Element
+      ? event.target.closest(".segmented > button[data-value]")
+      : null;
+  if (!button || button.disabled) return;
+  const select = button.parentElement.previousElementSibling;
+  if (select.value === button.dataset.value) return;
+  select.value = button.dataset.value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  syncSegmented();
+});
+
+const settingsMenu = $("#settings-menu");
+const settingsSections = () =>
+  [...settingsMenu.querySelectorAll("a[data-section]")]
+    .filter((link) => !link.hidden)
+    .map((link) => $(`#${link.dataset.section}`));
+function syncSettingsMenu() {
+  if (document.body.dataset.page !== "settings") return;
+  const top = $("main").getBoundingClientRect().top;
+  const sections = settingsSections().map((section) => ({
+    id: section.id,
+    top: section.getBoundingClientRect().top - top,
+  }));
+  const main = $("main");
+  const atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
+  const id = atEnd && sections.length
+    ? sections[sections.length - 1].id
+    : activeSection(sections, 80);
+  for (const link of settingsMenu.querySelectorAll("a[data-section]")) {
+    const on = link.dataset.section === id;
+    link.classList.toggle("active", on);
+    if (on) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
+  }
+}
+settingsMenu.addEventListener("click", (event) => {
+  const link = event.target.closest("a[data-section]");
+  if (!link) return;
+  event.preventDefault();
+  $(`#${link.dataset.section}`).scrollIntoView({
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth",
+    block: "start",
+  });
+});
+$("main").addEventListener("scroll", syncSettingsMenu, { passive: true });
+addEventListener("resize", syncSettingsMenu);
+
+$("#see-sent").addEventListener("click", () => {
+  const list = $("#data-list");
+  const open = list.hidden;
+  list.hidden = !open;
+  $("#see-sent").setAttribute("aria-expanded", String(open));
+  $("#see-sent").textContent = open
+    ? "Hide the list"
+    : "See everything we send";
+  if (open) list.scrollIntoView({ block: "nearest", behavior: "smooth" });
+});
 
 function settingsFeedback(message, tone = "") {
   for (const feedback of [$("#settings-feedback")]) {
@@ -427,6 +509,8 @@ function updateSession() {
       state.update.phase === "installing" ||
       (devOnly && !state.account?.dev_build);
   }
+  syncSegmented();
+  syncSettingsMenu();
 }
 
 function percent(update) {
@@ -526,6 +610,7 @@ function renderUpdate() {
   if (!update) return;
   const version = update.current_version;
   $("#about-version").textContent = version;
+  $("#settings-menu-version").textContent = version;
   $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
   const badge = environment(version);
@@ -2183,7 +2268,6 @@ const settings = {
 for (const [id, [key, label]] of Object.entries(settings)) {
   const control = document.getElementById(id);
   control.addEventListener("change", () => {
-    syncStateLabels();
     saveSetting(key, control.checked, label);
   });
 }
@@ -2265,6 +2349,7 @@ function fillQuickSetupChoices() {
   for (const option of [...api.options].slice(1)) option.remove();
   for (const id of info.apis) api.add(new Option(API_NAMES[id] ?? id, id));
   api.value = state?.preferences.graphics_api ?? "";
+  syncSegmented();
   const mode = validMode(state?.preferences.quick_setup_mode);
   for (const input of quickDialog.querySelectorAll('input[name="quick-setup-mode"]'))
     input.checked = input.value === mode;
@@ -2274,6 +2359,9 @@ function renderQuickSetup() {
   const info = quickSetup();
   const progress = info.progress;
   $("#quick-setup-not-working").hidden = !info.can_undo;
+  const result = lastResultText(progress, API_NAMES);
+  $("#quick-setup-summary").textContent = result;
+  $("#open-quick-setup").textContent = result ? "Run again" : "Optimize";
   const ready = quickSetupReady();
   $("#open-quick-setup").disabled =
     quickSetupRunning() || state?.session.running || !ready;
