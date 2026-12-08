@@ -3,8 +3,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use mako_mods::{
-    BUILTIN, CHUNK_BORDERS, CPS, ENVIRONMENT, FPS, HEALTH_INDICATOR, MENU_BLUR, MOTION_BLUR,
-    ModConfig, PARTICLE_CHANGER,
+    BUILTIN, CHUNK_BORDERS, CPS, CUSTOM_SKY, ENVIRONMENT, FPS, HEALTH_INDICATOR, MENU_BLUR,
+    MOTION_BLUR, ModConfig, PARTICLE_CHANGER,
 };
 use serde_json::{Map, Value};
 
@@ -16,11 +16,12 @@ pub const LOW_END_NAME: &str = "Low-end";
 const MAX_FILE_BYTES: u64 = MAX_PROFILES as u64 * mako_mods::MAX_CONFIG_BYTES;
 const VERSION: u64 = 1;
 const LOW_END_KEEP: [&str; 2] = [FPS, CPS];
-const LOW_END_OFF: [&str; 6] = [
+const LOW_END_OFF: [&str; 7] = [
     MOTION_BLUR,
     PARTICLE_CHANGER,
     MENU_BLUR,
     ENVIRONMENT,
+    CUSTOM_SKY,
     CHUNK_BORDERS,
     HEALTH_INDICATOR,
 ];

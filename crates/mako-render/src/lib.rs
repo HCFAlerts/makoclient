@@ -10,6 +10,7 @@ pub mod camera;
 pub mod clouds;
 pub mod cosmetic_model;
 pub mod crack;
+pub mod custom_sky;
 mod cull;
 pub mod daylight;
 pub mod entities;

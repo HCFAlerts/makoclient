@@ -641,11 +641,32 @@ fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
         "sky-sunset" => Some((12300.0, std::f32::consts::FRAC_PI_2, 0.2)),
         "sky-night" => Some((18000.0, 0.0, 1.2)),
         "sky-cold" | "sky-hot" => Some((6000.0, 0.0, 1.2)),
+        "sky-custom-nebula" => Some((18000.0, 0.0, 0.45)),
+        "sky-custom-sunset" => Some((12300.0, std::f32::consts::FRAC_PI_2, 0.3)),
+        "sky-custom-clean" => Some((6000.0, 0.0, 0.45)),
         "sky-underwater" | "sky-underwater-respiration" | "sky-lava" | "sky-blind" => {
             Some((6000.0, std::f32::consts::FRAC_PI_2, 0.1))
         }
         _ => None,
     }
+}
+
+fn custom_sky_scene(name: Option<&str>) -> Option<mako_render::custom_sky::CustomSkyLook> {
+    use mako_render::custom_sky::{BuiltinSky, CustomSkyLook, SkySource};
+    let sky = match name? {
+        "sky-custom-nebula" => BuiltinSky::Nebula,
+        "sky-custom-sunset" => BuiltinSky::Sunset,
+        "sky-custom-clean" => BuiltinSky::Clean,
+        _ => return None,
+    };
+    Some(CustomSkyLook {
+        source: SkySource::Builtin(sky),
+        brightness: 1.0,
+        speed: 0.0,
+        sun: true,
+        moon: true,
+        stars: false,
+    })
 }
 
 fn sky_extras(name: Option<&str>) -> SkyState {
@@ -966,6 +987,11 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
                 .position(|info| info.id == mako_mods::CUSTOM_CROSSHAIR)?,
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
+        "mods-custom-sky" => Some(ModPage::Mod(
+            mako_mods::BUILTIN
+                .iter()
+                .position(|info| info.id == mako_mods::CUSTOM_SKY)?,
+        )),
         "mods-style" | "mods-picker" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -1091,6 +1117,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     if name == "crosshair-settings" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
+    if name == "mods-custom-sky" {
+        config.set_enabled(mako_mods::CUSTOM_SKY, true);
     }
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
@@ -3400,6 +3429,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ..sky_extras(scene.name)
         });
         renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
+        renderer.set_custom_sky(custom_sky_scene(scene.name));
         camera.yaw = yaw;
         camera.pitch = pitch;
     }

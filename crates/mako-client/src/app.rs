@@ -717,6 +717,7 @@ struct ClientAssets {
     overlays: [Option<Image>; 4],
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
     footprint: Option<Image>,
+    pack_sky: Vec<mako_render::custom_sky::PackLayer>,
 }
 
 impl ClientAssets {
@@ -738,6 +739,7 @@ impl ClientAssets {
         let skins = jar.default_skins()?;
         heads::paste(&mut gui, &skins.0, &skins.1);
         let sky = jar.sky_textures()?;
+        let pack_sky = mako_render::custom_sky::load_pack_layers(|path| jar.read(path).ok());
         let armour = jar.armour_textures();
         crate::startup::mark("assets: skins, sky and armour read");
         let lang = localized(&mut jar, code)?;
@@ -790,6 +792,7 @@ impl ClientAssets {
             overlays,
             particles,
             footprint,
+            pack_sky,
         })
     }
 
@@ -801,6 +804,7 @@ impl ClientAssets {
         renderer.set_gui_atlas(&self.gui);
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
         renderer.set_sky_textures(&self.sky.0, &self.sky.1);
+        renderer.set_pack_sky(&self.pack_sky);
         renderer.set_armour_textures(&self.armour);
         if let Some((rain, snow)) = &self.weather {
             renderer.set_weather_textures(rain, snow);
@@ -7912,6 +7916,7 @@ impl App {
             let mut clouds = cloud_settings(&self.game_options);
             clouds.enabled &= !crate::environment::Look::read(&self.mods).hide_clouds;
             gfx.renderer.set_cloud_settings(clouds);
+            gfx.renderer.set_custom_sky(self.mods.visual.custom_sky);
             let blurred = self.in_game;
             let wanted = self
                 .mods
