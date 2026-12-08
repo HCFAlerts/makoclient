@@ -2682,35 +2682,33 @@ mod sound_tests {
 
     #[test]
     fn the_bucket_ray_reaches_five_blocks_in_survival() {
-        let far = ClickEnv {
-            eye: [0.5, 62.5, -0.7],
-            ..env(false)
-        };
-        let mut world = world_with(DIRT);
-        world.set_block(0, 62, 4, BlockState::new(9, 0));
-        assert!(
+        let click_from = |eye_z: f64| {
+            let mut world = world_with(DIRT);
+            world.set_block(0, 62, 4, BlockState::new(9, 0));
+            assert!(
+                world
+                    .inventory
+                    .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+            );
+            let env = ClickEnv {
+                eye: [0.5, 62.5, eye_z],
+                ..env(false)
+            };
+            let mut clicker = Clicker::default();
+            let mut out = Vec::new();
+            let input = ClickInput {
+                use_clicks: 1,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &Pick::None, input, &env, &mut out);
             world
-                .inventory
-                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
-        );
-        right_click(&mut world, &Pick::None, &far);
-        assert_eq!(world.block(0, 62, 4), BlockState::AIR);
-        assert_eq!(held_stack(&world), Some((326, 1, 0)));
-
-        let too_far = ClickEnv {
-            eye: [0.5, 62.5, -1.3],
-            ..env(false)
         };
-        let mut world = world_with(DIRT);
-        world.set_block(0, 62, 4, BlockState::new(9, 0));
-        assert!(
-            world
-                .inventory
-                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
-        );
-        right_click(&mut world, &Pick::None, &too_far);
-        assert_eq!(world.block(0, 62, 4), BlockState::new(9, 0));
-        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+        let near = click_from(-0.7);
+        assert_eq!(near.block(0, 62, 4), BlockState::AIR);
+        assert_eq!(held_stack(&near), Some((326, 1, 0)));
+        let far = click_from(-1.3);
+        assert_eq!(far.block(0, 62, 4), BlockState::new(9, 0));
+        assert_eq!(held_stack(&far), Some((325, 1, 0)));
     }
 
     #[test]
