@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -105,6 +106,26 @@ pub enum InstallKind {
     Nsis,
     AppImage,
     Other,
+}
+
+impl InstallKind {
+    pub fn detect() -> Self {
+        let exe = std::env::current_exe().ok();
+        Self::detect_from(exe.as_deref(), std::env::var_os("APPIMAGE").as_deref())
+    }
+
+    pub fn detect_from(exe: Option<&Path>, appimage: Option<&OsStr>) -> Self {
+        let uninstaller = exe
+            .and_then(Path::parent)
+            .map(|dir| dir.join("uninstall.exe"));
+        if uninstaller.is_some_and(|path| path.is_file()) {
+            return Self::Nsis;
+        }
+        match appimage {
+            Some(path) if !path.is_empty() && Path::new(path).is_file() => Self::AppImage,
+            _ => Self::Other,
+        }
+    }
 }
 
 pub fn can_self_update(kind: InstallKind, appimage_env: bool) -> bool {
@@ -399,6 +420,10 @@ impl Updates {
         self.settings.is_some()
     }
 
+    pub fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
     pub fn settings(&self) -> Option<&Settings> {
         self.settings.as_ref()
     }
@@ -629,6 +654,50 @@ mod tests {
             settings
                 .is_ok_and(|settings| settings.is_some_and(|settings| settings.pubkey == "key"))
         );
+    }
+
+    #[test]
+    fn install_kind_is_detected_from_the_uninstaller_and_the_appimage_variable() {
+        let dir = std::env::temp_dir().join(format!("mako-detect-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        let exe = dir.join("mako-launcher.exe");
+        let image = dir.join("Mako.AppImage");
+        fs::write(&exe, b"exe").expect("exe");
+        fs::write(&image, b"image").expect("image");
+        let variable = image.as_os_str();
+
+        assert_eq!(InstallKind::detect_from(None, None), InstallKind::Other);
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), None),
+            InstallKind::Other
+        );
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), Some(variable)),
+            InstallKind::AppImage
+        );
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), Some(OsStr::new(""))),
+            InstallKind::Other
+        );
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), Some(dir.join("gone").as_os_str())),
+            InstallKind::Other
+        );
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), Some(dir.as_os_str())),
+            InstallKind::Other
+        );
+
+        fs::write(dir.join("uninstall.exe"), b"uninstaller").expect("uninstaller");
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), None),
+            InstallKind::Nsis
+        );
+        assert_eq!(
+            InstallKind::detect_from(Some(&exe), Some(variable)),
+            InstallKind::Nsis
+        );
+        fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]
