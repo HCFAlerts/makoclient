@@ -131,6 +131,7 @@ mod trade_ui;
 mod turn_trace;
 mod ui_style;
 mod unicode_font;
+mod v774_game;
 mod v774_join;
 mod view;
 mod view_bob;
@@ -257,6 +258,9 @@ fn main() -> Result<()> {
         let target = connect
             .as_ref()
             .context("--game-version 1.21.11 needs --connect <host[:port]>")?;
+        if !has("--headless") {
+            return v774_game::run(target);
+        }
         let seconds = value("--seconds")
             .map(str::parse)
             .transpose()
