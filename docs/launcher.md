@@ -681,3 +681,12 @@ Two modules in `mako-launcher-core` replace the Tauri plugins for the later Slin
 - **`single_instance`.** `single_instance::acquire(callback)` returns `Outcome::First(Primary)` (keep it alive for the whole run) or `Outcome::Second` (exit). The first launcher listens on a local socket named `mako-launcher-<hash of the user name>` (named pipe on Windows, abstract socket on Linux, `mako-launcher-<hash>.sock` in `$XDG_RUNTIME_DIR` or the temp folder on macOS). A second launcher sends `show`, reads the reply and exits; the first one gets `Message::Show` in its callback. A name nobody answers on is taken over (stale socket file on macOS). If listening fails, `acquire` returns an error and the launcher should start anyway. Run the delta helper check before it.
 - **Dependencies.** `interprocess` (`0BSD OR Apache-2.0`) with its `0BSD` helpers `doctest-file` and `recvmsg`, so `deny.toml` now allows `0BSD`. `semver` for versions.
 - **Tested.** Unit tests in the core crate against a `127.0.0.1` server and temp files. Not tested: a real NSIS install on Windows, a real AppImage self-replace, https against the live feed.
+
+## Slint launcher (in progress): 2026-12-08
+
+The launcher UI moves from the Tauri webview to [Slint](https://slint.dev) (used under GPL-3.0-only). The new binary is `mako-launcher-slint` in `crates/mako-launcher-slint`; the Tauri launcher stays the shipped launcher until the Slint one reaches parity.
+
+- **Shell.** Frameless 1180 x 780 window (minimum 1024 x 640) with the same title bar, brand, top navigation and footer as the web launcher. Pages are empty for now; each page has its own `ui/pages/<page>.slint` and `src/pages/<page>.rs`, so they can be built in parallel. All colours, sizes and fonts are in the `Theme` global in `ui/theme.slint`.
+- **Fonts.** Slint does not read `woff2`, so `launcher/assets/fonts/` also holds `Poppins-Regular.ttf`, `Poppins-SemiBold.ttf` and `Tektur-Variable.ttf` from the upstream Google Fonts repository (OFL).
+- **Run.** `cargo run -p mako-launcher-slint`.
+- **Screenshots.** `mako-launcher-slint --screenshot out.png [--page play|mods|packs|servers|settings] [--size 1180x780]` draws one page headless with the software renderer and saves a PNG. No window and no display are needed. The workflow `launcher-slint-shots.yml` runs it for every page on pull requests that touch `crates/mako-launcher-slint/**` or `launcher/assets/**` and uploads the PNGs as the artifact `launcher-slint-shots`.
