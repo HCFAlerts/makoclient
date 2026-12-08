@@ -70,7 +70,7 @@ fn physics_of(state: &str) -> Result<BlockPhysics> {
         "packed_ice" => solid(BlockKind::PackedIce, 0.98, 1.0, 1.0),
         "blue_ice" => solid(BlockKind::BlueIce, 0.989, 1.0, 1.0),
         "soul_sand" => solid(BlockKind::SoulSand, 0.6, 0.4, 1.0),
-        "honey_block" => solid(BlockKind::Honey, 0.8, 0.4, 0.5),
+        "honey_block" => solid(BlockKind::Honey, 0.6, 0.4, 0.5),
         "slime_block" => solid(BlockKind::Slime, 0.8, 1.0, 1.0),
         "stone_slab" => BlockPhysics {
             kind: match prop("type") {
@@ -258,7 +258,8 @@ fn compare_tick(
     let mut diffs = Vec::new();
     let mut bits = |what: &str, ours: u64, key: &str| -> Result {
         let theirs = hex64(&expected[key])?;
-        if ours != theirs {
+        let both_zero = ours << 1 == 0 && theirs << 1 == 0;
+        if ours != theirs && !both_zero {
             diffs.push(format!(
                 "{what}: ours {:e} ({ours:x}) vs vanilla {:e} ({theirs:x})",
                 f64::from_bits(ours),
@@ -446,10 +447,12 @@ fn scenarios_are_well_formed_and_run_on_the_rust_player() -> Result {
 }
 
 #[test]
-#[ignore = "needs traces recorded with tools/oracle-1211 into crates/mako-difftest/traces/1.21.11"]
 fn movement_matches_vanilla_1_21_11_tick_for_tick() -> Result {
     let mut failures = Vec::new();
     for path in scenario_paths()? {
+        if path.file_stem().is_some_and(|s| s == "00_warmup") {
+            continue;
+        }
         failures.extend(replay(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     assert!(

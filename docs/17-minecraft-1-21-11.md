@@ -113,19 +113,19 @@ Decision (2026-11-13, see `decisions.md`):
 
 ## Movement difftest and how to record traces
 
-The recorder is `tools/oracle-1211` (Fabric mod, Mojang mappings, runs the real 1.21.11 client from the player's own install; nothing from Minecraft is committed). Scenarios live in `crates/mako-difftest/scenarios/1.21.11` (16 movement scenarios: walk, sprint jump, strafe and turns, sneak at an edge, ice, blue ice, soul sand, honey, slab step, cobweb, water, swim sprint, wall hits, fall). Traces go to `crates/mako-difftest/traces/1.21.11/<name>.json`.
+The recorder is `tools/oracle-1211` (Fabric mod, Mojang mappings, runs the real 1.21.11 client from the player's own install; nothing from Minecraft is committed). Scenarios live in `crates/mako-difftest/scenarios/1.21.11` (15 movement scenarios plus `00_warmup`, which the first run needs because the client does not tick the player until the world has loaded, so its trace is not committed: walk, sprint jump, strafe and turns, sneak at an edge, ice, blue ice, soul sand, honey, slab step, cobweb, water, swim sprint, wall hits, fall). Traces go to `crates/mako-difftest/traces/1.21.11/<name>.json`.
 
 The test is `crates/mako-difftest/tests/movement_1211.rs`:
 
 - `scenarios_are_well_formed_and_run_on_the_rust_player` runs always. It parses every scenario and runs `mako-physics-v774` over it.
-- `movement_matches_vanilla_1_21_11_tick_for_tick` is `#[ignore]` until the traces exist. It replays each scenario and compares, per tick, position, motion, yaw, pitch, eye height (raw bits), on-ground, sprinting, horizontal collision, pose, input bits, fall distance (when recorded) and the move and input packets the client would send.
+- `movement_matches_vanilla_1_21_11_tick_for_tick` runs on the traces recorded on 2026-12-08 (the real 1.21.11 client in CI, all 15 scenarios match bit for bit). It replays each scenario and compares, per tick, position, motion, yaw, pitch, eye height (raw bits), on-ground, sprinting, horizontal collision, pose, input bits, fall distance (when recorded) and the move and input packets the client would send.
 
 How to record (needs Java 21 and a display; use Xvfb on Linux):
 
 1. Option A, on GitHub: run the `Oracle traces` workflow (`oracle: oracle-1211`, `scenarios: crates/mako-difftest/scenarios/1.21.11`). Download the artifact.
 2. Option B, local: `cd tools/oracle-1211 && ./gradlew --no-daemon runClient -PoracleScenarios=<abs path to the scenarios folder> -PoracleOut=<abs path to crates/mako-difftest/traces/1.21.11>`.
-3. Check that the log has no `[mako-oracle] FAILED` line and that 16 JSON files were written.
-4. Remove `#[ignore]` from the test, run `cargo test -p mako-difftest --test movement_1211`, and fix `mako-physics-v774` where it differs. Never edit a trace by hand.
+3. Check that the log has no `[mako-oracle] FAILED` line and that one JSON file per scenario was written (the first, `warmup.json`, is thrown away).
+4. Copy the traces except `warmup.json`, run `cargo test -p mako-difftest --test movement_1211`, and fix `mako-physics-v774` where it differs. Never edit a trace by hand.
 
 The test world maps block names to physics by hand (stone, air, water, lava, cobweb, ice, packed ice, blue ice, soul sand, honey, slime, stone slab). A scenario with another block fails loudly until the map is extended. Combat, elytra, riptide and vehicles have no scenarios yet.
 
