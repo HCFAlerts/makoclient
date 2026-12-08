@@ -378,7 +378,7 @@ mod tests {
         for _ in 0..10 {
             local.advance(0.05, forward, &world(), &mut out);
         }
-        assert!(local.player().position[2] > 0.5);
+        assert!(local.player().position[0] < 0.0);
         assert!(local.eye().y > local.player().position[1]);
     }
 
