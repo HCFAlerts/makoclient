@@ -98,6 +98,7 @@ Sent once, right after the client's `REGISTER`:
 | `action_bar` | Action bar | No. Drawing only: place, size, shadow and background of the text above the hotbar. The text, its timing and its fade stay vanilla. |
 | `tnt_countdown` | TNT countdown | No. It counts down the vanilla 4-second fuse from when the client saw the lit TNT spawn. |
 | `environment` | Environment | No. It changes only the drawn time of day, weather, fog and clouds. The world time and weather the server sends are kept. |
+| `custom_sky` | Custom sky | No. It changes only the drawn sky: a built-in skybox or the OptiFine-format sky layers of the player's resource pack. It sends nothing and does not change time, physics or packets. Off by default. |
 | `clock` | Clock | No |
 | `server_address` | Server address | No |
 | `memory` | Memory | No |

@@ -1,11 +1,12 @@
 use glam::{Mat4, Vec3};
 use mako_mods::{
-    BLOCK_OUTLINE, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM,
-    HitParticles, LOW_FIRE, LOW_HEALTH, MENU_BLUR, MOTION_BLUR, MenuBlur, ModConfig,
+    BLOCK_OUTLINE, CUSTOM_SKY, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR,
+    HURT_CAM, HitParticles, LOW_FIRE, LOW_HEALTH, MENU_BLUR, MOTION_BLUR, MenuBlur, ModConfig,
     OLD_ANIMATIONS, OldAnimations, PARTICLE_CHANGER, SettingValue, VIEW_MODEL,
 };
 use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
 use mako_render::BlurLook;
+use mako_render::custom_sky::{BuiltinSky, CustomSkyLook, SkySource};
 use mako_render::daylight::VANILLA_HURT_FLASH;
 use mako_render::outline::OutlineStyle;
 
@@ -31,6 +32,7 @@ pub struct Visual {
     pub hand_offset: Mat4,
     pub low_health: Option<LowHealth>,
     pub swap: Option<crate::hand::SwapStyle>,
+    pub custom_sky: Option<CustomSkyLook>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +77,7 @@ impl Default for Visual {
             hand_offset: Mat4::IDENTITY,
             low_health: None,
             swap: None,
+            custom_sky: None,
         }
     }
 }
@@ -129,6 +132,7 @@ impl Visual {
             speed: number(config, mako_mods::SMOOTH_SWAP, "speed", 150.0) / 100.0,
             depth: number(config, mako_mods::SMOOTH_SWAP, "depth", 60.0) / 100.0,
         });
+        visual.custom_sky = active(CUSTOM_SKY).then(|| custom_sky(config));
         if active(FULLBRIGHT) {
             visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;
         }
@@ -157,6 +161,30 @@ impl Visual {
     pub fn suppresses_fov(&self, uuid: u128) -> bool {
         (self.no_sprint_fov && uuid == SPRINT_UUID)
             || (self.no_effects_fov && (uuid == SPEED_POTION_UUID || uuid == SLOWNESS_POTION_UUID))
+    }
+}
+
+fn custom_sky(config: &ModConfig) -> CustomSkyLook {
+    let percent = |key, fallback: f32, max: f32| {
+        let value = number(config, CUSTOM_SKY, key, fallback);
+        if value.is_finite() {
+            value.clamp(0.0, max) / 100.0
+        } else {
+            fallback / 100.0
+        }
+    };
+    CustomSkyLook {
+        source: match config.choice(CUSTOM_SKY, "sky") {
+            1 => SkySource::Builtin(BuiltinSky::Sunset),
+            2 => SkySource::Builtin(BuiltinSky::Clean),
+            3 => SkySource::Pack,
+            _ => SkySource::Builtin(BuiltinSky::Nebula),
+        },
+        brightness: percent("brightness", 100.0, 150.0),
+        speed: percent("speed", 100.0, 300.0),
+        sun: config.flag(CUSTOM_SKY, "sun"),
+        moon: config.flag(CUSTOM_SKY, "moon"),
+        stars: config.flag(CUSTOM_SKY, "stars"),
     }
 }
 

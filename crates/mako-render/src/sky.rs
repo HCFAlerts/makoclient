@@ -1,9 +1,13 @@
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
+use crate::custom_sky::{
+    self, Blend, BuiltinSky, CustomSkyLook, LayerProps, MAX_LAYERS, PackLayer, SkySource,
+};
 use crate::daylight::{Dimension, Environment, Glow, horizon_glow, moon_phase, star_brightness};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::queue_gate::GatedQueue;
@@ -28,6 +32,11 @@ const MOON_START: usize = SUN_START + 6;
 const GLOW_START: usize = MOON_START + 6;
 const GLOW_VERTICES: usize = GLOW_SEGMENTS * 3;
 const TOTAL_VERTICES: usize = GLOW_START + GLOW_VERTICES;
+const LAYER_STRIDE: u64 = 256;
+const LAYER_SIZE: u64 = 80;
+const BUILTIN: usize = usize::MAX;
+const BUILTIN_EDGE: u32 = 256;
+const BUILTIN_TURN_SECONDS: f32 = 1200.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -49,6 +58,27 @@ struct SkyUniform {
     fog: [f32; 4],
     void_color: [f32; 4],
     params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct LayerUniform {
+    rotation: [[f32; 4]; 4],
+    params: [f32; 4],
+    pad: [[f32; 4]; 11],
+}
+
+fn layer_uniform(rotation: Mat4, fade: f32, blend: Blend, brightness: f32) -> LayerUniform {
+    LayerUniform {
+        rotation: rotation.to_cols_array_2d(),
+        params: [fade, blend.index() as f32, brightness, 0.0],
+        pad: [[0.0; 4]; 11],
+    }
+}
+
+struct SkyLayer {
+    props: LayerProps,
+    group: wgpu::BindGroup,
 }
 
 const BLANK: SkyVertex = SkyVertex {
@@ -231,6 +261,7 @@ struct Pipelines {
     glow: wgpu::RenderPipeline,
     stars: wgpu::RenderPipeline,
     body: wgpu::RenderPipeline,
+    layers: [wgpu::RenderPipeline; Blend::COUNT],
 }
 
 pub struct SkyRenderer {
@@ -249,6 +280,18 @@ pub struct SkyRenderer {
     active: bool,
     has_glow: bool,
     has_stars: bool,
+    linear: wgpu::Sampler,
+    layer_uniforms: wgpu::Buffer,
+    layer_groups: Vec<wgpu::BindGroup>,
+    pack: Vec<SkyLayer>,
+    builtin: Option<(BuiltinSky, wgpu::BindGroup)>,
+    look: Option<CustomSkyLook>,
+    shown: [f32; MAX_LAYERS],
+    draws: [(usize, Blend); MAX_LAYERS],
+    draw_count: usize,
+    last_seconds: Option<f32>,
+    show_sun: bool,
+    show_moon: bool,
 }
 
 impl SkyRenderer {
@@ -344,11 +387,65 @@ impl SkyRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky layer"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(LAYER_SIZE),
+                },
+                count: None,
+            }],
+        });
+        let layer_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("sky layer"),
+                bind_group_layouts: &[Some(&layout), Some(&layer_layout)],
+                immediate_size: 0,
+            });
+        let layer_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky layers"),
+            size: MAX_LAYERS as u64 * LAYER_STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layer_groups = (0..MAX_LAYERS as u64)
+            .map(|slot| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sky layer"),
+                    layout: &layer_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &layer_uniforms,
+                            offset: slot * LAYER_STRIDE,
+                            size: wgpu::BufferSize::new(LAYER_SIZE),
+                        }),
+                    }],
+                })
+            })
+            .collect();
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("custom sky"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let shader = device.create_shader_module(wgpu::include_wgsl!("sky.wgsl"));
-        let make = |label, vertex, fragment, blend, compare| {
+        let make = |layout: &wgpu::PipelineLayout,
+                    label: &str,
+                    vertex: &str,
+                    fragment: &str,
+                    blend: Option<wgpu::BlendState>,
+                    compare: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&pipeline_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
@@ -393,8 +490,16 @@ impl SkyRenderer {
             alpha: wgpu::BlendComponent::OVER,
         };
         let pipelines = |compare| Pipelines {
-            plane: make("sky plane", "vs_plane", "fs_plane", None, compare),
+            plane: make(
+                &pipeline_layout,
+                "sky plane",
+                "vs_plane",
+                "fs_plane",
+                None,
+                compare,
+            ),
             glow: make(
+                &pipeline_layout,
                 "sky glow",
                 "vs_flat",
                 "fs_color",
@@ -402,6 +507,7 @@ impl SkyRenderer {
                 compare,
             ),
             stars: make(
+                &pipeline_layout,
                 "stars",
                 "vs_celestial",
                 "fs_star",
@@ -409,12 +515,23 @@ impl SkyRenderer {
                 compare,
             ),
             body: make(
+                &pipeline_layout,
                 "sun and moon",
                 "vs_celestial",
                 "fs_body",
                 Some(additive),
                 compare,
             ),
+            layers: Blend::ALL.map(|blend| {
+                make(
+                    &layer_pipeline_layout,
+                    "custom sky layer",
+                    "vs_plane",
+                    "fs_layer",
+                    Some(blend.state()),
+                    compare,
+                )
+            }),
         };
         Self {
             device: device.clone(),
@@ -432,6 +549,18 @@ impl SkyRenderer {
             active: false,
             has_glow: false,
             has_stars: false,
+            linear,
+            layer_uniforms,
+            layer_groups,
+            pack: Vec::new(),
+            builtin: None,
+            look: None,
+            shown: [0.0; MAX_LAYERS],
+            draws: [(0, Blend::Add); MAX_LAYERS],
+            draw_count: 0,
+            last_seconds: None,
+            show_sun: true,
+            show_moon: true,
         }
     }
 
@@ -491,12 +620,134 @@ impl SkyRenderer {
         true
     }
 
+    pub fn set_pack_layers(&mut self, layers: &[PackLayer]) {
+        let mut views: Vec<(&Arc<mako_assets::Image>, wgpu::TextureView)> = Vec::new();
+        let mut pack = Vec::new();
+        for layer in layers.iter().take(MAX_LAYERS) {
+            if !custom_sky::valid_cube(&layer.image) {
+                continue;
+            }
+            let view = match views
+                .iter()
+                .find(|(image, _)| Arc::ptr_eq(image, &layer.image))
+            {
+                Some((_, view)) => view.clone(),
+                None => {
+                    let view = body_texture(&self.device, &self.queue, "custom sky", &layer.image);
+                    views.push((&layer.image, view.clone()));
+                    view
+                }
+            };
+            pack.push(SkyLayer {
+                props: layer.props.clone(),
+                group: Self::group(
+                    &self.device,
+                    &self.layout,
+                    &self.uniform,
+                    &self.linear,
+                    &view,
+                ),
+            });
+        }
+        self.pack = pack;
+        self.last_seconds = None;
+    }
+
+    pub fn set_custom(&mut self, look: Option<CustomSkyLook>) {
+        if let Some(CustomSkyLook {
+            source: SkySource::Builtin(kind),
+            ..
+        }) = look
+            && self.builtin.as_ref().is_none_or(|(have, _)| *have != kind)
+        {
+            let image = custom_sky::builtin_image(kind, BUILTIN_EDGE);
+            let view = body_texture(&self.device, &self.queue, "built-in sky", &image);
+            let group = Self::group(
+                &self.device,
+                &self.layout,
+                &self.uniform,
+                &self.linear,
+                &view,
+            );
+            self.builtin = Some((kind, group));
+        }
+        if self.look.map(|l| l.source) != look.map(|l| l.source) {
+            self.last_seconds = None;
+        }
+        self.look = look;
+    }
+
+    fn prepare_layers(&mut self, env: &Environment, time: f64, seconds: f32) {
+        let dt = self
+            .last_seconds
+            .map_or(f32::INFINITY, |last| (seconds - last).max(0.0));
+        self.last_seconds = Some(seconds);
+        self.draw_count = 0;
+        self.show_sun = true;
+        self.show_moon = true;
+        let Some(look) = self.look else {
+            return;
+        };
+        self.show_sun = look.sun;
+        self.show_moon = look.moon;
+        self.has_stars &= look.stars;
+        let clear = 1.0 - env.weather.rain.clamp(0.0, 1.0);
+        let mut layers = [LayerUniform::zeroed(); MAX_LAYERS];
+        match look.source {
+            SkySource::Builtin(_) => {
+                if self.builtin.is_some() {
+                    let turn = (seconds / BUILTIN_TURN_SECONDS * look.speed).fract() * TAU;
+                    layers[0] = layer_uniform(
+                        Mat4::from_rotation_y(turn).transpose(),
+                        clear,
+                        Blend::Alpha,
+                        look.brightness,
+                    );
+                    self.draws[0] = (BUILTIN, Blend::Alpha);
+                    self.draw_count = 1;
+                }
+            }
+            SkySource::Pack => {
+                for (index, layer) in self.pack.iter().enumerate() {
+                    let props = &layer.props;
+                    let target = props.fade.map_or(1.0, |fade| fade.at(time)) * clear;
+                    let shown =
+                        custom_sky::approach(self.shown[index], target, dt, props.transition);
+                    self.shown[index] = shown;
+                    if shown <= 0.0 {
+                        continue;
+                    }
+                    let rotation = if props.rotate {
+                        Mat4::from_axis_angle(
+                            Vec3::from(props.axis),
+                            TAU * env.angle * props.speed * look.speed,
+                        )
+                    } else {
+                        Mat4::IDENTITY
+                    };
+                    layers[self.draw_count] =
+                        layer_uniform(rotation.transpose(), shown, props.blend, look.brightness);
+                    self.draws[self.draw_count] = (index, props.blend);
+                    self.draw_count += 1;
+                }
+            }
+        }
+        if self.draw_count > 0 {
+            self.queue.write_buffer(
+                &self.layer_uniforms,
+                0,
+                bytemuck::cast_slice(&layers[..self.draw_count]),
+            );
+        }
+    }
+
     pub fn prepare(
         &mut self,
         uniforms: &mut FrameUniforms,
         sky_view_proj: &Mat4,
         env: &Environment,
         time: f64,
+        seconds: f32,
     ) {
         self.active = env.dimension == Dimension::Overworld;
         if !self.active {
@@ -531,6 +782,7 @@ impl SkyRenderer {
                 bytemuck::cast_slice(&glow_vertices(glow.color, glow.alpha, glow.east)),
             );
         }
+        self.prepare_layers(env, time, seconds);
         let phase = moon_phase(time);
         if self.has_bodies && self.moon_phase_uploaded != Some(phase) {
             self.moon_phase_uploaded = Some(phase);
@@ -566,15 +818,36 @@ impl SkyRenderer {
             pass.set_pipeline(&pipelines.glow);
             pass.draw(Self::range(GLOW_START, GLOW_VERTICES), 0..1);
         }
+        if self.draw_count > 0 {
+            for (slot, &(index, blend)) in self.draws[..self.draw_count].iter().enumerate() {
+                let group = if index == BUILTIN {
+                    self.builtin.as_ref().map(|(_, group)| group)
+                } else {
+                    self.pack.get(index).map(|layer| &layer.group)
+                };
+                let Some(group) = group else {
+                    continue;
+                };
+                pass.set_pipeline(&pipelines.layers[blend.index()]);
+                pass.set_bind_group(0, group, &[]);
+                pass.set_bind_group(1, &self.layer_groups[slot], &[]);
+                pass.draw(Self::range(PLANE_START, PLANE_VERTICES), 0..1);
+            }
+            pass.set_bind_group(0, &self.sun_group, &[]);
+        }
         if self.has_stars {
             pass.set_pipeline(&pipelines.stars);
             pass.draw(Self::range(STAR_START, STAR_VERTICES), 0..1);
         }
         if self.has_bodies {
             pass.set_pipeline(&pipelines.body);
-            pass.draw(Self::range(SUN_START, 6), 0..1);
-            pass.set_bind_group(0, &self.moon_group, &[]);
-            pass.draw(Self::range(MOON_START, 6), 0..1);
+            if self.show_sun {
+                pass.draw(Self::range(SUN_START, 6), 0..1);
+            }
+            if self.show_moon {
+                pass.set_bind_group(0, &self.moon_group, &[]);
+                pass.draw(Self::range(MOON_START, 6), 0..1);
+            }
         }
     }
 }

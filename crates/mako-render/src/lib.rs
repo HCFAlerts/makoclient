@@ -11,6 +11,7 @@ pub mod clouds;
 pub mod cosmetic_model;
 pub mod crack;
 mod cull;
+pub mod custom_sky;
 pub mod daylight;
 pub mod entities;
 pub mod first_person;
