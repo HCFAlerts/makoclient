@@ -133,6 +133,7 @@ mod ui_style;
 mod unicode_font;
 mod v774_game;
 mod v774_join;
+mod v774_player;
 mod view;
 mod view_bob;
 mod view_hurt;
@@ -259,7 +260,7 @@ fn main() -> Result<()> {
             .as_ref()
             .context("--game-version 1.21.11 needs --connect <host[:port]>")?;
         if !has("--headless") {
-            return v774_game::run(target);
+            return v774_game::run(target, has("--freecam"));
         }
         let seconds = value("--seconds")
             .map(str::parse)
