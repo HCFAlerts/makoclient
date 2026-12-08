@@ -4,12 +4,8 @@ export function useSegmented(count) {
   return count >= 2 && count <= SEGMENT_MAX;
 }
 
-export function activeSection(sections, line) {
-  let current = sections[0] ?? null;
-  for (const section of sections) {
-    if (section.top <= line) current = section;
-  }
-  return current ? current.id : null;
+export function resolveSection(available, wanted) {
+  return available.includes(wanted) ? wanted : (available[0] ?? null);
 }
 
 export function lastResultText(progress, apiNames) {
