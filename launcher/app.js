@@ -1,7 +1,7 @@
 import { decorate } from "./icons.js";
 import { filesView, rate } from "./files-ui.js";
 import { startInfoTips } from "./info-tips.js";
-import { activeSection, lastResultText, useSegmented } from "./settings-ui.js";
+import { lastResultText, resolveSection, useSegmented } from "./settings-ui.js";
 import {
   ACTION_COMMANDS,
   UP_TO_DATE_MS,
@@ -208,6 +208,7 @@ function page(name) {
     else button.removeAttribute("aria-current");
   });
   document.body.dataset.page = name;
+  if (name === "settings") showSettingsSection("settings-game");
   if (name === "servers" && state) loadServers();
   if (name === "mods") loadMods();
   if (name === "packs" && !packs) loadPacks();
@@ -303,43 +304,28 @@ document.addEventListener("click", (event) => {
   syncSegmented();
 });
 
-const settingsMenu = $("#settings-menu");
-const settingsSections = () =>
-  [...settingsMenu.querySelectorAll("a[data-section]")]
-    .filter((link) => !link.hidden)
-    .map((link) => $(`#${link.dataset.section}`));
-function syncSettingsMenu() {
-  if (document.body.dataset.page !== "settings") return;
-  const top = $("main").getBoundingClientRect().top;
-  const sections = settingsSections().map((section) => {
-    const box = section.getBoundingClientRect();
-    return { id: section.id, top: box.top - top, bottom: box.bottom - top };
-  });
-  const main = $("main");
-  const atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
-  const id = atEnd && sections.length
-    ? sections[sections.length - 1].id
-    : activeSection(sections, $("main").clientHeight * 0.3);
-  for (const link of settingsMenu.querySelectorAll("a[data-section]")) {
+function showSettingsSection(wanted) {
+  const links = [...$("#settings-menu").querySelectorAll("a[data-section]")];
+  const id = resolveSection(
+    links.filter((link) => !link.hidden).map((link) => link.dataset.section),
+    wanted,
+  );
+  for (const link of links) {
     const on = link.dataset.section === id;
     link.classList.toggle("active", on);
     if (on) link.setAttribute("aria-current", "true");
     else link.removeAttribute("aria-current");
   }
+  for (const section of document.querySelectorAll(".settings-section"))
+    section.classList.toggle("current", section.id === id);
+  $("main").scrollTo(0, 0);
 }
-settingsMenu.addEventListener("click", (event) => {
+$("#settings-menu").addEventListener("click", (event) => {
   const link = event.target.closest("a[data-section]");
   if (!link) return;
   event.preventDefault();
-  $(`#${link.dataset.section}`).scrollIntoView({
-    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth",
-    block: "start",
-  });
+  showSettingsSection(link.dataset.section);
 });
-$("main").addEventListener("scroll", syncSettingsMenu, { passive: true });
-addEventListener("resize", syncSettingsMenu);
 
 $("#see-sent").addEventListener("click", () => {
   const list = $("#data-list");
@@ -510,7 +496,6 @@ function updateSession() {
       (devOnly && !state.account?.dev_build);
   }
   syncSegmented();
-  syncSettingsMenu();
 }
 
 function percent(update) {
@@ -623,6 +608,8 @@ function renderUpdate() {
     "#update-section, [data-updates]",
   ))
     element.hidden = !update.enabled;
+  if (!update.enabled && $("#settings-updates").classList.contains("current"))
+    showSettingsSection("settings-game");
   const phase =
     pending === "install"
       ? "installing"

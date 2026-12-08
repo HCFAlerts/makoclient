@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { activeSection, lastResultText, useSegmented } from "../settings-ui.js";
+import { lastResultText, resolveSection, useSegmented } from "../settings-ui.js";
 
 const NAMES = { vulkan: "Vulkan", gl: "OpenGL" };
 
@@ -12,17 +12,16 @@ test("segmented control is used for 2 to 4 choices", () => {
   assert.equal(useSegmented(5), false);
 });
 
-test("the active section is the last one above the line", () => {
-  const sections = [
-    { id: "a", top: 0 },
-    { id: "b", top: 300 },
-    { id: "c", top: 900 },
-  ];
-  assert.equal(activeSection(sections, 240), "a");
-  assert.equal(activeSection(sections, 300), "b");
-  assert.equal(activeSection(sections, 1000), "c");
-  assert.equal(activeSection([{ id: "a", top: 50 }], 0), "a");
-  assert.equal(activeSection([], 240), null);
+test("a wanted section is shown when it is available", () => {
+  const ids = ["a", "b", "c"];
+  assert.equal(resolveSection(ids, "b"), "b");
+  assert.equal(resolveSection(ids, "c"), "c");
+});
+
+test("a missing section falls back to the first one", () => {
+  assert.equal(resolveSection(["a", "b"], "x"), "a");
+  assert.equal(resolveSection(["a", "b"], undefined), "a");
+  assert.equal(resolveSection([], "a"), null);
 });
 
 test("last Optimize result shows the API and the best FPS", () => {

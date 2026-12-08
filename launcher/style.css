@@ -1793,8 +1793,8 @@ kbd {
 .settings-main > form {
   display: contents;
 }
-.settings-section {
-  scroll-margin-top: 0.5rem;
+.settings-section:not(.current) {
+  display: none;
 }
 .settings-section > h2 {
   margin: 0 0 0.625rem 0.25rem;
