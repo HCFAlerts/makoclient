@@ -625,7 +625,7 @@ From the founder's UI review of PR #519.
 ## Reef hero and centred PLAY (2026-12-08)
 
 - **Hero background.** The Play hero card shows the founder's underwater reef picture (`launcher/assets/reef.webp`, 1920x1080, made with Gemini from the founder's prompt, with two Mako players). It is a smooth picture, so `[data-art="reef"]` uses `background-size: cover` and normal image scaling instead of `fitArt`. `reef` is the first entry in `HEROES` and the default; `ocean`, `glow`, `grid` and `plain` stay selectable with `?hero=<id>`.
-- **PLAY in the middle.** The PLAY split button sits in the centre of the hero card, between the two players. Client Log and Game Settings stay bottom right, status lines top left.
+- **PLAY in the middle.** The PLAY split button sits in the centre of the hero card, between the two players. It is about 30% larger than before (`--play-h` and the button width), at the founder's request. Client Log and Game Settings stay bottom right, status lines top left.
 
 ## Top bar wordmark (2026-11-29)
 
