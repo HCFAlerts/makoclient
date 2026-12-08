@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, GUI_FONT, GUI_GALACTIC, GuiSheet};
 use mako_render::{Color, Ui, Weight};
@@ -41,6 +41,7 @@ pub fn sheet_code(c: char) -> Option<u8> {
     match c {
         ' '..='~' => Some(c as u8),
         '\0' => None,
+        _ if c.is_ascii() => None,
         _ => {
             if let Some(i) = SHEET_LEAD.iter().position(|&l| l == c) {
                 return Some(i as u8);
@@ -57,12 +58,15 @@ fn galactic_code(c: char) -> u8 {
     if c.is_ascii() { c as u8 } else { b'?' }
 }
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Clone)]
 pub struct BitmapFont {
     widths: [u8; 256],
     galactic: [u8; 256],
     loaded: bool,
     unicode: Option<Arc<UnicodeFont>>,
+    generation: u64,
 }
 
 fn shear(italic: bool, scale: f32) -> f32 {
@@ -150,12 +154,14 @@ impl BitmapFont {
     pub fn from_atlas(rgba: &[u8]) -> Self {
         let mut widths = [4; 256];
         widths[b' ' as usize] = SPACE_WIDTH;
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return Self {
                 widths,
                 galactic: widths,
                 loaded: false,
                 unicode: None,
+                generation,
             };
         }
         Self {
@@ -163,6 +169,7 @@ impl BitmapFont {
             galactic: Self::sheet_widths(rgba, GUI_GALACTIC),
             loaded: true,
             unicode: None,
+            generation,
         }
     }
 
@@ -193,7 +200,13 @@ impl BitmapFont {
     }
     pub fn with_unicode(mut self, unicode: Option<UnicodeFont>) -> Self {
         self.unicode = unicode.map(Arc::new);
+        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         self
+    }
+
+    pub fn generation(&self) -> u64 {
+        let forced = self.unicode.as_ref().is_some_and(|u| u.forced());
+        (self.generation << 1) | u64::from(forced)
     }
 
     pub fn set_unicode_forced(&self, forced: bool) {
@@ -270,6 +283,19 @@ impl BitmapFont {
         self.glyph_positions_styled(text, Format::default())
     }
 
+    pub fn label_char(&self, c: char, format: Format) -> (u8, f32, Option<f32>) {
+        let glyph = self.glyph(c);
+        let advance = self.styled_advance(glyph, format.bold);
+        let code = match glyph {
+            Glyph::Space => b' ',
+            Glyph::Sheet(code) if format.obfuscated => self.scrambled(code),
+            Glyph::Sheet(code) => code,
+            Glyph::Page(_) | Glyph::Empty => NO_SHEET_GLYPH,
+        };
+        let echo = (format.bold && code != b' ').then(|| bold_offset(glyph));
+        (code, advance, echo)
+    }
+
     pub fn glyph_positions_styled<'a>(
         &'a self,
         text: &'a str,
@@ -277,16 +303,10 @@ impl BitmapFont {
     ) -> impl Iterator<Item = (u8, f32)> + Clone + 'a {
         text.chars()
             .scan(0.0f32, move |pen, c| {
-                let glyph = self.glyph(c);
                 let x = *pen;
-                *pen += self.styled_advance(glyph, format.bold);
-                let code = match glyph {
-                    Glyph::Space => b' ',
-                    Glyph::Sheet(code) if format.obfuscated => self.scrambled(code),
-                    Glyph::Sheet(code) => code,
-                    Glyph::Page(_) | Glyph::Empty => NO_SHEET_GLYPH,
-                };
-                let echo = (format.bold && code != b' ').then(|| (code, x + bold_offset(glyph)));
+                let (code, advance, echo) = self.label_char(c, format);
+                *pen += advance;
+                let echo = echo.map(|dx| (code, x + dx));
                 Some([Some((code, x)), echo])
             })
             .flatten()

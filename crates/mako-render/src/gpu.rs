@@ -1936,12 +1936,14 @@ impl Renderer {
             None => false,
         };
         self.box_renderer.prepare(
+            &self.device,
             &mut self.frame_uniforms,
             &mut self.frame_arena,
             &view_proj,
             &self.boxes,
         );
         self.entity_renderer.prepare(
+            &self.device,
             &mut self.frame_uniforms,
             &mut self.frame_arena,
             &view_proj,
@@ -1980,12 +1982,14 @@ impl Renderer {
             GUI_DEPTH_RANGE,
         );
         self.entity_renderer.prepare_gui(
+            &self.device,
             &mut self.frame_uniforms,
             &mut self.frame_arena,
             &gui_projection,
             &self.gui_entities,
         );
         self.entity_renderer.prepare_hand(
+            &self.device,
             &mut self.frame_uniforms,
             &mut self.frame_arena,
             &(hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale)
@@ -1999,6 +2003,7 @@ impl Renderer {
             && scaled.is_none()
             && !(self.panorama_active && self.entity_renderer.has_gui());
         self.ui_renderer.prepare(
+            &self.device,
             &self.queue,
             &mut self.frame_uniforms,
             &mut self.frame_arena,
