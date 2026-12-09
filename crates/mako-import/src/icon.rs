@@ -63,7 +63,7 @@ fn keyword(client: Client) -> Option<&'static str> {
         Client::Dawn => Some("dawn"),
         Client::Badlion => Some("badlion"),
         Client::Labymod => Some("labymod"),
-        Client::Vanilla => None,
+        Client::Vanilla => Some("minecraft"),
     }
 }
 
@@ -231,7 +231,23 @@ mod tests {
         let png = client_icon(Client::Lunar, &search).unwrap();
         assert!(valid_png(&png));
         assert!(client_icon(Client::Dawn, &search).is_none());
-        assert!(client_icon(Client::Vanilla, &search).is_none());
+    }
+
+    #[test]
+    fn finds_the_minecraft_launcher_icon_from_its_install() {
+        let root = TempDir::new();
+        let dir = root.0.join("Programs").join("Minecraft Launcher");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("MinecraftLauncher.exe"),
+            exe_with_icon(&dib_2x2(), 2),
+        )
+        .unwrap();
+        let search = IconSearch {
+            program_dirs: vec![root.0.join("Programs")],
+            ..IconSearch::default()
+        };
+        assert!(valid_png(&client_icon(Client::Vanilla, &search).unwrap()));
     }
 
     #[test]
