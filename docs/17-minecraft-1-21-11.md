@@ -15,7 +15,7 @@ Status: 2026-11-20. Slices 1–5, 7a (`mako-assets` version/report/JSON language
 | `mako-assets` | 1.21.11 paths, models, blockstates, language | Entity models and sounds |
 | `mako-client` | `--game-version 1.21.11 --connect` opens a window with terrain and a real player (`v774_game.rs`, `v774_player.rs`): fixed 20 TPS physics, input and movement packets, teleports, abilities, velocity; `--freecam` keeps the old free camera; `--headless` keeps the old headless join | Server attributes and effects for the player, HUD, entities, inventory, death and respawn, singleplayer, integration into `App`, vanilla trace check |
 | Integrated server | mako-integrated-server::v774: superflat world, login, configuration, play entry, chunk streaming, block break and place over in-process channels, opt-in TCP host | Terrain beyond flat, saves, physics and entities on the server |
-| Launcher | Mojang downloader; `1.21.11` listed as `available: false` | Enable after gameplay verification |
+| Launcher | Mojang downloader; `1.21.11` is `available` only in Dev builds (`dev` feature). Play there downloads the jar and assets, builds the reports with Mojang's server jar (Java 21+ on `PATH`, `JAVA_HOME` or `MAKO_JAVA`) and starts `mako-client --game-version 1.21.11` without `--connect` | Official release: enable after gameplay verification. No bundled Java yet |
 
 Tracker: GitHub issue 21 (what is missing for 1.21.11) and issue 22 (rules for every version). This file is the technical plan behind them.
 
