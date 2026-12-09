@@ -129,3 +129,19 @@ fn extra_players_are_turned_away() {
     assert!(FrameCodec::new().read_frame(&mut second_reader).is_err());
     host.stop().unwrap();
 }
+
+#[test]
+fn the_server_list_ping_works() {
+    let host = host(HostConfig::localhost(0));
+    let status = mako_protocol::status::ping_version(
+        "127.0.0.1",
+        host.local_addr().port(),
+        WAIT,
+        mako_protocol::ProtocolVersion::V1_21_11,
+    )
+    .unwrap();
+    assert_eq!(status.version.protocol, 774);
+    assert_eq!(status.players.online, 0);
+    assert_eq!(status.motd(), "Mako Client");
+    host.stop().unwrap();
+}
