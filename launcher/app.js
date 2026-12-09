@@ -2972,7 +2972,7 @@ function renderImportHint() {
   $("#import-hint").classList.toggle("error", Boolean(result?.error));
   $("#import-hint-text").textContent = result
     ? result.message
-    : offerText(source.label, source.source);
+    : offerText(source.label);
   $("#import-hint-open").hidden = Boolean(result);
   $("#import-hint-undo").hidden = !importHint.backup;
   $("#import-hint-dismiss").textContent = result ? "Done" : "Not now";
@@ -2990,9 +2990,9 @@ async function evaluateImportHint() {
     return;
   importHint.signedIn = signedIn();
   if (state.preferences.import_hint !== "open") return;
-  const candidate = (importView.sources ?? []).find(
-    (source) => source.supported && source.source !== "vanilla",
-  );
+  const found = (importView.sources ?? []).filter((source) => source.supported);
+  const candidate =
+    found.find((source) => source.source !== "vanilla") ?? found[0];
   if (!candidate) return;
   importHint.checking = true;
   try {
@@ -3191,9 +3191,7 @@ $("#import-hint-dismiss").addEventListener("click", () => {
 });
 for (const button of document.querySelectorAll('[data-page="settings"]'))
   button.addEventListener("click", () => {
-    const found = (importView.sources ?? []).some(
-      (source) => source.supported && source.source !== "vanilla",
-    );
+    const found = (importView.sources ?? []).some((source) => source.supported);
     if (found || importHint.shown) markImportHint("dismissed");
     loadImportSources();
   });

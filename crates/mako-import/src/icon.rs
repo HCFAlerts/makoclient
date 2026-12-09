@@ -60,7 +60,6 @@ impl IconSearch {
 fn keyword(client: Client) -> Option<&'static str> {
     match client {
         Client::Lunar => Some("lunar"),
-        Client::Feather => Some("feather"),
         Client::Dawn => Some("dawn"),
         Client::Badlion => Some("badlion"),
         Client::Labymod => Some("labymod"),
@@ -231,7 +230,7 @@ mod tests {
         let search = lunar_install(&root);
         let png = client_icon(Client::Lunar, &search).unwrap();
         assert!(valid_png(&png));
-        assert!(client_icon(Client::Feather, &search).is_none());
+        assert!(client_icon(Client::Dawn, &search).is_none());
         assert!(client_icon(Client::Vanilla, &search).is_none());
     }
 
@@ -241,17 +240,17 @@ mod tests {
         let png = encode_png(8, 8, &[7; 256]);
         let themed = root.0.join("icons/hicolor/128x128/apps");
         std::fs::create_dir_all(&themed).unwrap();
-        std::fs::write(themed.join("feather-client.png"), &png).unwrap();
+        std::fs::write(themed.join("dawn-client.png"), &png).unwrap();
         root.write(
-            "applications/feather.desktop",
-            "[Desktop Entry]\nName=Feather\nIcon=feather-client\n",
+            "applications/dawn.desktop",
+            "[Desktop Entry]\nName=Dawn\nIcon=dawn-client\n",
         );
         let search = IconSearch {
             desktop_dirs: vec![root.0.join("applications")],
             icon_dirs: vec![root.0.join("icons")],
             ..IconSearch::default()
         };
-        assert_eq!(client_icon(Client::Feather, &search).unwrap(), png);
+        assert_eq!(client_icon(Client::Dawn, &search).unwrap(), png);
     }
 
     #[test]
