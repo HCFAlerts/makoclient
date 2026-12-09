@@ -93,6 +93,7 @@ use crate::mods::{Mods, Potions, mods_path};
 use crate::needles::{NeedleView, Needles};
 use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
+use crate::pack_browser::{BrowserAction, PackBrowser};
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
@@ -400,6 +401,7 @@ pub struct App {
     particles: Particles,
     options_menu: OptionsMenu,
     pack_menu: Option<PackMenu>,
+    pack_browser: Option<PackBrowser>,
     waypoint_menu: Option<WaypointMenu>,
     waypoints: mako_mods::WaypointStore,
     waypoints_file: Option<std::path::PathBuf>,
@@ -1303,6 +1305,7 @@ impl App {
             particles: Particles::new(),
             options_menu: OptionsMenu::new(),
             pack_menu: None,
+            pack_browser: None,
             waypoint_menu: None,
             waypoints,
             waypoints_file,
@@ -2181,6 +2184,7 @@ impl App {
         self.pack_download = None;
         self.pack_requests.clear();
         self.pack_menu = None;
+        self.pack_browser = None;
         self.waypoint_menu = None;
         self.pack_inventory.clear();
         self.options_menu = OptionsMenu::new();
@@ -3096,6 +3100,7 @@ impl App {
             && self.pack_prompt.is_none()
             && self.pack_download.is_none()
             && self.pack_menu.is_none()
+            && self.pack_browser.is_none()
             && self.waypoint_menu.is_none()
             && !self.containers.is_open()
     }
@@ -4165,6 +4170,13 @@ impl App {
         self.pack_icons_dirty = true;
     }
 
+    fn open_pack_browser(&mut self) {
+        let dir = MinecraftDir::locate()
+            .ok()
+            .map(|dir| dir.resource_pack_dir());
+        self.pack_browser = Some(PackBrowser::new(mako_assets::GAME_VERSION, dir));
+    }
+
     fn apply_selected_packs(&mut self) {
         let local = selected_packs(&pack_inventory(), &self.game_options.resource_packs);
         match self.reload_packs(pack_stack(&local, self.server_pack.as_ref())) {
@@ -4363,6 +4375,55 @@ impl App {
         if self.pack_download.is_some() {
             return input;
         }
+        if let Some(browser) = &mut self.pack_browser {
+            let mut close = escape;
+            if left_press {
+                match browser.press(size) {
+                    BrowserAction::None => {}
+                    BrowserAction::Click => self.sounds.ui_click(),
+                    BrowserAction::Close => {
+                        self.sounds.ui_click();
+                        close = true;
+                    }
+                }
+            } else {
+                match event {
+                    WindowEvent::CursorMoved { position, .. } => {
+                        browser.set_cursor(
+                            (position.x as f32 / scale, position.y as f32 / scale),
+                            size,
+                        );
+                    }
+                    WindowEvent::MouseWheel { delta, .. } => {
+                        browser.wheel(wheel_notches(*delta), size)
+                    }
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    } => browser.release(),
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.state == ElementState::Pressed && !escape =>
+                    {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            browser.edit(
+                                code,
+                                event.text.as_deref(),
+                                self.ctrl,
+                                self.shift,
+                                &mut self.clipboard,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if close {
+                self.pack_browser = None;
+                self.pack_icons_dirty = true;
+            }
+            return input;
+        }
         let Some(menu) = &mut self.pack_menu else {
             return false;
         };
@@ -4388,6 +4449,7 @@ impl App {
                         menu.set_error("Could not open the resource pack folder.".into());
                     }
                 }
+                PackAction::Download => self.open_pack_browser(),
                 PackAction::Done => self.finish_pack_menu(),
             }
         } else {
@@ -8136,7 +8198,21 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
         self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
-        if self.pack_icons_dirty
+        if let Some(installed) = self.pack_browser.as_mut().and_then(PackBrowser::poll) {
+            self.pack_inventory = pack_inventory();
+            if let Some(menu) = &mut self.pack_menu {
+                menu.refresh(
+                    self.pack_inventory.iter().map(PackEntry::from).collect(),
+                    &installed,
+                );
+            }
+        }
+        if let Some(browser) = &mut self.pack_browser {
+            if browser.take_icons_dirty() {
+                gfx.renderer
+                    .set_gui_region(PACK_ICON_X, PACK_ICON_Y, &browser.icon_sheet());
+            }
+        } else if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
             let icons = menu.icon_sheet((width as f32 / scale, height as f32 / scale));
@@ -8359,7 +8435,9 @@ impl App {
                 blink,
             );
         }
-        if let Some(menu) = &self.pack_menu {
+        if let Some(browser) = &self.pack_browser {
+            browser.draw(ui, &self.font);
+        } else if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
         }
         if let Some((_, prompt)) = &self.pack_prompt {
