@@ -138,6 +138,7 @@ mod v774_chat;
 mod v774_controls;
 mod v774_creative;
 mod v774_death;
+mod v774_debug;
 mod v774_game;
 mod v774_host;
 mod v774_hud;

@@ -254,6 +254,10 @@ impl LocalPlayer {
         self.player.pitch
     }
 
+    pub fn position(&self) -> [f64; 3] {
+        self.player.position
+    }
+
     pub fn eye(&self) -> DVec3 {
         let alpha = f64::from((self.clock / TICK_SECONDS).clamp(0.0, 1.0));
         let lerp = |from: f64, to: f64| from + (to - from) * alpha;

@@ -37,6 +37,7 @@ use crate::v774_chat::ChatOverlay;
 use crate::v774_controls::Controls;
 use crate::v774_creative::Creative;
 use crate::v774_death::Death;
+use crate::v774_debug::{self, DebugScreen};
 use crate::v774_hud::{
     Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SlotIcon, SpriteSheet, draw_inventory,
     inventory_slot_at, item_icon, menu_icons, slot_icon,
@@ -140,6 +141,7 @@ struct Game {
     inventory_open: bool,
     creative: Option<Creative>,
     sounds: Sounds,
+    debug: DebugScreen,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -200,6 +202,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         inventory_open: false,
         creative: None,
         sounds: Sounds::start(),
+        debug: DebugScreen::default(),
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -967,7 +970,10 @@ impl Game {
             .set_listener(eye, 180.0 - self.camera.yaw.to_degrees());
         self.mesh_dirty();
         self.day.advance(dt);
-        let (outline, crack) = self.block_overlay();
+        self.debug.frames.advance(dt);
+        let target = self.crosshair_block();
+        let (outline, crack) = self.block_overlay(target);
+        let debug_snapshot = self.debug.shown().then(|| self.debug_snapshot(target));
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
@@ -1049,6 +1055,9 @@ impl Game {
             }
             if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
+                if let Some(snapshot) = &debug_snapshot {
+                    self.debug.draw(ui, snapshot);
+                }
             }
             if self.inventory_open {
                 let mouse = (self.cursor.0 / scale, self.cursor.1 / scale);
@@ -1081,21 +1090,60 @@ impl Game {
         }
     }
 
-    fn block_overlay(&self) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
-        if self.freecam
-            || self.worlds.is_some()
-            || !self.local.is_positioned()
-            || self.death.screen_open()
-        {
-            return (None, None);
+    fn in_world_view(&self) -> bool {
+        !self.freecam
+            && self.worlds.is_none()
+            && self.local.is_positioned()
+            && !self.death.screen_open()
+    }
+
+    fn crosshair_block(&self) -> Option<[i32; 3]> {
+        if !self.in_world_view() {
+            return None;
         }
         let collider = WorldCollider::new(&self.world, &self.assets.registry);
-        let target = self.local.crosshair_hit(&collider).map(|hit| hit.pos);
+        self.local.crosshair_hit(&collider).map(|hit| hit.pos)
+    }
+
+    fn block_overlay(&self, target: Option<[i32; 3]>) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
         let dig = self
             .local
             .dig_progress()
+            .filter(|_| self.in_world_view())
             .map(|(pos, progress)| ([pos.x, pos.y, pos.z], progress));
         (v774_overlay::outline(target), v774_overlay::crack(dig))
+    }
+
+    fn debug_snapshot(&self, target: Option<[i32; 3]>) -> v774_debug::Snapshot {
+        let position = self.local.position();
+        let [bx, by, bz] = position.map(|v| v.floor() as i32);
+        let light = self
+            .world
+            .sky_light(bx, by, bz)
+            .map(|sky| (sky, self.world.block_light(bx, by, bz).unwrap_or(0)));
+        let biome = self
+            .world
+            .biome(bx, by, bz)
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(|id| self.world.registries.name(v774_debug::BIOME_REGISTRY, id))
+            .map(str::to_owned);
+        let target = target.and_then(|[tx, ty, tz]| {
+            let state = self.world.block(tx, ty, tz)?;
+            Some(v774_debug::Target {
+                block: [tx, ty, tz],
+                state_name: self.assets.registry.state_name(state)?,
+            })
+        });
+        v774_debug::Snapshot {
+            fps: self.debug.frames.fps(),
+            position,
+            yaw: self.local.yaw(),
+            pitch: self.local.pitch(),
+            light,
+            biome,
+            chunks: self.world.len(),
+            target,
+        }
     }
 
     fn save_screenshot(&mut self, now: Instant) {
@@ -1373,6 +1421,7 @@ impl ApplicationHandler for Game {
             WindowEvent::Focused(false) if self.worlds.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.controls.clear();
+                self.debug.release_keys();
                 // Vanilla pauses when the window loses focus while in the world.
                 if self.playing() {
                     self.open_pause();
@@ -1538,6 +1587,9 @@ impl ApplicationHandler for Game {
                         self.inventory_open = false;
                         self.set_grab(true);
                     }
+                    return;
+                }
+                if self.debug.key(code, pressed, event.repeat) {
                     return;
                 }
                 if pressed && !event.repeat {
