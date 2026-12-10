@@ -206,12 +206,17 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
     assert_eq!(hit.pos, [0, -61, 0]);
     assert_eq!(hit.face, Direction::Up);
     let mut interactor = Interactor::new();
-    for packet in interactor.press_use(Some(&hit), client.spawn.yaw, 90.0) {
+    // Two blocks over: a block at the player's own feet would be refused.
+    let beside = mako_physics_v774::BlockHit {
+        pos: [2, -61, 0],
+        ..hit
+    };
+    for packet in interactor.press_use(Some(&beside), client.spawn.yaw, 90.0) {
         interact(&sender, packet);
     }
     let slots = client.pump_until_ack(&mut play, &options, 1);
     assert_eq!(
-        host.server().unwrap().block(0, -60, 0).unwrap(),
+        host.server().unwrap().block(2, -60, 0).unwrap(),
         Some(10),
         "the held dirt is placed"
     );

@@ -1230,6 +1230,7 @@ impl Session {
         if let Some(state) = state
             && free
             && self.within_reach(target)
+            && !self.would_enclose_player(target, state)
         {
             self.change_block(target, state, world, out)?;
             self.consume_held(out)?;
@@ -1239,6 +1240,26 @@ impl Session {
         out.send(&AcknowledgeBlockChange {
             sequence: action.sequence,
         })
+    }
+
+    /// Vanilla refuses a solid block whose cell overlaps the player's
+    /// 0.6 x 1.8 box; plants, torches and other see-through blocks may go there.
+    fn would_enclose_player(&self, target: BlockPos, state: u32) -> bool {
+        use mako_world_v774::BlockRenderClass;
+        if !matches!(
+            self.config.blocks.render_class(state),
+            BlockRenderClass::Opaque | BlockRenderClass::Translucent
+        ) {
+            return false;
+        }
+        const HALF_WIDTH: f64 = 0.3;
+        const HEIGHT: f64 = 1.8;
+        let [x, y, z] = self.position;
+        let overlaps =
+            |low: f64, high: f64, cell: i32| low < f64::from(cell) + 1.0 && high > f64::from(cell);
+        overlaps(x - HALF_WIDTH, x + HALF_WIDTH, target.x)
+            && overlaps(y, y + HEIGHT, target.y)
+            && overlaps(z - HALF_WIDTH, z + HALF_WIDTH, target.z)
     }
 
     fn consume_held(&mut self, out: &mut Output) -> Result<(), SessionError> {
@@ -1759,6 +1780,27 @@ mod tests {
             packet_id(&out.broadcast[1]).unwrap(),
             play_cb::UpdateLight::ID
         );
+    }
+
+    #[test]
+    fn a_block_is_not_placed_inside_the_player() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        let [x, y, z] = session.position;
+        let feet = pos(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let below = pos(feet.x, feet.y - 1, feet.z);
+        let out = place(&mut session, &mut world, below, 1, 12);
+        assert!(out.broadcast.is_empty(), "no block appears at the feet");
+        assert_eq!(world.block(feet.x, feet.y, feet.z), Some(AIR));
+        let out = place(
+            &mut session,
+            &mut world,
+            pos(feet.x + 2, feet.y - 1, feet.z),
+            1,
+            13,
+        );
+        assert!(!out.broadcast.is_empty(), "two blocks away is fine");
     }
 
     #[test]
