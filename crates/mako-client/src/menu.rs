@@ -3944,11 +3944,11 @@ mod tests {
                 id,
                 Ping::Online {
                     motd: Vec::new(),
-                    online: 1,
-                    max: 20,
-                    millis: 12,
-                    version: "1.8.9".into(),
-                    protocol: mako_protocol::PROTOCOL_VERSION,
+                    online: Some(1),
+                    max: Some(20),
+                    millis: Some(12),
+                    version: Some("1.8.9".into()),
+                    protocol: Some(mako_protocol::PROTOCOL_VERSION),
                     favicon: Some(url.clone()),
                 },
             ))
