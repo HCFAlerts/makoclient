@@ -15,6 +15,7 @@ use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
+use mako_render::crack::Crack;
 use mako_render::v774::{MesherV774, ModelSetV774};
 use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
 use mako_world::SectionPos;
@@ -42,6 +43,7 @@ use crate::v774_hud::{
 };
 use crate::v774_icons::ItemIcons;
 use crate::v774_join;
+use crate::v774_overlay;
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
@@ -965,12 +967,15 @@ impl Game {
             .set_listener(eye, 180.0 - self.camera.yaw.to_degrees());
         self.mesh_dirty();
         self.day.advance(dt);
+        let (outline, crack) = self.block_overlay();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 eye_y: eye.y as f32,
                 ..SkyState::default()
             });
+            gfx.renderer.set_outline(outline);
+            gfx.renderer.set_cracks(crack.as_slice());
             for (slot, image) in self.entities.drain_uploads() {
                 gfx.renderer.write_entity_v774_texture(
                     slot,
@@ -1074,6 +1079,23 @@ impl Game {
         if std::mem::take(&mut self.screenshot_pending) {
             self.save_screenshot(now);
         }
+    }
+
+    fn block_overlay(&self) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
+        if self.freecam
+            || self.worlds.is_some()
+            || !self.local.is_positioned()
+            || self.death.screen_open()
+        {
+            return (None, None);
+        }
+        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let target = self.local.crosshair_hit(&collider).map(|hit| hit.pos);
+        let dig = self
+            .local
+            .dig_progress()
+            .map(|(pos, progress)| ([pos.x, pos.y, pos.z], progress));
+        (v774_overlay::outline(target), v774_overlay::crack(dig))
     }
 
     fn save_screenshot(&mut self, now: Instant) {

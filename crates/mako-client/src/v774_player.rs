@@ -458,10 +458,6 @@ impl LocalPlayer {
     }
 
     /// The block being dug in survival and its break progress (0 to 1).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the crack overlay in the renderer reads it next")
-    )]
     pub fn dig_progress(&self) -> Option<(BlockPos, f32)> {
         self.interactor.dig_progress()
     }
