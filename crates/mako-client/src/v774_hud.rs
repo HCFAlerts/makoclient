@@ -40,16 +40,27 @@ const INV_ICON: f32 = 16.0;
 const INV_CELLS_X: f32 = 7.0;
 const INV_MAIN_Y: f32 = 84.0;
 const INV_HOTBAR_Y: f32 = 142.0;
-const COUNT_SIZE: f32 = 8.0;
+const COUNT_SIZE: f32 = 10.0;
+const COUNT_RIGHT: f32 = 17.0;
+const COUNT_CENTER_Y: f32 = 12.5;
+const COUNT_SHADOW: u32 = 0x3f3f3f;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotIcon {
     pub rgb: u32,
     pub count: i32,
+    pub slot: Option<u16>,
 }
 
+/// Looks up the icon atlas slot of an item by its full name.
+pub type IconResolver<'a> = &'a mut dyn FnMut(&str) -> Option<u16>;
+
 impl SlotIcon {
-    pub const EMPTY: Self = Self { rgb: 0, count: 0 };
+    pub const EMPTY: Self = Self {
+        rgb: 0,
+        count: 0,
+        slot: None,
+    };
 
     pub fn is_empty(&self) -> bool {
         self.count <= 0
@@ -65,33 +76,44 @@ fn color_of(bytes: &[u8]) -> u32 {
     (channel(0) << 16) | (channel(8) << 8) | channel(16)
 }
 
-pub fn slot_icon(slot: &Slot, lookups: &RegistryLookups, items: &ItemRegistry) -> SlotIcon {
+pub fn item_icon(
+    item_id: i32,
+    count: i32,
+    lookups: &RegistryLookups,
+    items: &ItemRegistry,
+    resolve: IconResolver,
+) -> SlotIcon {
+    let name = lookups
+        .item_name(item_id)
+        .or_else(|| u16::try_from(item_id).ok().and_then(|id| items.name(id)));
+    let (rgb, slot) = match name {
+        Some(name) => (color_of(name.as_bytes()), resolve(name)),
+        None => (color_of(&item_id.to_le_bytes()), None),
+    };
+    SlotIcon { rgb, count, slot }
+}
+
+pub fn slot_icon(
+    slot: &Slot,
+    lookups: &RegistryLookups,
+    items: &ItemRegistry,
+    resolve: IconResolver,
+) -> SlotIcon {
     if slot.is_empty() {
         return SlotIcon::EMPTY;
     }
-    let name = lookups.item_name(slot.item_id).or_else(|| {
-        u16::try_from(slot.item_id)
-            .ok()
-            .and_then(|id| items.name(id))
-    });
-    let rgb = match name {
-        Some(name) => color_of(name.as_bytes()),
-        None => color_of(&slot.item_id.to_le_bytes()),
-    };
-    SlotIcon {
-        rgb,
-        count: slot.count,
-    }
+    item_icon(slot.item_id, slot.count, lookups, items, resolve)
 }
 
 pub fn menu_icons(
     inventory: &InventoryState,
     lookups: &RegistryLookups,
     items: &ItemRegistry,
+    resolve: IconResolver,
 ) -> [SlotIcon; PLAYER_MENU_SLOTS] {
     let mut icons = [SlotIcon::EMPTY; PLAYER_MENU_SLOTS];
     for (icon, slot) in icons.iter_mut().zip(&inventory.player_slots) {
-        *icon = slot_icon(slot, lookups, items);
+        *icon = slot_icon(slot, lookups, items, resolve);
     }
     icons
 }
@@ -138,22 +160,29 @@ pub fn inventory_slot_at(point: (f32, f32), width: f32, height: f32) -> Option<i
     None
 }
 
-fn draw_stack(ui: &mut Ui, x: f32, y: f32, icon: SlotIcon) {
+pub fn draw_stack(ui: &mut Ui, x: f32, y: f32, icon: SlotIcon) {
     if icon.is_empty() {
         return;
     }
-    ui.rect(x, y, INV_ICON, INV_ICON, rgb(icon.rgb), 0.0);
+    match icon.slot {
+        Some(slot) => ui.icon(x, y, INV_ICON, INV_ICON, slot, rgb(WHITE)),
+        None => ui.rect(x, y, INV_ICON, INV_ICON, rgb(icon.rgb), 0.0),
+    }
     if icon.count > 1 {
         let text = icon.count.to_string();
         let advance = ui.text_width(&text, COUNT_SIZE, Weight::Regular);
-        ui.text(
-            x + INV_ICON - advance,
-            y + INV_ICON - COUNT_SIZE,
-            &text,
-            COUNT_SIZE,
-            Weight::Regular,
-            rgb(WHITE),
-        );
+        let top = y + COUNT_CENTER_Y - ui.cap_middle(0.0, COUNT_SIZE, Weight::Regular);
+        let left = x + COUNT_RIGHT - advance;
+        for (offset, color) in [(1.0, COUNT_SHADOW), (0.0, WHITE)] {
+            ui.text(
+                left + offset,
+                top + offset,
+                &text,
+                COUNT_SIZE,
+                Weight::Regular,
+                rgb(color),
+            );
+        }
     }
 }
 
@@ -1096,7 +1125,7 @@ mod tests {
             removed: Vec::new(),
         };
         let empty = RegistryLookups::empty();
-        let icons = menu_icons(&inventory, &empty, &items);
+        let icons = menu_icons(&inventory, &empty, &items, &mut |_| None);
         assert_eq!(
             icons[MENU_HOTBAR_FIRST].rgb,
             color_of(b"minecraft:snowball"),
@@ -1109,9 +1138,36 @@ mod tests {
             "unknown ids fall back to a numeric hash"
         );
         assert!(icons[MENU_MAIN_FIRST].is_empty());
-        let slot = slot_icon(&inventory.player_slots[MENU_HOTBAR_FIRST], &empty, &items);
+        let slot = slot_icon(
+            &inventory.player_slots[MENU_HOTBAR_FIRST],
+            &empty,
+            &items,
+            &mut |_| None,
+        );
         assert_eq!(slot, icons[MENU_HOTBAR_FIRST]);
-        assert_eq!(slot_icon(&Slot::empty(), &empty, &items), SlotIcon::EMPTY);
+        assert_eq!(
+            slot_icon(&Slot::empty(), &empty, &items, &mut |_| None),
+            SlotIcon::EMPTY
+        );
+    }
+
+    #[test]
+    fn resolved_icons_carry_their_atlas_slot_and_unknown_ids_stay_squares() {
+        let report = br#"{"minecraft:stone": {}, "minecraft:dirt": {}}"#;
+        let items = ItemRegistry::from_items_report(report.as_slice()).unwrap();
+        let empty = RegistryLookups::empty();
+        let mut asked = Vec::new();
+        let mut resolve = |name: &str| {
+            asked.push(name.to_string());
+            Some(7)
+        };
+        let known = item_icon(0, 3, &empty, &items, &mut resolve);
+        assert_eq!(known.slot, Some(7));
+        assert_eq!(known.count, 3);
+        let unknown = item_icon(50, 1, &empty, &items, &mut resolve);
+        assert_eq!(unknown.slot, None);
+        assert_eq!(unknown.rgb, color_of(&50_i32.to_le_bytes()));
+        assert_eq!(asked, vec!["minecraft:dirt".to_string()]);
     }
 
     #[test]
@@ -1121,6 +1177,7 @@ mod tests {
         filled.hotbar[0] = SlotIcon {
             rgb: 0x808080,
             count: 1,
+            slot: None,
         };
         assert_eq!(
             quads(&filled, 1280, 720, 3.0) - base,
@@ -1130,11 +1187,12 @@ mod tests {
         filled.hotbar[1] = SlotIcon {
             rgb: 0x804020,
             count: 37,
+            slot: None,
         };
         let delta = quads(&filled, 1280, 720, 3.0) - base;
         assert!(
             delta >= 3,
-            "a 37-count stack adds the icon and two digit glyphs, got {delta}"
+            "a 37-count stack adds the icon and two shadowed digit glyphs, got {delta}"
         );
     }
 
@@ -1204,14 +1262,17 @@ mod tests {
         icons[MENU_HOTBAR_FIRST] = SlotIcon {
             rgb: 0x808080,
             count: 64,
+            slot: None,
         };
         icons[MENU_MAIN_FIRST + 11] = SlotIcon {
             rgb: 0x4080c0,
             count: 1,
+            slot: None,
         };
         let cursor = SlotIcon {
             rgb: 0x909090,
             count: 3,
+            slot: None,
         };
         let mut ui = Ui::new();
         ui.begin(1280, 720, 3.0);
@@ -1225,9 +1286,9 @@ mod tests {
         let cells = (MENU_HOTBAR_END - MENU_MAIN_FIRST) * 2;
         let panel = 2;
         let hover = 1;
-        let counted = 1 + 2;
+        let counted = 1 + 4;
         let single = 1;
-        let carried = 1 + 1;
+        let carried = 1 + 2;
         assert_eq!(quads, panel + cells + hover + counted + single + carried);
         let mut empty_cursor = Ui::new();
         empty_cursor.begin(1280, 720, 3.0);

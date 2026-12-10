@@ -140,6 +140,7 @@ mod v774_death;
 mod v774_game;
 mod v774_host;
 mod v774_hud;
+mod v774_icons;
 mod v774_join;
 mod v774_pause;
 mod v774_player;

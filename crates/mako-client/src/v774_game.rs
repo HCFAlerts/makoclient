@@ -38,6 +38,7 @@ use crate::v774_hud::{
     Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SpriteSheet, draw_inventory,
     inventory_slot_at, menu_icons, slot_icon,
 };
+use crate::v774_icons::ItemIcons;
 use crate::v774_join;
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
@@ -74,6 +75,7 @@ struct Assets {
     atlas: BlockAtlas,
     tiles: Vec<[f32; 4]>,
     sprites: SpriteSheet,
+    icons: ItemIcons,
     language: std::collections::HashMap<String, String>,
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
 }
@@ -246,6 +248,7 @@ fn load_assets() -> Result<Assets> {
             log::warn!("missing entity texture {path}");
         }
     }
+    let icons = ItemIcons::new(move |path| jar.read(path).ok());
     Ok(Assets {
         registry,
         items,
@@ -253,6 +256,7 @@ fn load_assets() -> Result<Assets> {
         atlas,
         tiles,
         sprites,
+        icons,
         language,
         entity_textures,
     })
@@ -950,14 +954,29 @@ impl Game {
             };
             self.entities.fill(&scene, gfx.renderer.entities_v774_mut());
             let mut input = HudInput::from_player(&self.local, self.grabbed, self.freecam);
+            self.assets.icons.begin_frame();
+            let renderer = &gfx.renderer;
+            let icon_cache = &mut self.assets.icons;
+            let mut resolve = |name: &str| {
+                icon_cache.slot(name, &mut |slot, image| {
+                    renderer.set_server_icon(slot, image)
+                })
+            };
             let icons = menu_icons(
                 &self.world.inventory,
                 &self.world.registries,
                 &self.assets.items,
+                &mut resolve,
             );
             input
                 .hotbar
                 .copy_from_slice(&icons[MENU_HOTBAR_FIRST..MENU_HOTBAR_END]);
+            let carried = slot_icon(
+                &self.world.inventory.cursor,
+                &self.world.registries,
+                &self.assets.items,
+                &mut resolve,
+            );
             self.hud.advance(dt, &input);
             self.death.advance(dt);
             let (width, height) = gfx.renderer.size();
@@ -977,13 +996,8 @@ impl Game {
                 self.hud.draw(ui, &input);
             }
             if self.inventory_open {
-                let cursor = slot_icon(
-                    &self.world.inventory.cursor,
-                    &self.world.registries,
-                    &self.assets.items,
-                );
                 let mouse = (self.cursor.0 / scale, self.cursor.1 / scale);
-                draw_inventory(ui, &icons, cursor, mouse);
+                draw_inventory(ui, &icons, carried, mouse);
             }
             self.chat.draw(ui, now);
             let cursor = (
