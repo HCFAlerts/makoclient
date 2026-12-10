@@ -1830,7 +1830,7 @@ mod tests {
         use super::super::play::clientbound as pcb;
         use super::super::play::serverbound as psb;
 
-        let (keys, public_der) = chat_keys();
+        let (keys, _) = chat_keys();
         let peer_sig = {
             let mut sig = [0x55u8; SIGNATURE_LEN];
             sig[0] = 3;
