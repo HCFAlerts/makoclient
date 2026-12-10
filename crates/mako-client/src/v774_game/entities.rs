@@ -1,0 +1,597 @@
+//! v774 entity presentation: turns the tracked entity store into mesh vertices
+//! for the shared entity pass, with vanilla-style motion smoothing, texture
+//! cell management and skin loading the way the 1.8.9 path loads skins.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use glam::{DVec3, Mat4, Vec3};
+use mako_assets::{Image, MAX_TEXTURE_BYTES, player_skin};
+use mako_auth::{Auth, Endpoints, texture_hash};
+use mako_protocol::play::players::parse_textures;
+use mako_protocol::v774::login::ProfileProperty;
+use mako_render::v774::{EntityMeshV774, MOB_MODELS, MobModel, MobPose, SHEET_SLOTS, mob_model};
+use mako_render::{Camera, Frustum};
+use mako_world_v774::{MotionEvent, Motions, World};
+use rustc_hash::FxHashMap;
+
+use crate::skins::cache_dir;
+
+pub const SKIN_RING_SLOTS: usize = 32;
+const CULL_HALF: f32 = 1.5;
+const CULL_BELOW: f32 = 1.0;
+const CULL_ABOVE: f32 = 3.0;
+const DISTANCE_MARGIN: f32 = 16.0;
+const MAX_LOADED_SKINS: usize = 256;
+
+pub const ALEX_TEXTURE: &str = "assets/minecraft/textures/entity/player/slim/alex.png";
+
+fn overlay_count() -> u16 {
+    MOB_MODELS
+        .iter()
+        .filter(|m| m.overlay_texture.is_some())
+        .count() as u16
+}
+
+fn model_count() -> u16 {
+    MOB_MODELS.len() as u16
+}
+
+pub fn mob_base_slot(index: usize) -> u16 {
+    index as u16
+}
+
+pub fn mob_overlay_slot(index: usize) -> Option<u16> {
+    let mut next = model_count();
+    for (i, model) in MOB_MODELS.iter().enumerate() {
+        if model.overlay_texture.is_some() {
+            if i == index {
+                return Some(next);
+            }
+            next += 1;
+        }
+    }
+    None
+}
+
+pub fn alex_slot() -> u16 {
+    model_count() + overlay_count()
+}
+
+pub fn skin_ring_start() -> u16 {
+    alex_slot() + 1
+}
+
+pub fn texture_plan() -> Vec<(u16, &'static str, [u32; 2])> {
+    let mut plan = Vec::new();
+    for (i, model) in MOB_MODELS.iter().enumerate() {
+        plan.push((mob_base_slot(i), model.texture, model.tex_size));
+        if let (Some(slot), Some(path)) = (mob_overlay_slot(i), model.overlay_texture) {
+            plan.push((slot, path, model.tex_size));
+        }
+    }
+    plan.push((alex_slot(), ALEX_TEXTURE, [64, 64]));
+    debug_assert!(skin_ring_start() as usize + SKIN_RING_SLOTS <= usize::from(SHEET_SLOTS));
+    plan
+}
+
+pub fn steve_slot() -> u16 {
+    MOB_MODELS
+        .iter()
+        .position(|m| m.name == "minecraft:player")
+        .unwrap_or(0) as u16
+}
+
+fn default_slot(uuid: u128) -> u16 {
+    let bits = (uuid >> 64) as u64 ^ uuid as u64;
+    let hash = (bits >> 32) as i32 ^ bits as i32;
+    if hash & 1 == 1 {
+        alex_slot()
+    } else {
+        steve_slot()
+    }
+}
+
+enum SkinState {
+    Loading,
+    Ready(u16),
+    Missing,
+}
+
+struct Done {
+    hash: String,
+    image: Option<Image>,
+}
+
+struct Job {
+    hash: String,
+    url: String,
+}
+
+fn read_cached(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXTURE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_TEXTURE_BYTES).then_some(bytes)
+}
+
+fn write_cached(path: &Path, bytes: &[u8]) {
+    let Some(dir) = path.parent() else { return };
+    let temp = path.with_extension("part");
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&temp, bytes))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if let Err(error) = written {
+        log::debug!("cannot cache a skin: {error}");
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
+fn load_skin(auth: Option<&Auth>, cache: Option<&Path>, job: &Job) -> Option<Image> {
+    let path = cache.map(|dir| dir.join("skins").join(format!("{}.png", job.hash)));
+    if let Some(path) = &path
+        && let Some(bytes) = read_cached(path)
+    {
+        if let Ok(image) = player_skin(&bytes) {
+            return Some(image);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    let bytes = match auth?.fetch_skin(&job.url) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log::debug!("cannot download a v774 skin: {error}");
+            return None;
+        }
+    };
+    let image = player_skin(&bytes).ok()?;
+    if let Some(path) = &path {
+        write_cached(path, &bytes);
+    }
+    Some(image)
+}
+
+fn spawn_worker(cache: Option<PathBuf>, done: &Sender<Done>) -> Option<Sender<Job>> {
+    let (jobs, rx) = channel::<Job>();
+    let done = done.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mako-v774-skins".into())
+        .spawn(move || {
+            let auth = Auth::new(Endpoints::default()).ok();
+            while let Ok(job) = rx.recv() {
+                let image = load_skin(auth.as_ref(), cache.as_deref(), &job);
+                if done
+                    .send(Done {
+                        hash: job.hash,
+                        image,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+    spawned.is_ok().then_some(jobs)
+}
+
+pub struct EntityTextures {
+    states: FxHashMap<String, SkinState>,
+    jobs: Option<Sender<Job>>,
+    done_tx: Sender<Done>,
+    done: Receiver<Done>,
+    ring: [Option<(String, u64)>; SKIN_RING_SLOTS],
+    ring_cursor: usize,
+    frame: u64,
+    cache: Option<PathBuf>,
+    uploads: Vec<(u16, Image)>,
+}
+
+impl Default for EntityTextures {
+    fn default() -> Self {
+        let (done_tx, rx) = channel();
+        Self {
+            states: FxHashMap::default(),
+            jobs: None,
+            done_tx,
+            done: rx,
+            ring: [const { None }; SKIN_RING_SLOTS],
+            ring_cursor: 0,
+            frame: 0,
+            cache: cache_dir(),
+            uploads: Vec::new(),
+        }
+    }
+}
+
+impl EntityTextures {
+    fn ring_slot(index: usize) -> u16 {
+        skin_ring_start() + index as u16
+    }
+
+    pub fn skin_slot(&mut self, properties: &[ProfileProperty]) -> Option<u16> {
+        let textures = properties
+            .iter()
+            .find(|p| p.name == "textures")
+            .and_then(|p| parse_textures(&p.value))?;
+        let url = textures.skin_url.as_deref()?;
+        let hash = texture_hash(url)?;
+        self.frame = self.frame.wrapping_add(1);
+        match self.states.get(hash) {
+            Some(SkinState::Ready(slot)) => {
+                let slot = *slot;
+                let index = usize::from(slot - skin_ring_start());
+                if let Some((_, used)) = &mut self.ring[index] {
+                    *used = self.frame;
+                }
+                Some(slot)
+            }
+            Some(_) => None,
+            None => {
+                if self.states.len() >= MAX_LOADED_SKINS {
+                    return None;
+                }
+                if self.jobs.is_none() {
+                    self.jobs = spawn_worker(self.cache.clone(), &self.done_tx);
+                }
+                let job = Job {
+                    hash: hash.to_string(),
+                    url: url.to_string(),
+                };
+                let sent = self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok());
+                let state = if sent {
+                    SkinState::Loading
+                } else {
+                    SkinState::Missing
+                };
+                self.states.insert(hash.to_string(), state);
+                None
+            }
+        }
+    }
+
+    pub fn drain_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
+        while let Ok(done) = self.done.try_recv() {
+            let Some(image) = done.image else {
+                self.states.insert(done.hash, SkinState::Missing);
+                continue;
+            };
+            let index = self.ring_cursor;
+            self.ring_cursor = (self.ring_cursor + 1) % SKIN_RING_SLOTS;
+            if let Some((old, _)) = &self.ring[index]
+                && *old != done.hash
+            {
+                self.states.remove(old);
+            }
+            let slot = Self::ring_slot(index);
+            self.ring[index] = Some((done.hash.clone(), self.frame));
+            self.states.insert(done.hash, SkinState::Ready(slot));
+            self.uploads.push((slot, image));
+        }
+        self.uploads.drain(..)
+    }
+}
+
+#[derive(Default)]
+pub struct EntitiesV774Client {
+    pub motions: Motions,
+    textures: EntityTextures,
+    quads: Vec<mako_render::v774::MobQuad>,
+}
+
+pub struct EntityScene<'a> {
+    pub world: &'a World,
+    pub camera: &'a Camera,
+    pub aspect: f32,
+    pub dt: f32,
+    pub local_id: i32,
+    pub render_distance: u32,
+}
+
+impl EntitiesV774Client {
+    pub fn clear(&mut self) {
+        self.motions.clear();
+    }
+
+    pub fn event(&mut self, id: i32, event: MotionEvent) {
+        self.motions.event(id, event);
+    }
+
+    pub fn drain_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
+        self.textures.drain_uploads()
+    }
+
+    fn brightness(world: &World, pos: Vec3) -> f32 {
+        let x = pos.x.floor() as i32;
+        let y = (pos.y + 1.0).floor() as i32;
+        let z = pos.z.floor() as i32;
+        let sky = world.sky_light(x, y, z).unwrap_or(15);
+        let block = world.block_light(x, y, z).unwrap_or(0);
+        f32::from(sky.max(block)) / 15.0
+    }
+
+    fn model_index(model: &MobModel) -> usize {
+        MOB_MODELS
+            .iter()
+            .position(|m| m.name == model.name)
+            .unwrap_or(0)
+    }
+
+    pub fn fill(&mut self, scene: &EntityScene<'_>, mesh: &mut EntityMeshV774) {
+        let world = scene.world;
+        let camera = scene.camera;
+        mesh.clear();
+        self.motions.track(&world.entities);
+        self.motions.advance(scene.dt, &world.entities);
+        if world.entities.is_empty() {
+            return;
+        }
+        let max_distance = scene.render_distance as f32 * 16.0 + DISTANCE_MARGIN;
+        let view_proj =
+            camera.relative_view_proj_reaching(scene.aspect, Mat4::IDENTITY, max_distance);
+        let frustum = Frustum::from_view_proj(&view_proj);
+        let origin = camera.render_origin().as_dvec3();
+        let eye = camera.eye_offset();
+        let margin = Vec3::new(CULL_HALF, 0.0, CULL_HALF);
+        for entity in world.entities.iter() {
+            if entity.id == scene.local_id || entity.is_invisible() {
+                continue;
+            }
+            let Some(name) = world.entity_name(entity.id) else {
+                continue;
+            };
+            let Some(model) = mob_model(name) else {
+                continue;
+            };
+            let Some(pose) = self.motions.sample(entity.id) else {
+                continue;
+            };
+            let absolute = DVec3::new(pose.position[0], pose.position[1], pose.position[2]);
+            let position = (absolute - origin).as_vec3();
+            if position.distance_squared(eye) > max_distance * max_distance {
+                continue;
+            }
+            if !frustum.intersects_aabb(
+                position - margin - Vec3::Y * CULL_BELOW,
+                position + margin + Vec3::Y * CULL_ABOVE,
+            ) {
+                continue;
+            }
+            let brightness = Self::brightness(world, absolute.as_vec3());
+            let index = Self::model_index(model);
+            let (slot, tex_size) = if model.name == "minecraft:player" {
+                let slot = world
+                    .players
+                    .get(entity.uuid)
+                    .and_then(|info| self.textures.skin_slot(&info.properties))
+                    .unwrap_or_else(|| default_slot(entity.uuid));
+                (slot, [64, 64])
+            } else {
+                (mob_base_slot(index), model.tex_size)
+            };
+            let mob_pose = MobPose {
+                position,
+                body_yaw: pose.body_yaw,
+                head_yaw: pose.head_yaw,
+                head_pitch: pose.pitch,
+                limb_swing: pose.limb_swing,
+                limb_amount: pose.limb_amount,
+                age: pose.age,
+                swing: pose.swing,
+                on_ground: entity.on_ground,
+            };
+            model.quads_into(&mob_pose, &mut self.quads);
+            mesh.push(&self.quads, false, slot, tex_size, brightness, pose.hurt);
+            if let Some(overlay) = mob_overlay_slot(index) {
+                mesh.push(&self.quads, true, overlay, tex_size, brightness, pose.hurt);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_protocol::v774::entities::LpVec3;
+    use mako_protocol::v774::entities::clientbound::SpawnEntity;
+
+    use super::*;
+
+    fn spawn(id: i32, uuid: u128, kind: i32, x: f64, y: f64, z: f64) -> SpawnEntity {
+        SpawnEntity {
+            entity_id: id,
+            uuid,
+            kind,
+            position: [x, y, z],
+            velocity: LpVec3([0.0; 3]),
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        }
+    }
+
+    #[test]
+    fn texture_plan_covers_models_overlays_alex_and_the_ring() {
+        let plan = texture_plan();
+        let mut slots: Vec<u16> = plan.iter().map(|(slot, _, _)| *slot).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), plan.len(), "slots must be unique");
+        let count = model_count() + overlay_count() + 1;
+        assert_eq!(slots.len(), usize::from(count));
+        assert!(skin_ring_start() as usize + SKIN_RING_SLOTS <= usize::from(SHEET_SLOTS));
+        assert!(skin_ring_start() > alex_slot());
+        assert!(plan.iter().any(|(_, path, _)| *path == ALEX_TEXTURE));
+    }
+
+    #[test]
+    fn default_slot_picks_steve_or_alex_by_uuid_parity() {
+        let mut steve = 0;
+        let mut alex = 0;
+        for uuid in 0..64u128 {
+            match default_slot(uuid) {
+                s if s == steve_slot() => steve += 1,
+                s if s == alex_slot() => alex += 1,
+                other => panic!("unexpected slot {other}"),
+            }
+        }
+        assert!(steve > 0 && alex > 0);
+    }
+
+    fn world_with_entities() -> World {
+        use mako_protocol::v774::configuration::{Registry, RegistryEntry};
+        let mut world = World::new(mako_world_v774::Dimension::OVERWORLD);
+        let registries = vec![Registry {
+            id: "minecraft:entity_type".into(),
+            entries: MOB_MODELS
+                .iter()
+                .map(|m| RegistryEntry {
+                    id: m.name.into(),
+                    data: None,
+                })
+                .collect(),
+        }];
+        world.registries = mako_world_v774::RegistryLookups::from_registries(&registries, &[])
+            .expect("valid registry");
+        let zombie = MOB_MODELS
+            .iter()
+            .position(|m| m.name == "minecraft:zombie")
+            .unwrap() as i32;
+        let player = MOB_MODELS
+            .iter()
+            .position(|m| m.name == "minecraft:player")
+            .unwrap() as i32;
+        world.entities.spawn(&spawn(1, 10, zombie, 2.0, 64.0, 0.0));
+        world.entities.spawn(&spawn(2, 11, player, 4.0, 64.0, 0.0));
+        world
+            .entities
+            .spawn(&spawn(3, 12, zombie + 1000, 6.0, 64.0, 0.0));
+        world
+            .entities
+            .spawn(&spawn(4, 13, zombie, 500.0, 64.0, 0.0));
+        world
+    }
+
+    #[test]
+    fn fill_skips_unknown_kinds_the_local_player_and_out_of_range_entities() {
+        let world = world_with_entities();
+        let zombie_quads = mob_model("minecraft:zombie").unwrap().quad_count();
+        let player_quads = mob_model("minecraft:player").unwrap().quad_count();
+
+        let mut client = EntitiesV774Client::default();
+        let facing_entities =
+            Camera::new(Vec3::new(0.0, 64.0, 0.0), -std::f32::consts::FRAC_PI_2, 0.0);
+        assert!(facing_entities.forward().x > 0.9);
+        let mut mesh = EntityMeshV774::default();
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &facing_entities,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert_eq!(mesh.quad_count(), zombie_quads + player_quads);
+
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &facing_entities,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 1,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert_eq!(mesh.quad_count(), player_quads);
+
+        let facing_away = Camera::new(Vec3::new(0.0, 64.0, 0.0), std::f32::consts::FRAC_PI_2, 0.0);
+        assert!(facing_away.forward().x < -0.9);
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &facing_away,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert!(mesh.is_empty());
+    }
+
+    #[test]
+    fn fill_culls_beyond_render_distance_and_tracks_spawns_and_removes() {
+        let mut world = world_with_entities();
+        let zombie_quads = mob_model("minecraft:zombie").unwrap().quad_count();
+        let player_quads = mob_model("minecraft:player").unwrap().quad_count();
+        let mut client = EntitiesV774Client::default();
+        let camera = Camera::new(Vec3::new(0.0, 64.0, 0.0), -std::f32::consts::FRAC_PI_2, 0.0);
+        let mut mesh = EntityMeshV774::default();
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &camera,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 1,
+            },
+            &mut mesh,
+        );
+        assert_eq!(
+            mesh.quad_count(),
+            zombie_quads + player_quads,
+            "render distance 1 keeps the close zombie and player but culls the one 500 blocks away"
+        );
+
+        let zombie = MOB_MODELS
+            .iter()
+            .position(|m| m.name == "minecraft:zombie")
+            .unwrap() as i32;
+        world.entities.spawn(&spawn(5, 14, zombie, 8.0, 64.0, 0.0));
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &camera,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert_eq!(mesh.quad_count(), zombie_quads * 2 + player_quads);
+        world.entities.remove(
+            &mako_protocol::v774::entities::clientbound::RemoveEntities {
+                entity_ids: vec![5],
+            },
+        );
+        client.fill(
+            &EntityScene {
+                world: &world,
+                camera: &camera,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            },
+            &mut mesh,
+        );
+        assert_eq!(mesh.quad_count(), zombie_quads + player_quads);
+    }
+
+    #[test]
+    fn brightness_uses_the_better_of_sky_and_block_light() {
+        let world = World::new(mako_world_v774::Dimension::OVERWORLD);
+        let bright = EntitiesV774Client::brightness(&world, Vec3::new(0.0, 64.0, 0.0));
+        assert_eq!(bright, 1.0);
+    }
+}

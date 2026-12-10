@@ -155,6 +155,36 @@ impl FlatWorld {
         let sections = self.column_mut(cx, cz).clone();
         encode_chunk(dimension, cx, cz, &sections)
     }
+
+    pub fn chunk_positions(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.chunks.keys().copied()
+    }
+
+    pub fn chunk_diff(&self, cx: i32, cz: i32) -> Option<Vec<(u8, Section)>> {
+        let column = self.chunks.get(&(cx, cz))?;
+        let pristine = self.generate();
+        let mut sections = Vec::new();
+        for (y, (actual, generated)) in column.iter().zip(pristine.iter()).enumerate() {
+            if actual != generated {
+                sections.push((y as u8, actual.clone()));
+            }
+        }
+        Some(sections)
+    }
+
+    pub fn apply_chunk(&mut self, cx: i32, cz: i32, sections: &[(u8, Section)]) -> bool {
+        if sections
+            .iter()
+            .any(|&(y, _)| usize::from(y) >= self.dimension.sections())
+        {
+            return false;
+        }
+        let column = self.column_mut(cx, cz);
+        for &(y, ref section) in sections {
+            column[usize::from(y)] = section.clone();
+        }
+        true
+    }
 }
 
 fn bits_for(max_value: usize) -> u8 {
@@ -311,6 +341,92 @@ fn light_data(dimension: Dimension, tops: &[i32; COLUMN_CELLS]) -> LightData {
         empty_block_mask: vec![all_bits],
         sky,
         block: Vec::new(),
+    }
+}
+
+pub enum ServerWorld {
+    Flat(FlatWorld),
+    Generated(super::terrain::TerrainWorld),
+}
+
+impl ServerWorld {
+    pub fn flat(dimension: Dimension, blocks: FlatBlocks) -> Self {
+        Self::Flat(FlatWorld::new(dimension, blocks.classic_layers()))
+    }
+
+    pub fn generated(
+        dimension: Dimension,
+        blocks: super::terrain::TerrainBlocks,
+        seed: i64,
+    ) -> Self {
+        Self::Generated(super::terrain::TerrainWorld::new(dimension, blocks, seed))
+    }
+
+    pub fn is_flat(&self) -> bool {
+        matches!(self, Self::Flat(_))
+    }
+
+    pub fn dimension(&self) -> Dimension {
+        match self {
+            Self::Flat(world) => world.dimension(),
+            Self::Generated(world) => world.dimension(),
+        }
+    }
+
+    pub fn surface_y(&self) -> i32 {
+        match self {
+            Self::Flat(world) => world.surface_y(),
+            Self::Generated(world) => world.surface_y(),
+        }
+    }
+
+    pub fn loaded_chunks(&self) -> usize {
+        match self {
+            Self::Flat(world) => world.loaded_chunks(),
+            Self::Generated(world) => world.loaded_chunks(),
+        }
+    }
+
+    pub fn block(&mut self, x: i32, y: i32, z: i32) -> Option<BlockState> {
+        match self {
+            Self::Flat(world) => world.block(x, y, z),
+            Self::Generated(world) => world.block(x, y, z),
+        }
+    }
+
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: BlockState) -> bool {
+        match self {
+            Self::Flat(world) => world.set_block(x, y, z, state),
+            Self::Generated(world) => world.set_block(x, y, z, state),
+        }
+    }
+
+    pub fn chunk_packet(&mut self, cx: i32, cz: i32) -> ChunkData {
+        match self {
+            Self::Flat(world) => world.chunk_packet(cx, cz),
+            Self::Generated(world) => world.chunk_packet(cx, cz),
+        }
+    }
+
+    pub fn chunk_positions(&self) -> Vec<(i32, i32)> {
+        match self {
+            Self::Flat(world) => world.chunk_positions().collect(),
+            Self::Generated(world) => world.chunk_positions().collect(),
+        }
+    }
+
+    pub fn chunk_diff(&self, cx: i32, cz: i32) -> Option<Vec<(u8, Section)>> {
+        match self {
+            Self::Flat(world) => world.chunk_diff(cx, cz),
+            Self::Generated(world) => world.chunk_diff(cx, cz),
+        }
+    }
+
+    pub fn apply_chunk(&mut self, cx: i32, cz: i32, sections: &[(u8, Section)]) -> bool {
+        match self {
+            Self::Flat(world) => world.apply_chunk(cx, cz, sections),
+            Self::Generated(world) => world.apply_chunk(cx, cz, sections),
+        }
     }
 }
 

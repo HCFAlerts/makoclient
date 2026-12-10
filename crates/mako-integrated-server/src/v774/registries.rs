@@ -7,6 +7,9 @@ use mako_world_v774::{AIR, BlockRegistry, Dimension, ItemRegistry};
 pub const OVERWORLD: &str = "minecraft:overworld";
 pub const REGISTRY_DIMENSION_TYPE: &str = "minecraft:dimension_type";
 pub const REGISTRY_BIOME: &str = "minecraft:worldgen/biome";
+pub const REGISTRY_ENTITY_TYPE: &str = "minecraft:entity_type";
+pub const PLAYER: &str = "minecraft:player";
+pub const PLAYER_KIND: i32 = 0;
 
 fn flag(value: bool) -> Nbt {
     Nbt::Byte(i8::from(value))
@@ -50,6 +53,13 @@ pub fn registries(dimension: Dimension) -> Vec<Registry> {
             id: REGISTRY_BIOME.into(),
             entries: vec![RegistryEntry {
                 id: "minecraft:plains".into(),
+                data: None,
+            }],
+        },
+        Registry {
+            id: REGISTRY_ENTITY_TYPE.into(),
+            entries: vec![RegistryEntry {
+                id: PLAYER.into(),
                 data: None,
             }],
         },

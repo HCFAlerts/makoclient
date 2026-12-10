@@ -1,5 +1,6 @@
 pub mod entities;
 pub mod inventory;
+pub mod motion;
 pub mod registry;
 pub mod ui_state;
 
@@ -16,11 +17,14 @@ use rustc_hash::FxHashMap;
 
 pub use entities::{AttributeInstance, Entity, EntityStore, MobEffect, PlayerInfo, PlayerList};
 pub use inventory::{
-    InventoryState, OpenContainer, PLAYER_MENU_SLOTS, player_inventory_slot_to_menu_index,
+    CLICK_LEFT, CLICK_RIGHT, DEFAULT_MAX_STACK, InventoryState, OpenContainer, PLAYER_MENU_SLOTS,
+    max_stack_size, menu_index_to_player_inventory_slot, player_inventory_slot_to_menu_index,
 };
+pub use motion::{EntityPose, Motion, MotionEvent, Motions, TICK_SECONDS, wrap_degrees};
 pub use registry::{
     BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, EntityTypeEntry,
     EntityTypeRegistry, ItemEntry, ItemRegistry, RegistryError, RegistryLookups,
+    SoundEventRegistry,
 };
 pub use ui_state::{
     BossBar, DISPLAY_SLOT_BELOW_NAME, DISPLAY_SLOT_LIST, DISPLAY_SLOT_SIDEBAR, Objective,

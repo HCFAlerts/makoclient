@@ -1,11 +1,15 @@
 use glam::DVec3;
-use mako_physics_v774::{CollisionWorld, Input, MovePacket, Player, movement_flags};
+use mako_physics_v774::{
+    BlockHit, CollisionWorld, Input, InteractionPacket, Interactor, MovePacket, Player,
+    movement_flags, raycast_block, view_vector,
+};
 use mako_protocol::v774::PlaySender;
 use mako_protocol::v774::hud::clientbound::PlayerRotation;
-use mako_protocol::v774::play::clientbound::SyncPosition;
+use mako_protocol::v774::play::clientbound::{SetExperience, SetHealth, SyncPosition};
 use mako_protocol::v774::play::serverbound::{
-    ClientTickEnd, MovePlayerPosRot, PlayerAbilities, PlayerInput,
+    ClientCommand, ClientTickEnd, MovePlayerPosRot, PlayerAbilities, PlayerInput,
 };
+use mako_protocol::v774::session::PlayEvent;
 
 const TICK_SECONDS: f32 = 0.05;
 const MAX_TICKS_PER_FRAME: u32 = 5;
@@ -23,6 +27,8 @@ pub enum Outgoing {
     Move(MovePacket),
     Abilities(PlayerAbilities),
     TickEnd(ClientTickEnd),
+    Interact(InteractionPacket),
+    Command(ClientCommand),
 }
 
 impl Outgoing {
@@ -35,8 +41,21 @@ impl Outgoing {
             Self::Move(MovePacket::StatusOnly(packet)) => sender.send(packet),
             Self::Abilities(packet) => sender.send(packet),
             Self::TickEnd(packet) => sender.send(packet),
+            Self::Interact(InteractionPacket::Swing(packet)) => sender.send(packet),
+            Self::Interact(InteractionPacket::Action(packet)) => sender.send(packet),
+            Self::Interact(InteractionPacket::UseItemOn(packet)) => sender.send(packet),
+            Self::Interact(InteractionPacket::UseItem(packet)) => sender.send(packet),
+            Self::Interact(InteractionPacket::HeldSlot(packet)) => sender.send(packet),
+            Self::Command(packet) => sender.send(packet),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct VitalSigns {
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
 }
 
 pub struct LocalPlayer {
@@ -47,6 +66,14 @@ pub struct LocalPlayer {
     clock: f32,
     fly_timer: u8,
     jump_was_down: bool,
+    interactor: Interactor,
+    attack_held: bool,
+    vitals: VitalSigns,
+    xp_progress: f32,
+    xp_level: i32,
+    dead: bool,
+    game_mode: i8,
+    hardcore: bool,
 }
 
 impl LocalPlayer {
@@ -59,12 +86,22 @@ impl LocalPlayer {
             clock: 0.0,
             fly_timer: 0,
             jump_was_down: false,
+            interactor: Interactor::new(),
+            attack_held: false,
+            vitals: VitalSigns::default(),
+            xp_progress: 0.0,
+            xp_level: 0,
+            dead: false,
+            game_mode: 0,
+            hardcore: false,
         }
     }
 
-    pub fn join(&mut self, entity_id: i32) {
+    pub fn join(&mut self, entity_id: i32, game_mode: i8, hardcore: bool) {
         *self = Self::new();
         self.entity_id = entity_id;
+        self.game_mode = game_mode;
+        self.hardcore = hardcore;
     }
 
     pub fn entity_id(&self) -> i32 {
@@ -148,8 +185,145 @@ impl LocalPlayer {
         }
     }
 
-    pub fn set_food(&mut self, food: i32) {
-        self.player.food_level = food;
+    pub fn apply_health(&mut self, packet: &SetHealth) {
+        self.player.food_level = packet.food;
+        self.vitals = VitalSigns {
+            health: packet.health,
+            food: packet.food,
+            saturation: packet.saturation,
+        };
+        let dead = packet.health <= 0.0;
+        if dead && !self.dead {
+            // Death interrupts digging silently: the death screen owns the
+            // mouse and the server ignores actions while the player is dead.
+            self.attack_held = false;
+            let _ = self.interactor.release_attack();
+        }
+        self.dead = dead;
+    }
+
+    #[cfg(test)]
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    pub fn vitals(&self) -> VitalSigns {
+        self.vitals
+    }
+
+    pub fn apply_experience(&mut self, packet: &SetExperience) {
+        self.xp_progress = packet.progress.clamp(0.0, 1.0);
+        self.xp_level = packet.level.max(0);
+    }
+
+    pub fn xp_progress(&self) -> f32 {
+        self.xp_progress
+    }
+
+    pub fn xp_level(&self) -> i32 {
+        self.xp_level
+    }
+
+    pub fn game_mode(&self) -> i8 {
+        self.game_mode
+    }
+
+    pub fn hardcore(&self) -> bool {
+        self.hardcore
+    }
+
+    pub fn selected_slot(&self) -> i16 {
+        self.interactor.selected_slot()
+    }
+
+    pub fn apply_held_slot(&mut self, slot: i32) {
+        self.interactor.server_slot(slot);
+    }
+
+    pub fn apply_event(&mut self, event: &PlayEvent, out: &mut Vec<Outgoing>) -> bool {
+        match event {
+            PlayEvent::Position(sync) => self.apply_position(sync, out),
+            PlayEvent::PlayerRotation(rotation) => self.apply_rotation(rotation),
+            PlayEvent::Abilities(abilities) => self.apply_abilities(
+                abilities.flags,
+                abilities.flying_speed,
+                abilities.walking_speed,
+            ),
+            PlayEvent::EntityMotion(motion) => {
+                self.apply_velocity(motion.entity_id, motion.velocity.0)
+            }
+            PlayEvent::Health(health) => self.apply_health(health),
+            PlayEvent::Experience(experience) => self.apply_experience(experience),
+            PlayEvent::HeldSlot(slot) => self.apply_held_slot(*slot),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn crosshair_hit(&self, world: &impl CollisionWorld) -> Option<BlockHit> {
+        if !self.positioned {
+            return None;
+        }
+        let eye = [
+            self.player.position[0],
+            self.player.position[1] + f64::from(self.player.eye_height()),
+            self.player.position[2],
+        ];
+        let direction = view_vector(self.player.yaw, self.player.pitch);
+        raycast_block(
+            world,
+            eye,
+            direction,
+            self.player.attributes.block_interaction_range,
+        )
+    }
+
+    fn interact(&mut self, packets: Vec<InteractionPacket>, out: &mut Vec<Outgoing>) {
+        out.extend(packets.into_iter().map(Outgoing::Interact));
+    }
+
+    pub fn press_attack(&mut self, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
+        if self.dead {
+            return;
+        }
+        self.attack_held = true;
+        if !self.positioned {
+            return;
+        }
+        let hit = self.crosshair_hit(world);
+        let packets = self
+            .interactor
+            .press_attack(hit.as_ref(), self.player.abilities.instabuild);
+        self.interact(packets, out);
+    }
+
+    pub fn release_attack(&mut self, out: &mut Vec<Outgoing>) {
+        if self.dead {
+            return;
+        }
+        self.attack_held = false;
+        let packets = self.interactor.release_attack();
+        self.interact(packets, out);
+    }
+
+    pub fn press_use(&mut self, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
+        if self.dead || !self.positioned {
+            return;
+        }
+        let hit = self.crosshair_hit(world);
+        let packets = self
+            .interactor
+            .press_use(hit.as_ref(), self.player.yaw, self.player.pitch);
+        self.interact(packets, out);
+    }
+
+    pub fn select_slot(&mut self, slot: i16, out: &mut Vec<Outgoing>) {
+        if self.dead {
+            return;
+        }
+        if let Some(packet) = self.interactor.select_slot(slot) {
+            out.push(Outgoing::Interact(packet));
+        }
     }
 
     pub fn advance(
@@ -162,6 +336,10 @@ impl LocalPlayer {
         if !self.positioned {
             return;
         }
+        // While dead the keyboard belongs to the death screen: movement input
+        // reads as zero and the body stays where it died. The physics tick
+        // and its packets keep their usual cadence; the server ignores them.
+        let input = if self.dead { Input::default() } else { input };
         self.clock += dt;
         let mut ticks = 0;
         while self.clock >= TICK_SECONDS {
@@ -184,6 +362,13 @@ impl LocalPlayer {
             out.push(Outgoing::Move(packet));
         }
         out.push(Outgoing::TickEnd(tick.client_tick_end));
+        if self.attack_held {
+            let hit = self.crosshair_hit(world);
+            let packets = self
+                .interactor
+                .continue_attack(hit.as_ref(), self.player.abilities.instabuild);
+            self.interact(packets, out);
+        }
     }
 
     fn update_flight(&mut self, input: Input, out: &mut Vec<Outgoing>) {
@@ -217,7 +402,8 @@ impl LocalPlayer {
 
 #[cfg(test)]
 mod tests {
-    use mako_physics_v774::{Aabb, BlockPhysics};
+    use mako_physics_v774::{Aabb, BlockPhysics, Direction};
+    use mako_protocol::v774::play::BlockPos;
 
     use super::*;
 
@@ -267,7 +453,7 @@ mod tests {
 
     fn joined() -> (LocalPlayer, Vec<Outgoing>) {
         let mut local = LocalPlayer::new();
-        local.join(5);
+        local.join(5, 0, false);
         let mut out = Vec::new();
         local.apply_position(&sync([0.5, 64.0, 0.5]), &mut out);
         (local, out)
@@ -461,5 +647,301 @@ mod tests {
         assert_eq!(local.pitch(), MAX_PITCH_DEGREES);
         local.turn(0.0, -100_000.0);
         assert_eq!(local.pitch(), -MAX_PITCH_DEGREES);
+    }
+
+    fn looking_down() -> LocalPlayer {
+        let (mut local, _) = joined();
+        local.apply_rotation(&PlayerRotation {
+            yaw: 0.0,
+            relative_yaw: false,
+            pitch: 90.0,
+            relative_pitch: false,
+        });
+        local
+    }
+
+    fn interactions(out: &[Outgoing]) -> Vec<&InteractionPacket> {
+        out.iter()
+            .filter_map(|packet| match packet {
+                Outgoing::Interact(interaction) => Some(interaction),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_crosshair_targets_the_block_in_the_look_direction() {
+        let mut unpositioned = LocalPlayer::new();
+        unpositioned.join(5, 0, false);
+        assert!(unpositioned.crosshair_hit(&world()).is_none());
+        let local = looking_down();
+        let hit = local.crosshair_hit(&world()).unwrap();
+        assert_eq!(hit.pos, [0, 63, 0]);
+        assert_eq!(hit.face, Direction::Up);
+        assert_eq!(hit.cursor(), [0.5, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn creative_attacks_insta_break_in_vanilla_order() {
+        let mut local = looking_down();
+        local.apply_abilities(ABILITY_INSTABUILD, 0.05, 0.1);
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        let packets = interactions(&out);
+        assert_eq!(packets.len(), 3);
+        assert!(matches!(packets[0], InteractionPacket::Swing(_)));
+        let InteractionPacket::Action(start) = packets[1] else {
+            panic!("expected a start action");
+        };
+        assert_eq!(start.status, 0);
+        assert_eq!(start.location, BlockPos { x: 0, y: 63, z: 0 });
+        assert_eq!(start.face, 1);
+        let InteractionPacket::Action(stop) = packets[2] else {
+            panic!("expected a stop action");
+        };
+        assert_eq!(stop.status, 2);
+        assert_eq!(stop.location, start.location);
+        assert_eq!(stop.sequence, start.sequence + 1);
+    }
+
+    #[test]
+    fn survival_digs_while_held_and_cancels_on_release() {
+        let mut local = looking_down();
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        let packets = interactions(&out);
+        assert_eq!(packets.len(), 2);
+        assert!(matches!(packets[0], InteractionPacket::Swing(_)));
+        assert!(matches!(packets[1], InteractionPacket::Action(_)));
+        out.clear();
+        local.advance(0.05, Input::default(), &world(), &mut out);
+        assert!(interactions(&out).is_empty());
+        local.release_attack(&mut out);
+        let packets = interactions(&out);
+        let [InteractionPacket::Action(cancel)] = packets[..] else {
+            panic!("expected exactly one cancel action");
+        };
+        assert_eq!(cancel.status, 1);
+        assert_eq!(cancel.location, BlockPos { x: 0, y: 63, z: 0 });
+    }
+
+    #[test]
+    fn using_targets_the_block_under_the_crosshair() {
+        let mut local = looking_down();
+        let mut out = Vec::new();
+        local.press_use(&world(), &mut out);
+        let packets = interactions(&out);
+        let [InteractionPacket::UseItemOn(use_on)] = packets[..] else {
+            panic!("expected exactly one use-on packet");
+        };
+        assert_eq!(use_on.location, BlockPos { x: 0, y: 63, z: 0 });
+        assert_eq!(use_on.direction, 1);
+        assert_eq!(use_on.cursor, [0.5, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn using_without_a_target_sends_use_item() {
+        let (mut local, _) = joined();
+        local.apply_rotation(&PlayerRotation {
+            yaw: 0.0,
+            relative_yaw: false,
+            pitch: -90.0,
+            relative_pitch: false,
+        });
+        let mut out = Vec::new();
+        local.press_use(&world(), &mut out);
+        let packets = interactions(&out);
+        let [InteractionPacket::UseItem(use_item)] = packets[..] else {
+            panic!("expected exactly one use-item packet");
+        };
+        assert_eq!(use_item.pitch, -90.0);
+    }
+
+    #[test]
+    fn hotbar_slots_are_selected_once_and_the_server_can_override() {
+        let (mut local, _) = joined();
+        let mut out = Vec::new();
+        local.select_slot(3, &mut out);
+        local.select_slot(3, &mut out);
+        let packets = interactions(&out);
+        let [InteractionPacket::HeldSlot(held)] = packets[..] else {
+            panic!("expected exactly one held-slot packet");
+        };
+        assert_eq!(held.slot, 3);
+        assert_eq!(local.selected_slot(), 3);
+        local.apply_held_slot(5);
+        assert_eq!(local.selected_slot(), 5);
+        local.select_slot(5, &mut out);
+        assert_eq!(interactions(&out).len(), 1);
+    }
+
+    #[test]
+    fn set_health_tracks_vitals_and_the_sprint_food_level() {
+        let (mut local, _) = joined();
+        assert_eq!(local.vitals(), VitalSigns::default());
+        local.apply_health(&SetHealth {
+            health: 14.5,
+            food: 17,
+            saturation: 2.5,
+        });
+        assert_eq!(
+            local.vitals(),
+            VitalSigns {
+                health: 14.5,
+                food: 17,
+                saturation: 2.5,
+            }
+        );
+        assert_eq!(local.player().food_level, 17);
+        local.apply_health(&SetHealth {
+            health: 20.0,
+            food: 20,
+            saturation: 5.0,
+        });
+        assert_eq!(local.vitals().health, 20.0);
+    }
+
+    #[test]
+    fn applying_experience_clamps_progress_and_level() {
+        let (mut local, _) = joined();
+        local.apply_experience(&SetExperience {
+            progress: 0.4,
+            level: 12,
+            total: 200,
+        });
+        assert_eq!(local.xp_progress(), 0.4);
+        assert_eq!(local.xp_level(), 12);
+        local.apply_experience(&SetExperience {
+            progress: 1.7,
+            level: -2,
+            total: 0,
+        });
+        assert_eq!(local.xp_progress(), 1.0);
+        assert_eq!(local.xp_level(), 0);
+    }
+
+    #[test]
+    fn joining_stores_the_game_mode_and_hardcore_flag_and_resets_vitals() {
+        let mut local = LocalPlayer::new();
+        local.join(5, 1, true);
+        assert_eq!(local.game_mode(), 1);
+        assert!(local.hardcore());
+        local.apply_health(&SetHealth {
+            health: 12.0,
+            food: 9,
+            saturation: 1.0,
+        });
+        local.join(6, 0, false);
+        assert_eq!(local.entity_id(), 6);
+        assert_eq!(local.game_mode(), 0);
+        assert!(!local.hardcore());
+        assert_eq!(local.vitals(), VitalSigns::default());
+        assert!(!local.is_positioned());
+    }
+
+    #[test]
+    fn play_events_drive_the_tracked_vitals_and_selection() {
+        let (mut local, _) = joined();
+        let mut out = Vec::new();
+        assert!(local.apply_event(
+            &PlayEvent::Health(SetHealth {
+                health: 14.5,
+                food: 17,
+                saturation: 2.5,
+            }),
+            &mut out,
+        ));
+        assert_eq!(
+            local.vitals(),
+            VitalSigns {
+                health: 14.5,
+                food: 17,
+                saturation: 2.5,
+            }
+        );
+        assert_eq!(local.player().food_level, 17);
+        assert!(local.apply_event(
+            &PlayEvent::Health(SetHealth {
+                health: 20.0,
+                food: 20,
+                saturation: 5.0,
+            }),
+            &mut out,
+        ));
+        assert_eq!(local.vitals().health, 20.0);
+        assert!(local.apply_event(&PlayEvent::HeldSlot(4), &mut out));
+        assert_eq!(local.selected_slot(), 4);
+        assert!(!local.apply_event(&PlayEvent::ViewDistance(12), &mut out));
+    }
+
+    fn dead(local: &mut LocalPlayer) {
+        local.apply_health(&SetHealth {
+            health: 0.0,
+            food: 20,
+            saturation: 5.0,
+        });
+    }
+
+    #[test]
+    fn death_interrupts_digging_without_a_cancel_packet() {
+        let mut local = looking_down();
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        assert_eq!(interactions(&out).len(), 2);
+        out.clear();
+        assert!(!local.is_dead());
+        dead(&mut local);
+        assert!(local.is_dead());
+        assert!(
+            interactions(&out).is_empty(),
+            "death drops the dig silently"
+        );
+        local.release_attack(&mut out);
+        assert!(interactions(&out).is_empty());
+    }
+
+    #[test]
+    fn death_freezes_interaction_and_movement_input() {
+        let mut local = looking_down();
+        dead(&mut local);
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        local.press_use(&world(), &mut out);
+        local.select_slot(3, &mut out);
+        assert!(out.is_empty());
+        let start = local.player().position;
+        let forward = Input {
+            forward: true,
+            ..Input::default()
+        };
+        for _ in 0..10 {
+            local.advance(0.05, forward, &world(), &mut out);
+        }
+        for packet in &out {
+            if let Outgoing::Input(input) = packet {
+                assert_eq!(input.inputs & 1, 0, "no forward bit while dead");
+            }
+            assert!(
+                !matches!(packet, Outgoing::Interact(_)),
+                "no interaction packets while dead"
+            );
+        }
+        assert_eq!(local.player().position[0], start[0]);
+        assert_eq!(local.player().position[2], start[2]);
+    }
+
+    #[test]
+    fn healing_releases_the_freeze() {
+        let mut local = looking_down();
+        dead(&mut local);
+        local.apply_health(&SetHealth {
+            health: 20.0,
+            food: 20,
+            saturation: 5.0,
+        });
+        assert!(!local.is_dead());
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        assert_eq!(interactions(&out).len(), 2);
     }
 }
