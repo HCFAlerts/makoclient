@@ -117,7 +117,10 @@ impl Dimension {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A section's blocks. `Uniform` is used whenever all cells hold one state
+/// and a palette never keeps a state no cell uses, but the palette order may
+/// differ between equal sections: equality compares the blocks.
+#[derive(Debug, Clone)]
 pub enum Section {
     Uniform(BlockState),
     Palette {
@@ -183,6 +186,53 @@ impl Section {
         if self.get(x, y, z) == state {
             return;
         }
+        match self {
+            Self::Uniform(old) => {
+                let old = *old;
+                let mut indices = Box::new([0u8; SECTION_BLOCKS]);
+                let palette = if i == 0 {
+                    indices[1..].fill(1);
+                    vec![state, old]
+                } else {
+                    indices[i] = 1;
+                    vec![old, state]
+                };
+                *self = Self::Palette { palette, indices };
+                return;
+            }
+            Self::Palette { palette, indices } => {
+                let old = indices[i];
+                let still_used = indices[..i].contains(&old) || indices[i + 1..].contains(&old);
+                match palette.iter().position(|&s| s == state) {
+                    Some(new) => {
+                        indices[i] = new as u8;
+                        if !still_used {
+                            palette.remove(usize::from(old));
+                            for index in indices.iter_mut() {
+                                if *index > old {
+                                    *index -= 1;
+                                }
+                            }
+                            if let [only] = palette[..] {
+                                *self = Self::Uniform(only);
+                            }
+                        }
+                        return;
+                    }
+                    None if !still_used => {
+                        palette[usize::from(old)] = state;
+                        return;
+                    }
+                    None if palette.len() < SMALL_PALETTE => {
+                        indices[i] = palette.len() as u8;
+                        palette.push(state);
+                        return;
+                    }
+                    None => {}
+                }
+            }
+            Self::Direct(_) => {}
+        }
         let mut states = Box::new([AIR; SECTION_BLOCKS]);
         for yy in 0..16 {
             for zz in 0..16 {
@@ -195,6 +245,18 @@ impl Section {
         *self = Self::from_states(&states);
     }
 }
+
+impl PartialEq for Section {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Uniform(a), Self::Uniform(b)) => a == b,
+            _ => (0..16)
+                .all(|y| (0..16).all(|z| (0..16).all(|x| self.get(x, y, z) == other.get(x, y, z)))),
+        }
+    }
+}
+
+impl Eq for Section {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BiomeSection {
@@ -744,6 +806,77 @@ mod tests {
             Section::from_states(&Box::new([7; SECTION_BLOCKS])),
             Section::Uniform(7)
         );
+    }
+
+    /// The storage a section must use for these cells: the same variant and
+    /// palette contents `from_states` picks, whatever order writes came in.
+    fn assert_canonical(section: &Section, cells: &[BlockState; SECTION_BLOCKS]) {
+        for (i, &want) in cells.iter().enumerate() {
+            assert_eq!(section.get(i & 15, i >> 8, (i >> 4) & 15), want, "cell {i}");
+        }
+        let mut distinct: Vec<BlockState> = cells.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        match section {
+            Section::Uniform(state) => assert_eq!(distinct, vec![*state]),
+            Section::Palette { palette, indices } => {
+                let mut sorted = palette.clone();
+                sorted.sort_unstable();
+                assert_eq!(sorted, distinct, "no missing or unused palette entries");
+                assert!(indices.iter().all(|&i| usize::from(i) < palette.len()));
+            }
+            Section::Direct(_) => assert!(distinct.len() > SMALL_PALETTE),
+        }
+        assert_eq!(*section, Section::from_states(cells));
+    }
+
+    #[test]
+    fn section_writes_keep_the_palette_exact() {
+        let mut cells = [AIR; SECTION_BLOCKS];
+        let mut section = Section::Uniform(AIR);
+        let mut checks = 0u32;
+        let mut put = |section: &mut Section, i: usize, state: BlockState| {
+            section.set(i & 15, i >> 8, (i >> 4) & 15, state);
+            cells[i] = state;
+            // Every write early on, then a sample: a full check is slow.
+            checks += 1;
+            if checks < 64 || checks.is_multiple_of(97) || cells.iter().all(|&c| c == state) {
+                assert_canonical(section, &cells);
+            }
+        };
+        // Uniform to a two-entry palette, at the first cell and elsewhere.
+        put(&mut section, 0, 5);
+        put(&mut section, 0, AIR);
+        assert!(matches!(section, Section::Uniform(AIR)));
+        put(&mut section, 300, 5);
+        // A state already in the palette; then the last use of a state goes.
+        put(&mut section, 301, 5);
+        put(&mut section, 300, AIR);
+        put(&mut section, 301, AIR);
+        assert!(matches!(section, Section::Uniform(AIR)));
+        // A new state replacing the last use of another reuses its entry.
+        put(&mut section, 7, 9);
+        put(&mut section, 8, 10);
+        put(&mut section, 7, 11);
+        // Removing a middle entry renumbers the ones above it.
+        put(&mut section, 9, 12);
+        put(&mut section, 8, AIR);
+        assert_eq!(section.get(9, 0, 0), 12);
+        // A pseudo-random walk through many states, past the palette limit
+        // and back.
+        let mut seed = 0x2545_f491_u32;
+        for step in 0..6_000u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let i = (seed as usize) % SECTION_BLOCKS;
+            let state = if step < 4_000 { seed % 400 } else { seed % 3 };
+            put(&mut section, i, state);
+        }
+        for i in 0..SECTION_BLOCKS {
+            put(&mut section, i, 4);
+        }
+        assert!(matches!(section, Section::Uniform(4)));
     }
 
     #[test]
