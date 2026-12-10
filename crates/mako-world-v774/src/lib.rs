@@ -7,7 +7,7 @@ pub mod ui_state;
 
 use mako_protocol::v774::ConfiguredSession;
 use mako_protocol::v774::chunk::{
-    ChunkData, ChunkSection, LIGHT_ARRAY_BYTES, MAX_SECTIONS, Palette, SECTION_BIOMES,
+    ChunkData, ChunkSection, LIGHT_ARRAY_BYTES, LightData, MAX_SECTIONS, Palette, SECTION_BIOMES,
     SECTION_BLOCKS,
 };
 use mako_protocol::v774::nbt::Nbt;
@@ -88,6 +88,22 @@ impl Dimension {
             .ok()
             .filter(|&o| o < self.height)
             .map(|o| (o / 16) as usize)
+    }
+
+    /// The section y of every light section a light update's masks name
+    /// (sky, block, and both empty masks), lowest first. Light sections run
+    /// from one below the world to one above it.
+    pub fn light_update_section_ys(self, light: &LightData) -> impl Iterator<Item = i32> {
+        let first = self.min_section_y() - 1;
+        let masks = [
+            &light.sky_mask,
+            &light.block_mask,
+            &light.empty_sky_mask,
+            &light.empty_block_mask,
+        ];
+        (0..self.light_sections())
+            .filter(move |&bit| masks.iter().any(|mask| mask_bit(mask, bit)))
+            .map(move |bit| first + bit as i32)
     }
 
     pub fn light_section_index(self, y: i32) -> Option<(usize, usize)> {
@@ -269,6 +285,13 @@ pub enum WorldError {
 fn mask_bit(mask: &[i64], bit: usize) -> bool {
     mask.get(bit / 64)
         .is_some_and(|&w| ((w as u64) & (1u64 << (bit % 64))) != 0)
+}
+
+/// Whether `apply_light_layer` would accept these arrays: one per mask bit,
+/// each a full light array.
+fn light_layer_valid(mask: &[i64], arrays: &[Vec<u8>]) -> bool {
+    let set_bits: usize = mask.iter().map(|&w| (w as u64).count_ones() as usize).sum();
+    set_bits == arrays.len() && arrays.iter().all(|a| a.len() == LIGHT_ARRAY_BYTES)
 }
 
 fn apply_light_layer(
@@ -554,22 +577,26 @@ impl World {
         let Some(column) = self.columns.get_mut(&(update.chunk_x, update.chunk_z)) else {
             return Ok(false);
         };
-        let mut next_sky = column.sky_light.clone();
-        let mut next_block = column.block_light.clone();
+        let light = &update.light;
+        // Checked up front so a bad packet leaves the column untouched while
+        // the good path writes in place.
+        if !light_layer_valid(&light.sky_mask, &light.sky)
+            || !light_layer_valid(&light.block_mask, &light.block)
+        {
+            return Err(WorldError::BadLight);
+        }
         apply_light_layer(
-            &mut next_sky,
-            &update.light.sky_mask,
-            &update.light.empty_sky_mask,
-            &update.light.sky,
+            &mut column.sky_light,
+            &light.sky_mask,
+            &light.empty_sky_mask,
+            &light.sky,
         )?;
         apply_light_layer(
-            &mut next_block,
-            &update.light.block_mask,
-            &update.light.empty_block_mask,
-            &update.light.block,
+            &mut column.block_light,
+            &light.block_mask,
+            &light.empty_block_mask,
+            &light.block,
         )?;
-        column.sky_light = next_sky;
-        column.block_light = next_block;
         Ok(true)
     }
 }
@@ -733,6 +760,53 @@ mod tests {
         );
         assert_eq!(Dimension::from_min_y_height(-3, 256), None);
         assert_eq!(Dimension::from_min_y_height(0, 0), None);
+    }
+
+    #[test]
+    fn a_bad_light_update_leaves_the_column_unchanged() {
+        let mut world = World::new(Dimension::OVERWORLD);
+        world.load_chunk(&flat_chunk(0, 0)).unwrap();
+        let before = (world.sky_light(0, -64, 0), world.block_light(0, -64, 0));
+        // A valid sky layer next to a block layer with a short array.
+        let result = world.apply_light_update(&UpdateLight {
+            chunk_x: 0,
+            chunk_z: 0,
+            light: LightData {
+                sky_mask: vec![1i64 << 1],
+                block_mask: vec![1i64 << 1],
+                sky: vec![vec![0xFF; LIGHT_ARRAY_BYTES]],
+                block: vec![vec![0xFF; 16]],
+                ..LightData::default()
+            },
+        });
+        assert!(matches!(result, Err(WorldError::BadLight)));
+        assert_eq!(
+            (world.sky_light(0, -64, 0), world.block_light(0, -64, 0)),
+            before
+        );
+    }
+
+    #[test]
+    fn light_update_section_ys_follow_all_four_masks() {
+        let light = LightData {
+            sky_mask: vec![1i64 << 1],
+            block_mask: vec![1i64 << 5],
+            empty_sky_mask: vec![1i64 << 25 | 1],
+            empty_block_mask: vec![1i64 << 5 | 1i64 << 40],
+            ..LightData::default()
+        };
+        let ys: Vec<i32> = Dimension::OVERWORLD
+            .light_update_section_ys(&light)
+            .collect();
+        // Bit 0 is the light section below the world (-5), bit 25 the one
+        // above it (20); bit 40 lies past the column and is ignored.
+        assert_eq!(ys, vec![-5, -4, 0, 20]);
+        assert_eq!(
+            Dimension::OVERWORLD
+                .light_update_section_ys(&LightData::default())
+                .count(),
+            0
+        );
     }
 
     #[test]

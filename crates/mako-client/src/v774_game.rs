@@ -695,7 +695,14 @@ impl Game {
             }
             PlayEvent::LightUpdate(update) => {
                 if let Ok(true) = self.world.apply_light_update(&update) {
-                    self.mark_column(update.chunk_x, update.chunk_z);
+                    let dimension = self.world.dimension;
+                    dirty::mark_light(
+                        &mut self.dirty,
+                        (update.chunk_x, update.chunk_z),
+                        dimension.light_update_section_ys(&update.light),
+                        (dimension.min_section_y(), dimension.sections() as i32),
+                        |x, z| self.world.column(x, z).is_some(),
+                    );
                 }
             }
             PlayEvent::Respawn(respawn) => {

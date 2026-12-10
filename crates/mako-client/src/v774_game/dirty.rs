@@ -100,6 +100,36 @@ impl DirtyQueue {
     }
 }
 
+/// Marks every section whose mesh reads light from a section the update
+/// changed: the changed light section and its 26 neighbours (the mesher
+/// pads each section with one cell from all of them). `light_ys` are the
+/// section y coordinates the update's masks name; `loaded` says whether a
+/// column is present; sections outside `min_y..min_y + sections` are skipped.
+pub fn mark_light(
+    queue: &mut DirtyQueue,
+    chunk: (i32, i32),
+    light_ys: impl IntoIterator<Item = i32>,
+    sections: (i32, i32),
+    loaded: impl Fn(i32, i32) -> bool,
+) {
+    let (min_y, count) = sections;
+    let mut columns = [(0i32, 0i32, false); 9];
+    for (i, column) in columns.iter_mut().enumerate() {
+        let (dx, dz) = (i as i32 % 3 - 1, i as i32 / 3 - 1);
+        let (x, z) = (chunk.0 + dx, chunk.1 + dz);
+        *column = (x, z, loaded(x, z));
+    }
+    for y in light_ys {
+        for sy in (y - 1).max(min_y)..=(y + 1).min(min_y + count - 1) {
+            for &(x, z, present) in &columns {
+                if present {
+                    queue.insert(SectionPos { x, y: sy, z });
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +228,47 @@ mod tests {
         queue.insert(pos(0, 0, 0));
         assert_eq!(queue.pop(), Some(pos(0, 0, 0)));
         assert_eq!(queue.pop(), None);
+    }
+
+    fn sorted(queue: &mut DirtyQueue) -> Vec<SectionPos> {
+        let mut all = drain(queue);
+        all.sort_by_key(|p| (p.x, p.y, p.z));
+        all
+    }
+
+    #[test]
+    fn light_marks_the_changed_sections_and_their_26_neighbours() {
+        let mut queue = DirtyQueue::default();
+        mark_light(&mut queue, (0, 0), [2], (-4, 24), |_, _| true);
+        let all = sorted(&mut queue);
+        assert_eq!(all.len(), 27);
+        for x in -1..=1 {
+            for y in 1..=3 {
+                for z in -1..=1 {
+                    assert!(all.contains(&pos(x, y, z)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_skips_unloaded_columns_and_sections_outside_the_world() {
+        let mut queue = DirtyQueue::default();
+        // The light section below the world (y = -5) and the bottom section.
+        mark_light(&mut queue, (3, 3), [-5, -4], (-4, 24), |x, z| {
+            (x, z) == (3, 3) || (x, z) == (4, 3)
+        });
+        let all = sorted(&mut queue);
+        assert_eq!(
+            all,
+            vec![pos(3, -4, 3), pos(3, -3, 3), pos(4, -4, 3), pos(4, -3, 3)]
+        );
+    }
+
+    #[test]
+    fn light_with_no_mask_bits_marks_nothing() {
+        let mut queue = DirtyQueue::default();
+        mark_light(&mut queue, (0, 0), [], (-4, 24), |_, _| true);
+        assert!(queue.is_empty());
     }
 }
