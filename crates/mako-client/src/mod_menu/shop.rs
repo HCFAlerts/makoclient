@@ -159,6 +159,46 @@ const EARN: [(&str, &str); 5] = [
     ),
 ];
 
+pub(super) fn faint_corner_edge(ui: &mut Ui, rect: Rect, color: Color, radius: f32) {
+    const ARM_STEPS: usize = 4;
+    const ARC_STEPS: usize = 4;
+    const REACH: f32 = 0.35;
+    const WIDTH: f32 = 0.6;
+    const POINTS: usize = 2 * ARM_STEPS + ARC_STEPS + 1;
+    let half = WIDTH / 2.0;
+    let r = radius - half;
+    let arm_x = (rect.w - 2.0 * radius) * REACH;
+    let arm_y = (rect.h - 2.0 * radius) * REACH;
+    let (cx, cy) = (rect.x + radius, rect.y + radius);
+    let mut path = [(0.0_f32, 0.0_f32); POINTS];
+    for (i, point) in path.iter_mut().enumerate().take(ARM_STEPS + 1) {
+        *point = (
+            cx + arm_x * (1.0 - i as f32 / ARM_STEPS as f32),
+            rect.y + half,
+        );
+    }
+    for j in 1..=ARC_STEPS {
+        let angle = -std::f32::consts::FRAC_PI_2 * (1.0 + j as f32 / ARC_STEPS as f32);
+        path[ARM_STEPS + j] = (cx + r * angle.cos(), cy + r * angle.sin());
+    }
+    for i in 1..=ARM_STEPS {
+        path[ARM_STEPS + ARC_STEPS + i] = (rect.x + half, cy + arm_y * i as f32 / ARM_STEPS as f32);
+    }
+    let mid = (POINTS - 1) as f32 / 2.0;
+    let mirror = |(x, y): (f32, f32)| {
+        (
+            2.0 * cx + (rect.w - 2.0 * radius) - x,
+            2.0 * cy + (rect.h - 2.0 * radius) - y,
+        )
+    };
+    for k in 0..POINTS - 1 {
+        let fade = 1.0 - ((k as f32 + 0.5 - mid).abs() / mid);
+        let c = alpha(color, fade);
+        ui.line(path[k], path[k + 1], WIDTH, c);
+        ui.line(mirror(path[k]), mirror(path[k + 1]), WIDTH, c);
+    }
+}
+
 pub(super) fn corner_accents(ui: &mut Ui, rect: Rect, color: Color) {
     let rect = Rect::new(
         rect.x + CORNER_INSET,
