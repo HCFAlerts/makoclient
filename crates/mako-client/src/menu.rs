@@ -885,14 +885,14 @@ impl Menu {
             bottom: area.y + area.h,
             slot: ROW_H,
             rows: self.slot_count(),
-            bar_x: area.x + area.w + 1.5,
+            bar_x: area.x + area.w + 5.5,
         }
     }
 
     fn rows_area(&self, size: (f32, f32)) -> Rect {
         let area = Self::list_area(size);
         let scroll = self.list(size).clamp(self.scroll).trunc();
-        Rect::new(area.x, area.y - scroll, area.w, area.h)
+        Rect::new(area.x, area.y + 4.0 - scroll, area.w - 4.0, area.h)
     }
 
     fn clamp_scroll(&mut self, size: (f32, f32)) {
