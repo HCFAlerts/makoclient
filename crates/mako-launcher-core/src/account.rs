@@ -365,8 +365,13 @@ impl Accounts {
         }
         let uuid = account.profile.uuid.clone();
         let listed = self
-            .with(|inner| inner.roster.add(&uuid, &account.profile.name))
-            .unwrap_or(false);
+            .with(|inner| {
+                (inner.attempt == attempt).then(|| inner.roster.add(&uuid, &account.profile.name))
+            })
+            .flatten();
+        let Some(listed) = listed else {
+            return;
+        };
         if !listed {
             self.with(|inner| {
                 if inner.attempt == attempt {
@@ -586,17 +591,20 @@ impl Accounts {
 
     pub fn switch_account(self: &Arc<Self>, uuid: &str) -> Result<(), String> {
         let switched = self
-            .with(|inner| inner.roster.switch(uuid))
+            .with(|inner| {
+                let switched = inner.roster.switch(uuid);
+                if switched {
+                    inner.account = None;
+                    inner.warning = None;
+                }
+                switched
+            })
             .unwrap_or(false);
         if !switched {
             return Err(NOT_LISTED.into());
         }
         self.persist_roster();
         self.beta.forget();
-        self.with(|inner| {
-            inner.account = None;
-            inner.warning = None;
-        });
         self.restore();
         Ok(())
     }
@@ -607,7 +615,14 @@ impl Accounts {
         }
         if self.active_id().as_deref() != Some(uuid) {
             let switched = self
-                .with(|inner| inner.roster.switch(uuid))
+                .with(|inner| {
+                    let switched = inner.roster.switch(uuid);
+                    if switched {
+                        inner.account = None;
+                        inner.warning = None;
+                    }
+                    switched
+                })
                 .unwrap_or(false);
             if !switched {
                 return Err(NOT_LISTED.into());
@@ -615,10 +630,6 @@ impl Accounts {
             self.persist_roster();
             self.beta.forget();
             self.next_attempt(Phase::SignedOut);
-            self.with(|inner| {
-                inner.account = None;
-                inner.warning = None;
-            });
         }
         let session = self.session_for_launch()?;
         if !self.dev_build {
@@ -723,6 +734,11 @@ impl Accounts {
             .with(|inner| (inner.attempt, inner.account.clone(), inner.verified))
             .ok_or("Sign-in state is unavailable.")?;
         let active = self.active_id();
+        let current = current.filter(|account| {
+            active
+                .as_deref()
+                .is_none_or(|id| id.eq_ignore_ascii_case(&account.profile.uuid))
+        });
         let result = (|| -> Result<(Account, bool), AuthError> {
             match current {
                 Some(account) if !account.expires_within(REFRESH_MARGIN) => {
@@ -1515,6 +1531,78 @@ mod tests {
         assert!(Provider::accounts(&accounts)[0].active);
         assert_eq!(accounts.session_for_game(NOTCH).unwrap().name, "Notch");
         assert!(!format!("{session:?}").contains(session.access_token.expose()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_game_always_gets_the_session_of_the_selected_account() {
+        use crate::link::Provider;
+        const JEB: &str = "853c80ef3c3749fdaa49938b674adae6";
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        let path = temp_roster("selected-session");
+        let mut roster = Roster::default();
+        roster.add(NOTCH, "Notch");
+        roster.add(JEB, "jeb_");
+        roster.save(&path).unwrap();
+        items
+            .0
+            .lock()
+            .unwrap()
+            .insert(format!("microsoft-refresh-token.{NOTCH}"), b"R1".to_vec());
+        let accounts = Arc::new(Accounts::new(
+            Some(DEFAULT_CLIENT_ID.into()),
+            true,
+            Endpoints::local(&mock.base),
+            TokenStore::new(Box::new(items.clone())),
+            None,
+            Some(path.clone()),
+            None,
+        ));
+        let jeb = || Account {
+            profile: mako_auth::Profile {
+                uuid: JEB.into(),
+                name: "jeb_".into(),
+                skin_url: None,
+            },
+            minecraft_token: mako_auth::Secret::new("OTHER-SECRET".into()),
+            expires_at: Instant::now() + Duration::from_secs(24 * 60 * 60),
+            refresh_token: mako_auth::Secret::new("OTHER-REFRESH".into()),
+        };
+        let selected = |session: &GameSession| {
+            session.name == "Notch"
+                && session.uuid == NOTCH
+                && session.access_token.expose() == "MC"
+        };
+
+        let stale = accounts
+            .with(|inner| {
+                inner.account = Some(jeb());
+                inner.verified = Some(Instant::now());
+                assert!(inner.roster.switch(NOTCH));
+                inner.attempt
+            })
+            .unwrap();
+        let session = accounts.session_for_launch().unwrap();
+        assert!(selected(&session), "Play used the previous account");
+
+        accounts.with(|inner| inner.attempt += 1);
+        accounts.signed_in(stale, jeb(), false);
+        assert_eq!(accounts.active_id().as_deref(), Some(NOTCH));
+        assert_eq!(Roster::load(&path).active(), Some(NOTCH));
+        assert_eq!(
+            token_keys(&items),
+            vec![format!("microsoft-refresh-token.{NOTCH}")]
+        );
+
+        accounts.with(|inner| {
+            inner.account = Some(jeb());
+            inner.verified = Some(Instant::now());
+        });
+        let session = Provider::session(&accounts, NOTCH).unwrap();
+        assert!(selected(&session), "the game got the previous account");
+        let session = accounts.launch_session().unwrap().unwrap();
+        assert!(selected(&session), "Play used the previous account");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
