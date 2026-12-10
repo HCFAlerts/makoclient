@@ -248,11 +248,6 @@ fn banner_parts() -> Vec<Part> {
     ]
 }
 
-#[cfg(test)]
-fn block_display() -> Value {
-    json!({})
-}
-
 fn merged_display(models: &[Value]) -> Value {
     let mut display = serde_json::Map::new();
     for key in ["gui", "thirdperson", "firstperson"] {
@@ -399,7 +394,8 @@ mod tests {
 
     #[test]
     fn chest_bakes_for_gui_and_hand_with_uvs_inside_its_slot() {
-        let (model, held) = bake(&chest_parts("tile_chest"), &block_display(), &icons()).unwrap();
+        let (model, held) =
+            bake(&chest_parts("tile_chest"), &merged_display(&[]), &icons()).unwrap();
         let ItemModel::Block(quads) = model else {
             panic!("expected a block model");
         };
@@ -428,7 +424,7 @@ mod tests {
 
     #[test]
     fn banner_flag_is_tinted_and_bar_is_not() {
-        let (_, held) = bake(&banner_parts(), &block_display(), &icons()).unwrap();
+        let (_, held) = bake(&banner_parts(), &merged_display(&[]), &icons()).unwrap();
         assert_eq!(held.quads.iter().filter(|q| q.tint != 255).count(), 6);
         assert_eq!(held.quads.len(), 18);
         assert!(held.frame_turned);
@@ -436,7 +432,7 @@ mod tests {
 
     #[test]
     fn banner_item_stands_on_its_pole_with_the_cloth_in_front() {
-        let (model, held) = bake(&banner_parts(), &block_display(), &icons()).unwrap();
+        let (model, held) = bake(&banner_parts(), &merged_display(&[]), &icons()).unwrap();
         let corners = || held.quads.iter().flat_map(|q| q.corners);
         let low = corners().map(|c| c[1]).fold(f32::INFINITY, f32::min);
         let high = corners().map(|c| c[1]).fold(f32::NEG_INFINITY, f32::max);
@@ -451,11 +447,16 @@ mod tests {
     fn human_skull_has_a_hat_layer() {
         let plain = bake(
             &skull_parts("tile_skeleton", false),
-            &block_display(),
+            &merged_display(&[]),
             &icons(),
         )
         .unwrap();
-        let human = bake(&skull_parts("tile_char", true), &block_display(), &icons()).unwrap();
+        let human = bake(
+            &skull_parts("tile_char", true),
+            &merged_display(&[]),
+            &icons(),
+        )
+        .unwrap();
         assert_eq!(plain.1.quads.len(), 6);
         assert_eq!(human.1.quads.len(), 12);
     }
