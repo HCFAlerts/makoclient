@@ -335,6 +335,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Shows the effect icon next to its name.",
                 true,
             ),
+            toggle(
+                "center_inventory",
+                "Center inventory",
+                "Keeps the player inventory centered when potion effects are active.",
+                false,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
