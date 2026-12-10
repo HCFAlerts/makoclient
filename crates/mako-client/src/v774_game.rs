@@ -22,7 +22,6 @@ use mako_world::SectionPos;
 use mako_world_v774::{
     BlockRegistry, BlockState, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
 };
-use rustc_hash::FxHashSet;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -54,7 +53,9 @@ use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
 use crate::v774_worlds::{WorldAction, WorldScreen};
 
+mod dirty;
 mod entities;
+use dirty::DirtyQueue;
 use entities::EntitiesV774Client;
 
 pub(crate) const VERSION_ID: &str = "1.21.11";
@@ -122,7 +123,7 @@ struct Game {
     assets: Assets,
     world: World,
     mesher: MesherV774,
-    dirty: FxHashSet<SectionPos>,
+    dirty: DirtyQueue,
     camera: Camera,
     controls: Controls,
     options: GameOptions,
@@ -188,7 +189,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         assets,
         world: World::new(Dimension::OVERWORLD),
         mesher: MesherV774::with_settings(TerrainSettings::default()),
-        dirty: FxHashSet::default(),
+        dirty: DirtyQueue::default(),
         camera: Camera::new(Vec3::new(0.0, 100.0, 0.0), 0.0, 0.0),
         controls: Controls::new(&options),
         options,
@@ -968,15 +969,11 @@ impl Game {
         if self.dirty.is_empty() {
             return;
         }
-        let eye = self.camera.eye();
-        let (cx, cz) = ((eye.x.floor() as i32) >> 4, (eye.z.floor() as i32) >> 4);
-        let mut queue: Vec<SectionPos> = self.dirty.iter().copied().collect();
-        queue.sort_unstable_by_key(|pos| {
-            std::cmp::Reverse((pos.x - cx).abs().max((pos.z - cz).abs()))
-        });
         let begun = Instant::now();
-        while let Some(pos) = queue.pop() {
-            self.dirty.remove(&pos);
+        let eye = self.camera.eye();
+        self.dirty
+            .set_center(((eye.x.floor() as i32) >> 4, (eye.z.floor() as i32) >> 4));
+        while let Some(pos) = self.dirty.pop() {
             let mesh = self.mesher.mesh_section(
                 &self.world,
                 &self.assets.registry,
