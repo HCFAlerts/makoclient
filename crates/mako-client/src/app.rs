@@ -132,7 +132,6 @@ use crate::widgets::Rect;
 use mako_import::HintState;
 
 const TITLE: &str = "Mako Client";
-const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
@@ -336,7 +335,7 @@ pub struct App {
     launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
-    connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
+    connecting: Option<Receiver<Result<NetSession>>>,
     waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
@@ -1718,11 +1717,11 @@ impl App {
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
-        self.connecting = Some((Instant::now(), receiver));
+        self.connecting = Some(receiver);
     }
 
     fn poll_connect(&mut self) {
-        let Some((started, receiver)) = &self.connecting else {
+        let Some(receiver) = &self.connecting else {
             return;
         };
         match receiver.try_recv() {
@@ -1760,15 +1759,6 @@ impl App {
                 self.menu.page = Page::Disconnected {
                     kind: DisconnectKind::Failed,
                     reason,
-                };
-            }
-            Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
-                self.connecting = None;
-                log::info!("connection attempt timed out");
-                self.menu.page = Page::Disconnected {
-                    kind: DisconnectKind::Failed,
-                    reason: "The server took too long to answer. Check the address and try again."
-                        .into(),
                 };
             }
             Err(TryRecvError::Empty) => {}
@@ -7858,16 +7848,6 @@ impl App {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
                     reason,
-                });
-            }
-            if self
-                .waiting_for_spawn
-                .is_some_and(|started| started.elapsed() >= JOIN_STAGE_TIMEOUT)
-            {
-                log::info!("server did not send a spawn position");
-                self.leave_game(Page::Disconnected {
-                    kind: DisconnectKind::Lost,
-                    reason: "The server logged you in but did not send a spawn position.".into(),
                 });
             }
         } else {

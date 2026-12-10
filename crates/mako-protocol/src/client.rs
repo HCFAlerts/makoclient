@@ -38,7 +38,7 @@ use crate::recording::{Recorder, RecordingError};
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LOGIN_PACKETS: usize = 16;
