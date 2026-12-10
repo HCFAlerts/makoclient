@@ -9184,8 +9184,10 @@ impl ApplicationHandler for App {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 let text = line.text();
-                                self.chat_history.push(&text);
-                                self.send_typed_chat(&text);
+                                if let Some(text) = outgoing_chat(&text) {
+                                    self.chat_history.push(text);
+                                    self.send_typed_chat(text);
+                                }
                                 self.open_screen(Screen::Playing);
                             }
                             KeyCode::Tab => self.tab_complete_chat(line),
@@ -9832,12 +9834,25 @@ fn resting_floor(pos: Vec3, block: impl Fn(i32, i32, i32) -> BlockState) -> Vec3
     }
 }
 
+fn outgoing_chat(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn chat_is_trimmed_and_blank_chat_is_not_sent() {
+        assert_eq!(outgoing_chat("  hello there \t"), Some("hello there"));
+        assert_eq!(outgoing_chat("   "), None);
+        assert_eq!(outgoing_chat(""), None);
+        assert_eq!(outgoing_chat("/msg a b"), Some("/msg a b"));
+    }
 
     #[test]
     fn resting_items_sit_on_the_visible_top_of_soul_sand() {
