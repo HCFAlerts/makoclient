@@ -7,6 +7,8 @@ use mako_protocol::v774::{self, ConnectOptions, PlayEvent, PlaySession};
 use crate::net::{Target, parse_uuid};
 
 pub fn connect(target: &Target, options: &ConnectOptions) -> Result<PlaySession> {
+    let endpoint =
+        mako_protocol::resolve::resolve(&target.host, target.explicit_port.then_some(target.port));
     let configured = match &target.session {
         Some(session) => {
             let auth = Auth::new(Endpoints::default())?;
@@ -16,15 +18,22 @@ pub fn connect(target: &Target, options: &ConnectOptions) -> Result<PlaySession>
             };
             let uuid = parse_uuid(&session.uuid).context("the session has an invalid UUID")?;
             v774::connect(
-                &target.host,
-                target.port,
+                &endpoint.host,
+                endpoint.port,
                 &session.name,
                 uuid,
                 Some(&join),
                 options,
             )
         }
-        None => v774::connect(&target.host, target.port, &target.name, 0, None, options),
+        None => v774::connect(
+            &endpoint.host,
+            endpoint.port,
+            &target.name,
+            0,
+            None,
+            options,
+        ),
     }
     .with_context(|| format!("cannot configure {}:{}", target.host, target.port))?;
     configured.play().context("cannot enter the play state")
