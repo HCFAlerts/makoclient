@@ -518,8 +518,25 @@ impl SaveTarget {
         &self.dir
     }
 
+    /// A damaged player file is moved aside as `<uuid>.json.damaged` before the
+    /// player starts fresh, so the next save does not overwrite what is left.
     pub fn load_player(&self, uuid: u128) -> Option<PlayerDataV774> {
-        read_player(&self.dir, uuid).unwrap_or_default()
+        match read_player(&self.dir, uuid) {
+            Ok(data) => data,
+            Err(error) => {
+                let path = player_path(&self.dir, uuid);
+                let aside = path.with_extension("json.damaged");
+                log::error!(
+                    "player file {} is damaged ({error}); keeping it as {}",
+                    path.display(),
+                    aside.display()
+                );
+                if let Err(error) = fs::rename(&path, &aside) {
+                    log::error!("cannot move the damaged player file aside: {error}");
+                }
+                None
+            }
+        }
     }
 
     pub fn write_player(&self, uuid: u128, data: &PlayerDataV774) -> Result<(), SaveError> {
@@ -1168,6 +1185,32 @@ mod tests {
         write_player(&dir, 42, &data).expect("write");
         assert_eq!(read_player(&dir, 42).expect("read"), Some(data));
         assert_eq!(read_player(&dir, 43).expect("missing"), None);
+    }
+
+    #[test]
+    fn a_damaged_player_file_is_kept_aside_not_overwritten() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Aside", 1, GameMode::Survival, WorldTypeV774::Flat, 100)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        let players = dir.join("players");
+        std::fs::create_dir_all(&players).expect("dir");
+        let file = players.join(format!("{:032x}.json", 9));
+        std::fs::write(&file, b"not json").expect("write");
+        let target = saves
+            .open_locked(
+                &folder,
+                Arc::new(registry()),
+                Arc::new(ItemRegistry::empty()),
+            )
+            .expect("open");
+        assert!(target.load_player(9).is_none());
+        assert!(!file.exists());
+        assert_eq!(
+            std::fs::read(file.with_extension("json.damaged")).expect("kept"),
+            b"not json"
+        );
     }
 
     #[test]

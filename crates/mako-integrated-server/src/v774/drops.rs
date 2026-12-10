@@ -26,9 +26,31 @@ pub fn harvest_drop(short_name: &str) -> Option<(String, i32)> {
         "snow_block" => item("snowball", 4),
         "glowstone" => item("glowstone_dust", 2),
         "melon" => item("melon_slice", 3),
+        "wall_torch" => item("torch", 1),
+        "soul_wall_torch" => item("soul_torch", 1),
+        "redstone_wall_torch" => item("redstone_torch", 1),
+        "redstone_wire" => item("redstone", 1),
+        "tripwire" => item("string", 1),
+        "potatoes" => item("potato", 1),
+        "carrots" => item("carrot", 1),
+        "beetroots" => item("beetroot_seeds", 1),
+        "wheat" => item("wheat_seeds", 1),
+        "cocoa" => item("cocoa_beans", 1),
+        "sweet_berry_bush" => item("sweet_berries", 1),
+        "pumpkin_stem" | "attached_pumpkin_stem" => item("pumpkin_seeds", 1),
+        "melon_stem" | "attached_melon_stem" => item("melon_seeds", 1),
         "short_grass" | "tall_grass" | "fern" | "large_fern" | "dead_bush" | "seagrass"
         | "tall_seagrass" | "glass" | "glass_pane" | "ice" | "packed_ice" | "blue_ice"
         | "spawner" | "budding_amethyst" | "bedrock" | "fire" | "soul_fire" => None,
+        name if name.starts_with("potted_") => item("flower_pot", 1),
+        name if name.ends_with("_wall_sign") => item(&name.replace("_wall_sign", "_sign"), 1),
+        name if name.ends_with("_wall_hanging_sign") => {
+            item(&name.replace("_wall_hanging_sign", "_hanging_sign"), 1)
+        }
+        name if name.ends_with("_wall_banner") => item(&name.replace("_wall_banner", "_banner"), 1),
+        name if name.ends_with("_wall_head") || name.ends_with("_wall_skull") => {
+            item(&name.replace("_wall_", "_"), 1)
+        }
         name if name.ends_with("_leaves")
             || name.ends_with("_stained_glass")
             || name.ends_with("_stained_glass_pane")
@@ -67,6 +89,26 @@ mod tests {
             Some(("minecraft:oak_log".into(), 1))
         );
         assert_eq!(harvest_drop("dirt"), Some(("minecraft:dirt".into(), 1)));
+        assert_eq!(
+            harvest_drop("wall_torch"),
+            Some(("minecraft:torch".into(), 1))
+        );
+        assert_eq!(
+            harvest_drop("redstone_wire"),
+            Some(("minecraft:redstone".into(), 1))
+        );
+        assert_eq!(
+            harvest_drop("carrots"),
+            Some(("minecraft:carrot".into(), 1))
+        );
+        assert_eq!(
+            harvest_drop("oak_wall_sign"),
+            Some(("minecraft:oak_sign".into(), 1))
+        );
+        assert_eq!(
+            harvest_drop("potted_poppy"),
+            Some(("minecraft:flower_pot".into(), 1))
+        );
     }
 
     #[test]
