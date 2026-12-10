@@ -18,10 +18,13 @@ pub const MAX_STATE_ID: u32 = 65_536;
 pub const MAX_ITEMS: usize = 8192;
 pub const MAX_ENTITY_TYPES: usize = 4096;
 pub const MAX_ENTITY_TYPE_ID: u32 = 65_536;
+pub const MAX_SOUND_EVENTS: usize = 4096;
+pub const MAX_SOUND_EVENT_ID: u32 = 65_536;
 
 pub const REGISTRY_BLOCK: &str = "minecraft:block";
 pub const REGISTRY_ITEM: &str = "minecraft:item";
 pub const REGISTRY_ENTITY_TYPE: &str = "minecraft:entity_type";
+pub const REGISTRY_SOUND_EVENT: &str = "minecraft:sound_event";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
@@ -45,6 +48,12 @@ pub enum RegistryError {
     EntityTypeIdOutOfRange(u32),
     #[error("duplicate entity type id {0}")]
     DuplicateEntityType(u32),
+    #[error("too many sound events: {0}")]
+    TooManySoundEvents(usize),
+    #[error("sound event id {0} out of range")]
+    SoundEventIdOutOfRange(u32),
+    #[error("duplicate sound event id {0}")]
+    DuplicateSoundEvent(u32),
     #[error("too many registries: {0}")]
     TooManyRegistries(usize),
     #[error("too many registry entries: {0}")]
@@ -101,6 +110,7 @@ pub struct BlockRegistry {
     blocks: Vec<BlockEntry>,
     states: Vec<Option<BlockStateInfo>>,
     by_name: FxHashMap<String, u16>,
+    by_state_name: FxHashMap<String, BlockState>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +160,7 @@ impl BlockRegistry {
 
         let mut blocks = Vec::with_capacity(raw.len());
         let mut by_name = FxHashMap::default();
+        let mut by_state_name = FxHashMap::default();
         let mut states = if any_state {
             vec![None; max_id as usize + 1]
         } else {
@@ -182,6 +193,13 @@ impl BlockRegistry {
                     return Err(RegistryError::DuplicateState(state.id));
                 }
                 let variant_key = format_variant_key(&state.properties).into_boxed_str();
+                let block_name = &blocks[usize::from(block_index)].name;
+                let state_name = if variant_key.is_empty() {
+                    block_name.clone()
+                } else {
+                    format!("{block_name}[{variant_key}]")
+                };
+                by_state_name.insert(state_name, state.id);
                 let properties: Box<[(Box<str>, Box<str>)]> = state
                     .properties
                     .into_iter()
@@ -199,6 +217,7 @@ impl BlockRegistry {
             blocks,
             states,
             by_name,
+            by_state_name,
         })
     }
 
@@ -241,6 +260,27 @@ impl BlockRegistry {
                 .or_else(|| self.by_name.get(&format!("minecraft:{name}")).copied())
         }?;
         Some(self.blocks[usize::from(idx)].default_state)
+    }
+
+    pub fn state_name(&self, id: BlockState) -> Option<String> {
+        let info = self.state(id)?;
+        let name = &self.blocks[usize::from(info.block)].name;
+        if info.variant_key.is_empty() {
+            Some(name.clone())
+        } else {
+            Some(format!("{name}[{}]", info.variant_key))
+        }
+    }
+
+    pub fn state_by_name(&self, name: &str) -> Option<BlockState> {
+        if !name.contains(':') {
+            return self.by_state_name.get(name).copied().or_else(|| {
+                self.by_state_name
+                    .get(&format!("minecraft:{name}"))
+                    .copied()
+            });
+        }
+        self.by_state_name.get(name).copied()
     }
 
     pub fn state_count(&self) -> usize {
@@ -630,6 +670,82 @@ impl EntityTypeRegistry {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct SoundEventRegistry {
+    names: Vec<Option<Box<str>>>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawSoundEventSection {
+    #[serde(default)]
+    entries: BTreeMap<String, RawSoundEvent>,
+}
+
+#[derive(Deserialize)]
+struct RawSoundEvent {
+    protocol_id: u32,
+}
+
+#[derive(Deserialize)]
+struct RawSoundRegistries {
+    #[serde(default, rename = "minecraft:sound_event")]
+    sound_event: RawSoundEventSection,
+}
+
+impl SoundEventRegistry {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, RegistryError> {
+        Self::from_registries_report(&read_report_bytes(path)?)
+    }
+
+    pub fn from_registries_report(bytes: &[u8]) -> Result<Self, RegistryError> {
+        if bytes.len() > MAX_REPORT_BYTES {
+            return Err(RegistryError::FileTooLarge(bytes.len() as u64));
+        }
+        let raw: RawSoundRegistries = serde_json::from_slice(bytes)?;
+        let entries = raw.sound_event.entries;
+        if entries.len() > MAX_SOUND_EVENTS {
+            return Err(RegistryError::TooManySoundEvents(entries.len()));
+        }
+
+        let mut max_id = 0u32;
+        let mut any = false;
+        for entry in entries.values() {
+            if entry.protocol_id >= MAX_SOUND_EVENT_ID {
+                return Err(RegistryError::SoundEventIdOutOfRange(entry.protocol_id));
+            }
+            max_id = max_id.max(entry.protocol_id);
+            any = true;
+        }
+
+        let mut names = if any {
+            vec![None; max_id as usize + 1]
+        } else {
+            Vec::new()
+        };
+        for (name, raw) in entries {
+            let slot = &mut names[raw.protocol_id as usize];
+            if slot.is_some() {
+                return Err(RegistryError::DuplicateSoundEvent(raw.protocol_id));
+            }
+            *slot = Some(name.into_boxed_str());
+        }
+        Ok(Self { names })
+    }
+
+    pub fn name(&self, id: i32) -> Option<&str> {
+        let index = usize::try_from(id).ok()?;
+        self.names.get(index)?.as_deref()
+    }
+
+    pub fn sound_event_count(&self) -> usize {
+        self.names.len()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct RegistryOrder {
     names: Vec<Box<str>>,
     by_name: FxHashMap<Box<str>, u32>,
@@ -848,6 +964,46 @@ mod tests {
     }
 
     #[test]
+    fn state_names_round_trip() {
+        let reg = BlockRegistry::from_blocks_report(SAMPLE_REPORT).unwrap();
+        assert_eq!(reg.state_name(0).as_deref(), Some("minecraft:air"));
+        assert_eq!(reg.state_name(1).as_deref(), Some("minecraft:stone"));
+        assert_eq!(
+            reg.state_name(10).as_deref(),
+            Some("minecraft:oak_stairs[facing=north,half=bottom,waterlogged=false]")
+        );
+        assert_eq!(
+            reg.state_name(11).as_deref(),
+            Some("minecraft:oak_stairs[facing=east,half=top,waterlogged=true]")
+        );
+        assert_eq!(
+            reg.state_name(22).as_deref(),
+            Some("minecraft:water[level=0]")
+        );
+        assert_eq!(reg.state_name(9999), None);
+
+        assert_eq!(reg.state_by_name("minecraft:stone"), Some(1));
+        assert_eq!(reg.state_by_name("stone"), Some(1));
+        assert_eq!(
+            reg.state_by_name("minecraft:oak_stairs[facing=north,half=bottom,waterlogged=false]"),
+            Some(10)
+        );
+        assert_eq!(
+            reg.state_by_name("oak_stairs[facing=east,half=top,waterlogged=true]"),
+            Some(11)
+        );
+        assert_eq!(reg.state_by_name("minecraft:water[level=0]"), Some(22));
+        assert_eq!(reg.state_by_name("minecraft:water"), None);
+        assert_eq!(reg.state_by_name("minecraft:oak_stairs"), None);
+        assert_eq!(reg.state_by_name("minecraft:missing"), None);
+        assert_eq!(reg.state_by_name("minecraft:stone[x=y]"), None);
+        for id in [0, 1, 10, 11, 20, 21, 22] {
+            let name = reg.state_name(id).unwrap();
+            assert_eq!(reg.state_by_name(&name), Some(id));
+        }
+    }
+
+    #[test]
     fn rejects_duplicate_out_of_range_and_bad_json() {
         let dup = br#"{
             "minecraft:a": {"states": [{"id": 5}]},
@@ -1039,6 +1195,73 @@ mod tests {
         let reg = EntityTypeRegistry::from_registries_report(empty).unwrap();
         assert_eq!(reg.entity_type_count(), 0);
         assert_eq!(reg.name(0), None);
+    }
+
+    const SOUND_REPORT: &[u8] = br#"{
+        "minecraft:entity_type": {"protocol_id": 5, "entries": {}},
+        "minecraft:sound_event": {
+            "protocol_id": 34,
+            "entries": {
+                "minecraft:ambient.cave": {"protocol_id": 0},
+                "minecraft:block.stone.break": {"protocol_id": 1291},
+                "minecraft:entity.zombie.hurt": {"protocol_id": 2000}
+            }
+        }
+    }"#;
+
+    #[test]
+    fn parses_sound_events_from_registries_report() {
+        let reg = SoundEventRegistry::from_registries_report(SOUND_REPORT).unwrap();
+        assert_eq!(reg.name(0), Some("minecraft:ambient.cave"));
+        assert_eq!(reg.name(1291), Some("minecraft:block.stone.break"));
+        assert_eq!(reg.name(2000), Some("minecraft:entity.zombie.hurt"));
+        assert_eq!(reg.name(1), None);
+        assert_eq!(reg.name(-1), None);
+        assert_eq!(reg.name(i32::MAX), None);
+        assert_eq!(reg.sound_event_count(), 2001);
+
+        let missing = br#"{"minecraft:entity_type": {"entries": {}}}"#;
+        let reg = SoundEventRegistry::from_registries_report(missing).unwrap();
+        assert_eq!(reg.sound_event_count(), 0);
+        assert_eq!(reg.name(0), None);
+    }
+
+    #[test]
+    fn sound_events_reject_duplicates_out_of_range_and_caps() {
+        let dup = br#"{"minecraft:sound_event": {"entries": {
+            "minecraft:a": {"protocol_id": 3},
+            "minecraft:b": {"protocol_id": 3}
+        }}}"#;
+        assert!(matches!(
+            SoundEventRegistry::from_registries_report(dup),
+            Err(RegistryError::DuplicateSoundEvent(3))
+        ));
+
+        let big = format!(
+            r#"{{"minecraft:sound_event": {{"entries": {{"minecraft:a": {{"protocol_id": {MAX_SOUND_EVENT_ID}}}}}}}}}"#
+        );
+        assert!(matches!(
+            SoundEventRegistry::from_registries_report(big.as_bytes()),
+            Err(RegistryError::SoundEventIdOutOfRange(MAX_SOUND_EVENT_ID))
+        ));
+
+        let mut many = String::from(r#"{"minecraft:sound_event": {"entries": {"#);
+        for i in 0..=MAX_SOUND_EVENTS {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("\"minecraft:e{i}\": {{\"protocol_id\": {i}}}"));
+        }
+        many.push_str("}}}");
+        assert!(matches!(
+            SoundEventRegistry::from_registries_report(many.as_bytes()),
+            Err(RegistryError::TooManySoundEvents(_))
+        ));
+
+        assert!(matches!(
+            SoundEventRegistry::from_registries_report(b"not json"),
+            Err(RegistryError::Json(_))
+        ));
     }
 
     fn lookups_fixture() -> RegistryLookups {

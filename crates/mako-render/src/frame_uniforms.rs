@@ -21,9 +21,10 @@ pub enum Slot {
     Shadows,
     Particles,
     Cull,
+    EntitiesV774,
 }
 
-const SLOTS: usize = 14;
+const SLOTS: usize = 15;
 
 pub struct FrameUniforms {
     buffer: wgpu::Buffer,

@@ -4514,8 +4514,10 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "divan",
+ "log",
  "lz4_flex",
  "mako-physics",
+ "mako-physics-v774",
  "mako-protocol",
  "mako-world",
  "mako-world-v774",

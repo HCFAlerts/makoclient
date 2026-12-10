@@ -153,10 +153,12 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
+    entities_v774: crate::v774::EntityMeshV774,
     hd_capes: Vec<(u16, HdCape)>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
+    entities_v774_renderer: crate::v774::EntitiesV774,
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
@@ -871,6 +873,7 @@ impl Renderer {
             ui_renderer,
             box_renderer,
             entity_renderer,
+            entities_v774_renderer,
             outline,
             sky,
             water_overlay,
@@ -902,6 +905,9 @@ impl Renderer {
                 scope.spawn(|| BoxRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
             let entity_renderer =
                 scope.spawn(|| EntityRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let entities_v774_renderer = scope.spawn(|| {
+                crate::v774::EntitiesV774::new(&device, &frame_uniforms, format, DEPTH_FORMAT)
+            });
             let outline = scope
                 .spawn(|| OutlineRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
             let sky = scope
@@ -936,6 +942,7 @@ impl Renderer {
                 joined(ui_renderer),
                 joined(box_renderer),
                 joined(entity_renderer),
+                joined(entities_v774_renderer),
                 joined(outline),
                 joined(sky),
                 joined(water_overlay),
@@ -976,10 +983,12 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
+            entities_v774: crate::v774::EntityMeshV774::default(),
             hd_capes: Vec::new(),
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
             entity_renderer,
+            entities_v774_renderer,
             outline,
             outline_target: None,
             sky,
@@ -1543,6 +1552,15 @@ impl Renderer {
         &mut self.entities
     }
 
+    pub fn entities_v774_mut(&mut self) -> &mut crate::v774::EntityMeshV774 {
+        &mut self.entities_v774
+    }
+
+    pub fn write_entity_v774_texture(&self, slot: u16, tex_size: [u32; 2], rgba: &[u8]) -> bool {
+        self.entities_v774_renderer
+            .write_texture(&self.queue, slot, tex_size, rgba)
+    }
+
     pub fn gui_entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.gui_entities
     }
@@ -1870,6 +1888,7 @@ impl Renderer {
             self.world.set_fog(&fog);
             self.box_renderer.set_fog(&self.queue, &fog);
             self.entity_renderer.set_fog(&self.queue, &fog);
+            self.entities_v774_renderer.set_fog(&self.queue, &fog);
             self.tiles.set_fog(&self.queue, &fog);
             self.lod.set_fog(&self.queue, &fog);
         }
@@ -1958,6 +1977,12 @@ impl Renderer {
             &mut self.frame_arena,
             &view_proj,
             &self.entities,
+        );
+        self.entities_v774_renderer.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            &self.entities_v774,
         );
         self.particles.prepare(
             &mut self.frame_uniforms,
@@ -2120,6 +2145,7 @@ impl Renderer {
                 self.shadow_renderer.draw(&mut pass);
             }
             self.entity_renderer.draw(&mut pass);
+            self.entities_v774_renderer.draw(&mut pass);
             timer.mark(&mut pass, Section::Entities);
             self.tiles.draw_opaque(&mut pass);
             if let Some(cracks) = &self.cracks {

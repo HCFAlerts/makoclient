@@ -20,6 +20,7 @@ use super::login::{
     LoginPluginResponse, LoginStart, LoginSuccess, ProfileProperty,
 };
 use super::metadata::clientbound as meta_cb;
+use super::nbt::Nbt;
 use super::play::MAX_CHAT_COMMAND_CHARS;
 use super::play::clientbound::{self as play_cb, Login, PlayPacket, SyncPosition};
 use super::play::serverbound as play_sb;
@@ -191,7 +192,11 @@ impl ConfiguredSession {
 pub enum PlayEvent {
     Joined(Box<Login>),
     Position(SyncPosition),
-    Chat { text: String, action_bar: bool },
+    Chat {
+        text: String,
+        content: Nbt,
+        action_bar: bool,
+    },
     ChunkBatch(i32),
     Chunk(Box<ChunkData>),
     Unload(UnloadChunk),
@@ -200,7 +205,10 @@ pub enum PlayEvent {
     LightUpdate(Box<play_cb::UpdateLight>),
     BlockEntity(Box<play_cb::BlockEntityData>),
     Respawn(Box<play_cb::Respawn>),
-    ChunkCenter { x: i32, z: i32 },
+    ChunkCenter {
+        x: i32,
+        z: i32,
+    },
     ViewDistance(i32),
     SimulationDistance(i32),
     SpawnPosition(Box<play_cb::SetDefaultSpawnPosition>),
@@ -228,8 +236,12 @@ pub enum PlayEvent {
     PlayerInfoUpdate(entity_cb::PlayerInfoUpdate),
     PlayerInfoRemove(entity_cb::PlayerInfoRemove),
     OpenScreen(entity_cb::OpenScreen),
+    OpenHorseScreen(entity_cb::OpenHorseScreen),
     CloseContainer(entity_cb::CloseContainer),
     AcknowledgeBlockChange(i32),
+    AttachEntity(entity_cb::AttachEntity),
+    VehicleMove(entity_cb::VehicleMove),
+    MoveMinecart(entity_cb::MoveMinecart),
     Animate(hud_cb::Animate),
     BlockDestruction(hud_cb::BlockDestruction),
     BlockEvent(hud_cb::BlockEvent),
@@ -264,6 +276,9 @@ pub enum PlayEvent {
     Sound(Box<hud_cb::Sound>),
     SoundEntity(Box<hud_cb::SoundEntity>),
     StopSound(hud_cb::StopSound),
+    Statistics(hud_cb::Statistics),
+    CommandCompletions(hud_cb::CommandCompletions),
+    ChatSuggestions(hud_cb::ChatSuggestions),
     TabList(Box<hud_cb::TabList>),
     TakeItemEntity(hud_cb::TakeItemEntity),
     TickingState(hud_cb::TickingState),
@@ -278,6 +293,7 @@ pub enum PlayEvent {
     SetPlayerInventory(Box<slot_cb::SetPlayerInventory>),
     Commands(Box<play_cb::Commands>),
     ChunkBiomes(Box<ChunkBiomes>),
+    UpdateTags(Vec<RegistryTags>),
     PluginMessage(play_cb::PluginMessage),
     CookieRequest(String),
     StoreCookie(play_cb::StoreCookie),
@@ -486,6 +502,7 @@ impl PlaySession {
             PlayPacket::Disconnect(d) => return Err(Error::Kicked(d.reason.plain_text())),
             PlayPacket::SystemChat(chat) => PlayEvent::Chat {
                 text: chat.content.plain_text(),
+                content: chat.content,
                 action_bar: chat.action_bar,
             },
             PlayPacket::ChunkBatchFinished(batch) => {
@@ -551,8 +568,12 @@ impl PlaySession {
             PlayPacket::PlayerInfoUpdate(p) => PlayEvent::PlayerInfoUpdate(p),
             PlayPacket::PlayerInfoRemove(p) => PlayEvent::PlayerInfoRemove(p),
             PlayPacket::OpenScreen(s) => PlayEvent::OpenScreen(s),
+            PlayPacket::OpenHorseScreen(s) => PlayEvent::OpenHorseScreen(s),
             PlayPacket::CloseContainer(c) => PlayEvent::CloseContainer(c),
             PlayPacket::AcknowledgeBlockChange(a) => PlayEvent::AcknowledgeBlockChange(a.sequence),
+            PlayPacket::AttachEntity(a) => PlayEvent::AttachEntity(a),
+            PlayPacket::VehicleMove(m) => PlayEvent::VehicleMove(m),
+            PlayPacket::MoveMinecart(m) => PlayEvent::MoveMinecart(m),
             PlayPacket::Animate(a) => PlayEvent::Animate(a),
             PlayPacket::BlockDestruction(b) => PlayEvent::BlockDestruction(b),
             PlayPacket::BlockEvent(b) => PlayEvent::BlockEvent(b),
@@ -598,6 +619,9 @@ impl PlaySession {
             PlayPacket::Sound(s) => PlayEvent::Sound(s),
             PlayPacket::SoundEntity(s) => PlayEvent::SoundEntity(s),
             PlayPacket::StopSound(s) => PlayEvent::StopSound(s),
+            PlayPacket::Statistics(s) => PlayEvent::Statistics(s),
+            PlayPacket::CommandCompletions(c) => PlayEvent::CommandCompletions(c),
+            PlayPacket::ChatSuggestions(c) => PlayEvent::ChatSuggestions(c),
             PlayPacket::TabList(t) => PlayEvent::TabList(t),
             PlayPacket::TakeItemEntity(t) => PlayEvent::TakeItemEntity(t),
             PlayPacket::TickingState(t) => PlayEvent::TickingState(t),
@@ -612,6 +636,7 @@ impl PlaySession {
             PlayPacket::SetPlayerInventory(i) => PlayEvent::SetPlayerInventory(i),
             PlayPacket::Commands(c) => PlayEvent::Commands(c),
             PlayPacket::ChunkBiomes(b) => PlayEvent::ChunkBiomes(b),
+            PlayPacket::UpdateTags(t) => PlayEvent::UpdateTags(t.0.registries),
             PlayPacket::CookieRequest(request) => {
                 status::send(
                     &mut io.writer,
@@ -1390,6 +1415,7 @@ mod tests {
         assert!(events.contains(&PlayEvent::Reconfigured));
         assert!(events.contains(&PlayEvent::Chat {
             text: "Welcome".into(),
+            content: Nbt::String("Welcome".into()),
             action_bar: false
         }));
         assert_eq!(play.configured().registries.len(), 1);

@@ -7,12 +7,17 @@ use mako_protocol::v774::slot::clientbound::{
 use mako_protocol::v774::slot::{MAX_CONTAINER_SLOTS, Slot};
 use rustc_hash::FxHashMap;
 
-use crate::registry::RegistryLookups;
+use crate::registry::{ItemRegistry, RegistryLookups};
 
 pub const PLAYER_MENU_SLOTS: usize = 46;
 
 const HOTBAR_START: usize = 36;
 const OFFHAND_SLOT: usize = 45;
+const MENU_FIRST_STORAGE: i16 = 5;
+
+pub const CLICK_LEFT: i8 = 0;
+pub const CLICK_RIGHT: i8 = 1;
+pub const DEFAULT_MAX_STACK: i32 = 64;
 
 pub const fn player_inventory_slot_to_menu_index(slot: i32) -> Option<usize> {
     match slot {
@@ -22,6 +27,84 @@ pub const fn player_inventory_slot_to_menu_index(slot: i32) -> Option<usize> {
         40 => Some(OFFHAND_SLOT),
         _ => None,
     }
+}
+
+pub fn menu_index_to_player_inventory_slot(menu: usize) -> Option<i32> {
+    match menu {
+        36..=44 => Some((menu - HOTBAR_START) as i32),
+        9..=35 => Some(menu as i32),
+        5..=8 => Some(36 + (8 - menu) as i32),
+        OFFHAND_SLOT => Some(40),
+        _ => None,
+    }
+}
+
+pub fn max_stack_size(items: &ItemRegistry, item_id: i32) -> i32 {
+    match u16::try_from(item_id).ok().and_then(|i| items.item(i)) {
+        Some(entry) => entry.max_stack_size,
+        None => DEFAULT_MAX_STACK,
+    }
+}
+
+fn player_fill_order() -> impl Iterator<Item = usize> {
+    (HOTBAR_START..PLAYER_MENU_SLOTS - 1).chain(9..HOTBAR_START)
+}
+
+fn same_kind(a: &Slot, b: &Slot) -> bool {
+    a.item_id == b.item_id && a.added == b.added && a.removed == b.removed
+}
+
+fn empty_when_zero(slot: &mut Slot) {
+    if slot.count <= 0 {
+        *slot = Slot::empty();
+    }
+}
+
+fn click_left(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
+    if cursor.is_empty() {
+        return (Slot::empty(), slot);
+    }
+    if slot.is_empty() {
+        return (cursor, Slot::empty());
+    }
+    if same_kind(&slot, &cursor) {
+        let max = max_stack_size(items, slot.item_id);
+        if slot.count < max {
+            let moved = cursor.count.min(max - slot.count);
+            slot.count += moved;
+            cursor.count -= moved;
+            empty_when_zero(&mut cursor);
+        }
+        return (slot, cursor);
+    }
+    (cursor, slot)
+}
+
+fn click_right(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
+    if cursor.is_empty() {
+        if slot.is_empty() {
+            return (slot, cursor);
+        }
+        let taken = (slot.count + 1) / 2;
+        cursor = slot.clone();
+        cursor.count = taken;
+        slot.count -= taken;
+        empty_when_zero(&mut slot);
+        return (slot, cursor);
+    }
+    if slot.is_empty() {
+        slot = cursor.clone();
+        slot.count = 1;
+        cursor.count -= 1;
+        empty_when_zero(&mut cursor);
+        return (slot, cursor);
+    }
+    if same_kind(&slot, &cursor) && slot.count < max_stack_size(items, slot.item_id) {
+        slot.count += 1;
+        cursor.count -= 1;
+        empty_when_zero(&mut cursor);
+    }
+    (slot, cursor)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +285,76 @@ impl InventoryState {
         &self.player_slots[OFFHAND_SLOT]
     }
 
+    pub fn bump_state_id(&mut self) {
+        self.player_state_id = self.player_state_id.wrapping_add(1);
+    }
+
+    pub fn click(&mut self, menu_slot: i16, button: i8, items: &ItemRegistry) -> bool {
+        if !(MENU_FIRST_STORAGE..PLAYER_MENU_SLOTS as i16).contains(&menu_slot) {
+            return false;
+        }
+        let index = usize::from(menu_slot as u16);
+        if self.player_slots[index].is_empty() && self.cursor.is_empty() {
+            return false;
+        }
+        let (slot, cursor) = match button {
+            CLICK_LEFT => click_left(self.player_slots[index].clone(), self.cursor.clone(), items),
+            CLICK_RIGHT => {
+                click_right(self.player_slots[index].clone(), self.cursor.clone(), items)
+            }
+            _ => return false,
+        };
+        let changed = slot != self.player_slots[index] || cursor != self.cursor;
+        self.player_slots[index] = slot;
+        self.cursor = cursor;
+        changed
+    }
+
+    pub fn fill(&mut self, item_id: i32, mut count: i32, items: &ItemRegistry) -> Vec<usize> {
+        let mut changed = Vec::new();
+        if count <= 0 {
+            return changed;
+        }
+        let max = max_stack_size(items, item_id);
+        for idx in player_fill_order() {
+            if count == 0 {
+                break;
+            }
+            let slot = &mut self.player_slots[idx];
+            if slot.is_empty()
+                || slot.item_id != item_id
+                || !slot.added.is_empty()
+                || !slot.removed.is_empty()
+                || slot.count >= max
+            {
+                continue;
+            }
+            let taken = (max - slot.count).min(count);
+            slot.count += taken;
+            count -= taken;
+            changed.push(idx);
+        }
+        for idx in player_fill_order() {
+            if count == 0 {
+                break;
+            }
+            let slot = &mut self.player_slots[idx];
+            if !slot.is_empty() {
+                continue;
+            }
+            let taken = max.min(count);
+            *slot = Slot {
+                count: taken,
+                item_id,
+                added: Vec::new(),
+                removed: Vec::new(),
+            };
+            count -= taken;
+            changed.push(idx);
+        }
+        changed
+    }
+
     pub fn apply_cooldown(&mut self, p: &Cooldown) {
         if p.cooldown_ticks <= 0 {
             self.cooldowns.remove(&p.cooldown_group);
@@ -235,6 +388,194 @@ mod tests {
             added: Vec::new(),
             removed: Vec::new(),
         }
+    }
+
+    const MENU_MAIN_FIRST: i16 = 9;
+    const MENU_HOTBAR_FIRST: i16 = 36;
+
+    fn items() -> ItemRegistry {
+        ItemRegistry::from_items_report(
+            br#"{
+                "minecraft:end_crystal": {"components": {"minecraft:max_stack_size": 1}},
+                "minecraft:stone": {},
+                "minecraft:snowball": {"components": {"minecraft:max_stack_size": 16}}
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn menu_index_mapping_is_the_inverse() {
+        for player_slot in 0..=40 {
+            let menu = player_inventory_slot_to_menu_index(player_slot).unwrap();
+            assert_eq!(menu_index_to_player_inventory_slot(menu), Some(player_slot));
+        }
+        assert_eq!(menu_index_to_player_inventory_slot(0), None);
+        assert_eq!(menu_index_to_player_inventory_slot(4), None);
+        assert_eq!(menu_index_to_player_inventory_slot(46), None);
+    }
+
+    #[test]
+    fn left_click_picks_up_places_and_swaps_whole_stacks() {
+        let registry = items();
+        let stone = registry.index("minecraft:stone").unwrap() as i32;
+        let dirt = stone + 1;
+        let mut inv = InventoryState::default();
+
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 32);
+        assert!(
+            !inv.click(4, CLICK_LEFT, &registry),
+            "crafting grid is off limits"
+        );
+        assert!(!inv.click(46, CLICK_LEFT, &registry));
+        assert!(!inv.click(-1, CLICK_LEFT, &registry));
+        assert!(
+            !inv.click(MENU_HOTBAR_FIRST, 2, &registry),
+            "mode buttons only"
+        );
+        assert!(!inv.click(20, CLICK_LEFT, &registry), "both stacks empty");
+
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_LEFT, &registry));
+        assert!(inv.player_slots[MENU_HOTBAR_FIRST as usize].is_empty());
+        assert_eq!(inv.cursor, item(stone, 32));
+
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_LEFT, &registry));
+        assert_eq!(
+            inv.player_slots[MENU_HOTBAR_FIRST as usize],
+            item(stone, 32)
+        );
+        assert!(inv.cursor.is_empty());
+
+        inv.player_slots[MENU_MAIN_FIRST as usize] = item(dirt, 7);
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_LEFT, &registry));
+        assert!(inv.click(MENU_MAIN_FIRST, CLICK_LEFT, &registry));
+        assert_eq!(
+            inv.player_slots[MENU_MAIN_FIRST as usize],
+            item(stone, 32),
+            "different kinds swap"
+        );
+        assert_eq!(inv.cursor, item(dirt, 7));
+    }
+
+    #[test]
+    fn left_click_merges_same_kind_up_to_the_stack_cap() {
+        let registry = items();
+        let snowball = registry.index("minecraft:snowball").unwrap() as i32;
+        let mut inv = InventoryState::default();
+        inv.player_slots[MENU_MAIN_FIRST as usize] = item(snowball, 14);
+        inv.cursor = item(snowball, 8);
+
+        assert!(inv.click(MENU_MAIN_FIRST, CLICK_LEFT, &registry));
+        assert_eq!(
+            inv.player_slots[MENU_MAIN_FIRST as usize],
+            item(snowball, 16)
+        );
+        assert_eq!(inv.cursor, item(snowball, 6), "only the missing two moved");
+
+        inv.player_slots[MENU_MAIN_FIRST as usize] = item(snowball, 16);
+        assert!(
+            !inv.click(MENU_MAIN_FIRST, CLICK_LEFT, &registry),
+            "a full slot of the same kind is an identity swap"
+        );
+    }
+
+    #[test]
+    fn right_click_splits_and_places_single_items() {
+        let registry = items();
+        let stone = registry.index("minecraft:stone").unwrap() as i32;
+        let mut inv = InventoryState::default();
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 5);
+
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_RIGHT, &registry));
+        assert_eq!(
+            inv.player_slots[MENU_HOTBAR_FIRST as usize],
+            item(stone, 2),
+            "the floor half stays"
+        );
+        assert_eq!(inv.cursor, item(stone, 3), "the ceil half is carried");
+
+        assert!(inv.click(20, CLICK_RIGHT, &registry), "place exactly one");
+        assert_eq!(inv.player_slots[20], item(stone, 1));
+        assert_eq!(inv.cursor, item(stone, 2));
+
+        assert!(inv.click(20, CLICK_RIGHT, &registry), "same kind adds one");
+        assert_eq!(inv.player_slots[20], item(stone, 2));
+        assert_eq!(inv.cursor, item(stone, 1));
+
+        inv.player_slots[21] = item(stone + 1, 9);
+        assert!(
+            !inv.click(21, CLICK_RIGHT, &registry),
+            "different kinds do not interact"
+        );
+        assert_eq!(inv.player_slots[21], item(stone + 1, 9));
+
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 1);
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_RIGHT, &registry));
+        assert_eq!(
+            inv.player_slots[MENU_HOTBAR_FIRST as usize],
+            item(stone, 2),
+            "the carried single adds to the same kind"
+        );
+        assert!(inv.cursor.is_empty());
+
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 1);
+        assert!(inv.click(MENU_HOTBAR_FIRST, CLICK_RIGHT, &registry));
+        assert!(
+            inv.player_slots[MENU_HOTBAR_FIRST as usize].is_empty(),
+            "a single item is picked up whole"
+        );
+        assert_eq!(inv.cursor, item(stone, 1));
+    }
+
+    #[test]
+    fn unstackable_items_never_merge() {
+        let registry = items();
+        let crystal = registry.index("minecraft:end_crystal").unwrap() as i32;
+        let mut inv = InventoryState::default();
+        inv.player_slots[MENU_MAIN_FIRST as usize] = item(crystal, 1);
+        inv.cursor = item(crystal, 1);
+        assert!(
+            !inv.click(MENU_MAIN_FIRST, CLICK_LEFT, &registry),
+            "full singles of one kind never move"
+        );
+        assert!(!inv.click(MENU_MAIN_FIRST, CLICK_RIGHT, &registry));
+        assert_eq!(inv.player_slots[MENU_MAIN_FIRST as usize], item(crystal, 1));
+        assert_eq!(inv.cursor, item(crystal, 1));
+    }
+
+    #[test]
+    fn fill_tops_up_hotbar_first_then_uses_empty_slots() {
+        let registry = items();
+        let stone = registry.index("minecraft:stone").unwrap() as i32;
+        let mut inv = InventoryState::default();
+        inv.player_slots[MENU_MAIN_FIRST as usize] = item(stone, 60);
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 62);
+
+        let changed = inv.fill(stone, 3, &registry);
+        assert_eq!(
+            changed,
+            vec![MENU_HOTBAR_FIRST as usize, MENU_MAIN_FIRST as usize],
+            "hotbar partial stacks fill before main rows"
+        );
+        assert_eq!(inv.player_slots[MENU_HOTBAR_FIRST as usize].count, 64);
+        assert_eq!(inv.player_slots[MENU_MAIN_FIRST as usize].count, 61);
+
+        let changed = inv.fill(stone, 65, &registry);
+        assert_eq!(changed.len(), 2);
+        assert_eq!(
+            inv.player_slots[MENU_MAIN_FIRST as usize].count, 64,
+            "existing stacks top up first"
+        );
+        let placed = changed[1];
+        assert_eq!(
+            inv.player_slots[placed],
+            item(stone, 62),
+            "the overflow opens the first empty slot in fill order"
+        );
+        assert_eq!(placed, MENU_HOTBAR_FIRST as usize + 1);
+
+        assert!(inv.fill(stone, 0, &registry).is_empty());
+        assert!(inv.fill(stone, -2, &registry).is_empty());
     }
 
     #[test]

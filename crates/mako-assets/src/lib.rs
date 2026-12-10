@@ -218,6 +218,14 @@ impl MinecraftDir {
     }
 
     pub fn blocks_report_path(&self, id: &str) -> Option<PathBuf> {
+        self.report_path(id, "blocks.json")
+    }
+
+    pub fn items_report_path(&self, id: &str) -> Option<PathBuf> {
+        self.report_path(id, "items.json")
+    }
+
+    fn report_path(&self, id: &str, name: &str) -> Option<PathBuf> {
         if !valid_id(id) {
             return None;
         }
@@ -225,11 +233,27 @@ impl MinecraftDir {
             .root
             .join("versions")
             .join(id)
-            .join("reports/blocks.json");
+            .join(format!("reports/{name}"));
         if versioned.is_file() {
             return Some(versioned);
         }
-        let shared = self.root.join("reports/blocks.json");
+        let shared = self.root.join(format!("reports/{name}"));
+        shared.is_file().then_some(shared)
+    }
+
+    pub fn registries_report_path(&self, id: &str) -> Option<PathBuf> {
+        if !valid_id(id) {
+            return None;
+        }
+        let versioned = self
+            .root
+            .join("versions")
+            .join(id)
+            .join("reports/registries.json");
+        if versioned.is_file() {
+            return Some(versioned);
+        }
+        let shared = self.root.join("reports/registries.json");
         shared.is_file().then_some(shared)
     }
 
@@ -1125,6 +1149,12 @@ mod tests {
         std::fs::create_dir_all(versioned.parent().unwrap()).unwrap();
         std::fs::write(&versioned, b"{}").unwrap();
         assert_eq!(dir.blocks_report_path("1.21.11"), Some(versioned));
+
+        assert_eq!(dir.registries_report_path("1.21.11"), None);
+        assert_eq!(dir.registries_report_path("../1.21.11"), None);
+        let registries = tmp.0.join("versions/1.21.11/reports/registries.json");
+        std::fs::write(&registries, b"{}").unwrap();
+        assert_eq!(dir.registries_report_path("1.21.11"), Some(registries));
     }
 
     #[test]

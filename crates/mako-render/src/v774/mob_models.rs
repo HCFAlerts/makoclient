@@ -673,6 +673,13 @@ impl MobModel {
     }
 
     pub fn quads(&self, pose: &MobPose) -> Vec<MobQuad> {
+        let mut out = Vec::new();
+        self.quads_into(pose, &mut out);
+        out
+    }
+
+    pub fn quads_into(&self, pose: &MobPose, out: &mut Vec<MobQuad>) {
+        out.clear();
         let mut joints = [Joint {
             pivot: Vec3::ZERO,
             angles: Vec3::ZERO,
@@ -689,7 +696,6 @@ impl MobModel {
         let u_inv = 1.0 / self.tex_size[0] as f32;
         let v_inv = 1.0 / self.tex_size[1] as f32;
         let mut mats = [Mat4::IDENTITY; MAX_PARTS];
-        let mut out = Vec::new();
         for (i, part) in self.parts.iter().enumerate().take(MAX_PARTS) {
             let group = if part.parent == NO_PARENT {
                 root
@@ -722,7 +728,6 @@ impl MobModel {
                 }
             }
         }
-        out
     }
 
     pub fn quad_count(&self) -> usize {

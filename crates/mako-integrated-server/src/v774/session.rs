@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
@@ -10,35 +11,54 @@ use mako_protocol::v774::chunk::UnloadChunk;
 use mako_protocol::v774::configuration::KnownPack;
 use mako_protocol::v774::configuration::clientbound as cfg_cb;
 use mako_protocol::v774::configuration::serverbound as cfg_sb;
-use mako_protocol::v774::entities::clientbound::AcknowledgeBlockChange;
-use mako_protocol::v774::entities::serverbound::{PlayerAction, UseItemOn};
+use mako_protocol::v774::entities::clientbound::{AcknowledgeBlockChange, HurtAnimation};
+use mako_protocol::v774::entities::serverbound::{ContainerClick, PlayerAction, UseItemOn};
+use mako_protocol::v774::hud::clientbound as hud_cb;
 use mako_protocol::v774::login::{LoginAcknowledged, LoginStart, LoginSuccess};
 use mako_protocol::v774::play::clientbound as play_cb;
 use mako_protocol::v774::play::serverbound as play_sb;
 use mako_protocol::v774::play::{BlockPos, GlobalPos, SpawnInfo};
+use mako_protocol::v774::slot::Slot;
+use mako_protocol::v774::slot::clientbound::{
+    ContainerSetContent, ContainerSetSlot, SetCursorItem,
+};
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
-use mako_world_v774::{AIR, Dimension};
+use mako_world_v774::inventory::PLAYER_MENU_SLOTS;
+use mako_world_v774::{
+    AIR, BlockRegistry, Dimension, InventoryState, ItemRegistry,
+    player_inventory_slot_to_menu_index,
+};
 use thiserror::Error;
 
 use super::registries;
-use super::world::FlatWorld;
+use super::save::SaveTarget;
+use super::vitals::{Vitals, VitalsChange};
+use super::world::ServerWorld;
+use crate::save::GameMode;
 
 const BRAND_CHANNEL: &str = "minecraft:brand";
 const MAX_BRAND_CHARS: usize = 256;
 const FEATURE_VANILLA: &str = "minecraft:vanilla";
+const LEVEL_EVENT_BLOCK_BREAK: i32 = 2001;
 const CORE_PACK_NAMESPACE: &str = "minecraft";
 const CORE_PACK_ID: &str = "core";
 const GAME_VERSION: &str = "1.21.11";
-const GAME_MODE_CREATIVE: i8 = 1;
 const PREVIOUS_GAME_MODE_NONE: u8 = 255;
 const ABILITIES_CREATIVE: i8 = 0x0d;
+const ABILITIES_SURVIVAL: i8 = 0;
 const GAME_EVENT_WAIT_FOR_CHUNKS: u8 = 13;
 const MAX_COORDINATE: f64 = 3.0e7;
 const ACTION_START_DESTROY: i32 = 0;
-const HOTBAR_FIRST_SLOT: i16 = 36;
+const ACTION_PERFORM_RESPAWN: i32 = 0;
+const HOTBAR_MENU_FIRST: usize = 36;
 const MAIN_HAND: i32 = 0;
 const EYE_HEIGHT: f64 = 1.62;
 const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
+const STARTING_LOADOUT_SLOTS: usize = 4;
+const STARTING_LOADOUT_COUNT: i32 = 64;
+const CLICK_LEFT: i8 = 0;
+const CLICK_RIGHT: i8 = 1;
+const CLICK_MODE_PICKUP: i32 = 0;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -52,7 +72,7 @@ pub enum SessionError {
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub brand: String,
     pub dimension: Dimension,
@@ -61,6 +81,10 @@ pub struct ServerConfig {
     pub item_blocks: HashMap<i32, u32>,
     pub motd: String,
     pub max_players: u32,
+    pub game_mode: GameMode,
+    pub fall_reset_states: Arc<[u32]>,
+    pub items: Arc<ItemRegistry>,
+    pub blocks: Arc<BlockRegistry>,
 }
 
 impl Default for ServerConfig {
@@ -73,6 +97,10 @@ impl Default for ServerConfig {
             item_blocks: HashMap::new(),
             motd: "Mako Client".into(),
             max_players: 8,
+            game_mode: GameMode::Creative,
+            fall_reset_states: Arc::from([]),
+            items: Arc::new(ItemRegistry::empty()),
+            blocks: Arc::new(BlockRegistry::empty()),
         }
     }
 }
@@ -130,12 +158,16 @@ pub struct Session {
     client_brand: Option<String>,
     entity_id: i32,
     position: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
     center: (i32, i32),
     radius: i32,
     loaded: HashSet<(i32, i32)>,
     next_teleport: i32,
-    hotbar: [i32; 9],
-    held: usize,
+    inventory: InventoryState,
+    vitals: Vitals,
+    last_move: Option<[f64; 3]>,
     online: usize,
 }
 
@@ -150,12 +182,16 @@ impl Session {
             client_brand: None,
             entity_id: 1,
             position: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
             center: (0, 0),
             radius: 0,
             loaded: HashSet::new(),
             next_teleport: 1,
-            hotbar: [0; 9],
-            held: 0,
+            inventory: InventoryState::default(),
+            vitals: Vitals::new(),
+            last_move: None,
             online: 0,
         }
     }
@@ -187,18 +223,55 @@ impl Session {
         self.online = online;
     }
 
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+
+    pub fn set_entity_id(&mut self, entity_id: i32) {
+        self.entity_id = entity_id;
+    }
+
     pub fn position(&self) -> [f64; 3] {
         self.position
+    }
+
+    pub fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+
+    pub fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    pub fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    pub fn vitals(&self) -> Vitals {
+        self.vitals
+    }
+
+    pub fn inventory(&self) -> &InventoryState {
+        &self.inventory
     }
 
     pub fn loaded_chunks(&self) -> usize {
         self.loaded.len()
     }
 
+    pub fn tick_vitals(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        if self.phase != Phase::Play || self.config.game_mode != GameMode::Survival {
+            return Ok(());
+        }
+        let change = self.vitals.tick();
+        self.send_vitals_change(change, out)
+    }
+
     pub fn handle(
         &mut self,
         payload: &[u8],
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
+        save: Option<&SaveTarget>,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         let id = packet_id(payload)?;
@@ -207,7 +280,7 @@ impl Session {
             Phase::Status => self.status(id, payload, out),
             Phase::Login => self.login(id, payload, out),
             Phase::AwaitLoginAcknowledged => self.login_acknowledged(id, payload, out),
-            Phase::Configuration => self.configuration(id, payload, world, out),
+            Phase::Configuration => self.configuration(id, payload, world, save, out),
             Phase::Play => self.play(id, payload, world, out),
             Phase::Closed => Err(SessionError::Closed),
         }
@@ -308,7 +381,8 @@ impl Session {
         &mut self,
         id: i32,
         payload: &[u8],
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
+        save: Option<&SaveTarget>,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         match id {
@@ -338,20 +412,108 @@ impl Session {
             cfg_sb::AcknowledgeFinishConfiguration::ID => {
                 cfg_sb::AcknowledgeFinishConfiguration::decode(payload)?;
                 self.phase = Phase::Play;
-                self.enter_play(world, out)
+                self.enter_play(world, save, out)
             }
             cfg_sb::KeepAlive::ID | cfg_sb::Pong::ID | cfg_sb::ResourcePackResponse::ID => Ok(()),
             _ => Err(self.unexpected(id)),
         }
     }
 
-    fn enter_play(&mut self, world: &mut FlatWorld, out: &mut Output) -> Result<(), SessionError> {
-        let dimension = self.config.dimension;
+    fn spawn_info(&self, flat: bool) -> SpawnInfo {
+        SpawnInfo {
+            dimension_type: 0,
+            dimension: registries::OVERWORLD.into(),
+            hashed_seed: 0,
+            game_mode: self.config.game_mode.id() as i8,
+            previous_game_mode: PREVIOUS_GAME_MODE_NONE,
+            debug: false,
+            flat,
+            death: None,
+            portal_cooldown: 0,
+            sea_level: self.config.dimension.min_y + 63,
+        }
+    }
+
+    fn restore(&mut self, save: &SaveTarget) {
+        let Some(data) = save.load_player(self.uuid) else {
+            return;
+        };
+        if let Some(position) = &data.position {
+            self.position = [position.x, position.y, position.z];
+            self.yaw = position.yaw;
+            self.pitch = position.pitch;
+        }
+        if self.config.game_mode == GameMode::Survival
+            && let Some(vitals) = &data.vitals
+        {
+            self.vitals = Vitals::from_saved(vitals, data.dead);
+        }
+        for slot in &data.inventory {
+            let Ok(slot_index) = i32::try_from(slot.slot) else {
+                continue;
+            };
+            let Some(menu) = player_inventory_slot_to_menu_index(slot_index) else {
+                continue;
+            };
+            let Some(item) = save.items.index(&slot.stack.item) else {
+                continue;
+            };
+            let Ok(count) = i32::try_from(slot.stack.count) else {
+                continue;
+            };
+            self.inventory.player_slots[menu] = Slot {
+                count,
+                item_id: i32::from(item),
+                added: Vec::new(),
+                removed: Vec::new(),
+            };
+        }
+        self.inventory.set_held_slot(data.selected as i32);
+    }
+
+    fn starting_loadout(&mut self) {
+        if self.config.game_mode != GameMode::Survival {
+            return;
+        }
+        if self
+            .inventory
+            .player_slots
+            .iter()
+            .any(|slot| !slot.is_empty())
+        {
+            return;
+        }
+        let mut placeable: Vec<i32> = self.config.item_blocks.keys().copied().collect();
+        placeable.sort_unstable();
+        for (hotbar, item_id) in placeable.iter().take(STARTING_LOADOUT_SLOTS).enumerate() {
+            let max = mako_world_v774::max_stack_size(&self.config.items, *item_id);
+            self.inventory.player_slots[HOTBAR_MENU_FIRST + hotbar] = Slot {
+                count: max.min(STARTING_LOADOUT_COUNT),
+                item_id: *item_id,
+                added: Vec::new(),
+                removed: Vec::new(),
+            };
+        }
+    }
+
+    fn enter_play(
+        &mut self,
+        world: &mut ServerWorld,
+        save: Option<&SaveTarget>,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
         let client = i32::from(self.client_view_distance).max(2);
         self.radius = self.config.view_distance.clamp(2, 32).min(client);
         let surface = world.surface_y();
         self.position = [0.5, f64::from(surface), 0.5];
-        self.center = (0, 0);
+        if let Some(save) = save {
+            self.restore(save);
+        }
+        self.starting_loadout();
+        self.center = (
+            (self.position[0].floor() as i32) >> 4,
+            (self.position[2].floor() as i32) >> 4,
+        );
         out.send(&play_cb::Login {
             entity_id: self.entity_id,
             hardcore: false,
@@ -362,25 +524,30 @@ impl Session {
             reduced_debug_info: false,
             respawn_screen: true,
             limited_crafting: false,
-            spawn: SpawnInfo {
-                dimension_type: 0,
-                dimension: registries::OVERWORLD.into(),
-                hashed_seed: 0,
-                game_mode: GAME_MODE_CREATIVE,
-                previous_game_mode: PREVIOUS_GAME_MODE_NONE,
-                debug: false,
-                flat: true,
-                death: None,
-                portal_cooldown: 0,
-                sea_level: dimension.min_y + 63,
-            },
+            spawn: self.spawn_info(world.is_flat()),
             enforces_secure_chat: false,
         })?;
+        self.spawn_tail(world, out)
+    }
+
+    fn spawn_tail(
+        &mut self,
+        world: &mut ServerWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let surface = world.surface_y();
         out.send(&play_cb::PlayerAbilities {
-            flags: ABILITIES_CREATIVE,
+            flags: match self.config.game_mode {
+                GameMode::Creative => ABILITIES_CREATIVE,
+                GameMode::Survival => ABILITIES_SURVIVAL,
+            },
             flying_speed: 0.05,
             walking_speed: 0.1,
         })?;
+        if self.config.game_mode == GameMode::Survival {
+            self.send_health(out)?;
+        }
+        self.send_inventory(out)?;
         out.send(&play_cb::SetDefaultSpawnPosition {
             global_pos: GlobalPos {
                 dimension: registries::OVERWORLD.into(),
@@ -414,6 +581,80 @@ impl Session {
         self.stream_chunks(world, out)
     }
 
+    fn send_health(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        out.send(&play_cb::SetHealth {
+            health: self.vitals.health,
+            food: self.vitals.food,
+            saturation: self.vitals.saturation,
+        })
+    }
+
+    fn send_inventory(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        out.send(&ContainerSetContent {
+            container_id: 0,
+            state_id: self.inventory.player_state_id,
+            items: self.inventory.player_slots.clone(),
+            carried_item: self.inventory.cursor.clone(),
+        })
+    }
+
+    fn send_slot_update(&mut self, menu: usize, out: &mut Output) -> Result<(), SessionError> {
+        out.send(&ContainerSetSlot {
+            container_id: 0,
+            state_id: self.inventory.player_state_id,
+            slot: menu as i16,
+            item: self.inventory.player_slots[menu].clone(),
+        })
+    }
+
+    fn send_slot_updates(&mut self, menus: &[usize], out: &mut Output) -> Result<(), SessionError> {
+        if menus.is_empty() {
+            return Ok(());
+        }
+        self.inventory.bump_state_id();
+        for &menu in menus {
+            self.send_slot_update(menu, out)?;
+        }
+        Ok(())
+    }
+
+    fn send_vitals_change(
+        &mut self,
+        change: VitalsChange,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if change.damaged {
+            out.send_all(&HurtAnimation {
+                entity_id: self.entity_id,
+                yaw: self.yaw,
+            })?;
+        }
+        if change.vitals_changed {
+            self.send_health(out)?;
+        }
+        Ok(())
+    }
+
+    fn perform_respawn(
+        &mut self,
+        world: &mut ServerWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        self.vitals.respawn();
+        let surface = world.surface_y();
+        self.position = [0.5, f64::from(surface), 0.5];
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.center = (0, 0);
+        self.loaded.clear();
+        self.last_move = None;
+        out.send(&play_cb::Respawn {
+            spawn: self.spawn_info(world.is_flat()),
+            copy_metadata: 0,
+        })?;
+        self.spawn_tail(world, out)
+    }
+
     fn send_position(&mut self, out: &mut Output) -> Result<(), SessionError> {
         let teleport_id = self.next_teleport;
         self.next_teleport += 1;
@@ -421,15 +662,15 @@ impl Session {
             teleport_id,
             position: self.position,
             motion: [0.0; 3],
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw: self.yaw,
+            pitch: self.pitch,
             relative: 0,
         })
     }
 
     fn stream_chunks(
         &mut self,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         let (cx, cz) = self.center;
@@ -470,10 +711,25 @@ impl Session {
         })
     }
 
+    fn resetting_block(&self, world: &mut ServerWorld, position: [f64; 3]) -> bool {
+        if self.config.fall_reset_states.is_empty() {
+            return false;
+        }
+        let x = position[0].floor() as i32;
+        let y = position[1].floor() as i32;
+        let z = position[2].floor() as i32;
+        match world.block(x, y, z) {
+            Some(state) => self.config.fall_reset_states.contains(&state),
+            None => false,
+        }
+    }
+
     fn moved(
         &mut self,
         position: [f64; 3],
-        world: &mut FlatWorld,
+        rotation: Option<(f32, f32)>,
+        on_ground: bool,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         if !position
@@ -482,7 +738,26 @@ impl Session {
         {
             return Ok(());
         }
+        if let Some((yaw, pitch)) = rotation
+            && yaw.is_finite()
+            && pitch.is_finite()
+        {
+            self.yaw = yaw;
+            self.pitch = pitch;
+        }
+        if self.vitals.dead {
+            return Ok(());
+        }
+        if self.config.game_mode == GameMode::Survival {
+            if let Some(from) = self.last_move {
+                let resets_fall = self.resetting_block(world, position);
+                let change = self.vitals.on_move(from, position, on_ground, resets_fall);
+                self.send_vitals_change(change, out)?;
+            }
+            self.last_move = Some(position);
+        }
         self.position = position;
+        self.on_ground = on_ground;
         let center = (
             (position[0].floor() as i32) >> 4,
             (position[2].floor() as i32) >> 4,
@@ -502,53 +777,73 @@ impl Session {
         &mut self,
         id: i32,
         payload: &[u8],
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         match id {
             play_sb::MovePlayerPos::ID => {
                 let m = play_sb::MovePlayerPos::decode(payload)?;
-                self.moved([m.x, m.y, m.z], world, out)
+                self.moved([m.x, m.y, m.z], None, m.flags & 1 != 0, world, out)
             }
             play_sb::MovePlayerPosRot::ID => {
                 let m = play_sb::MovePlayerPosRot::decode(payload)?;
-                self.moved([m.x, m.y, m.z], world, out)
+                self.moved(
+                    [m.x, m.y, m.z],
+                    Some((m.yaw, m.pitch)),
+                    m.flags & 1 != 0,
+                    world,
+                    out,
+                )
+            }
+            play_sb::ClientCommand::ID => {
+                let command = play_sb::ClientCommand::decode(payload)?;
+                if command.action == ACTION_PERFORM_RESPAWN && self.vitals.dead {
+                    self.perform_respawn(world, out)?;
+                }
+                Ok(())
             }
             PlayerAction::ID => {
                 let action = PlayerAction::decode(payload)?;
-                if action.status == ACTION_START_DESTROY {
+                if action.status == ACTION_START_DESTROY && !self.vitals.dead {
                     self.break_block(action.location, action.sequence, world, out)?;
                 }
                 Ok(())
             }
             SetCreativeModeSlot::ID => {
                 let set = SetCreativeModeSlot::decode(payload)?;
-                if let Some(index) = set.slot.checked_sub(HOTBAR_FIRST_SLOT)
-                    && let Some(cell) = usize::try_from(index)
-                        .ok()
-                        .and_then(|i| self.hotbar.get_mut(i))
+                if let Some(menu) = usize::try_from(set.slot)
+                    .ok()
+                    .filter(|&i| i < PLAYER_MENU_SLOTS)
                 {
-                    *cell = if set.item.is_empty() {
-                        0
-                    } else {
-                        set.item.item_id
-                    };
+                    self.inventory.player_slots[menu] = set.item;
+                    self.inventory.bump_state_id();
+                    self.send_slot_update(menu, out)?;
                 }
                 Ok(())
             }
             play_sb::SetHeldSlot::ID => {
                 let held = play_sb::SetHeldSlot::decode(payload)?;
-                if let Some(slot) = usize::try_from(held.slot).ok().filter(|&s| s < 9) {
-                    self.held = slot;
+                self.inventory.set_held_slot(i32::from(held.slot));
+                Ok(())
+            }
+            ContainerClick::ID => {
+                let click = ContainerClick::decode(payload)?;
+                if !self.vitals.dead {
+                    self.click_container(&click, out)?;
                 }
                 Ok(())
             }
             UseItemOn::ID => {
                 let action = UseItemOn::decode(payload)?;
+                if self.vitals.dead {
+                    return Ok(());
+                }
                 self.place_block(&action, world, out)
             }
             play_sb::ConfirmTeleport::ID => {
                 play_sb::ConfirmTeleport::decode(payload)?;
+                self.last_move = None;
+                self.vitals.reset_fall();
                 Ok(())
             }
             play_sb::ChunkBatchReceived::ID => {
@@ -563,6 +858,38 @@ impl Session {
         }
     }
 
+    fn click_container(
+        &mut self,
+        click: &ContainerClick,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if click.container_id != 0
+            || click.mode != CLICK_MODE_PICKUP
+            || (click.button != CLICK_LEFT && click.button != CLICK_RIGHT)
+        {
+            return Ok(());
+        }
+        if click.state_id != self.inventory.player_state_id {
+            return self.send_inventory(out);
+        }
+        if !self
+            .inventory
+            .click(click.slot, click.button, &self.config.items)
+        {
+            return Ok(());
+        }
+        self.inventory.bump_state_id();
+        let menu = usize::try_from(click.slot)
+            .ok()
+            .filter(|&i| i < PLAYER_MENU_SLOTS);
+        if let Some(menu) = menu {
+            self.send_slot_update(menu, out)?;
+        }
+        out.send(&SetCursorItem {
+            item: self.inventory.cursor.clone(),
+        })
+    }
+
     fn within_reach(&self, pos: BlockPos) -> bool {
         let dx = f64::from(pos.x) + 0.5 - self.position[0];
         let dy = f64::from(pos.y) + 0.5 - (self.position[1] + EYE_HEIGHT);
@@ -574,7 +901,7 @@ impl Session {
         &mut self,
         pos: BlockPos,
         state: u32,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         if world.set_block(pos.x, pos.y, pos.z, state) {
@@ -589,7 +916,7 @@ impl Session {
     fn resend_block(
         &mut self,
         pos: BlockPos,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         if let Some(state) = world.block(pos.x, pos.y, pos.z) {
@@ -605,35 +932,60 @@ impl Session {
         &mut self,
         pos: BlockPos,
         sequence: i32,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         match world.block(pos.x, pos.y, pos.z) {
             Some(state) if state != AIR && self.within_reach(pos) => {
                 self.change_block(pos, AIR, world, out)?;
+                out.send_all(&hud_cb::LevelEvent {
+                    event: LEVEL_EVENT_BLOCK_BREAK,
+                    location: pos,
+                    data: state as i32,
+                    global: false,
+                })?;
+                if self.config.game_mode == GameMode::Survival {
+                    self.vitals.broke_block();
+                    self.pick_up(state, out)?;
+                }
             }
             _ => self.resend_block(pos, world, out)?,
         }
         out.send(&AcknowledgeBlockChange { sequence })
     }
 
+    fn pick_up(&mut self, state: u32, out: &mut Output) -> Result<(), SessionError> {
+        let Some(name) = self.config.blocks.block_name(state) else {
+            return Ok(());
+        };
+        let Some(item) = self.config.items.index(name) else {
+            return Ok(());
+        };
+        let changed = self.inventory.fill(i32::from(item), 1, &self.config.items);
+        self.send_slot_updates(&changed, out)
+    }
+
     fn held_state(&self, hand: i32) -> Option<u32> {
         if self.config.item_blocks.is_empty() {
-            return Some(self.config.place_state);
+            return match self.config.game_mode {
+                GameMode::Creative => Some(self.config.place_state),
+                GameMode::Survival => None,
+            };
         }
         if hand != MAIN_HAND {
             return None;
         }
-        self.config
-            .item_blocks
-            .get(&self.hotbar[self.held])
-            .copied()
+        let held = self.inventory.held_item();
+        if held.is_empty() {
+            return None;
+        }
+        self.config.item_blocks.get(&held.item_id).copied()
     }
 
     fn place_block(
         &mut self,
         action: &UseItemOn,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
         let (dx, dy, dz) = match action.direction {
@@ -657,12 +1009,29 @@ impl Session {
             && self.within_reach(target)
         {
             self.change_block(target, state, world, out)?;
+            self.consume_held(out)?;
         } else {
             self.resend_block(target, world, out)?;
         }
         out.send(&AcknowledgeBlockChange {
             sequence: action.sequence,
         })
+    }
+
+    fn consume_held(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        if self.config.game_mode != GameMode::Survival || self.config.item_blocks.is_empty() {
+            return Ok(());
+        }
+        let menu = HOTBAR_MENU_FIRST + usize::from(self.inventory.held_slot.min(8));
+        let slot = &mut self.inventory.player_slots[menu];
+        if slot.is_empty() {
+            return Ok(());
+        }
+        slot.count -= 1;
+        if slot.count <= 0 {
+            *slot = Slot::empty();
+        }
+        self.send_slot_updates(&[menu], out)
     }
 }
 
@@ -676,8 +1045,8 @@ mod tests {
 
     const UUID: u128 = 0x1111_2222_3333_4444_5555_6666_7777_8888;
 
-    fn world() -> FlatWorld {
-        FlatWorld::classic(FlatBlocks::default())
+    fn world() -> ServerWorld {
+        ServerWorld::flat(Dimension::OVERWORLD, FlatBlocks::default())
     }
 
     fn handshake(protocol: i32, next: NextState) -> Vec<u8> {
@@ -691,10 +1060,10 @@ mod tests {
         .unwrap()
     }
 
-    fn feed(session: &mut Session, world: &mut FlatWorld, packet: &impl Packet) -> Output {
+    fn feed(session: &mut Session, world: &mut ServerWorld, packet: &impl Packet) -> Output {
         let mut out = Output::default();
         session
-            .handle(&packet.encode().unwrap(), world, &mut out)
+            .handle(&packet.encode().unwrap(), world, None, &mut out)
             .unwrap();
         out
     }
@@ -703,10 +1072,10 @@ mod tests {
         out.own.iter().map(|p| packet_id(p).unwrap()).collect()
     }
 
-    fn start(session: &mut Session, world: &mut FlatWorld) -> Output {
+    fn start(session: &mut Session, world: &mut ServerWorld) -> Output {
         let mut out = Output::default();
         session
-            .handle(&handshake(774, NextState::Login), world, &mut out)
+            .handle(&handshake(774, NextState::Login), world, None, &mut out)
             .unwrap();
         feed(
             session,
@@ -718,7 +1087,7 @@ mod tests {
         )
     }
 
-    fn join(session: &mut Session, world: &mut FlatWorld) -> Output {
+    fn join(session: &mut Session, world: &mut ServerWorld) -> Output {
         start(session, world);
         feed(session, world, &LoginAcknowledged);
         feed(session, world, &cfg_sb::ClientInformation::default());
@@ -733,6 +1102,7 @@ mod tests {
             .handle(
                 &handshake(47, NextState::Login),
                 &mut world(),
+                None,
                 &mut Output::default(),
             )
             .unwrap_err();
@@ -745,7 +1115,12 @@ mod tests {
         let mut world = world();
         let mut out = Output::default();
         session
-            .handle(&handshake(47, NextState::Status), &mut world, &mut out)
+            .handle(
+                &handshake(47, NextState::Status),
+                &mut world,
+                None,
+                &mut out,
+            )
             .unwrap();
         session.set_online(3);
         let out = feed(&mut session, &mut world, &StatusRequest);
@@ -778,6 +1153,7 @@ mod tests {
             .handle(
                 &LoginAcknowledged.encode().unwrap(),
                 &mut world(),
+                None,
                 &mut Output::default(),
             )
             .unwrap_err();
@@ -827,12 +1203,16 @@ mod tests {
             [
                 cfg_cb::RegistryData::ID,
                 cfg_cb::RegistryData::ID,
+                cfg_cb::RegistryData::ID,
                 cfg_cb::UpdateTags::ID,
                 cfg_cb::FinishConfiguration::ID
             ]
         );
         let dimension = cfg_cb::RegistryData::decode(&out.own[0]).unwrap();
         assert_eq!(dimension.registry.id, registries::REGISTRY_DIMENSION_TYPE);
+        let entities = cfg_cb::RegistryData::decode(&out.own[2]).unwrap();
+        assert_eq!(entities.registry.id, registries::REGISTRY_ENTITY_TYPE);
+        assert_eq!(entities.registry.entries[0].id, registries::PLAYER);
 
         feed(
             &mut session,
@@ -1010,7 +1390,7 @@ mod tests {
         join(&mut session, &mut world);
         let mut out = Output::default();
         session
-            .handle(&[0x7e, 1, 2, 3], &mut world, &mut out)
+            .handle(&[0x7e, 1, 2, 3], &mut world, None, &mut out)
             .unwrap();
         assert!(out.own.is_empty());
     }
@@ -1019,7 +1399,7 @@ mod tests {
         BlockPos { x, y, z }
     }
 
-    fn dig(session: &mut Session, world: &mut FlatWorld, at: BlockPos, sequence: i32) -> Output {
+    fn dig(session: &mut Session, world: &mut ServerWorld, at: BlockPos, sequence: i32) -> Output {
         feed(
             session,
             world,
@@ -1034,7 +1414,7 @@ mod tests {
 
     fn place(
         session: &mut Session,
-        world: &mut FlatWorld,
+        world: &mut ServerWorld,
         on: BlockPos,
         direction: i32,
         sequence: i32,
@@ -1061,10 +1441,15 @@ mod tests {
         join(&mut session, &mut world);
         let out = dig(&mut session, &mut world, pos(1, -61, 0), 7);
         assert_eq!(world.block(1, -61, 0), Some(AIR));
-        assert_eq!(out.broadcast.len(), 1);
+        assert_eq!(out.broadcast.len(), 2);
         let update = play_cb::BlockUpdate::decode(&out.broadcast[0]).unwrap();
         assert_eq!(update.location, pos(1, -61, 0));
         assert_eq!(update.block_state, 0);
+        let effect = hud_cb::LevelEvent::decode(&out.broadcast[1]).unwrap();
+        assert_eq!(effect.event, LEVEL_EVENT_BLOCK_BREAK);
+        assert_eq!(effect.location, pos(1, -61, 0));
+        assert_eq!(effect.data, FlatBlocks::default().grass as i32);
+        assert!(!effect.global);
         assert_eq!(out.own.len(), 1);
         assert_eq!(
             AcknowledgeBlockChange::decode(&out.own[0])
@@ -1149,7 +1534,7 @@ mod tests {
         assert_eq!(client.block(1, -61, 0), Some(AIR));
     }
 
-    fn with_items() -> (Session, FlatWorld) {
+    fn with_items() -> (Session, ServerWorld) {
         let mut config = ServerConfig::default();
         config.item_blocks.insert(77, 1234);
         let mut session = Session::new(config);
@@ -1158,13 +1543,13 @@ mod tests {
         (session, world)
     }
 
-    fn give(session: &mut Session, world: &mut FlatWorld, slot: i16, item_id: i32) {
+    fn give(session: &mut Session, world: &mut ServerWorld, slot: i16, item_id: i32) {
         feed(
             session,
             world,
             &SetCreativeModeSlot {
                 slot,
-                item: mako_protocol::v774::slot::Slot {
+                item: Slot {
                     count: 1,
                     item_id,
                     ..Default::default()
@@ -1186,6 +1571,546 @@ mod tests {
                 .block_state,
             1234
         );
+    }
+
+    fn survival() -> (Session, ServerWorld, Output) {
+        let config = ServerConfig {
+            game_mode: GameMode::Survival,
+            ..Default::default()
+        };
+        let mut session = Session::new(config);
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        (session, world, out)
+    }
+
+    fn move_to(
+        session: &mut Session,
+        world: &mut ServerWorld,
+        x: f64,
+        y: f64,
+        z: f64,
+        flags: u8,
+    ) -> Output {
+        feed(session, world, &play_sb::MovePlayerPos { x, y, z, flags })
+    }
+
+    #[test]
+    fn survival_play_entry_sends_health_and_survival_abilities() {
+        let (session, _, out) = survival();
+        let login = play_cb::Login::decode(&out.own[0]).unwrap();
+        assert_eq!(login.spawn.game_mode, 0);
+        let abilities = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::PlayerAbilities::ID)
+            .unwrap();
+        assert_eq!(
+            play_cb::PlayerAbilities::decode(abilities).unwrap().flags,
+            0
+        );
+        let health = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            .unwrap();
+        let health = play_cb::SetHealth::decode(health).unwrap();
+        assert_eq!(health.health, 20.0);
+        assert_eq!(health.food, 20);
+        assert_eq!(health.saturation, 5.0);
+        assert!(ids(&out).contains(&play_cb::ChunkBatchStart::ID));
+        assert_eq!(session.loaded_chunks(), 17 * 17);
+    }
+
+    #[test]
+    fn creative_play_entry_sends_no_health_and_creative_abilities() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        let ids = ids(&out);
+        assert!(ids.iter().all(|&i| i != play_cb::SetHealth::ID));
+        let abilities = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::PlayerAbilities::ID)
+            .unwrap();
+        assert_eq!(
+            play_cb::PlayerAbilities::decode(abilities).unwrap().flags,
+            ABILITIES_CREATIVE
+        );
+    }
+
+    #[test]
+    fn falling_in_survival_damages_and_reports() {
+        let (mut session, mut world, _) = survival();
+        move_to(&mut session, &mut world, 0.5, -50.0, 0.5, 0);
+        for step in 1..=10 {
+            move_to(
+                &mut session,
+                &mut world,
+                0.5,
+                -50.0 - f64::from(step),
+                0.5,
+                0,
+            );
+        }
+        let out = move_to(&mut session, &mut world, 0.5, -60.0, 0.5, 1);
+        let health = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            .unwrap();
+        assert_eq!(play_cb::SetHealth::decode(health).unwrap().health, 13.0);
+        let hurt = out
+            .broadcast
+            .iter()
+            .find(|p| packet_id(p).unwrap() == HurtAnimation::ID)
+            .unwrap();
+        assert_eq!(HurtAnimation::decode(hurt).unwrap().entity_id, 1);
+        assert!((session.vitals().fall_distance - 0.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn short_falls_in_survival_are_free() {
+        let (mut session, mut world, _) = survival();
+        move_to(&mut session, &mut world, 0.5, -57.0, 0.5, 0);
+        for step in 1..=3 {
+            move_to(
+                &mut session,
+                &mut world,
+                0.5,
+                -57.0 - f64::from(step),
+                0.5,
+                0,
+            );
+        }
+        let out = move_to(&mut session, &mut world, 0.5, -60.0, 0.5, 1);
+        assert!(out.own.is_empty());
+        assert!(out.broadcast.is_empty());
+        assert_eq!(session.vitals().health, 20.0);
+    }
+
+    #[test]
+    fn creative_falls_never_damage() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        move_to(&mut session, &mut world, 0.5, -30.0, 0.5, 0);
+        for step in 1..=20 {
+            move_to(
+                &mut session,
+                &mut world,
+                0.5,
+                -30.0 - f64::from(step) * 1.5,
+                0.5,
+                0,
+            );
+        }
+        let out = move_to(&mut session, &mut world, 0.5, -60.0, 0.5, 1);
+        assert!(out.own.is_empty());
+        assert_eq!(session.vitals().health, 20.0);
+    }
+
+    fn fatal_fall(session: &mut Session, world: &mut ServerWorld) -> Output {
+        move_to(session, world, 0.5, -30.0, 0.5, 0);
+        for step in 1..=20 {
+            move_to(session, world, 0.5, -30.0 - f64::from(step) * 1.5, 0.5, 0);
+        }
+        move_to(session, world, 0.5, -60.0, 0.5, 1)
+    }
+
+    #[test]
+    fn death_keeps_the_player_dead_until_respawn() {
+        let (mut session, mut world, _) = survival();
+        let out = fatal_fall(&mut session, &mut world);
+        let health = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            .unwrap();
+        assert_eq!(play_cb::SetHealth::decode(health).unwrap().health, 0.0);
+        assert!(session.vitals().dead);
+
+        let out = dig(&mut session, &mut world, pos(1, -61, 0), 5);
+        assert!(out.own.is_empty());
+        assert!(out.broadcast.is_empty());
+        assert_ne!(world.block(1, -61, 0), Some(AIR));
+        let out = move_to(&mut session, &mut world, 3.5, -60.0, 3.5, 1);
+        assert!(out.own.is_empty());
+        assert_eq!(session.position(), [0.5, -60.0, 0.5]);
+        assert!(session.vitals().dead);
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &play_sb::ClientCommand { action: 0 },
+        );
+        let ids = ids(&out);
+        assert_eq!(ids[0], play_cb::Respawn::ID);
+        let respawn = play_cb::Respawn::decode(&out.own[0]).unwrap();
+        assert_eq!(respawn.spawn.game_mode, 0);
+        assert_eq!(respawn.copy_metadata, 0);
+        assert!(ids.contains(&play_cb::PlayerAbilities::ID));
+        assert!(ids.contains(&play_cb::ChunkBatchStart::ID));
+        let health = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            .unwrap();
+        let health = play_cb::SetHealth::decode(health).unwrap();
+        assert_eq!(health.health, 20.0);
+        assert_eq!(health.food, 20);
+        let sync = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SyncPosition::ID)
+            .unwrap();
+        assert_eq!(
+            play_cb::SyncPosition::decode(sync).unwrap().position,
+            [0.5, -60.0, 0.5]
+        );
+        assert!(!session.vitals().dead);
+        assert_eq!(session.position(), [0.5, -60.0, 0.5]);
+        assert_eq!(session.loaded_chunks(), 17 * 17);
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &play_sb::ClientCommand { action: 0 },
+        );
+        assert!(
+            out.own.is_empty(),
+            "a second respawn while alive is ignored"
+        );
+    }
+
+    #[test]
+    fn teleports_reset_the_fall_baseline() {
+        let (mut session, mut world, _) = survival();
+        move_to(&mut session, &mut world, 0.5, -30.0, 0.5, 0);
+        move_to(&mut session, &mut world, 0.5, -40.0, 0.5, 0);
+        feed(
+            &mut session,
+            &mut world,
+            &play_sb::ConfirmTeleport { teleport_id: 1 },
+        );
+        let out = move_to(&mut session, &mut world, 0.5, -60.0, 0.5, 1);
+        assert!(out.own.is_empty());
+        assert_eq!(session.vitals().health, 20.0);
+        assert_eq!(session.vitals().fall_distance, 0.0);
+    }
+
+    #[test]
+    fn sprinting_drains_hunger_in_survival() {
+        let (mut session, mut world, _) = survival();
+        for step in 0..200 {
+            let x = 0.5 + f64::from(step) * 0.28;
+            move_to(&mut session, &mut world, x, -60.0, 0.5, 1);
+        }
+        assert!(session.vitals().exhaustion > 4.0);
+        let mut out = Output::default();
+        session.tick_vitals(&mut out).unwrap();
+        let health = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            .unwrap();
+        assert!(play_cb::SetHealth::decode(health).unwrap().saturation < 5.0);
+    }
+
+    #[test]
+    fn starvation_ticks_emit_health_updates() {
+        let (mut session, _, _) = survival();
+        session.vitals.food = 0;
+        session.vitals.saturation = 0.0;
+        session.vitals.health = 3.0;
+        let mut hit = None;
+        for _ in 0..80 {
+            let mut out = Output::default();
+            session.tick_vitals(&mut out).unwrap();
+            if let Some(p) = out
+                .own
+                .iter()
+                .find(|p| packet_id(p).unwrap() == play_cb::SetHealth::ID)
+            {
+                hit = Some(play_cb::SetHealth::decode(p).unwrap().health);
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        assert_eq!(hit, Some(2.0));
+    }
+
+    #[test]
+    fn tick_vitals_is_a_no_op_in_creative_and_before_play() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut out = Output::default();
+        session.tick_vitals(&mut out).unwrap();
+        assert!(out.own.is_empty());
+        let mut world = world();
+        join(&mut session, &mut world);
+        session.tick_vitals(&mut out).unwrap();
+        assert!(out.own.is_empty());
+    }
+
+    const TEST_BLOCKS_REPORT: &[u8] = br#"{
+        "minecraft:air": {"states": [{"id": 0, "default": true}]},
+        "minecraft:stone": {"states": [{"id": 1, "default": true}]},
+        "minecraft:grass_block": {"states": [{"id": 9, "default": true}]},
+        "minecraft:dirt": {"states": [{"id": 10, "default": true}]},
+        "minecraft:bedrock": {"states": [{"id": 85, "default": true}]}
+    }"#;
+
+    const TEST_ITEMS_REPORT: &[u8] =
+        br#"{"minecraft:dirt": {}, "minecraft:grass_block": {}, "minecraft:stone": {}}"#;
+
+    fn survival_with_items() -> (Session, ServerWorld, Output) {
+        let items = ItemRegistry::from_items_report(TEST_ITEMS_REPORT).unwrap();
+        let blocks = BlockRegistry::from_blocks_report(TEST_BLOCKS_REPORT).unwrap();
+        let config = ServerConfig {
+            game_mode: GameMode::Survival,
+            item_blocks: registries::item_blocks(&items, &blocks),
+            items: Arc::new(items),
+            blocks: Arc::new(blocks),
+            ..Default::default()
+        };
+        let mut session = Session::new(config);
+        let mut world = world();
+        let out = join(&mut session, &mut world);
+        (session, world, out)
+    }
+
+    fn inventory_content(out: &Output) -> ContainerSetContent {
+        let payload = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == ContainerSetContent::ID)
+            .unwrap();
+        ContainerSetContent::decode(payload).unwrap()
+    }
+
+    fn slot_updates(out: &Output) -> Vec<ContainerSetSlot> {
+        out.own
+            .iter()
+            .filter(|p| packet_id(p).unwrap() == ContainerSetSlot::ID)
+            .map(|p| ContainerSetSlot::decode(p).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn survival_play_entry_sends_the_starting_loadout() {
+        let (session, _, out) = survival_with_items();
+        let content = inventory_content(&out);
+        assert_eq!(content.container_id, 0);
+        assert_eq!(content.items.len(), PLAYER_MENU_SLOTS);
+        let hotbar = &content.items[HOTBAR_MENU_FIRST..HOTBAR_MENU_FIRST + 3];
+        assert_eq!(
+            hotbar
+                .iter()
+                .map(|s| (s.item_id, s.count))
+                .collect::<Vec<_>>(),
+            vec![(0, 64), (1, 64), (2, 64)],
+            "dirt, grass blocks and stone fill the first hotbar slots"
+        );
+        assert!(
+            content
+                .items
+                .iter()
+                .enumerate()
+                .all(
+                    |(i, s)| (HOTBAR_MENU_FIRST..HOTBAR_MENU_FIRST + 3).contains(&i)
+                        || s.is_empty()
+                )
+        );
+        assert!(content.carried_item.is_empty());
+        assert_eq!(session.inventory().player_state_id, content.state_id);
+    }
+
+    #[test]
+    fn placing_decrements_the_held_stack_and_reports_it() {
+        let (mut session, mut world, _) = survival_with_items();
+        let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
+        assert_eq!(
+            world.block(2, -60, 0),
+            Some(10),
+            "the held dirt becomes a block"
+        );
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].slot, 36);
+        assert_eq!(updates[0].item.count, 63);
+        assert_eq!(updates[0].state_id, 1);
+        assert_eq!(
+            AcknowledgeBlockChange::decode(out.own.last().unwrap())
+                .unwrap()
+                .sequence,
+            1
+        );
+
+        feed(
+            &mut session,
+            &mut world,
+            &SetCreativeModeSlot {
+                slot: 36,
+                item: Slot {
+                    count: 1,
+                    item_id: 0,
+                    ..Default::default()
+                },
+            },
+        );
+        let out = place(&mut session, &mut world, pos(3, -61, 0), 1, 2);
+        assert_eq!(world.block(3, -60, 0), Some(10));
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert!(
+            updates[0].item.is_empty(),
+            "the last piece empties the slot"
+        );
+        assert_eq!(session.inventory().player_slots[36].count, 0);
+
+        let out = place(&mut session, &mut world, pos(4, -61, 0), 1, 3);
+        assert!(out.broadcast.is_empty(), "an empty hand cannot place");
+        assert_eq!(world.block(4, -60, 0), Some(AIR));
+    }
+
+    #[test]
+    fn breaking_pickups_fill_the_inventory_and_report_it() {
+        let (mut session, mut world, _) = survival_with_items();
+        let out = dig(&mut session, &mut world, pos(1, -61, 0), 7);
+        assert_eq!(world.block(1, -61, 0), Some(AIR));
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].slot, 39, "the first free hotbar slot");
+        assert_eq!(updates[0].item.item_id, 1, "grass blocks drop themselves");
+        assert_eq!(updates[0].item.count, 1);
+
+        let out = dig(&mut session, &mut world, pos(2, -61, 0), 8);
+        assert_eq!(slot_updates(&out)[0].item.count, 2);
+
+        session.inventory.player_slots[39] = Slot {
+            count: 64,
+            item_id: 1,
+            ..Default::default()
+        };
+        let out = dig(&mut session, &mut world, pos(3, -61, 0), 9);
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].slot, 40,
+            "full stacks overflow into the next free slot"
+        );
+        assert_eq!(updates[0].item.count, 1);
+    }
+
+    #[test]
+    fn container_clicks_move_stacks_and_validate_state() {
+        let (mut session, mut world, _) = survival_with_items();
+        let click = ContainerClick {
+            container_id: 0,
+            state_id: 0,
+            slot: 36,
+            button: CLICK_RIGHT,
+            mode: CLICK_MODE_PICKUP,
+            changed_slots: Vec::new(),
+            cursor: None,
+        };
+        let out = feed(&mut session, &mut world, &click);
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].item.count, 32,
+            "right click keeps the floor half"
+        );
+        assert_eq!(updates[0].state_id, 1);
+        let cursor = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == SetCursorItem::ID)
+            .unwrap();
+        assert_eq!(SetCursorItem::decode(cursor).unwrap().item.count, 32);
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 0,
+                ..click.clone()
+            },
+        );
+        assert!(
+            slot_updates(&out).is_empty(),
+            "a stale state id is not applied"
+        );
+        inventory_content(&out);
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 1,
+                button: CLICK_LEFT,
+                ..click.clone()
+            },
+        );
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].item.count, 64, "the halves merge back");
+        assert!(session.inventory().cursor.is_empty());
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 2,
+                slot: 40,
+                ..click.clone()
+            },
+        );
+        assert!(out.own.is_empty(), "clicking an empty slot changes nothing");
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 2,
+                slot: 4,
+                ..click.clone()
+            },
+        );
+        assert!(out.own.is_empty(), "the crafting grid is not clickable");
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 2,
+                container_id: 3,
+                ..click.clone()
+            },
+        );
+        assert!(out.own.is_empty(), "unknown containers are ignored");
+
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: 2,
+                mode: 1,
+                ..click.clone()
+            },
+        );
+        assert!(out.own.is_empty(), "unsupported click modes are ignored");
+    }
+
+    #[test]
+    fn creative_placement_never_consumes() {
+        let (mut session, mut world) = with_items();
+        give(&mut session, &mut world, 38, 77);
+        feed(&mut session, &mut world, &play_sb::SetHeldSlot { slot: 2 });
+        place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
+        assert_eq!(session.inventory().player_slots[38].count, 1);
     }
 
     #[test]
