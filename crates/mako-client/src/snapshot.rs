@@ -1869,6 +1869,40 @@ fn banner_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bo
     }
 }
 
+fn chest_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool, old: bool) {
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    mesh.set_old_look(old, true);
+    let items = [
+        Worn::plain(54),
+        Worn::plain(146),
+        Worn::plain(130),
+        Worn {
+            damage: 3,
+            ..Worn::plain(397)
+        },
+        Worn {
+            damage: 1,
+            ..Worn::plain(425)
+        },
+        Worn::plain(276),
+    ];
+    for (index, worn) in items.into_iter().enumerate() {
+        let dx = 1.3 * (index as f32 - 2.5);
+        let mut player = snapshot_player(
+            Vec3::new(x + dx, y, z + 4.2),
+            165.0 + 6.0 * index as f32,
+            SkinModel::Classic,
+            (None, None),
+            textured,
+        );
+        player.pose.arm = gear::arm_pose(Some(&worn), false);
+        let held = icons.held(&worn);
+        mesh.player_held(&player, held.as_ref());
+    }
+}
+
 fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
     let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
     let mut stone = Worn::plain(1);
@@ -3716,6 +3750,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         scene.name,
         Some(
             "players-banner"
+                | "players-chests"
+                | "players-chests-old"
                 | "hand-banner"
                 | "hand-banner-pattern"
                 | "objects-banners"
@@ -3786,6 +3822,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("players-banner") {
         banner_players_scene(&mut renderer, &icons, textured);
+    }
+    if let Some(name @ ("players-chests" | "players-chests-old")) = scene.name {
+        chest_players_scene(&mut renderer, &icons, textured, name.ends_with("old"));
     }
     if let Some(
         name @ ("hand-empty"
