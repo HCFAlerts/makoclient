@@ -619,6 +619,18 @@ impl Menu {
         self.reconnect_allowed && self.last_server.is_some()
     }
 
+    pub fn connected_icon_slot(&mut self) -> Option<u16> {
+        let address = self.last_server.as_deref()?;
+        let target = crate::net::Target::parse(address, "").ok()?;
+        let icon = self.servers.iter().find_map(|entry| {
+            let saved = crate::net::Target::parse(&entry.address, "").ok()?;
+            (saved.host.eq_ignore_ascii_case(&target.host) && saved.port == target.port)
+                .then(|| entry.icon.clone())
+                .flatten()
+        })?;
+        self.icons.resolve(&icon)
+    }
+
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
         let target = self.target(&address)?;
         self.set_connected_server(&address);
@@ -887,14 +899,14 @@ impl Menu {
             bottom: area.y + area.h,
             slot: ROW_H,
             rows: self.slot_count(),
-            bar_x: area.x + area.w + 1.5,
+            bar_x: area.x + area.w + 5.5,
         }
     }
 
     fn rows_area(&self, size: (f32, f32)) -> Rect {
         let area = Self::list_area(size);
         let scroll = self.list(size).clamp(self.scroll).trunc();
-        Rect::new(area.x, area.y - scroll, area.w, area.h)
+        Rect::new(area.x, area.y + 4.0 - scroll, area.w - 4.0, area.h)
     }
 
     fn clamp_scroll(&mut self, size: (f32, f32)) {

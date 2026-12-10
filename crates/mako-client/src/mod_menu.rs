@@ -2436,7 +2436,7 @@ impl ModMenu {
 
     fn search_editor(&mut self) -> Option<&mut TextEdit> {
         match self.page {
-            Page::Mods => Some(&mut self.search),
+            Page::Mods | Page::Peakstone => Some(&mut self.search),
             Page::Settings if !self.themes_only => Some(&mut self.settings_search.edit),
             _ => None,
         }
@@ -3734,8 +3734,10 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if !matches!(self.page, Page::Mods | Page::Store | Page::Settings)
-            || self.nick_edit.is_some()
+        if !matches!(
+            self.page,
+            Page::Mods | Page::Peakstone | Page::Store | Page::Settings
+        ) || self.nick_edit.is_some()
             || self.profiles.editing()
             || self.capture.is_some()
         {
@@ -6927,6 +6929,7 @@ mod tests {
                 ender_pearl: None,
                 golden_apple: None,
                 server: None,
+                server_icon: None,
                 memory: None,
                 cps: (0, 0),
                 keys: Keys::default(),

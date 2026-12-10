@@ -4591,6 +4591,7 @@ impl App {
         if self.in_game
             && self.waiting_for_spawn.is_none()
             && self.hud.screen == Screen::Playing
+            && !self.containers.is_open()
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
             && !self.frame_stats.as_ref().is_some_and(|s| s.benchmark)
@@ -5185,6 +5186,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps: (0, 0),
             keys,
@@ -8382,6 +8384,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps,
             keys,
@@ -8475,6 +8478,13 @@ impl App {
                     hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
+                self.containers.set_center_inventory(
+                    self.mods.active(mako_mods::POTION_STATUS)
+                        && self
+                            .mods
+                            .config
+                            .flag(mako_mods::POTION_STATUS, "center_inventory"),
+                );
                 preview = self.containers.draw(
                     ui,
                     &self.font,

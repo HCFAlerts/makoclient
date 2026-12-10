@@ -3921,6 +3921,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         ender_pearl: None,
         golden_apple: None,
         server: Some("play.example.net:25565"),
+        server_icon: None,
         memory: Some(412 << 20),
         cps: (9, 3),
         keys: Keys {
