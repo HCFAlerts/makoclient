@@ -192,6 +192,12 @@ pub fn can_reach_entity(eye_pos: [f64; 3], target: &Aabb, range: f64) -> bool {
     target.distance_to_point_sq(eye_pos[0], eye_pos[1], eye_pos[2]) <= range * range
 }
 
+/// Whether a hit knocks the target back: the attack knockback attribute, or a sprinting hit at
+/// more than 90 % charge. Such a hit also slows the attacker (see `Player::slow_after_hit`).
+pub fn attack_knocks_back(attack_knockback: f64, sprinting: bool, strength: f32) -> bool {
+    attack_knockback > 0.0 || (sprinting && AttackCooldown::is_full_charge(strength))
+}
+
 /// An entity the crosshair can target: its id and its box in the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PickTarget {
