@@ -15,7 +15,6 @@ use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
-use mako_render::crack::Crack;
 use mako_render::v774::{MesherV774, ModelSetV774};
 use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
 use mako_world::SectionPos;
@@ -998,8 +997,14 @@ impl Game {
                 flat: self.flat_world,
                 ..SkyState::default()
             });
-            gfx.renderer.set_outline(outline);
-            gfx.renderer.set_cracks(crack.as_slice());
+            gfx.renderer.set_outline_boxes(&outline);
+            let (cube, faces) = match &crack {
+                Some(v774_overlay::BlockCrack::Cube(cube)) => (Some(*cube), None),
+                Some(v774_overlay::BlockCrack::Faces(faces)) => (None, Some(faces.clone())),
+                None => (None, None),
+            };
+            gfx.renderer.set_cracks(cube.as_slice());
+            gfx.renderer.set_face_cracks(faces.as_slice());
             for (slot, image) in self.entities.drain_uploads() {
                 gfx.renderer.write_entity_v774_texture(
                     slot,
@@ -1162,13 +1167,29 @@ impl Game {
         self.local.crosshair_hit(&collider).map(|hit| hit.pos)
     }
 
-    fn block_overlay(&self, target: Option<[i32; 3]>) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
+    fn block_overlay(
+        &self,
+        target: Option<[i32; 3]>,
+    ) -> (Vec<(Vec3, Vec3)>, Option<v774_overlay::BlockCrack>) {
         let dig = self
             .local
             .dig_progress()
             .filter(|_| self.in_world_view())
             .map(|(pos, progress)| ([pos.x, pos.y, pos.z], progress));
-        (v774_overlay::outline(target), v774_overlay::crack(dig))
+        let state_at = |[x, y, z]: [i32; 3]| self.world.block(x, y, z);
+        let assets = &self.assets;
+        let outline = target.map_or_else(Vec::new, |block| {
+            let shape =
+                v774_overlay::shape_boxes(&assets.models, &assets.registry, state_at(block));
+            v774_overlay::outline(block, &shape)
+        });
+        let crack = v774_overlay::crack(
+            dig,
+            &assets.models,
+            &assets.registry,
+            dig.and_then(|(block, _)| state_at(block)),
+        );
+        (outline, crack)
     }
 
     fn debug_snapshot(&self, target: Option<[i32; 3]>) -> v774_debug::Snapshot {
