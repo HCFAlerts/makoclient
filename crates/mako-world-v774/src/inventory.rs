@@ -383,6 +383,50 @@ impl InventoryState {
         changed
     }
 
+    /// Puts `stack` into the player's inventory like a pickup: onto matching
+    /// stacks first, then into empty slots, hotbar before main inventory.
+    /// Returns the changed menu slots and what did not fit.
+    pub fn insert_stack(&mut self, mut stack: Slot, items: &ItemRegistry) -> (Vec<usize>, Slot) {
+        let mut changed = Vec::new();
+        if stack.is_empty() {
+            return (changed, Slot::empty());
+        }
+        let max = max_stack_size(items, stack.item_id);
+        for idx in player_fill_order() {
+            if stack.is_empty() {
+                break;
+            }
+            let slot = &mut self.player_slots[idx];
+            if slot.is_empty() || !same_kind(slot, &stack) || slot.count >= max {
+                continue;
+            }
+            let taken = (max - slot.count).min(stack.count);
+            slot.count += taken;
+            stack.count -= taken;
+            changed.push(idx);
+        }
+        for idx in player_fill_order() {
+            if stack.is_empty() {
+                break;
+            }
+            let slot = &mut self.player_slots[idx];
+            if !slot.is_empty() {
+                continue;
+            }
+            let taken = max.min(stack.count);
+            *slot = Slot {
+                count: taken,
+                ..stack.clone()
+            };
+            stack.count -= taken;
+            changed.push(idx);
+        }
+        if stack.is_empty() {
+            stack = Slot::empty();
+        }
+        (changed, stack)
+    }
+
     pub fn apply_cooldown(&mut self, p: &Cooldown) {
         if p.cooldown_ticks <= 0 {
             self.cooldowns.remove(&p.cooldown_group);
@@ -604,6 +648,37 @@ mod tests {
 
         assert!(inv.fill(stone, 0, &registry).is_empty());
         assert!(inv.fill(stone, -2, &registry).is_empty());
+    }
+
+    #[test]
+    fn insert_stack_merges_then_fills_and_returns_what_does_not_fit() {
+        let registry = items();
+        let stone = registry.index("minecraft:stone").unwrap() as i32;
+        let mut inv = InventoryState::default();
+        inv.player_slots[MENU_HOTBAR_FIRST as usize] = item(stone, 62);
+        let (changed, rest) = inv.insert_stack(item(stone, 5), &registry);
+        assert!(rest.is_empty());
+        assert_eq!(
+            changed,
+            vec![MENU_HOTBAR_FIRST as usize, MENU_HOTBAR_FIRST as usize + 1]
+        );
+        assert_eq!(inv.player_slots[MENU_HOTBAR_FIRST as usize].count, 64);
+        assert_eq!(inv.player_slots[MENU_HOTBAR_FIRST as usize + 1].count, 3);
+
+        let mut patched = item(stone, 1);
+        patched.removed = vec![3];
+        let (changed, _) = inv.insert_stack(patched.clone(), &registry);
+        assert_eq!(changed, vec![MENU_HOTBAR_FIRST as usize + 2]);
+        assert_eq!(inv.player_slots[MENU_HOTBAR_FIRST as usize + 2], patched);
+
+        let mut full = InventoryState::default();
+        for slot in full.player_slots.iter_mut().take(PLAYER_MENU_SLOTS - 1) {
+            *slot = item(stone, 64);
+        }
+        let (changed, rest) = full.insert_stack(item(stone, 7), &registry);
+        assert!(changed.is_empty());
+        assert_eq!(rest, item(stone, 7));
+        assert_eq!(full.insert_stack(Slot::empty(), &registry).1, Slot::empty());
     }
 
     #[test]

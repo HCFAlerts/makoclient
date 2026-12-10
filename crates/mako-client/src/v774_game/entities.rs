@@ -2,11 +2,13 @@
 //! for the shared entity pass, with vanilla-style motion smoothing, texture
 //! cell management and skin loading the way the 1.8.9 path loads skins.
 
+mod dropped;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use glam::{DVec3, Mat4, Vec3};
-use mako_assets::{Image, MAX_TEXTURE_BYTES, player_skin};
+use mako_assets::{HeldSprite, Image, MAX_TEXTURE_BYTES, player_skin};
 use mako_auth::{Auth, Endpoints, texture_hash};
 use mako_protocol::play::players::parse_textures;
 use mako_protocol::v774::login::ProfileProperty;
@@ -17,6 +19,8 @@ use mako_world_v774::{MotionEvent, Motions, World};
 use rustc_hash::FxHashMap;
 
 use crate::skins::cache_dir;
+
+use dropped::{DroppedItems, ITEM_ENTITY, stack_of};
 
 pub const SKIN_RING_SLOTS: usize = 32;
 const CULL_HALF: f32 = 1.5;
@@ -72,7 +76,10 @@ pub fn texture_plan() -> Vec<(u16, &'static str, [u32; 2])> {
         }
     }
     plan.push((alex_slot(), ALEX_TEXTURE, [64, 64]));
-    debug_assert!(usize::from(held_item_slot()) < usize::from(SHEET_SLOTS));
+    debug_assert!(
+        usize::from(dropped::item_ring_start()) + dropped::ITEM_RING_SLOTS
+            <= usize::from(SHEET_SLOTS)
+    );
     plan
 }
 
@@ -284,6 +291,7 @@ impl EntityTextures {
 pub struct EntitiesV774Client {
     pub motions: Motions,
     textures: EntityTextures,
+    dropped: DroppedItems,
     quads: Vec<mako_render::v774::MobQuad>,
 }
 
@@ -307,6 +315,22 @@ impl EntitiesV774Client {
 
     pub fn drain_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
         self.textures.drain_uploads()
+    }
+
+    /// Gives the dropped items near `center` a texture cell; `bake` loads an
+    /// item the first time it is seen.
+    pub fn prepare_items(
+        &mut self,
+        world: &World,
+        center: [f64; 3],
+        range: f64,
+        bake: &mut dyn FnMut(&str) -> Option<HeldSprite>,
+    ) {
+        self.dropped.prepare(world, center, range, bake);
+    }
+
+    pub fn drain_item_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
+        self.dropped.drain_uploads()
     }
 
     /// The texture cell and arm model of the local player's skin: the
@@ -366,9 +390,11 @@ impl EntitiesV774Client {
             let Some(name) = world.entity_name(entity.id) else {
                 continue;
             };
-            let Some(model) = mob_model(name) else {
+            let is_item = name == ITEM_ENTITY;
+            let model = mob_model(name);
+            if model.is_none() && !is_item {
                 continue;
-            };
+            }
             let Some(pose) = self.motions.sample(entity.id) else {
                 continue;
             };
@@ -384,6 +410,25 @@ impl EntitiesV774Client {
                 continue;
             }
             let brightness = Self::brightness(world, absolute.as_vec3());
+            if is_item {
+                if let Some(stack) = stack_of(entity)
+                    && let Some(item) = world.item_name(stack.item_id)
+                {
+                    self.dropped.draw(
+                        item,
+                        stack.count,
+                        entity.uuid,
+                        position,
+                        pose.age,
+                        brightness,
+                        mesh,
+                    );
+                }
+                continue;
+            }
+            let Some(model) = model else {
+                continue;
+            };
             let index = Self::model_index(model);
             let (slot, tex_size) = if model.name == "minecraft:player" {
                 let slot = world

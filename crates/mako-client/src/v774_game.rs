@@ -787,6 +787,11 @@ impl Game {
             PlayEvent::HurtAnimation(p) => {
                 self.entities.event(p.entity_id, MotionEvent::Hurt);
             }
+            PlayEvent::TakeItemEntity(take) => {
+                if let Some(entity) = self.world.entities.get(take.item_entity_id) {
+                    self.sounds.on_item_pickup(entity.position);
+                }
+            }
             PlayEvent::Sound(packet) => self.sounds.on_sound(&packet),
             PlayEvent::SoundEntity(packet) => {
                 let at = self.sound_position(packet.entity_id);
@@ -1119,7 +1124,24 @@ impl Game {
                 local_id: self.local.entity_id(),
                 render_distance: self.render_distance,
             };
+            let eye = self.camera.eye();
+            self.entities.prepare_items(
+                &self.world,
+                [eye.x, eye.y, eye.z],
+                f64::from(self.render_distance) * 16.0 + 16.0,
+                &mut |name| {
+                    let dir = MinecraftDir::locate().ok()?;
+                    dir.version(VERSION_ID).ok()?.held_item_v774(name)
+                },
+            );
             self.entities.fill(&scene, gfx.renderer.entities_v774_mut());
+            for (slot, image) in self.entities.drain_item_uploads() {
+                gfx.renderer.write_entity_v774_texture(
+                    slot,
+                    [image.width, image.height],
+                    &image.rgba,
+                );
+            }
             let mut input = HudInput::from_player(&self.local, self.grabbed, self.freecam);
             self.assets.icons.begin_frame();
             let renderer = &gfx.renderer;

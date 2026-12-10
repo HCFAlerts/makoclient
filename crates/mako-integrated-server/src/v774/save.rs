@@ -15,11 +15,15 @@ use crate::save::{now_ms, write_atomic};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const PLAYER_FORMAT: u32 = 1;
+pub const ENTITY_FORMAT: u32 = 1;
 
 const META_FILE: &str = "world.json";
 const CHUNK_FILE: &str = "chunks.bin";
 const PLAYER_DIR: &str = "players";
 const LOCK_FILE: &str = "session.lock";
+const ENTITY_FILE: &str = "entities.json";
+const MAX_ENTITY_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SAVED_ITEM_ENTITIES: usize = 4096;
 const MAGIC: &[u8; 4] = b"M774";
 const MAX_META_BYTES: u64 = 64 * 1024;
 const MAX_PLAYER_BYTES: u64 = 1024 * 1024;
@@ -189,6 +193,39 @@ impl PlayerDataV774 {
         }
         Ok(())
     }
+}
+
+/// A dropped item lying in the world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedItemEntityV774 {
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub age: u32,
+    pub pickup_delay: u32,
+    #[serde(flatten)]
+    pub stack: SavedItemV774,
+}
+
+impl SavedItemEntityV774 {
+    fn is_valid(&self) -> bool {
+        self.position
+            .iter()
+            .all(|v| v.is_finite() && v.abs() < 3.0e7)
+            && self
+                .velocity
+                .iter()
+                .all(|v| v.is_finite() && v.abs() < 100.0)
+            && self.age <= 1_000_000
+            && self.pickup_delay <= 32_767
+            && self.stack.is_valid()
+            && self.stack.patch.version == ENTITY_FORMAT
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EntityFileV774 {
+    format: u32,
+    items: Vec<SavedItemEntityV774>,
 }
 
 fn valid_item_name(name: &str) -> bool {
@@ -508,6 +545,7 @@ pub struct SaveTarget {
     dir: PathBuf,
     pub meta: WorldMetaV774,
     pub chunks: ChunkStoreV774,
+    pub item_entities: Vec<SavedItemEntityV774>,
     pub blocks: Arc<BlockRegistry>,
     pub items: Arc<ItemRegistry>,
     _lock: SaveLock,
@@ -550,6 +588,31 @@ impl SaveTarget {
 
     pub fn write_chunks(&self) -> Result<(), SaveError> {
         write_chunks(&self.dir, &self.chunks, &self.blocks)
+    }
+
+    pub fn write_item_entities(&self, items: &[SavedItemEntityV774]) -> Result<(), SaveError> {
+        write_item_entities(&self.dir, items)
+    }
+}
+
+/// A damaged entity file is kept as `entities.json.damaged` and the world
+/// opens without its dropped items.
+fn load_item_entities(dir: &Path) -> Vec<SavedItemEntityV774> {
+    match read_item_entities(dir) {
+        Ok(items) => items,
+        Err(error) => {
+            let path = dir.join(ENTITY_FILE);
+            let aside = path.with_extension("json.damaged");
+            log::error!(
+                "entity file {} is damaged ({error}); keeping it as {}",
+                path.display(),
+                aside.display()
+            );
+            if let Err(error) = fs::rename(&path, &aside) {
+                log::error!("cannot move the damaged entity file aside: {error}");
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -666,10 +729,12 @@ impl SavesV774 {
         let meta = read_meta(&dir)?;
         let chunks = read_chunks(&dir, &blocks)?;
         let lock = SaveLock::acquire(&dir)?;
+        let item_entities = load_item_entities(&dir);
         Ok(SaveTarget {
             dir,
             meta,
             chunks,
+            item_entities,
             blocks,
             items,
             _lock: lock,
@@ -777,6 +842,66 @@ pub fn write_player(dir: &Path, uuid: u128, data: &PlayerDataV774) -> Result<(),
     let bytes = serde_json::to_vec(data)
         .map_err(|_| SaveError::damaged("player file", "it cannot be written"))?;
     write_atomic(&player_path(dir, uuid), &bytes, "player file")
+}
+
+pub fn read_item_entities(dir: &Path) -> Result<Vec<SavedItemEntityV774>, SaveError> {
+    const WHAT: &str = "entity file";
+    let file = match fs::File::open(dir.join(ENTITY_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(SaveError::io(WHAT)(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_ENTITY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(SaveError::io(WHAT))?;
+    if bytes.len() as u64 > MAX_ENTITY_BYTES {
+        return Err(SaveError::damaged(WHAT, "it is too large"));
+    }
+    #[derive(Deserialize)]
+    struct Header {
+        format: u32,
+    }
+    let header: Header = serde_json::from_slice(&bytes)
+        .map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if header.format > ENTITY_FORMAT {
+        return Err(SaveError::Newer {
+            what: WHAT,
+            found: header.format,
+        });
+    }
+    if header.format != ENTITY_FORMAT {
+        return Err(SaveError::Unknown {
+            what: WHAT,
+            found: header.format,
+        });
+    }
+    let file: EntityFileV774 = serde_json::from_slice(&bytes)
+        .map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if file.items.len() > MAX_SAVED_ITEM_ENTITIES {
+        return Err(SaveError::damaged(WHAT, "too many items"));
+    }
+    let mut items = file.items;
+    items.retain(SavedItemEntityV774::is_valid);
+    Ok(items)
+}
+
+pub fn write_item_entities(dir: &Path, items: &[SavedItemEntityV774]) -> Result<(), SaveError> {
+    let path = dir.join(ENTITY_FILE);
+    if items.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(SaveError::io("entity file")(error))
+            }
+            _ => Ok(()),
+        };
+    }
+    let bytes = serde_json::to_vec(&EntityFileV774 {
+        format: ENTITY_FORMAT,
+        items: items.to_vec(),
+    })
+    .map_err(|_| SaveError::damaged("entity file", "it cannot be written"))?;
+    write_atomic(&path, &bytes, "entity file")
 }
 
 pub fn read_chunks(dir: &Path, registry: &BlockRegistry) -> Result<ChunkStoreV774, SaveError> {
@@ -1296,5 +1421,60 @@ mod tests {
         write_chunks(&dir, &ChunkStoreV774::default(), &registry).expect("clear");
         assert!(read_chunks(&dir, &registry).expect("gone").is_empty());
         assert!(!dir.join("chunks.bin").exists());
+    }
+
+    fn dropped(item: &str, count: i64) -> SavedItemEntityV774 {
+        SavedItemEntityV774 {
+            position: [1.5, -60.0, -2.25],
+            velocity: [0.0, -0.04, 0.1],
+            age: 120,
+            pickup_delay: 10,
+            stack: SavedItemV774 {
+                item: item.into(),
+                count,
+                patch: ItemPatch::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn item_entities_round_trip_and_an_empty_list_removes_the_file() {
+        let (_temp, saves) = saves();
+        let dir = saves.dir("w").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_item_entities(&dir).unwrap(), Vec::new());
+        let items = vec![dropped("minecraft:dirt", 3), dropped("minecraft:stone", 64)];
+        write_item_entities(&dir, &items).unwrap();
+        assert_eq!(read_item_entities(&dir).unwrap(), items);
+        write_item_entities(&dir, &[]).unwrap();
+        assert!(!dir.join(ENTITY_FILE).exists());
+        write_item_entities(&dir, &[]).unwrap();
+    }
+
+    #[test]
+    fn damaged_and_newer_entity_files_are_errors_and_bad_items_are_dropped() {
+        let (_temp, saves) = saves();
+        let dir = saves.dir("w").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(ENTITY_FILE);
+        fs::write(&path, b"{ not json").unwrap();
+        assert!(read_item_entities(&dir).is_err());
+        fs::write(&path, br#"{"format": 9, "items": []}"#).unwrap();
+        assert!(matches!(
+            read_item_entities(&dir),
+            Err(SaveError::Newer { .. })
+        ));
+        let mut far = dropped("minecraft:dirt", 1);
+        far.position[0] = f64::MAX;
+        let mut huge = dropped("minecraft:dirt", 1);
+        huge.stack.count = 500;
+        let good = dropped("minecraft:dirt", 2);
+        let bytes = serde_json::to_vec(&EntityFileV774 {
+            format: ENTITY_FORMAT,
+            items: vec![far, huge, good.clone()],
+        })
+        .unwrap();
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(read_item_entities(&dir).unwrap(), vec![good]);
     }
 }
