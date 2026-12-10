@@ -3734,8 +3734,10 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if !matches!(self.page, Page::Mods | Page::Peakstone | Page::Store | Page::Settings)
-            || self.nick_edit.is_some()
+        if !matches!(
+            self.page,
+            Page::Mods | Page::Peakstone | Page::Store | Page::Settings
+        ) || self.nick_edit.is_some()
             || self.profiles.editing()
             || self.capture.is_some()
         {

@@ -8485,7 +8485,11 @@ impl App {
                     &self.item_icons,
                     &self.lang,
                     &self.world.effects,
-                    self.mods.active(mako_mods::POTION_STATUS) && self.mods.config.flag(mako_mods::POTION_STATUS, "center_inventory"),
+                    self.mods.active(mako_mods::POTION_STATUS)
+                        && self
+                            .mods
+                            .config
+                            .flag(mako_mods::POTION_STATUS, "center_inventory"),
                 );
                 self.screenshot_panel.draw(
                     ui,

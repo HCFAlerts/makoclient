@@ -971,8 +971,8 @@ fn tab_list(p: &mut Painter, mods: &Mods) {
         .map(|(name, _, _)| p.width(name))
         .fold(0.0, f32::max);
     let head_w = if heads { 10.0 } else { 0.0 };
-    let list_w = ((name_w + ping_w + head_w + 6.0) * k)
-        .max(header.map_or(0.0, |t| p.width(t) * k) + 4.0);
+    let list_w =
+        ((name_w + ping_w + head_w + 6.0) * k).max(header.map_or(0.0, |t| p.width(t) * k) + 4.0);
     let row_h = 9.0 * k;
     let extra = |text: Option<&str>| if text.is_some() { row_h + 2.0 } else { 0.0 };
     let total = extra(header) + row_h * players.len() as f32 + extra(footer) + 2.0;

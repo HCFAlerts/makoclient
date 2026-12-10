@@ -648,7 +648,8 @@ impl ContainerUi {
             return None;
         }
         let mut preview = None;
-        self.session.set_effects_shown(!effects.is_empty() && !center_inventory);
+        self.session
+            .set_effects_shown(!effects.is_empty() && !center_inventory);
         self.session.set_screen_size(w as i32, h as i32);
         ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
         let window = self.session.window();

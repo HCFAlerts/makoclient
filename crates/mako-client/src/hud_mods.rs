@@ -333,7 +333,6 @@ impl Painter<'_, '_> {
         }
         size
     }
-
 }
 
 fn rgba_color(rgba: u32) -> Color {
