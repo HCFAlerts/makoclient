@@ -4,6 +4,7 @@ use mako_physics_v774::{
     movement_flags, raycast_block, view_vector,
 };
 use mako_protocol::v774::PlaySender;
+use mako_protocol::v774::entities::serverbound::PlayerCommand;
 use mako_protocol::v774::hud::clientbound::PlayerRotation;
 use mako_protocol::v774::play::clientbound::{SetExperience, SetHealth, SyncPosition};
 use mako_protocol::v774::play::serverbound::{
@@ -14,12 +15,14 @@ use mako_protocol::v774::session::PlayEvent;
 const TICK_SECONDS: f32 = 0.05;
 const MAX_TICKS_PER_FRAME: u32 = 5;
 const FLY_TOGGLE_TICKS: u8 = 7;
-const DEGREES_PER_PIXEL: f32 = 0.15 * 0.512;
 const MAX_PITCH_DEGREES: f32 = 90.0;
 const ABILITY_INVULNERABLE: i8 = 1 << 0;
 const ABILITY_FLYING: i8 = 1 << 1;
 const ABILITY_MAY_FLY: i8 = 1 << 2;
 const ABILITY_INSTABUILD: i8 = 1 << 3;
+// Player Command actions since 1.21.6 (sneaking moved into Player Input).
+const COMMAND_START_SPRINTING: i32 = 1;
+const COMMAND_STOP_SPRINTING: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outgoing {
@@ -29,6 +32,7 @@ pub enum Outgoing {
     TickEnd(ClientTickEnd),
     Interact(InteractionPacket),
     Command(ClientCommand),
+    PlayerCommand(PlayerCommand),
 }
 
 impl Outgoing {
@@ -47,6 +51,7 @@ impl Outgoing {
             Self::Interact(InteractionPacket::UseItem(packet)) => sender.send(packet),
             Self::Interact(InteractionPacket::HeldSlot(packet)) => sender.send(packet),
             Self::Command(packet) => sender.send(packet),
+            Self::PlayerCommand(packet) => sender.send(packet),
         }
     }
 }
@@ -74,6 +79,7 @@ pub struct LocalPlayer {
     dead: bool,
     game_mode: i8,
     hardcore: bool,
+    sent_sprinting: bool,
 }
 
 impl LocalPlayer {
@@ -94,6 +100,7 @@ impl LocalPlayer {
             dead: false,
             game_mode: 0,
             hardcore: false,
+            sent_sprinting: false,
         }
     }
 
@@ -135,10 +142,19 @@ impl LocalPlayer {
         )
     }
 
-    pub fn turn(&mut self, dx: f32, dy: f32) {
-        self.player.yaw += dx * DEGREES_PER_PIXEL;
-        self.player.pitch = (self.player.pitch + dy * DEGREES_PER_PIXEL)
-            .clamp(-MAX_PITCH_DEGREES, MAX_PITCH_DEGREES);
+    /// Turns by whole degrees; the caller applies mouse sensitivity.
+    pub fn turn(&mut self, yaw: f32, pitch: f32) {
+        self.player.yaw += yaw;
+        self.player.pitch =
+            (self.player.pitch + pitch).clamp(-MAX_PITCH_DEGREES, MAX_PITCH_DEGREES);
+    }
+
+    pub fn sprinting(&self) -> bool {
+        self.player.sprinting
+    }
+
+    pub fn flying(&self) -> bool {
+        self.player.abilities.flying
     }
 
     pub fn apply_position(&mut self, sync: &SyncPosition, out: &mut Vec<Outgoing>) {
@@ -357,6 +373,20 @@ impl LocalPlayer {
         let tick = self.player.tick(input, world);
         if let Some(packet) = tick.input_packet {
             out.push(Outgoing::Input(packet));
+        }
+        // Vanilla reports a sprint change with a Player Command right before
+        // the movement packet of the same tick.
+        if self.player.sprinting != self.sent_sprinting {
+            self.sent_sprinting = self.player.sprinting;
+            out.push(Outgoing::PlayerCommand(PlayerCommand {
+                entity_id: self.entity_id,
+                action: if self.player.sprinting {
+                    COMMAND_START_SPRINTING
+                } else {
+                    COMMAND_STOP_SPRINTING
+                },
+                jump_boost: 0,
+            }));
         }
         if let Some(packet) = tick.move_packet {
             out.push(Outgoing::Move(packet));

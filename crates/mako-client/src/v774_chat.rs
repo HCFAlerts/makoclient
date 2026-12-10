@@ -581,6 +581,18 @@ impl ChatOverlay {
         }
     }
 
+    /// A line from the client itself (screenshot saved and the like), in white.
+    pub fn local_message(&mut self, text: &str, now: Instant) {
+        self.push(
+            vec![FlatSpan {
+                text: text.to_string(),
+                color: 0xffffff,
+                bold: false,
+            }],
+            now,
+        );
+    }
+
     pub fn player_chat(&mut self, chat: &PlayerChat, now: Instant) {
         if chat.filter_mask == FilterMask::FullyFiltered {
             return;

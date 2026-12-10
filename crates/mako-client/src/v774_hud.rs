@@ -383,14 +383,14 @@ const ARMOR_FULL: Sprite = Sprite::new(
 );
 
 const XP_BACKGROUND: Sprite = Sprite::new(
-    "assets/minecraft/textures/gui/sprites/hud/experience_bar/background.png",
+    "assets/minecraft/textures/gui/sprites/hud/experience_bar_background.png",
     0,
     64,
     182,
     5,
 );
 const XP_PROGRESS: Sprite = Sprite::new(
-    "assets/minecraft/textures/gui/sprites/hud/experience_bar/progress.png",
+    "assets/minecraft/textures/gui/sprites/hud/experience_bar_progress.png",
     0,
     70,
     182,
