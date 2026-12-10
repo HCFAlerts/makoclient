@@ -259,9 +259,7 @@ mod tests {
             if let Some(keys) = signing.poll(now, false) {
                 return Some(keys);
             }
-            if signing.pending.is_none() {
-                return None;
-            }
+            signing.pending.as_ref()?;
             std::thread::sleep(Duration::from_millis(5));
         }
         None
