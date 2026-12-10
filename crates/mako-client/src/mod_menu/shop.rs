@@ -552,7 +552,7 @@ impl ModMenu {
         ];
         for (n, label) in names.into_iter().enumerate() {
             let cell = Rect::new(row.x + n as f32 * (cell_w + gap), row.y, cell_w, row.h);
-            let live = n < 2;
+            let live = n == 0 || (n == 1 && !hats.is_empty());
             let hit = Hit::StoreTab(if n == 0 { 1 } else { 4 });
             let hot = live && self.is_hovered(hit);
             let fill = if hot { glass(true) } else { glass(false) };
@@ -567,6 +567,8 @@ impl ModMenu {
                 if let Some(hat) = hats.first() {
                     let key = hat.item.clone();
                     self.hat_thumb(ui, &key, pic, view, (2.2, false), gui_scale);
+                } else {
+                    category_icon(ui, 2, (pic.x + pic.w / 2.0, pic.y + 14.0), 8.0, dim);
                 }
             } else {
                 let kind = SOON[n - 2].1;
@@ -585,7 +587,7 @@ impl ModMenu {
             );
             let count = match n {
                 0 => items.len().to_string(),
-                1 => hats.len().to_string(),
+                1 if live => hats.len().to_string(),
                 _ => "Soon".to_string(),
             };
             let sub = if live {
