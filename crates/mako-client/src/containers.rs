@@ -621,9 +621,10 @@ impl ContainerUi {
         icons: &ItemIcons,
         lang: &Translations,
         effects: &Effects,
+        center_inventory: bool,
     ) -> Option<PlayerPreview> {
         self.tooltip_scroll.begin_frame();
-        let preview = self.draw_screen(ui, font, inv, icons, lang, effects);
+        let preview = self.draw_screen(ui, font, inv, icons, lang, effects, center_inventory);
         self.tooltip_scroll.end_frame();
         preview
     }
@@ -636,6 +637,7 @@ impl ContainerUi {
         icons: &ItemIcons,
         lang: &Translations,
         effects: &Effects,
+        center_inventory: bool,
     ) -> Option<PlayerPreview> {
         let (w, h) = ui.size();
         self.screen = (w as i32, h as i32);
@@ -646,7 +648,7 @@ impl ContainerUi {
             return None;
         }
         let mut preview = None;
-        self.session.set_effects_shown(!effects.is_empty());
+        self.session.set_effects_shown(!effects.is_empty() && !center_inventory);
         self.session.set_screen_size(w as i32, h as i32);
         ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
         let window = self.session.window();

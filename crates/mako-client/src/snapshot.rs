@@ -4201,7 +4201,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         icons.set_needles(0.25, 0.5);
     }
     containers.settle_book(7);
-    let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
+    let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects, false);
     #[cfg(feature = "dev")]
     if let Some(menu) = pack_menu {
         menu.draw(ui, &font, &lang);
