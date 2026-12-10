@@ -132,7 +132,6 @@ use crate::widgets::Rect;
 use mako_import::HintState;
 
 const TITLE: &str = "Mako Client";
-const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
@@ -336,7 +335,7 @@ pub struct App {
     launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
-    connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
+    connecting: Option<Receiver<Result<NetSession>>>,
     waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
@@ -1702,11 +1701,15 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
-    fn start_connect(&mut self, mut target: Target) {
+    fn connect_target(&self, mut target: Target) -> Target {
         target.view_distance = Some(self.game_options.render_distance);
         target.client_settings = Some(self.client_settings());
         target.record_packets = self.options.record_packets || self.game_options.record_packets;
-        let target = target.with_session(self.options.session.clone());
+        target.with_session(self.options.session.clone())
+    }
+
+    fn start_connect(&mut self, target: Target) {
+        let target = self.connect_target(target);
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();
@@ -1714,11 +1717,11 @@ impl App {
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
-        self.connecting = Some((Instant::now(), receiver));
+        self.connecting = Some(receiver);
     }
 
     fn poll_connect(&mut self) {
-        let Some((started, receiver)) = &self.connecting else {
+        let Some(receiver) = &self.connecting else {
             return;
         };
         match receiver.try_recv() {
@@ -1756,15 +1759,6 @@ impl App {
                 self.menu.page = Page::Disconnected {
                     kind: DisconnectKind::Failed,
                     reason,
-                };
-            }
-            Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
-                self.connecting = None;
-                log::info!("connection attempt timed out");
-                self.menu.page = Page::Disconnected {
-                    kind: DisconnectKind::Failed,
-                    reason: "The server took too long to answer. Check the address and try again."
-                        .into(),
                 };
             }
             Err(TryRecvError::Empty) => {}
@@ -7856,16 +7850,6 @@ impl App {
                     reason,
                 });
             }
-            if self
-                .waiting_for_spawn
-                .is_some_and(|started| started.elapsed() >= JOIN_STAGE_TIMEOUT)
-            {
-                log::info!("server did not send a spawn position");
-                self.leave_game(Page::Disconnected {
-                    kind: DisconnectKind::Lost,
-                    reason: "The server logged you in but did not send a spawn position.".into(),
-                });
-            }
         } else {
             self.menu.poll(now);
             self.poll_connect();
@@ -9180,8 +9164,10 @@ impl ApplicationHandler for App {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 let text = line.text();
-                                self.chat_history.push(&text);
-                                self.send_typed_chat(&text);
+                                if let Some(text) = outgoing_chat(&text) {
+                                    self.chat_history.push(text);
+                                    self.send_typed_chat(text);
+                                }
                                 self.open_screen(Screen::Playing);
                             }
                             KeyCode::Tab => self.tab_complete_chat(line),
@@ -9828,12 +9814,25 @@ fn resting_floor(pos: Vec3, block: impl Fn(i32, i32, i32) -> BlockState) -> Vec3
     }
 }
 
+fn outgoing_chat(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn chat_is_trimmed_and_blank_chat_is_not_sent() {
+        assert_eq!(outgoing_chat("  hello there \t"), Some("hello there"));
+        assert_eq!(outgoing_chat("   "), None);
+        assert_eq!(outgoing_chat(""), None);
+        assert_eq!(outgoing_chat("/msg a b"), Some("/msg a b"));
+    }
 
     #[test]
     fn resting_items_sit_on_the_visible_top_of_soul_sand() {
@@ -10041,6 +10040,40 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn the_next_join_uses_the_account_picked_in_game() {
+        let mut app = zoom_app();
+        app.in_game = false;
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            name: "Main".into(),
+            access_token: mako_auth::Secret::new("SECRET-VALUE".into()),
+        });
+        let picked = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Alt".into(),
+            access_token: mako_auth::Secret::new("OTHER-SECRET".into()),
+        };
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: picked.clone(),
+            },
+        ));
+        app.poll_launcher();
+
+        let target = app.connect_target(Target::parse("example.org", "Main").unwrap());
+        assert_eq!(target.name, "Alt");
+        let session = target.session.expect("the join has no session");
+        assert!(
+            session.uuid == picked.uuid
+                && session.name == picked.name
+                && session.access_token.expose() == "OTHER-SECRET",
+            "the join does not use the account picked in game"
+        );
     }
 
     #[test]
