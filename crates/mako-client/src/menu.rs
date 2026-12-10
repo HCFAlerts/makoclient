@@ -3917,11 +3917,11 @@ mod tests {
     fn the_ping_icon_tooltip_names_the_out_of_date_side() {
         let online = |protocol| Ping::Online {
             motd: Vec::new(),
-            online: 1,
-            max: 2,
-            millis: 23,
-            version: "x".into(),
-            protocol,
+            online: Some(1),
+            max: Some(2),
+            millis: Some(23),
+            version: Some("x".into()),
+            protocol: Some(protocol),
             favicon: None,
         };
         let ours = mako_protocol::PROTOCOL_VERSION;

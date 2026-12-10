@@ -146,8 +146,8 @@ fn the_server_list_ping_works() {
         mako_protocol::ProtocolVersion::V1_21_11,
     )
     .unwrap();
-    assert_eq!(status.version.map(|v| v.protocol), Some(774));
-    assert_eq!(status.players.map(|p| p.online), Some(0));
+    assert_eq!(status.version.as_ref().map(|v| v.protocol), Some(774));
+    assert_eq!(status.players.as_ref().map(|p| p.online), Some(0));
     assert_eq!(status.motd(), "Mako Client");
 }
 
