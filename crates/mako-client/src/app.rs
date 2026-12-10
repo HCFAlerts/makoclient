@@ -5185,6 +5185,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps: (0, 0),
             keys,
@@ -8382,6 +8383,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps,
             keys,

@@ -619,6 +619,18 @@ impl Menu {
         self.reconnect_allowed && self.last_server.is_some()
     }
 
+    pub fn connected_icon_slot(&mut self) -> Option<u16> {
+        let address = self.last_server.as_deref()?;
+        let target = crate::net::Target::parse(address, "").ok()?;
+        let icon = self.servers.iter().find_map(|entry| {
+            let saved = crate::net::Target::parse(&entry.address, "").ok()?;
+            (saved.host.eq_ignore_ascii_case(&target.host) && saved.port == target.port)
+                .then(|| entry.icon.clone())
+                .flatten()
+        })?;
+        self.icons.resolve(&icon)
+    }
+
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
         let target = self.target(&address)?;
         self.set_connected_server(&address);

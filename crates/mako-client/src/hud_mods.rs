@@ -88,6 +88,7 @@ pub struct HudFrame<'a> {
     pub ender_pearl: Option<u32>,
     pub golden_apple: Option<u32>,
     pub server: Option<&'a str>,
+    pub server_icon: Option<u16>,
     pub memory: Option<u64>,
     pub cps: (usize, usize),
     pub keys: Keys,
@@ -317,6 +318,22 @@ impl Painter<'_, '_> {
             );
         }
     }
+
+    fn server_icon(&mut self, x: f32, y: f32, size: f32, slot: u16) -> f32 {
+        self.grow(x + size, y + size);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.icon(
+                self.origin.0 + x,
+                self.origin.1 + y,
+                size,
+                size,
+                slot,
+                rgb(WHITE),
+            );
+        }
+        size
+    }
+
 }
 
 fn rgba_color(rgba: u32) -> Color {
@@ -709,13 +726,32 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             }
         }
         mako_mods::SERVER_ADDRESS => {
-            let text = match frame.server {
+            let server = match frame.server {
                 Some(server) => server,
                 None if config.flag(id, "singleplayer") => "Singleplayer",
                 None if frame.sample => "example.com:25565",
                 None => return None,
             };
-            p.text(0.0, 0.0, text, p.ink);
+            let text = if config.flag(id, "hide_port") {
+                server_without_port(server)
+            } else {
+                server
+            };
+            let x = if config.flag(id, "show_logo") {
+                if let Some(slot) = frame.server_icon {
+                    p.server_icon(0.0, 0.0, 12.0, slot) + 3.0
+                } else if frame.sample {
+                    p.rect(Rect::new(0.0, 0.0, 12.0, 12.0), rgba(0x243447, 1.0), 1.5);
+                    p.rect(Rect::new(3.0, 3.0, 6.0, 6.0), rgb(0x55aaff), 0.0);
+                    15.0
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let y = if x > 0.0 { (12.0 - TEXT_H) / 2.0 } else { 0.0 };
+            p.text(x, y, text, p.ink);
         }
         mako_mods::MEMORY => {
             let mut buffer = itoa::Buffer::new();
@@ -1101,6 +1137,17 @@ pub fn pack_lines<'a>(
         .chain(packs.iter().map(String::as_str))
         .chain(std::iter::once("Default"))
         .take(rows.max(1))
+}
+
+pub fn server_without_port(address: &str) -> &str {
+    let Some((host, port)) = address.rsplit_once(':') else {
+        return address;
+    };
+    if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) {
+        host
+    } else {
+        address
+    }
 }
 
 pub fn hud_ids() -> impl Iterator<Item = &'static str> {
@@ -1548,6 +1595,7 @@ mod tests {
             ender_pearl: None,
             golden_apple: None,
             server: None,
+            server_icon: None,
             memory: None,
             cps: (3, 1),
             keys: Keys::default(),

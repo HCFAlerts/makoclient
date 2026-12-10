@@ -6925,6 +6925,7 @@ mod tests {
                 ender_pearl: None,
                 golden_apple: None,
                 server: None,
+                server_icon: None,
                 memory: None,
                 cps: (0, 0),
                 keys: Keys::default(),
