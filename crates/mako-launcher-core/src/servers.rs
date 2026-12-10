@@ -205,7 +205,9 @@ pub fn ping(address: &str) -> Result<Reach> {
         bail!("invalid server address");
     }
     let (host, port) = split(address)?;
-    let status = mako_protocol::status::ping(host, port, PING_TIMEOUT)
+    let explicit = address.contains(':');
+    let endpoint = mako_protocol::resolve::resolve(host, explicit.then_some(port));
+    let status = mako_protocol::status::ping(&endpoint.host, endpoint.port, PING_TIMEOUT)
         .with_context(|| format!("{address} did not answer"))?;
     Ok(Reach {
         online: status.players.online,
