@@ -248,6 +248,7 @@ fn banner_parts() -> Vec<Part> {
     ]
 }
 
+#[cfg(test)]
 fn block_display() -> Value {
     json!({})
 }
