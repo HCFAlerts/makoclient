@@ -154,6 +154,7 @@ public final class Oracle {
 	private boolean capturing;
 	private final List<Entity> targets = new ArrayList<>();
 	private Entity mounted;
+	private Map<String, Object> attachRecord;
 	private final List<Integer> spawnedEntities = new ArrayList<>();
 	private List<Map<String, Object>> boxes;
 	private boolean combat;
@@ -885,6 +886,9 @@ public final class Oracle {
 					player.startRiding(boat);
 				});
 			}
+			if (event.dismount != null) {
+				server.submit(() -> serverPlayer(mc).startRiding(null));
+			}
 			if (event.gamemode != null) {
 				LevelInfo.GameMode mode = LevelInfo.GameMode.byName(event.gamemode);
 				abilitiesTouched = true;
@@ -1444,6 +1448,46 @@ public final class Oracle {
 		r.put("id", id);
 		r.put("wire", packetWire(packet));
 		received.add(r);
+	}
+
+	public void receivedAttach(Packet<?> packet) {
+		int before = received.size();
+		receivedWire(0x1B, packet);
+		if (received.size() == before) {
+			return;
+		}
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc.player == null) {
+			return;
+		}
+		attachRecord = received.get(before);
+		attachRecord.put("player_before", positionBits(mc.player));
+		Entity vehicle = mc.player.vehicle;
+		if (vehicle != null) {
+			Map<String, Object> v = positionBits(vehicle);
+			v.put("min_y", bits(vehicle.getBoundingBox().minY));
+			v.put("height", Integer.toHexString(Float.floatToRawIntBits(vehicle.height)));
+			attachRecord.put("vehicle", v);
+		}
+	}
+
+	public void afterAttach() {
+		if (attachRecord == null) {
+			return;
+		}
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc.player != null) {
+			attachRecord.put("player_after", positionBits(mc.player));
+		}
+		attachRecord = null;
+	}
+
+	private static Map<String, Object> positionBits(Entity e) {
+		Map<String, Object> p = new LinkedHashMap<>();
+		p.put("x", bits(e.x));
+		p.put("y", bits(e.y));
+		p.put("z", bits(e.z));
+		return p;
 	}
 
 	public void afterTeleport() {
