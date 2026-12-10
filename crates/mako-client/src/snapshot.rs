@@ -978,8 +978,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
         "peakstone-catalog" => Some(ModPage::Peakstone),
-        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
-        | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-hover"
+        | "mods-server" | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -3978,6 +3978,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         if let Some((x, y)) = scene.cursor {
             menu.cursor(x * scale, y * scale, view, mods, &frame);
+        } else if scene.name == Some("mods-hover") {
+            menu.cursor(width as f32 * 0.5, height as f32 * 0.5, view, mods, &frame);
         }
         if scene.name == Some("hud-editor-sakura") {
             let editing = HudFrame {

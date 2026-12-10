@@ -159,6 +159,40 @@ const EARN: [(&str, &str); 5] = [
     ),
 ];
 
+pub(super) fn faint_corner_edge(ui: &mut Ui, rect: Rect, color: Color, inset: f32) {
+    const STEPS: usize = 8;
+    const REACH: f32 = 0.35;
+    const WIDTH: f32 = 0.6;
+    let along_x = (rect.w - 2.0 * inset) * REACH;
+    let along_y = (rect.h - 2.0 * inset) * REACH;
+    for step in 0..STEPS {
+        let t = step as f32 / STEPS as f32;
+        let c = alpha(color, 1.0 - t);
+        let dx = along_x / STEPS as f32;
+        let dy = along_y / STEPS as f32;
+        let ox = inset + t * along_x;
+        let oy = inset + t * along_y;
+        ui.rect(rect.x + ox, rect.y, dx, WIDTH, c, 0.0);
+        ui.rect(rect.x, rect.y + oy, WIDTH, dy, c, 0.0);
+        ui.rect(
+            rect.x + rect.w - ox - dx,
+            rect.y + rect.h - WIDTH,
+            dx,
+            WIDTH,
+            c,
+            0.0,
+        );
+        ui.rect(
+            rect.x + rect.w - WIDTH,
+            rect.y + rect.h - oy - dy,
+            WIDTH,
+            dy,
+            c,
+            0.0,
+        );
+    }
+}
+
 pub(super) fn corner_accents(ui: &mut Ui, rect: Rect, color: Color) {
     let rect = Rect::new(
         rect.x + CORNER_INSET,
