@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -12,6 +13,8 @@ use mako_protocol::v774::entities::clientbound::{
 };
 use mako_protocol::v774::entities::serverbound::PlayerCommand;
 use mako_protocol::v774::hud::clientbound::PlayerRotation;
+use mako_protocol::v774::metadata::EntityDataValue;
+use mako_protocol::v774::metadata::clientbound::SetEntityData;
 use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::{SetExperience, SetHealth, SyncPosition};
 use mako_protocol::v774::play::serverbound::{
@@ -35,6 +38,25 @@ const ABILITY_INSTABUILD: i8 = 1 << 3;
 // Player Command actions since 1.21.6 (sneaking moved into Player Input).
 const COMMAND_START_SPRINTING: i32 = 1;
 const COMMAND_STOP_SPRINTING: i32 = 2;
+// Entity data indices of the player's own entity (Entity, then Player).
+const METADATA_AIR_SUPPLY: u8 = 1;
+const METADATA_FROZEN_TICKS: u8 = 7;
+const METADATA_ADDITIONAL_HEARTS: u8 = 15;
+pub const MAX_AIR_SUPPLY: i32 = 300;
+const DEFAULT_MAX_HEALTH: f32 = 20.0;
+const EFFECT_FLAG_AMBIENT: u8 = 0x01;
+const EFFECT_FLAG_ICON: u8 = 0x04;
+const EFFECT_INFINITE: i32 = -1;
+
+/// A mob effect on the local player as the Update Mob Effect packet describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveEffect {
+    pub amplifier: i32,
+    /// Ticks left, counted down by the client; -1 never runs out.
+    pub duration: i32,
+    pub ambient: bool,
+    pub show_icon: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outgoing {
@@ -197,6 +219,13 @@ pub struct LocalPlayer {
     dig_data: Arc<DigData>,
     dig_state: DigState,
     dig_effects: DigEffects,
+    armor: f32,
+    max_health: f32,
+    absorption: f32,
+    air: i32,
+    frozen_ticks: i32,
+    eyes_in_water: bool,
+    status: BTreeMap<i32, ActiveEffect>,
 }
 
 impl LocalPlayer {
@@ -221,6 +250,13 @@ impl LocalPlayer {
             dig_data: DigData::shared(),
             dig_state: DigState::default(),
             dig_effects: DigEffects::default(),
+            armor: 0.0,
+            max_health: DEFAULT_MAX_HEALTH,
+            absorption: 0.0,
+            air: MAX_AIR_SUPPLY,
+            frozen_ticks: 0,
+            eyes_in_water: false,
+            status: BTreeMap::new(),
         }
     }
 
@@ -358,6 +394,43 @@ impl LocalPlayer {
         self.xp_level = packet.level.max(0);
     }
 
+    /// The armor points shown in the HUD: the minecraft:armor attribute, rounded down.
+    pub fn armor_points(&self) -> i32 {
+        self.armor.floor().max(0.0) as i32
+    }
+
+    /// The absorption hearts from entity data, in points, rounded up.
+    pub fn absorption_points(&self) -> i32 {
+        self.absorption.ceil().max(0.0) as i32
+    }
+
+    pub fn air_supply(&self) -> i32 {
+        self.air
+    }
+
+    pub fn frozen_ticks(&self) -> i32 {
+        self.frozen_ticks
+    }
+
+    pub fn eyes_in_water(&self) -> bool {
+        self.eyes_in_water
+    }
+
+    pub fn max_health(&self) -> f32 {
+        self.max_health
+    }
+
+    /// Active mob effects by registry name, in id order.
+    pub fn status_effects(&self) -> impl Iterator<Item = (&str, ActiveEffect)> + '_ {
+        self.status
+            .iter()
+            .filter_map(|(id, effect)| Some((self.dig_data.effects.name(*id)?, *effect)))
+    }
+
+    pub fn has_effect(&self, name: &str) -> bool {
+        self.status_effects().any(|(effect, _)| effect == name)
+    }
+
     pub fn xp_progress(&self) -> f32 {
         self.xp_progress
     }
@@ -406,6 +479,9 @@ impl LocalPlayer {
             PlayEvent::RemoveMobEffect(packet) if packet.entity_id == self.entity_id => {
                 self.remove_effect(packet)
             }
+            PlayEvent::SetEntityData(packet) if packet.entity_id == self.entity_id => {
+                self.apply_metadata(packet)
+            }
             _ => return false,
         }
         true
@@ -426,10 +502,25 @@ impl LocalPlayer {
             }
             .value() as f32;
             match name {
+                "minecraft:armor" => self.armor = value,
+                "minecraft:max_health" => self.max_health = value,
                 "minecraft:block_break_speed" => self.dig_state.block_break_speed = value,
                 "minecraft:mining_efficiency" => self.dig_state.mining_efficiency = value,
                 "minecraft:submerged_mining_speed" => {
                     self.dig_state.submerged_mining_speed = value;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_metadata(&mut self, packet: &SetEntityData) {
+        for entry in &packet.entries {
+            match (entry.index, &entry.value) {
+                (METADATA_AIR_SUPPLY, EntityDataValue::Int(air)) => self.air = *air,
+                (METADATA_FROZEN_TICKS, EntityDataValue::Int(ticks)) => self.frozen_ticks = *ticks,
+                (METADATA_ADDITIONAL_HEARTS, EntityDataValue::Float(hearts)) => {
+                    self.absorption = *hearts;
                 }
                 _ => {}
             }
@@ -450,14 +541,44 @@ impl LocalPlayer {
             .amplifier
             .saturating_add(1)
             .clamp(0, i32::from(u8::MAX)) as u8;
+        self.status.insert(
+            packet.effect_id,
+            ActiveEffect {
+                amplifier: packet.amplifier,
+                duration: packet.duration,
+                ambient: packet.flags & EFFECT_FLAG_AMBIENT != 0,
+                show_icon: packet.flags & EFFECT_FLAG_ICON != 0,
+            },
+        );
         if let Some(slot) = self.effect_slot(packet.effect_id) {
             *slot = level;
         }
     }
 
     fn remove_effect(&mut self, packet: &RemoveMobEffect) {
-        if let Some(slot) = self.effect_slot(packet.effect_id) {
+        self.drop_effect(packet.effect_id);
+    }
+
+    fn drop_effect(&mut self, effect_id: i32) {
+        self.status.remove(&effect_id);
+        if let Some(slot) = self.effect_slot(effect_id) {
             *slot = 0;
+        }
+    }
+
+    fn expire_effects(&mut self) {
+        let mut expired = Vec::new();
+        for (id, effect) in &mut self.status {
+            if effect.duration == EFFECT_INFINITE {
+                continue;
+            }
+            effect.duration -= 1;
+            if effect.duration <= 0 {
+                expired.push(*id);
+            }
+        }
+        for id in expired {
+            self.drop_effect(id);
         }
     }
 
@@ -594,6 +715,7 @@ impl LocalPlayer {
         if !self.positioned {
             return;
         }
+        self.eyes_in_water = self.eye_in_water(world);
         // While dead the keyboard belongs to the death screen: movement input
         // reads as zero and the body stays where it died. The physics tick
         // and its packets keep their usual cadence; the server ignores them.
@@ -610,6 +732,7 @@ impl LocalPlayer {
     }
 
     fn tick(&mut self, input: Input, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
+        self.expire_effects();
         self.previous = self.player.position;
         self.update_flight(input, out);
         let tick = self.player.tick(input, world);
@@ -1068,11 +1191,18 @@ mod tests {
             }"##,
         )
         .unwrap();
-        let attributes = ReportNames::from_names(["minecraft:block_break_speed"]);
+        let attributes = ReportNames::from_names([
+            "minecraft:block_break_speed",
+            "minecraft:armor",
+            "minecraft:max_health",
+        ]);
         let effects = ReportNames::from_names([
             "minecraft:speed",
             "minecraft:haste",
             "minecraft:mining_fatigue",
+            "minecraft:poison",
+            "minecraft:wither",
+            "minecraft:hunger",
         ]);
         Arc::new(DigData::new(&items, attributes, effects))
     }
@@ -1132,6 +1262,165 @@ mod tests {
         };
         assert!(local.apply_event(&PlayEvent::Attributes(slow), &mut out));
         assert_eq!(dig_until_stop(&mut local), ticks_for(0.5 / 2.0 / 30.0));
+    }
+
+    fn effect_packet(effect_id: i32, duration: i32, flags: u8) -> UpdateMobEffect {
+        UpdateMobEffect {
+            entity_id: 5,
+            effect_id,
+            amplifier: 1,
+            duration,
+            flags,
+        }
+    }
+
+    fn hud_state() -> LocalPlayer {
+        let mut local = settled();
+        local.dig_data = dig_data();
+        local
+    }
+
+    #[test]
+    fn armor_and_max_health_come_from_the_attributes_packet() {
+        use mako_protocol::v774::entities::clientbound::EntityAttribute;
+        let mut local = hud_state();
+        assert_eq!(local.armor_points(), 0);
+        assert_eq!(local.max_health(), 20.0);
+        let mut out = Vec::new();
+        let packet = UpdateAttributes {
+            entity_id: 5,
+            attributes: vec![
+                EntityAttribute {
+                    id: 1,
+                    base: 11.6,
+                    modifiers: Vec::new(),
+                },
+                EntityAttribute {
+                    id: 2,
+                    base: 30.0,
+                    modifiers: Vec::new(),
+                },
+            ],
+        };
+        assert!(local.apply_event(&PlayEvent::Attributes(packet.clone()), &mut out));
+        assert_eq!(local.armor_points(), 11);
+        assert_eq!(local.max_health(), 30.0);
+        let other = UpdateAttributes {
+            entity_id: 9,
+            ..packet
+        };
+        assert!(!local.apply_event(&PlayEvent::Attributes(other), &mut out));
+    }
+
+    #[test]
+    fn air_frozen_ticks_and_absorption_come_from_entity_data() {
+        use mako_protocol::v774::metadata::EntityDataEntry;
+        let mut local = hud_state();
+        assert_eq!(local.air_supply(), MAX_AIR_SUPPLY);
+        assert_eq!(local.absorption_points(), 0);
+        let entry = |index, value| EntityDataEntry { index, value };
+        let mut out = Vec::new();
+        let packet = SetEntityData {
+            entity_id: 5,
+            entries: vec![
+                entry(1, EntityDataValue::Int(140)),
+                entry(7, EntityDataValue::Int(90)),
+                entry(15, EntityDataValue::Float(3.5)),
+                entry(2, EntityDataValue::Int(77)),
+            ],
+        };
+        assert!(local.apply_event(&PlayEvent::SetEntityData(packet), &mut out));
+        assert_eq!(local.air_supply(), 140);
+        assert_eq!(local.frozen_ticks(), 90);
+        assert_eq!(local.absorption_points(), 4);
+        let foreign = SetEntityData {
+            entity_id: 6,
+            entries: vec![entry(1, EntityDataValue::Int(5))],
+        };
+        assert!(!local.apply_event(&PlayEvent::SetEntityData(foreign), &mut out));
+        assert_eq!(local.air_supply(), 140);
+    }
+
+    #[test]
+    fn status_effects_follow_update_and_remove_packets() {
+        let mut local = hud_state();
+        let mut out = Vec::new();
+        assert!(local.status_effects().next().is_none());
+        assert!(local.apply_event(&PlayEvent::MobEffect(effect_packet(3, 600, 0x05)), &mut out));
+        assert!(local.apply_event(&PlayEvent::MobEffect(effect_packet(0, -1, 0x02)), &mut out));
+        let effects: Vec<_> = local.status_effects().collect();
+        assert_eq!(effects.len(), 2);
+        assert_eq!(effects[0].0, "minecraft:speed");
+        assert!(!effects[0].1.show_icon && !effects[0].1.ambient);
+        assert_eq!(effects[1].0, "minecraft:poison");
+        assert_eq!(effects[1].1.duration, 600);
+        assert!(effects[1].1.ambient && effects[1].1.show_icon);
+        assert!(local.has_effect("minecraft:poison"));
+        assert!(local.apply_event(&PlayEvent::MobEffect(effect_packet(3, 40, 0x04)), &mut out));
+        assert_eq!(local.status_effects().nth(1).unwrap().1.duration, 40);
+        let remove = RemoveMobEffect {
+            entity_id: 5,
+            effect_id: 3,
+        };
+        assert!(local.apply_event(&PlayEvent::RemoveMobEffect(remove), &mut out));
+        assert!(!local.has_effect("minecraft:poison"));
+        assert_eq!(local.status_effects().count(), 1);
+    }
+
+    #[test]
+    fn effects_count_down_and_expire_but_infinite_ones_stay() {
+        let mut local = hud_state();
+        let mut out = Vec::new();
+        local.apply_event(&PlayEvent::MobEffect(effect_packet(1, 3, 0x04)), &mut out);
+        local.apply_event(&PlayEvent::MobEffect(effect_packet(4, -1, 0x04)), &mut out);
+        for left in [2, 1] {
+            local.tick(Input::default(), &world(), &mut Vec::new());
+            assert_eq!(local.status_effects().next().unwrap().1.duration, left);
+        }
+        assert_eq!(local.dig_effects.haste, 2);
+        local.tick(Input::default(), &world(), &mut Vec::new());
+        assert!(!local.has_effect("minecraft:haste"));
+        assert_eq!(local.dig_effects.haste, 0);
+        for _ in 0..100 {
+            local.tick(Input::default(), &world(), &mut Vec::new());
+        }
+        assert!(local.has_effect("minecraft:wither"));
+    }
+
+    #[test]
+    fn the_hud_input_reads_effects_air_absorption_and_armor() {
+        use crate::v774_hud::HudInput;
+        use mako_protocol::v774::metadata::EntityDataEntry;
+        let mut local = hud_state();
+        let mut out = Vec::new();
+        local.apply_event(&PlayEvent::MobEffect(effect_packet(3, 300, 0x04)), &mut out);
+        local.apply_event(&PlayEvent::MobEffect(effect_packet(5, 300, 0x00)), &mut out);
+        local.apply_event(&PlayEvent::MobEffect(effect_packet(0, 90, 0x05)), &mut out);
+        let data = SetEntityData {
+            entity_id: 5,
+            entries: vec![
+                EntityDataEntry {
+                    index: 7,
+                    value: EntityDataValue::Int(140),
+                },
+                EntityDataEntry {
+                    index: 15,
+                    value: EntityDataValue::Float(2.0),
+                },
+            ],
+        };
+        local.apply_event(&PlayEvent::SetEntityData(data), &mut out);
+        let input = HudInput::from_player(&local, true, false);
+        assert!(input.poisoned && input.hunger && input.frozen);
+        assert!(!input.withered);
+        assert_eq!(input.absorption, 2);
+        assert_eq!(input.air, MAX_AIR_SUPPLY);
+        let icons: Vec<_> = input
+            .effects
+            .iter()
+            .map(|e| (e.harmful, e.ambient, e.duration))
+            .collect();
+        assert_eq!(icons, [(false, true, 90), (true, false, 300)]);
     }
 
     #[test]
