@@ -33,7 +33,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 const REGION_CHUNKS: i32 = 8;
-const TURN_COS: f32 = 0.966;
+const TURN_COS: f32 = 0.996;
 
 const fn id_layout(
     attribute: &'static [wgpu::VertexAttribute; 1],
