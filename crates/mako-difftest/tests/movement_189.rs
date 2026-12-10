@@ -6,8 +6,8 @@ use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
     Aabb, Abilities, Attribute, Boat, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue,
     DigStatus, EntityAction, Input, Modifier, MovePacket, Pick, Player, SentState, Target, TickEnd,
-    TickOutput, TickStart, Walker, adventure_outline, break_cue, entity_box, fall_damage, hit_cue,
-    landing_multiplier, mounted_offset, pick,
+    TickOutput, TickStart, Walker, adventure_outline, break_cue, dismount_target, entity_box,
+    fall_damage, hit_cue, landing_multiplier, mounted_offset, pick,
 };
 use mako_protocol::Packet;
 use mako_protocol::nbt::{Nbt, write_root};
@@ -1326,6 +1326,8 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         None
     };
     let mut dead_ticks = 0;
+    let dismount_probe = events.iter().any(|event| event.get("dismount").is_some());
+    let mut server_ride = false;
     let follow_probe = scenario["follow_probe"].as_bool() == Some(true);
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
@@ -1436,6 +1438,13 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 Some("wire") if int(&message["id"])? == 0x1b => {
                     let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
                     let packet = AttachEntity::decode_body(&mut bytes.as_slice())?;
+                    if packet.entity_id == own_id
+                        && packet.vehicle_id < 0
+                        && message.get("player_after").is_some()
+                    {
+                        diff.extend(dismount_mismatches(message, tick)?);
+                        return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
+                    }
                     if packet.entity_id != own_id || packet.vehicle_id < 0 || packet.leash {
                         diff.push(format!("tick {tick}: unexpected attach {packet:?}"));
                     }
@@ -1457,8 +1466,12 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             player.motion_y = y;
             player.motion_z = z;
         }
-        if attached {
+        if attached && !dismount_probe {
             return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
+        }
+        if attached || server_ride {
+            server_ride = true;
+            continue;
         }
         for event in &events {
             if i64::from(int(&event["tick"])?) == tick
@@ -1725,6 +1738,25 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
     }
     Ok(fall.map_or_else(Vec::new, |fall| fall.verify(name)))
+}
+
+fn dismount_mismatches(message: &Value, tick: i64) -> Result<Vec<String>> {
+    let mut diff = Vec::new();
+    if message.get("vehicle").is_none() {
+        diff.push(format!("tick {tick}: java had no vehicle to dismount from"));
+    }
+    for axis in ["x", "y", "z"] {
+        let before = hex64(&message["player_before"][axis])?;
+        let after = hex64(&message["player_after"][axis])?;
+        if before != after {
+            diff.push(format!(
+                "tick {tick}: java moved the rider on dismount, {axis} {} -> {}",
+                f64::from_bits(before),
+                f64::from_bits(after)
+            ));
+        }
+    }
+    Ok(diff)
 }
 
 #[test]
