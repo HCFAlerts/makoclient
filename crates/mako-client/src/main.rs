@@ -90,6 +90,7 @@ mod pack_menu;
 mod packs;
 mod particles;
 mod peakstone_mods;
+mod peakstone_world;
 mod perfrec;
 mod pickup;
 mod plugin_channels;

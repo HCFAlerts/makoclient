@@ -3105,11 +3105,18 @@ impl App {
         self.sim.player.set_fly_boost(self.mods.fly_boost());
         self.leave_bed |=
             self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
-        let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
-            mako_physics::Input::default()
-        } else {
-            self.input.physics()
-        };
+        let camera_captured = self.peakstone_captures();
+        if camera_captured {
+            self.clicks = 0;
+            self.use_clicks = 0;
+            self.drops = 0;
+        }
+        let mut input =
+            if self.sleeping.is_some() || self.camera_entity.is_some() || camera_captured {
+                mako_physics::Input::default()
+            } else {
+                self.input.physics()
+            };
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         input.sneak = self.sneak_input(input.sneak);
         let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
@@ -3125,7 +3132,7 @@ impl App {
         let clicks = &mut self.clicks;
         let use_clicks = &mut self.use_clicks;
         let blockers = &mut self.blockers;
-        let use_held = self.use_held;
+        let use_held = self.use_held && !camera_captured;
         let drops = &mut self.drops;
         let ctrl = self.ctrl;
         let actions = &mut self.click_actions;
@@ -3145,7 +3152,7 @@ impl App {
         let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
-        let held = self.attack_held;
+        let held = self.attack_held && !camera_captured;
         let vehicle = self.vehicle;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
@@ -3594,7 +3601,7 @@ impl App {
         if peakstone_ticks > 0 {
             let policy = &self.mods.policy;
             self.peakstone
-                .tick(peakstone_ticks, &|id| policy.allows(id));
+                .tick(peakstone_ticks, &mut self.world, &|id| policy.allows(id));
             self.peakstone_messages();
         }
         if std::mem::take(&mut self.book_use) {
@@ -4793,7 +4800,70 @@ impl App {
         }
     }
 
+    fn fill_peakstone_world(&self) {
+        if self.peakstone.is_empty() {
+            return;
+        }
+        let mut shared = self.peakstone.frame_mut();
+        shared.own_entity = self.net.as_ref().and_then(|net| net.own_entity_id());
+        let feet = shared.position;
+        let (under_roof, biome) = feet.map_or((false, 0), |at| {
+            let (x, y, z) = (
+                at.x.floor() as i32,
+                at.y.floor() as i32,
+                at.z.floor() as i32,
+            );
+            (
+                crate::peakstone_world::under_roof(&self.world, x, y, z),
+                self.world.biome_at(x, z),
+            )
+        });
+        shared.world_info = peakstone_host::WorldInfo {
+            dimension: dimension_id(self.dimension),
+            time_of_day: self.gameplay_day_time().rem_euclid(24_000) as u32,
+            under_roof,
+            biome,
+            biome_name: feet
+                .map(|_| crate::debug_screen::biome_name(biome).to_owned())
+                .unwrap_or_default(),
+        };
+        shared.waypoints = self
+            .waypoint_scope()
+            .map(|(server, world)| {
+                self.waypoints
+                    .list(&server, world)
+                    .iter()
+                    .take(256)
+                    .map(|w| peakstone_host::WaypointInfo {
+                        name: w.name.clone(),
+                        x: w.x,
+                        y: w.y,
+                        z: w.z,
+                        color: (w.color << 8) | 0xff,
+                        enabled: w.visible,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn peakstone_camera(&self) -> Option<peakstone_host::CameraOverride> {
+        if !self.in_game {
+            return None;
+        }
+        let policy = &self.mods.policy;
+        self.peakstone.camera_override(&|id| policy.allows(id))
+    }
+
+    fn peakstone_captures(&self) -> bool {
+        self.peakstone_camera()
+            .is_some_and(|camera| camera.capture_input)
+    }
+
     fn view_perspective(&self) -> Perspective {
+        if self.peakstone_camera().is_some() {
+            return Perspective::Back;
+        }
         let snap = self.mods.config.choice(mako_mods::FREELOOK, "mode") == FREELOOK_SNAP;
         let third = snap || self.mods.config.flag(mako_mods::FREELOOK, "third_person");
         let first = snap || self.perspective == Perspective::First;
@@ -4821,6 +4891,12 @@ impl App {
         }
         first.fov_y *= self.view_fov_scale();
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
+        if let Some(detached) = self.peakstone_camera() {
+            first.set_eye(glam::DVec3::new(detached.x, detached.y, detached.z));
+            first.yaw = camera_yaw(detached.yaw);
+            first.pitch = camera_pitch(detached.pitch.clamp(-90.0, 90.0));
+            return first;
+        }
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
@@ -7206,6 +7282,10 @@ impl App {
     }
 
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
+        if self.peakstone_captures() {
+            self.peakstone.add_scroll(wheel_notches(delta) as f32);
+            return;
+        }
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
         }
@@ -7565,6 +7645,14 @@ impl App {
     }
 
     fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.game_focused() && self.peakstone_captures() {
+            let (dx, dy) = self.game_options.mouse_delta(delta);
+            let f = self.game_options.sensitivity * 0.6 + 0.2;
+            let scale = f * f * f * 8.0 * 0.15;
+            self.peakstone
+                .add_look(dx as f32 * scale, -(dy as f32) * scale);
+            return;
+        }
         if self.camera_entity.is_some() && self.physics_active() {
             return;
         }
@@ -7981,6 +8069,25 @@ impl App {
             self.hud
                 .set_chat_settings(ChatSettings::new(&self.game_options, self.chat_style));
         }
+        if self.in_game {
+            let raw = self.input.physics();
+            let axis = |plus: bool, minus: bool| f32::from(i8::from(plus) - i8::from(minus));
+            self.peakstone
+                .set_movement(peakstone_host::CameraMoveInput {
+                    forward: axis(raw.forward, raw.back),
+                    right: axis(raw.right, raw.left),
+                    up: axis(raw.jump, raw.sneak),
+                    sprint: raw.sprint,
+                });
+            self.fill_peakstone_world();
+            let policy = &self.mods.policy;
+            self.peakstone
+                .update_cameras(dt, &mut self.world, &|id| policy.allows(id));
+            if !self.hud.hidden && !self.hud.debug {
+                self.peakstone
+                    .render(&mut self.world, &|id| policy.allows(id));
+            }
+        }
         let render_camera = self.render_camera(dt);
         #[cfg(feature = "frame-log")]
         let camera_read = Instant::now();
@@ -8294,14 +8401,8 @@ impl App {
                     );
                 }
                 if !self.hud.hidden && !self.hud.debug {
-                    let policy = &self.mods.policy;
-                    self.peakstone.draw(
-                        ui,
-                        &self.font,
-                        &self.item_icons,
-                        &|id| policy.allows(id),
-                        &self.mods.config,
-                    );
+                    self.peakstone
+                        .paint(ui, &self.font, &self.item_icons, &self.mods.config);
                     self.mod_menu.set_peakstone_areas(self.peakstone.areas());
                 } else {
                     self.mod_menu.set_peakstone_areas(&[]);
