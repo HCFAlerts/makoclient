@@ -4591,6 +4591,7 @@ impl App {
         if self.in_game
             && self.waiting_for_spawn.is_none()
             && self.hud.screen == Screen::Playing
+            && !self.containers.is_open()
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
             && !self.frame_stats.as_ref().is_some_and(|s| s.benchmark)
