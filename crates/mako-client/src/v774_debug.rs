@@ -5,7 +5,6 @@
 use mako_render::{Ui, Weight, rgb, rgba};
 use winit::keyboard::KeyCode;
 
-const LINE: f32 = 9.0;
 const TEXT_SIZE: f32 = 8.0;
 const MARGIN: f32 = 2.0;
 const TEXT_COLOR: u32 = 0xe0e0e0;
@@ -232,33 +231,34 @@ impl DebugScreen {
     }
 
     pub fn draw(&self, ui: &mut Ui, snapshot: &Snapshot) {
+        let line_step = ui.line_height(TEXT_SIZE) + 1.0;
         let lines = build(snapshot);
         let (width, _) = ui.size();
         for (row, line) in lines.left.iter().enumerate() {
             if line.is_empty() {
                 continue;
             }
-            let y = MARGIN + row as f32 * LINE;
+            let y = MARGIN + row as f32 * line_step;
             let text_width = ui.text_width(line, TEXT_SIZE, Weight::Regular);
             ui.rect(
                 1.0,
                 y - 1.0,
                 text_width + 2.0,
-                LINE,
+                line_step,
                 rgba(BACKGROUND, BACKGROUND_ALPHA),
                 0.0,
             );
             ui.text(MARGIN, y, line, TEXT_SIZE, Weight::Regular, rgb(TEXT_COLOR));
         }
         for (row, (line, color)) in lines.right.iter().enumerate() {
-            let y = MARGIN + row as f32 * LINE;
+            let y = MARGIN + row as f32 * line_step;
             let text_width = ui.text_width(line, TEXT_SIZE, Weight::Regular);
             let x = width - text_width - MARGIN;
             ui.rect(
                 x - 1.0,
                 y - 1.0,
                 text_width + 2.0,
-                LINE,
+                line_step,
                 rgba(BACKGROUND, BACKGROUND_ALPHA),
                 0.0,
             );

@@ -124,6 +124,7 @@ struct Game {
     fov_scale: f32,
     screenshot_pending: bool,
     day: DayClock,
+    flat_world: bool,
     grabbed: bool,
     last_frame: Instant,
     gfx: Option<Gfx>,
@@ -186,6 +187,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         fov_scale: 1.0,
         screenshot_pending: false,
         day: DayClock::default(),
+        flat_world: false,
         grabbed: false,
         last_frame: Instant::now(),
         gfx: None,
@@ -603,6 +605,7 @@ impl Game {
                 self.set_render_distance(login.view_distance);
                 self.local
                     .join(login.entity_id, login.spawn.game_mode, login.hardcore);
+                self.flat_world = login.spawn.flat;
             }
             PlayEvent::ViewDistance(chunks) => self.set_render_distance(chunks),
             PlayEvent::Time(time) => {
@@ -648,6 +651,7 @@ impl Game {
                 let hardcore = self.local.hardcore();
                 self.local
                     .join(entity_id, respawn.spawn.game_mode, hardcore);
+                self.flat_world = respawn.spawn.flat;
             }
             PlayEvent::Chat {
                 text,
@@ -983,9 +987,12 @@ impl Game {
         let (outline, crack) = self.block_overlay(target);
         let debug_snapshot = self.debug.shown().then(|| self.debug_snapshot(target));
         if let Some(gfx) = &mut self.gfx {
+            // The sky's void darkening counts from the world floor (y 0 in
+            // 1.8.9, the dimension's minimum here).
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
-                eye_y: eye.y as f32,
+                eye_y: (eye.y - f64::from(self.world.dimension.min_y)) as f32,
+                flat: self.flat_world,
                 ..SkyState::default()
             });
             gfx.renderer.set_outline(outline);
