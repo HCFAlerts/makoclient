@@ -2667,8 +2667,8 @@ mod tests {
         let log = item(&session, "minecraft:oak_log");
         let planks = item(&session, "minecraft:oak_planks");
         let stone = 999;
-        for slot in 9..45 {
-            session.inventory.player_slots[slot] = stack(stone, 64);
+        for slot in &mut session.inventory.player_slots[9..45] {
+            *slot = stack(stone, 64);
         }
         session.inventory.player_slots[44] = stack(planks, 60);
         session.inventory.player_slots[1] = stack(log, 5);
