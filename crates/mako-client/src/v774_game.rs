@@ -983,10 +983,9 @@ impl Game {
                 &self.assets.models,
                 pos,
             );
-            let world = gfx.renderer.world_mut();
-            if !mesh.is_empty() || world.contains_section(pos) {
-                world.upload_section(pos, &mesh);
-            }
+            // Empty meshes are uploaded too: that records their connectivity,
+            // so all-solid sections occlude like on the 1.8.9 path.
+            gfx.renderer.world_mut().upload_section(pos, &mesh);
             if begun.elapsed() >= MESH_BUDGET {
                 break;
             }
