@@ -13,6 +13,7 @@ use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::SyncPosition;
 use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
+use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
 use mako_render::v774::{MesherV774, ModelSetV774};
 use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
@@ -33,10 +34,11 @@ use crate::keybinds::{Action, Bind};
 use crate::net::Target;
 use crate::v774_chat::ChatOverlay;
 use crate::v774_controls::Controls;
+use crate::v774_creative::Creative;
 use crate::v774_death::Death;
 use crate::v774_hud::{
-    Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SpriteSheet, draw_inventory,
-    inventory_slot_at, menu_icons, slot_icon,
+    Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SlotIcon, SpriteSheet, draw_inventory,
+    inventory_slot_at, item_icon, menu_icons, slot_icon,
 };
 use crate::v774_icons::ItemIcons;
 use crate::v774_join;
@@ -60,6 +62,7 @@ const MESH_BUDGET: Duration = Duration::from_millis(4);
 const MAX_EVENTS_PER_FRAME: usize = 512;
 const MAX_PITCH_DEGREES: f32 = 89.0;
 const DEFAULT_RENDER_DISTANCE: u32 = 8;
+const GAME_MODE_CREATIVE: i8 = 1;
 
 enum NetMessage {
     Event(Box<PlayEvent>),
@@ -133,6 +136,7 @@ struct Game {
     cursor: (f32, f32),
     entities: EntitiesV774Client,
     inventory_open: bool,
+    creative: Option<Creative>,
     sounds: Sounds,
 }
 
@@ -192,6 +196,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         cursor: (0.0, 0.0),
         entities: EntitiesV774Client::default(),
         inventory_open: false,
+        creative: None,
         sounds: Sounds::start(),
     };
     event_loop.run_app(&mut game)?;
@@ -477,6 +482,37 @@ impl Game {
             cursor: hashed(&self.world.inventory.cursor),
         };
         self.send(&packet, "a container click");
+    }
+
+    fn creative_click(&mut self, button: MouseButton, pressed: bool) {
+        if !pressed {
+            if let Some(creative) = &mut self.creative {
+                creative.release();
+            }
+            return;
+        }
+        let button = match button {
+            MouseButton::Left => 0,
+            MouseButton::Right => 1,
+            _ => return,
+        };
+        let (size, cursor) = self.gui_geometry();
+        let hotbar = self.world.inventory.player_slots[MENU_HOTBAR_FIRST..MENU_HOTBAR_END].to_vec();
+        let Some(creative) = &mut self.creative else {
+            return;
+        };
+        let writes = creative.press(
+            cursor,
+            size,
+            button,
+            self.shift,
+            &hotbar,
+            &self.assets.items,
+        );
+        for (menu, item) in writes {
+            self.world.inventory.player_slots[menu as usize] = item.clone();
+            self.send(&SetCreativeModeSlot { slot: menu, item }, "a creative slot");
+        }
     }
 
     fn drain_network(&mut self, event_loop: &ActiveEventLoop) {
@@ -971,12 +1007,26 @@ impl Game {
             input
                 .hotbar
                 .copy_from_slice(&icons[MENU_HOTBAR_FIRST..MENU_HOTBAR_END]);
-            let carried = slot_icon(
-                &self.world.inventory.cursor,
-                &self.world.registries,
-                &self.assets.items,
-                &mut resolve,
-            );
+            let (carried, grid) = match (&self.creative, self.inventory_open) {
+                (Some(creative), true) => {
+                    let lookups = &self.world.registries;
+                    let items = &self.assets.items;
+                    let carried = slot_icon(creative.cursor(), lookups, items, &mut resolve);
+                    let grid = creative
+                        .grid_icons(&mut |id| item_icon(id, 1, lookups, items, &mut resolve));
+                    (carried, grid)
+                }
+                (None, true) => {
+                    let carried = slot_icon(
+                        &self.world.inventory.cursor,
+                        &self.world.registries,
+                        &self.assets.items,
+                        &mut resolve,
+                    );
+                    (carried, Vec::new())
+                }
+                _ => (SlotIcon::EMPTY, Vec::new()),
+            };
             self.hud.advance(dt, &input);
             self.death.advance(dt);
             let (width, height) = gfx.renderer.size();
@@ -997,7 +1047,16 @@ impl Game {
             }
             if self.inventory_open {
                 let mouse = (self.cursor.0 / scale, self.cursor.1 / scale);
-                draw_inventory(ui, &icons, carried, mouse);
+                match &self.creative {
+                    Some(creative) => creative.draw(
+                        ui,
+                        mouse,
+                        &grid,
+                        &icons[MENU_HOTBAR_FIRST..MENU_HOTBAR_END],
+                        carried,
+                    ),
+                    None => draw_inventory(ui, &icons, carried, mouse),
+                }
             }
             self.chat.draw(ui, now);
             let cursor = (
@@ -1173,6 +1232,8 @@ impl Game {
             Action::Drop if !self.freecam => self.drop_item(self.ctrl),
             Action::Inventory if !self.freecam => {
                 self.inventory_open = true;
+                self.creative = (self.local.game_mode() == GAME_MODE_CREATIVE)
+                    .then(|| Creative::new(&self.assets.items, &self.assets.language));
                 self.set_grab(false);
             }
             Action::Chat | Action::Command => {
@@ -1304,6 +1365,12 @@ impl ApplicationHandler for Game {
                     let action = self.pause.drag(cursor, size, &mut self.options);
                     self.pause_action(action, event_loop);
                 }
+                if self.inventory_open {
+                    let (size, cursor) = self.gui_geometry();
+                    if let Some(creative) = &mut self.creative {
+                        creative.drag(cursor, size);
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = crate::app::wheel_notches(delta);
@@ -1311,6 +1378,10 @@ impl ApplicationHandler for Game {
                     let (size, _) = self.gui_geometry();
                     if let Some(worlds) = &mut self.worlds {
                         worlds.scroll(notches, size.1);
+                    }
+                } else if self.inventory_open {
+                    if let Some(creative) = &mut self.creative {
+                        creative.scroll(notches);
                     }
                 } else if self.playing() {
                     self.scroll_hotbar(notches);
@@ -1342,7 +1413,9 @@ impl ApplicationHandler for Game {
                     return;
                 }
                 if self.inventory_open {
-                    if pressed {
+                    if self.creative.is_some() {
+                        self.creative_click(button, pressed);
+                    } else if pressed {
                         self.inventory_click(button);
                     }
                     return;
@@ -1411,8 +1484,10 @@ impl ApplicationHandler for Game {
                         let action = self.pause.escape();
                         self.pause_action(action, event_loop);
                     } else if self.inventory_open {
-                        self.inventory_open = false;
-                        self.set_grab(true);
+                        if !self.creative.as_mut().is_some_and(Creative::stop_typing) {
+                            self.inventory_open = false;
+                            self.set_grab(true);
+                        }
                     } else if !self.death.screen_open() {
                         self.open_pause();
                     }
@@ -1428,6 +1503,12 @@ impl ApplicationHandler for Game {
                     return;
                 }
                 if self.inventory_open {
+                    if let Some(creative) = self.creative.as_mut().filter(|c| c.typing()) {
+                        if pressed {
+                            creative.key(code, event.text.as_deref());
+                        }
+                        return;
+                    }
                     if pressed
                         && !event.repeat
                         && self.options.keys.get(Action::Inventory) == Bind::Key(code)
