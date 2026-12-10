@@ -5083,9 +5083,6 @@ impl ModMenu {
             ui.rect(x, y, w, h, alpha(locker::glass(false), 0.22), CARD_RADIUS);
             shop::faint_corner_edge(ui, card, self.palette.card_edge, CARD_RADIUS);
         }
-        if hovered || enabled {
-            shop::corner_accents(ui, card, self.palette.accent);
-        }
         self.push(card, Hit::Card(index));
 
         let pad = 7.0;

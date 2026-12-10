@@ -160,36 +160,38 @@ const EARN: [(&str, &str); 5] = [
 ];
 
 pub(super) fn faint_corner_edge(ui: &mut Ui, rect: Rect, color: Color, inset: f32) {
-    const STEPS: usize = 8;
+pub(super) fn faint_corner_edge(ui: &mut Ui, rect: Rect, color: Color, radius: f32) {
+    const ARM_STEPS: usize = 4;
+    const ARC_STEPS: usize = 4;
     const REACH: f32 = 0.35;
     const WIDTH: f32 = 0.6;
-    let along_x = (rect.w - 2.0 * inset) * REACH;
-    let along_y = (rect.h - 2.0 * inset) * REACH;
-    for step in 0..STEPS {
-        let t = step as f32 / STEPS as f32;
-        let c = alpha(color, 1.0 - t);
-        let dx = along_x / STEPS as f32;
-        let dy = along_y / STEPS as f32;
-        let ox = inset + t * along_x;
-        let oy = inset + t * along_y;
-        ui.rect(rect.x + ox, rect.y, dx, WIDTH, c, 0.0);
-        ui.rect(rect.x, rect.y + oy, WIDTH, dy, c, 0.0);
-        ui.rect(
-            rect.x + rect.w - ox - dx,
-            rect.y + rect.h - WIDTH,
-            dx,
-            WIDTH,
-            c,
-            0.0,
+    const POINTS: usize = 2 * ARM_STEPS + ARC_STEPS + 1;
+    let half = WIDTH / 2.0;
+    let r = radius - half;
+    let arm_x = (rect.w - 2.0 * radius) * REACH;
+    let arm_y = (rect.h - 2.0 * radius) * REACH;
+    let (cx, cy) = (rect.x + radius, rect.y + radius);
+    let mut path = [(0.0_f32, 0.0_f32); POINTS];
+    for i in 0..=ARM_STEPS {
+        path[i] = (cx + arm_x * (1.0 - i as f32 / ARM_STEPS as f32), rect.y + half);
+    }
+    for j in 1..=ARC_STEPS {
+        let angle = -std::f32::consts::FRAC_PI_2 * (1.0 + j as f32 / ARC_STEPS as f32);
+        path[ARM_STEPS + j] = (cx + r * angle.cos(), cy + r * angle.sin());
+    }
+    for i in 1..=ARM_STEPS {
+        path[ARM_STEPS + ARC_STEPS + i] = (
+            rect.x + half,
+            cy + arm_y * i as f32 / ARM_STEPS as f32,
         );
-        ui.rect(
-            rect.x + rect.w - WIDTH,
-            rect.y + rect.h - oy - dy,
-            WIDTH,
-            dy,
-            c,
-            0.0,
-        );
+    }
+    let mid = (POINTS - 1) as f32 / 2.0;
+    let mirror = |(x, y): (f32, f32)| (2.0 * cx + (rect.w - 2.0 * radius) - x, 2.0 * cy + (rect.h - 2.0 * radius) - y);
+    for k in 0..POINTS - 1 {
+        let fade = 1.0 - ((k as f32 + 0.5 - mid).abs() / mid);
+        let c = alpha(color, fade);
+        ui.line(path[k], path[k + 1], WIDTH, c);
+        ui.line(mirror(path[k]), mirror(path[k + 1]), WIDTH, c);
     }
 }
 
