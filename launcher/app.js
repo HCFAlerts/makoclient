@@ -1364,6 +1364,7 @@ let previewServers = previewOptions.has("servers")
 function reachText(reach) {
   if (reach === undefined) return ["checking", "Checking…"];
   if (reach === null) return ["offline", "Offline"];
+  if (reach.online === null) return ["online", "Online"];
   const players = reach.online.toLocaleString("en-US");
   return ["online", `${players} online`];
 }
@@ -1373,9 +1374,10 @@ function serverButton(server) {
   button.type = "button";
   button.className = "quick-server";
   const reach = serverReach.get(server.address);
-  button.title = reach
-    ? `Join ${server.address} · ${reach.latency_ms} ms`
-    : `Join ${server.address}`;
+  button.title =
+    reach && reach.latency_ms !== null
+      ? `Join ${server.address} · ${reach.latency_ms} ms`
+      : `Join ${server.address}`;
   button.dataset.address = server.address;
   const icon = document.createElement(server.icon ? "img" : "span");
   icon.className = "server-icon";

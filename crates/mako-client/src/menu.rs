@@ -207,11 +207,11 @@ pub enum Ping {
     Pending,
     Online {
         motd: Vec<Span>,
-        online: i32,
-        max: i32,
-        millis: u128,
-        version: String,
-        protocol: i32,
+        online: Option<i32>,
+        max: Option<i32>,
+        millis: Option<u128>,
+        version: Option<String>,
+        protocol: Option<i32>,
         favicon: Option<String>,
     },
     Failed(String),
@@ -491,11 +491,11 @@ fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
             let json = serde_json::to_string(&status.description).unwrap_or_default();
             Ping::Online {
                 motd: chat::parse(&json, lang),
-                online: status.players.online,
-                max: status.players.max,
-                millis: status.latency.as_millis(),
-                version: status.version.name,
-                protocol: status.version.protocol,
+                online: status.players.as_ref().map(|p| p.online),
+                max: status.players.as_ref().map(|p| p.max),
+                millis: status.latency.map(|latency| latency.as_millis()),
+                version: status.version.as_ref().map(|v| v.name.clone()),
+                protocol: status.version.as_ref().map(|v| v.protocol),
                 favicon: status.favicon.filter(|url| favicon::decode(url).is_some()),
             }
         }
@@ -2585,17 +2585,19 @@ impl Menu {
                         true,
                     );
                 }
-                let mismatch = *protocol != mako_protocol::PROTOCOL_VERSION;
+                let mismatch = protocol.is_some_and(|p| p != mako_protocol::PROTOCOL_VERSION);
                 if mismatch {
-                    let width = font.rendered_width(ui, version);
-                    font.draw(
-                        ui,
-                        row.x + row.w - width - COUNT_GAP,
-                        y + 1.0,
-                        version,
-                        rgb(DARK_RED),
-                    );
-                } else {
+                    if let Some(version) = version {
+                        let width = font.rendered_width(ui, version);
+                        font.draw(
+                            ui,
+                            row.x + row.w - width - COUNT_GAP,
+                            y + 1.0,
+                            version,
+                            rgb(DARK_RED),
+                        );
+                    }
+                } else if let (Some(online), Some(max)) = (online, max) {
                     let (online, max) = (online.to_string(), max.to_string());
                     let width = font.rendered_width(ui, &online)
                         + font.rendered_width(ui, "/")
@@ -2609,11 +2611,12 @@ impl Menu {
                     (0, RED)
                 } else {
                     match millis {
-                        m if *m < 150 => (5, 0x55ff55),
-                        m if *m < 300 => (4, 0x55ff55),
-                        m if *m < 600 => (3, 0xffff55),
-                        m if *m < 1000 => (2, 0xffaa00),
-                        _ => (1, RED),
+                        Some(m) if *m < 150 => (5, 0x55ff55),
+                        Some(m) if *m < 300 => (4, 0x55ff55),
+                        Some(m) if *m < 600 => (3, 0xffff55),
+                        Some(m) if *m < 1000 => (2, 0xffaa00),
+                        Some(_) => (1, RED),
+                        None => (0, GRAY),
                     }
                 };
                 self.draw_bars(ui, row, bars, color);
@@ -2777,10 +2780,10 @@ fn ping_hover(ping: &Ping) -> String {
         Ping::Failed(_) => "No connection".into(),
         Ping::Online {
             protocol, millis, ..
-        } => match protocol.cmp(&mako_protocol::PROTOCOL_VERSION) {
-            std::cmp::Ordering::Greater => "Client out of date!".into(),
-            std::cmp::Ordering::Less => "Server out of date!".into(),
-            std::cmp::Ordering::Equal => format!("{millis}ms"),
+        } => match protocol.map(|p| p.cmp(&mako_protocol::PROTOCOL_VERSION)) {
+            Some(std::cmp::Ordering::Greater) => "Client out of date!".into(),
+            Some(std::cmp::Ordering::Less) => "Server out of date!".into(),
+            _ => millis.map_or_else(|| "Latency unknown".into(), |ms| format!("{ms}ms")),
         },
     }
 }

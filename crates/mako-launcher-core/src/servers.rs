@@ -36,9 +36,9 @@ pub struct Saved {
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reach {
-    pub online: i32,
-    pub max: i32,
-    pub latency_ms: u64,
+    pub online: Option<i32>,
+    pub max: Option<i32>,
+    pub latency_ms: Option<u64>,
 }
 
 pub fn game_config_dir() -> Option<PathBuf> {
@@ -208,9 +208,11 @@ pub fn ping(address: &str) -> Result<Reach> {
     let status = mako_protocol::status::ping(host, port, PING_TIMEOUT)
         .with_context(|| format!("{address} did not answer"))?;
     Ok(Reach {
-        online: status.players.online,
-        max: status.players.max,
-        latency_ms: u64::try_from(status.latency.as_millis()).unwrap_or(u64::MAX),
+        online: status.players.as_ref().map(|p| p.online),
+        max: status.players.as_ref().map(|p| p.max),
+        latency_ms: status
+            .latency
+            .map(|latency| u64::try_from(latency.as_millis()).unwrap_or(u64::MAX)),
     })
 }
 
