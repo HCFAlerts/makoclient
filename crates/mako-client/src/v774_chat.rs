@@ -51,7 +51,6 @@ const INPUT_STRIP_HEIGHT: f32 = 14.0;
 const INPUT_STRIP_GAP: f32 = 4.0;
 const ACTION_BAR_BOTTOM: f32 = 68.0;
 const WHITE: u32 = 0xffffff;
-const GRAY: u32 = 0xaaaaaa;
 
 const NAMED: [(&str, char, u32); 16] = [
     ("black", '0', 0x000000),
