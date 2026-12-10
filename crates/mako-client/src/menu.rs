@@ -486,7 +486,9 @@ fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
         Ok(t) => t,
         Err(_) => return Ping::Failed("Can't resolve hostname".into()),
     };
-    match mako_protocol::status::ping(&target.host, target.port, PING_TIMEOUT) {
+    let endpoint =
+        mako_protocol::resolve::resolve(&target.host, target.explicit_port.then_some(target.port));
+    match mako_protocol::status::ping(&endpoint.host, endpoint.port, PING_TIMEOUT) {
         Ok(status) => {
             let json = serde_json::to_string(&status.description).unwrap_or_default();
             Ping::Online {
