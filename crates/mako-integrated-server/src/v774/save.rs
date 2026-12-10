@@ -471,26 +471,29 @@ impl<'a> Cursor<'a> {
 
 #[derive(Debug)]
 pub struct SaveLock {
-    path: PathBuf,
+    _file: fs::File,
 }
 
+/// Holds an operating-system lock on `session.lock` while a world is open.
+/// The lock goes away with the process, so a crash or a killed game never
+/// leaves the world locked; the file itself stays, like vanilla's.
 impl SaveLock {
     pub fn acquire(dir: &Path) -> Result<Self, SaveError> {
         let path = dir.join(LOCK_FILE);
-        match fs::File::create_new(&path) {
-            Ok(mut file) => {
-                write!(file, "{}", now_ms()).map_err(SaveError::io("lock file"))?;
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(SaveError::Locked),
-            Err(error) => Err(SaveError::io("lock file")(error)),
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(SaveError::io("lock file"))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(SaveError::Locked),
+            Err(fs::TryLockError::Error(error)) => return Err(SaveError::io("lock file")(error)),
         }
-    }
-}
-
-impl Drop for SaveLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        file.set_len(0).map_err(SaveError::io("lock file"))?;
+        write!(file, "{}", now_ms()).map_err(SaveError::io("lock file"))?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -1112,7 +1115,21 @@ mod tests {
             .expect("reacquire");
         assert_eq!(target.meta.name, "Locked");
         drop(target);
-        assert!(!dir.join("session.lock").exists());
+        assert!(
+            SaveLock::acquire(&dir).is_ok(),
+            "closing the world releases the lock"
+        );
+    }
+
+    #[test]
+    fn a_lock_file_left_by_a_crash_does_not_lock_the_world() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Crashed", 1, GameMode::Survival, WorldTypeV774::Flat, 100)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        fs::write(dir.join(LOCK_FILE), "1796890499091").expect("stale lock");
+        assert!(SaveLock::acquire(&dir).is_ok());
     }
 
     #[test]
