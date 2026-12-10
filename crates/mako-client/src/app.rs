@@ -469,7 +469,7 @@ fn settings_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("settings.json"))
 }
 
-fn options_path() -> Option<std::path::PathBuf> {
+pub(crate) fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
@@ -478,7 +478,7 @@ thread_local! {
 }
 
 /// Whole list or hotbar steps for a wheel event; small touchpad deltas add up across events.
-fn wheel_notches(delta: MouseScrollDelta) -> i32 {
+pub(crate) fn wheel_notches(delta: MouseScrollDelta) -> i32 {
     WHEEL.with(|wheel| {
         let mut steps = wheel.get();
         let n = steps.notches(delta, Instant::now());

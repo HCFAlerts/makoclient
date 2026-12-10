@@ -7,12 +7,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
 use mako_physics_v774::{Input, WorldCollider};
-use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot};
+use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
+use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::SyncPosition;
+use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
 use mako_render::v774::{MesherV774, ModelSetV774};
-use mako_render::{Camera, MoveInput, Renderer, TerrainSettings};
+use mako_render::{Camera, Renderer, TerrainSettings};
 use mako_world::SectionPos;
 use mako_world_v774::{
     BlockRegistry, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
@@ -23,16 +25,20 @@ use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::game_options::GameOptions;
+use crate::keybinds::{Action, Bind};
 use crate::net::Target;
 use crate::v774_chat::ChatOverlay;
+use crate::v774_controls::Controls;
 use crate::v774_death::Death;
 use crate::v774_hud::{
     Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SpriteSheet, draw_inventory,
     inventory_slot_at, menu_icons, slot_icon,
 };
 use crate::v774_join;
+use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
 
@@ -40,6 +46,10 @@ mod entities;
 use entities::EntitiesV774Client;
 
 pub(crate) const VERSION_ID: &str = "1.21.11";
+// Player Action statuses (minecraft-data pc/1.21.11).
+const ACTION_DROP_STACK: i32 = 3;
+const ACTION_DROP_ITEM: i32 = 4;
+const ACTION_SWAP_HANDS: i32 = 6;
 const EYE_HEIGHT: f64 = 1.62;
 const FLY_SPEED: f32 = 10.0;
 const FAST_FLY_FACTOR: f32 = 4.0;
@@ -66,54 +76,6 @@ struct Assets {
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
 }
 
-#[derive(Default)]
-struct Keys {
-    forward: bool,
-    back: bool,
-    left: bool,
-    right: bool,
-    up: bool,
-    down: bool,
-    fast: bool,
-}
-
-impl Keys {
-    fn set(&mut self, code: KeyCode, pressed: bool) {
-        match code {
-            KeyCode::KeyW => self.forward = pressed,
-            KeyCode::KeyS => self.back = pressed,
-            KeyCode::KeyA => self.left = pressed,
-            KeyCode::KeyD => self.right = pressed,
-            KeyCode::Space => self.up = pressed,
-            KeyCode::ShiftLeft => self.down = pressed,
-            KeyCode::ControlLeft => self.fast = pressed,
-            _ => {}
-        }
-    }
-
-    fn input(&self) -> Input {
-        Input {
-            forward: self.forward,
-            backward: self.back,
-            left: self.left,
-            right: self.right,
-            jump: self.up,
-            shift: self.down,
-            sprint: self.fast,
-            using_item: false,
-        }
-    }
-
-    fn movement(&self) -> MoveInput {
-        let axis = |positive: bool, negative: bool| f32::from(positive) - f32::from(negative);
-        MoveInput {
-            forward: axis(self.forward, self.back),
-            right: axis(self.right, self.left),
-            up: axis(self.up, self.down),
-        }
-    }
-}
-
 struct Gfx {
     window: Arc<Window>,
     renderer: Renderer,
@@ -127,7 +89,12 @@ struct Game {
     mesher: MesherV774,
     dirty: FxHashSet<SectionPos>,
     camera: Camera,
-    keys: Keys,
+    controls: Controls,
+    options: GameOptions,
+    pause: Pause,
+    hud_hidden: bool,
+    fov_scale: f32,
+    screenshot_pending: bool,
     grabbed: bool,
     last_frame: Instant,
     gfx: Option<Gfx>,
@@ -150,12 +117,13 @@ struct Game {
 
 pub fn run(target: &Target, freecam: bool) -> Result<()> {
     let assets = load_assets()?;
-    let options = ConnectOptions::default();
+    let options = GameOptions::load(crate::app::options_path().as_deref());
+    let connect = ConnectOptions::default();
     log::info!("connecting to {}:{}", target.host, target.port);
-    let play = v774_join::connect(target, &options)?;
+    let play = v774_join::connect(target, &connect)?;
     let sender = play.sender();
     let (tx, rx) = mpsc::channel();
-    spawn_network(play, options, tx)?;
+    spawn_network(play, connect, tx)?;
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -169,7 +137,12 @@ pub fn run(target: &Target, freecam: bool) -> Result<()> {
         mesher: MesherV774::with_settings(TerrainSettings::default()),
         dirty: FxHashSet::default(),
         camera: Camera::new(Vec3::new(0.0, 100.0, 0.0), 0.0, 0.0),
-        keys: Keys::default(),
+        controls: Controls::new(&options),
+        options,
+        pause: Pause::default(),
+        hud_hidden: false,
+        fov_scale: 1.0,
+        screenshot_pending: false,
         grabbed: false,
         last_frame: Instant::now(),
         gfx: None,
@@ -321,22 +294,6 @@ fn spawn_network(
     Ok(())
 }
 
-fn hotbar_slot(code: KeyCode) -> Option<i16> {
-    let slot = match code {
-        KeyCode::Digit1 => 0,
-        KeyCode::Digit2 => 1,
-        KeyCode::Digit3 => 2,
-        KeyCode::Digit4 => 3,
-        KeyCode::Digit5 => 4,
-        KeyCode::Digit6 => 5,
-        KeyCode::Digit7 => 6,
-        KeyCode::Digit8 => 7,
-        KeyCode::Digit9 => 8,
-        _ => return None,
-    };
-    Some(slot)
-}
-
 // The server does not compare component hashes: it is authoritative for the
 // player inventory and resends any slot the click changed.
 fn hashed(slot: &Slot) -> Option<HashedSlot> {
@@ -442,6 +399,7 @@ impl Game {
             let _ = gfx.window.set_cursor_grab(CursorGrabMode::None);
             gfx.window.set_cursor_visible(true);
             self.grabbed = false;
+            self.controls.clear();
             self.local.release_attack(&mut self.outgoing);
         }
     }
@@ -850,8 +808,8 @@ impl Game {
     }
 
     fn step_player(&mut self, dt: f32) {
-        let input = if self.grabbed || self.chat.is_open() {
-            self.keys.input()
+        let input = if self.playing() {
+            self.controls.input()
         } else {
             Input::default()
         };
@@ -864,6 +822,17 @@ impl Game {
             }
         }
         self.outgoing.clear();
+        // Vanilla widens the view while sprinting and eases toward the new
+        // value; the step here is frame-rate independent.
+        let target = if self.local.sprinting() {
+            1.15
+        } else if self.local.flying() {
+            1.1
+        } else {
+            1.0
+        };
+        let ease = 1.0 - 0.5f32.powf(dt / 0.05);
+        self.fov_scale += (target - self.fov_scale) * ease;
         if self.local.is_positioned() {
             self.camera.set_eye(self.local.eye());
             self.camera.yaw = (180.0 - self.local.yaw()).to_radians();
@@ -879,12 +848,12 @@ impl Game {
         self.last_frame = now;
         self.drain_network(event_loop);
         if self.freecam {
-            let speed = if self.keys.fast {
+            let speed = if self.controls.fast() {
                 FLY_SPEED * FAST_FLY_FACTOR
             } else {
                 FLY_SPEED
             };
-            self.camera.translate(self.keys.movement(), dt, speed);
+            self.camera.translate(self.controls.movement(), dt, speed);
         } else {
             self.step_player(dt);
         }
@@ -926,7 +895,7 @@ impl Game {
             let scale = crate::hud::gui_scale(width, height);
             let ui = gfx.renderer.ui_mut();
             ui.begin(width, height, scale);
-            if !self.death.screen_open() {
+            if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
             }
             if self.inventory_open {
@@ -944,8 +913,183 @@ impl Game {
                 self.cursor.1 / scale.max(1.0),
             );
             self.death.draw(ui, self.local.hardcore(), cursor);
+            self.pause.draw(ui, cursor, &self.options);
+            self.camera.fov_y = (self.options.fov * self.fov_scale).to_radians();
+            if self.screenshot_pending {
+                gfx.renderer.request_screenshot();
+            }
             gfx.renderer.render(&self.camera);
         }
+        if std::mem::take(&mut self.screenshot_pending) {
+            self.save_screenshot(now);
+        }
+    }
+
+    fn save_screenshot(&mut self, now: Instant) {
+        let Some(shot) = self
+            .gfx
+            .as_mut()
+            .and_then(|gfx| gfx.renderer.take_screenshot())
+        else {
+            return;
+        };
+        let saved = MinecraftDir::locate()
+            .map_err(anyhow::Error::from)
+            .and_then(|dir| {
+                crate::screenshot::save(
+                    &dir.root().join("screenshots"),
+                    &shot,
+                    std::time::SystemTime::now(),
+                )
+            });
+        let line = match saved {
+            Ok(path) => {
+                log::info!("saved screenshot {}", path.display());
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                format!("Saved screenshot as {name}")
+            }
+            Err(error) => format!("Failed to save screenshot: {error:#}"),
+        };
+        self.chat.local_message(&line, now);
+    }
+
+    /// The player is in the world: no screen, chat or menu owns the input.
+    fn playing(&self) -> bool {
+        self.grabbed
+            && !self.chat.is_open()
+            && !self.pause.is_open()
+            && !self.inventory_open
+            && !self.death.screen_open()
+    }
+
+    fn open_pause(&mut self) {
+        self.inventory_open = false;
+        self.pause.open();
+        self.set_grab(false);
+    }
+
+    fn apply_options(&mut self, save: bool) {
+        self.controls.apply_options(&self.options);
+        self.set_fullscreen(self.options.fullscreen);
+        if save && let Err(error) = self.options.save(crate::app::options_path().as_deref()) {
+            log::warn!("cannot save options: {error}");
+        }
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        if let Some(gfx) = &self.gfx {
+            let want = on.then_some(Fullscreen::Borderless(None));
+            if gfx.window.fullscreen().is_some() != on {
+                gfx.window.set_fullscreen(want);
+            }
+        }
+    }
+
+    fn pause_action(&mut self, action: PauseAction, event_loop: &ActiveEventLoop) {
+        match action {
+            PauseAction::None => {}
+            PauseAction::Resume => self.set_grab(true),
+            PauseAction::Quit => event_loop.exit(),
+            PauseAction::Options { save } => self.apply_options(save),
+        }
+    }
+
+    /// Runs a bound action the player triggered while in the world.
+    fn action(&mut self, action: Action, pressed: bool) {
+        if !pressed {
+            if action == Action::Attack && !self.freecam {
+                self.local.release_attack(&mut self.outgoing);
+            }
+            return;
+        }
+        match action {
+            Action::Attack if !self.freecam => {
+                let collider = WorldCollider::new(&self.world, &self.assets.registry);
+                self.local.press_attack(&collider, &mut self.outgoing);
+            }
+            Action::Use if !self.freecam => {
+                let collider = WorldCollider::new(&self.world, &self.assets.registry);
+                self.local.press_use(&collider, &mut self.outgoing);
+            }
+            Action::PickBlock if !self.freecam => self.pick_block(),
+            Action::Drop if !self.freecam => self.drop_item(self.ctrl),
+            Action::Inventory if !self.freecam => {
+                self.inventory_open = true;
+                self.set_grab(false);
+            }
+            Action::Chat | Action::Command => {
+                let prefix = if action == Action::Command { "/" } else { "" };
+                self.chat.open(prefix, Instant::now());
+                self.set_grab(false);
+            }
+            Action::Hotbar(slot) if !self.freecam => {
+                self.local.select_slot(i16::from(slot), &mut self.outgoing);
+            }
+            Action::Screenshot => self.screenshot_pending = true,
+            Action::Fullscreen => {
+                self.options.fullscreen = !self.options.fullscreen;
+                self.apply_options(true);
+            }
+            _ => {}
+        }
+    }
+
+    fn pick_block(&mut self) {
+        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let Some(hit) = self.local.crosshair_hit(&collider) else {
+            return;
+        };
+        let packet = PickItemFromBlock {
+            position: BlockPos {
+                x: hit.pos[0],
+                y: hit.pos[1],
+                z: hit.pos[2],
+            },
+            include_data: self.ctrl,
+        };
+        if let Err(error) = self.sender.send(&packet) {
+            log::warn!("cannot send pick block: {error}");
+        }
+    }
+
+    fn drop_item(&mut self, whole_stack: bool) {
+        let packet = PlayerAction {
+            status: if whole_stack {
+                ACTION_DROP_STACK
+            } else {
+                ACTION_DROP_ITEM
+            },
+            location: BlockPos { x: 0, y: 0, z: 0 },
+            face: 0,
+            sequence: 0,
+        };
+        if let Err(error) = self.sender.send(&packet) {
+            log::warn!("cannot send drop item: {error}");
+        }
+    }
+
+    fn swap_hands(&mut self) {
+        let packet = PlayerAction {
+            status: ACTION_SWAP_HANDS,
+            location: BlockPos { x: 0, y: 0, z: 0 },
+            face: 0,
+            sequence: 0,
+        };
+        if let Err(error) = self.sender.send(&packet) {
+            log::warn!("cannot send swap hands: {error}");
+        }
+    }
+
+    fn scroll_hotbar(&mut self, notches: i32) {
+        if notches == 0 || self.freecam {
+            return;
+        }
+        // Wheel down moves right, like vanilla.
+        let slot = (i32::from(self.local.selected_slot()) - notches).rem_euclid(9);
+        self.local.select_slot(slot as i16, &mut self.outgoing);
     }
 
     fn gui_geometry(&self) -> ((f32, f32), (f32, f32)) {
@@ -995,108 +1139,146 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.inventory_open = false;
-                self.set_grab(false);
+                self.controls.clear();
+                // Vanilla pauses when the window loses focus while in the world.
+                if self.playing() {
+                    self.open_pause();
+                } else {
+                    self.set_grab(false);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } if self.inventory_open => self.inventory_click(button),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } if !self.grabbed && !self.chat.is_open() => {
-                if self.death.screen_open() {
+                if self.pause.is_open() {
                     let (size, cursor) = self.gui_geometry();
-                    self.respawn_click(cursor, size);
-                } else {
-                    self.set_grab(true);
+                    let action = self.pause.drag(cursor, size, &mut self.options);
+                    self.pause_action(action, event_loop);
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } if self.grabbed && !self.freecam => {
-                let collider = WorldCollider::new(&self.world, &self.assets.registry);
-                match state {
-                    ElementState::Pressed => self.local.press_attack(&collider, &mut self.outgoing),
-                    ElementState::Released => self.local.release_attack(&mut self.outgoing),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notches = crate::app::wheel_notches(delta);
+                if self.playing() {
+                    self.scroll_hotbar(notches);
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } if self.grabbed && !self.freecam => {
-                let collider = WorldCollider::new(&self.world, &self.assets.registry);
-                self.local.press_use(&collider, &mut self.outgoing);
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                if self.pause.is_open() {
+                    if button == MouseButton::Left {
+                        if pressed {
+                            let (size, cursor) = self.gui_geometry();
+                            let action = self.pause.press(cursor, size, &mut self.options);
+                            self.pause_action(action, event_loop);
+                        } else {
+                            self.pause.release();
+                        }
+                    }
+                    return;
+                }
+                if self.inventory_open {
+                    if pressed {
+                        self.inventory_click(button);
+                    }
+                    return;
+                }
+                if self.death.screen_open() {
+                    if pressed && button == MouseButton::Left {
+                        let (size, cursor) = self.gui_geometry();
+                        self.respawn_click(cursor, size);
+                    }
+                    return;
+                }
+                if self.chat.is_open() {
+                    return;
+                }
+                if !self.grabbed {
+                    if pressed && button == MouseButton::Left {
+                        self.set_grab(true);
+                    }
+                    return;
+                }
+                let Some(bind) = Bind::mouse(button) else {
+                    return;
+                };
+                for action in self
+                    .controls
+                    .bind_changed(bind, pressed, false, Instant::now())
+                {
+                    self.action(action, pressed);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    let pressed = event.state == ElementState::Pressed;
-                    if self.chat.is_open() {
-                        if pressed {
-                            let outcome = self.chat.key(
-                                code,
-                                event.text.as_deref(),
-                                self.ctrl,
-                                self.shift,
-                                event.repeat,
-                            );
-                            if let Some(send) = outcome.send
-                                && let Err(error) = send.deliver(&self.sender)
-                            {
-                                log::warn!("cannot send a chat packet: {error}");
-                            }
-                            if outcome.closed {
-                                self.set_grab(true);
-                            }
-                        }
-                    } else {
-                        if pressed && code == KeyCode::Escape {
-                            if self.inventory_open {
-                                self.inventory_open = false;
-                                self.set_grab(true);
-                            } else {
-                                self.set_grab(false);
-                            }
-                        }
-                        if pressed && code == KeyCode::KeyE {
-                            if self.inventory_open {
-                                self.inventory_open = false;
-                                self.set_grab(true);
-                            } else if self.grabbed && !self.freecam {
-                                self.inventory_open = true;
-                                self.set_grab(false);
-                            }
-                        }
-                        if pressed && self.grabbed && matches!(code, KeyCode::KeyT | KeyCode::Slash)
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let pressed = event.state == ElementState::Pressed;
+                if self.chat.is_open() {
+                    if pressed {
+                        let outcome = self.chat.key(
+                            code,
+                            event.text.as_deref(),
+                            self.ctrl,
+                            self.shift,
+                            event.repeat,
+                        );
+                        if let Some(send) = outcome.send
+                            && let Err(error) = send.deliver(&self.sender)
                         {
-                            let prefix = if code == KeyCode::Slash { "/" } else { "" };
-                            self.chat.open(prefix, Instant::now());
-                            self.set_grab(false);
+                            log::warn!("cannot send a chat packet: {error}");
                         }
-                        if pressed
-                            && self.grabbed
-                            && !self.freecam
-                            && let Some(slot) = hotbar_slot(code)
-                        {
-                            self.local.select_slot(slot, &mut self.outgoing);
+                        if outcome.closed {
+                            self.set_grab(true);
                         }
                     }
-                    if pressed
-                        && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
-                        && self.death.screen_open()
-                    {
+                    return;
+                }
+                if pressed && code == KeyCode::Escape {
+                    if self.pause.is_open() {
+                        let action = self.pause.escape();
+                        self.pause_action(action, event_loop);
+                    } else if self.inventory_open {
+                        self.inventory_open = false;
+                        self.set_grab(true);
+                    } else if !self.death.screen_open() {
+                        self.open_pause();
+                    }
+                    return;
+                }
+                if self.pause.is_open() {
+                    return;
+                }
+                if self.death.screen_open() {
+                    if pressed && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
                         self.respawn_key();
                     }
-                    self.keys.set(code, pressed);
+                    return;
+                }
+                if self.inventory_open {
+                    if pressed
+                        && !event.repeat
+                        && self.options.keys.get(Action::Inventory) == Bind::Key(code)
+                    {
+                        self.inventory_open = false;
+                        self.set_grab(true);
+                    }
+                    return;
+                }
+                if pressed && !event.repeat {
+                    match code {
+                        KeyCode::F1 => self.hud_hidden = !self.hud_hidden,
+                        // Swap with offhand has no 1.8.9 bind; vanilla's default is F.
+                        KeyCode::KeyF if !self.freecam => self.swap_hands(),
+                        _ => {}
+                    }
+                }
+                let now = Instant::now();
+                for action in
+                    self.controls
+                        .bind_changed(Bind::Key(code), pressed, event.repeat, now)
+                {
+                    if !event.repeat {
+                        self.action(action, pressed);
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1112,11 +1294,13 @@ impl ApplicationHandler for Game {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.grabbed
+            && !self.pause.is_open()
         {
             if self.freecam {
                 self.camera.rotate(delta.0 as f32, delta.1 as f32);
             } else {
-                self.local.turn(delta.0 as f32, delta.1 as f32);
+                let (yaw, pitch) = self.controls.look(delta.0, delta.1);
+                self.local.turn(yaw, pitch);
             }
         }
     }
