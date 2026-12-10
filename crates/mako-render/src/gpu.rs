@@ -154,6 +154,7 @@ pub struct Renderer {
     box_renderer: BoxRenderer,
     entities: EntityMesh,
     entities_v774: crate::v774::EntityMeshV774,
+    hand_v774: crate::v774::EntityMeshV774,
     hd_capes: Vec<(u16, HdCape)>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
@@ -984,6 +985,7 @@ impl Renderer {
             box_renderer,
             entities: EntityMesh::default(),
             entities_v774: crate::v774::EntityMeshV774::default(),
+            hand_v774: crate::v774::EntityMeshV774::default(),
             hd_capes: Vec::new(),
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
@@ -1556,6 +1558,10 @@ impl Renderer {
         &mut self.entities_v774
     }
 
+    pub fn hand_v774_mut(&mut self) -> &mut crate::v774::EntityMeshV774 {
+        &mut self.hand_v774
+    }
+
     pub fn write_entity_v774_texture(&self, slot: u16, tex_size: [u32; 2], rgba: &[u8]) -> bool {
         self.entities_v774_renderer
             .write_texture(&self.queue, slot, tex_size, rgba)
@@ -1984,6 +1990,12 @@ impl Renderer {
             &view_proj,
             &self.entities_v774,
         );
+        self.entities_v774_renderer.prepare_hand(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale),
+            &self.hand_v774,
+        );
         self.particles.prepare(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
@@ -2163,9 +2175,10 @@ impl Renderer {
             self.tiles.draw_beams(&mut pass);
             timer.mark(&mut pass, Section::Particles);
             if merge_overlay {
-                if self.entity_renderer.has_hand() {
+                if self.entity_renderer.has_hand() || self.entities_v774_renderer.has_hand() {
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_hand(&mut pass);
+                    self.entities_v774_renderer.draw_hand(&mut pass);
                 }
                 self.water_overlay.draw(&mut pass);
                 self.screen_overlay.draw(&mut pass);
@@ -2186,6 +2199,7 @@ impl Renderer {
             return encoder;
         }
         if self.entity_renderer.has_hand()
+            || self.entities_v774_renderer.has_hand()
             || self.water_overlay.is_active()
             || self.screen_overlay.is_active()
         {
@@ -2214,6 +2228,7 @@ impl Renderer {
             if self.entity_renderer.has_hand() {
                 self.entity_renderer.draw_hand(&mut pass);
             }
+            self.entities_v774_renderer.draw_hand(&mut pass);
             self.water_overlay.draw(&mut pass);
             self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);

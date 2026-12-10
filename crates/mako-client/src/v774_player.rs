@@ -254,6 +254,10 @@ impl LocalPlayer {
         self.player.pitch
     }
 
+    pub fn position(&self) -> [f64; 3] {
+        self.player.position
+    }
+
     pub fn eye(&self) -> DVec3 {
         let alpha = f64::from((self.clock / TICK_SECONDS).clamp(0.0, 1.0));
         let lerp = |from: f64, to: f64| from + (to - from) * alpha;
@@ -458,10 +462,6 @@ impl LocalPlayer {
     }
 
     /// The block being dug in survival and its break progress (0 to 1).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the crack overlay in the renderer reads it next")
-    )]
     pub fn dig_progress(&self) -> Option<(BlockPos, f32)> {
         self.interactor.dig_progress()
     }

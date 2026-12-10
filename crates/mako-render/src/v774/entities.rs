@@ -107,14 +107,55 @@ impl EntityMeshV774 {
     }
 }
 
-pub struct EntitiesV774 {
-    pipeline: wgpu::RenderPipeline,
-    sheet: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
-    fog: wgpu::Buffer,
+struct Batch {
     vertices: Option<ArenaSlice>,
     indices: Option<ArenaSlice>,
     index_count: u32,
+}
+
+impl Batch {
+    const EMPTY: Self = Self {
+        vertices: None,
+        indices: None,
+        index_count: 0,
+    };
+
+    fn prepare(&mut self, arena: &mut FrameArena, mesh: &EntityMeshV774) {
+        *self = Self::EMPTY;
+        let vertices = arena.reserve((mesh.vertices.len() * VERTEX_SIZE) as u64);
+        let indices = arena.reserve((mesh.indices.len() * 4) as u64);
+        let (Some(vertices), Some(indices)) = (vertices, indices) else {
+            return;
+        };
+        arena.write(&vertices, 0, bytemuck::cast_slice(&mesh.vertices));
+        arena.write(&indices, 0, bytemuck::cast_slice(&mesh.indices));
+        self.vertices = Some(vertices);
+        self.indices = Some(indices);
+        self.index_count = mesh.indices.len() as u32;
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.index_count == 0 {
+            return;
+        }
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+    }
+}
+
+pub struct EntitiesV774 {
+    pipeline: wgpu::RenderPipeline,
+    hand_pipeline: wgpu::RenderPipeline,
+    sheet: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    hand_bind_group: wgpu::BindGroup,
+    fog: wgpu::Buffer,
+    world: Batch,
+    hand: Batch,
 }
 
 impl EntitiesV774 {
@@ -191,82 +232,94 @@ impl EntitiesV774 {
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("v774 entities"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.binding(Slot::EntitiesV774, VIEW_UNIFORM_SIZE),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: fog.as_entire_binding(),
-                },
-            ],
+        let hand_fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("v774 hand"),
+            contents: bytemuck::bytes_of(&FogUniform::disabled()),
+            usage: wgpu::BufferUsages::UNIFORM,
         });
+        let bind = |slot: Slot, fog: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("v774 entities"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms.binding(slot, VIEW_UNIFORM_SIZE),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: fog.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let bind_group = bind(Slot::EntitiesV774, &fog);
+        let hand_bind_group = bind(Slot::HandV774, &hand_fog);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("v774 entities"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("entities.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("v774 entities"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_SIZE as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Float32x2, 2 => Float32x4
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("v774 entities"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_SIZE as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x2, 2 => Float32x4
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
-            pipeline,
+            pipeline: pipeline(Some(wgpu::Face::Back)),
+            hand_pipeline: pipeline(None),
             sheet,
             bind_group,
+            hand_bind_group,
             fog,
-            vertices: None,
-            indices: None,
-            index_count: 0,
+            world: Batch::EMPTY,
+            hand: Batch::EMPTY,
         }
     }
 
@@ -320,37 +373,51 @@ impl EntitiesV774 {
         view_proj: &Mat4,
         mesh: &EntityMeshV774,
     ) {
-        self.vertices = None;
-        self.indices = None;
-        self.index_count = 0;
+        self.world = Batch::EMPTY;
         if mesh.is_empty() {
             return;
         }
         uniforms.set_view(Slot::EntitiesV774, view_proj, uniforms.origin());
-        let vertices = arena.reserve((mesh.vertices.len() * VERTEX_SIZE) as u64);
-        let indices = arena.reserve((mesh.indices.len() * 4) as u64);
-        let (Some(vertices), Some(indices)) = (vertices, indices) else {
+        self.world.prepare(arena, mesh);
+    }
+
+    /// Prepares the first-person hand. Its vertices are in view space, so
+    /// `projection` is the hand projection alone.
+    pub fn prepare_hand(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        projection: &Mat4,
+        mesh: &EntityMeshV774,
+    ) {
+        self.hand = Batch::EMPTY;
+        if mesh.is_empty() {
             return;
-        };
-        arena.write(&vertices, 0, bytemuck::cast_slice(&mesh.vertices));
-        arena.write(&indices, 0, bytemuck::cast_slice(&mesh.indices));
-        self.vertices = Some(vertices);
-        self.indices = Some(indices);
-        self.index_count = mesh.indices.len() as u32;
+        }
+        uniforms.set_view(Slot::HandV774, projection, Vec3::ZERO);
+        self.hand.prepare(arena, mesh);
+    }
+
+    pub fn has_hand(&self) -> bool {
+        self.hand.index_count > 0
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.index_count == 0 {
+        if self.world.index_count == 0 {
             return;
         }
-        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
-            return;
-        };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, vertices.slice());
-        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        self.world.draw(pass);
+    }
+
+    pub fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.hand.index_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.hand_pipeline);
+        pass.set_bind_group(0, &self.hand_bind_group, &[]);
+        self.hand.draw(pass);
     }
 }
 
@@ -404,7 +471,7 @@ mod tests {
         let quads = model.quads(&crate::v774::mob_models::MobPose::default());
         mesh.push(&quads, false, 0, model.tex_size, 1.0, false);
         pass.prepare(&mut uniforms, &mut arena, &Mat4::IDENTITY, &mesh);
-        assert!(pass.index_count > 0);
+        assert!(pass.world.index_count > 0);
     }
 
     #[test]

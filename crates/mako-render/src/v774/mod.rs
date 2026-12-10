@@ -1,4 +1,5 @@
 pub mod entities;
+pub mod hand;
 pub mod mesher;
 pub mod mob_models;
 pub mod models;

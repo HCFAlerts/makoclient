@@ -12,6 +12,7 @@ use mako_protocol::play::players::parse_textures;
 use mako_protocol::v774::login::ProfileProperty;
 use mako_render::v774::{EntityMeshV774, MOB_MODELS, MobModel, MobPose, SHEET_SLOTS, mob_model};
 use mako_render::{Camera, Frustum};
+use mako_world::SkinModel;
 use mako_world_v774::{MotionEvent, Motions, World};
 use rustc_hash::FxHashMap;
 
@@ -71,8 +72,13 @@ pub fn texture_plan() -> Vec<(u16, &'static str, [u32; 2])> {
         }
     }
     plan.push((alex_slot(), ALEX_TEXTURE, [64, 64]));
-    debug_assert!(skin_ring_start() as usize + SKIN_RING_SLOTS <= usize::from(SHEET_SLOTS));
+    debug_assert!(usize::from(held_item_slot()) < usize::from(SHEET_SLOTS));
     plan
+}
+
+/// The texture cell of the held item's private atlas.
+pub fn held_item_slot() -> u16 {
+    skin_ring_start() + SKIN_RING_SLOTS as u16
 }
 
 pub fn steve_slot() -> u16 {
@@ -303,6 +309,24 @@ impl EntitiesV774Client {
         self.textures.drain_uploads()
     }
 
+    /// The texture cell and arm model of the local player's skin: the
+    /// downloaded skin once it is ready, the default Steve or Alex until then.
+    pub fn own_skin(&mut self, world: &World, uuid: u128) -> (u16, SkinModel) {
+        let properties = world
+            .players
+            .get(uuid)
+            .map(|info| info.properties.as_slice());
+        let model = properties
+            .and_then(|props| props.iter().find(|p| p.name == "textures"))
+            .and_then(|p| parse_textures(&p.value))
+            .map(|textures| textures.model);
+        match properties.and_then(|props| self.textures.skin_slot(props)) {
+            Some(slot) => (slot, model.unwrap_or(SkinModel::Classic)),
+            None if default_slot(uuid) == alex_slot() => (alex_slot(), SkinModel::Slim),
+            None => (steve_slot(), SkinModel::Classic),
+        }
+    }
+
     fn brightness(world: &World, pos: Vec3) -> f32 {
         let x = pos.x.floor() as i32;
         let y = (pos.y + 1.0).floor() as i32;
@@ -423,6 +447,7 @@ mod tests {
         assert_eq!(slots.len(), usize::from(count));
         assert!(skin_ring_start() as usize + SKIN_RING_SLOTS <= usize::from(SHEET_SLOTS));
         assert!(skin_ring_start() > alex_slot());
+        assert!(held_item_slot() >= skin_ring_start() + SKIN_RING_SLOTS as u16);
         assert!(plan.iter().any(|(_, path, _)| *path == ALEX_TEXTURE));
     }
 

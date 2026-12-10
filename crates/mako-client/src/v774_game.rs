@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
-use mako_physics_v774::{Input, WorldCollider};
+use mako_physics_v774::{Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
 use mako_protocol::v774::play::BlockPos;
@@ -15,6 +15,7 @@ use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
+use mako_render::crack::Crack;
 use mako_render::v774::{MesherV774, ModelSetV774};
 use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
 use mako_world::SectionPos;
@@ -31,17 +32,20 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game_options::GameOptions;
 use crate::keybinds::{Action, Bind};
-use crate::net::Target;
+use crate::net::{Target, parse_uuid};
 use crate::v774_chat::ChatOverlay;
 use crate::v774_controls::Controls;
 use crate::v774_creative::Creative;
 use crate::v774_death::Death;
+use crate::v774_debug::{self, DebugScreen};
+use crate::v774_hand::{Hand, HandScene};
 use crate::v774_hud::{
     Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SlotIcon, SpriteSheet, draw_inventory,
     inventory_slot_at, item_icon, menu_icons, slot_icon,
 };
 use crate::v774_icons::ItemIcons;
 use crate::v774_join;
+use crate::v774_overlay;
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
@@ -120,6 +124,7 @@ struct Game {
     fov_scale: f32,
     screenshot_pending: bool,
     day: DayClock,
+    flat_world: bool,
     grabbed: bool,
     last_frame: Instant,
     gfx: Option<Gfx>,
@@ -138,6 +143,8 @@ struct Game {
     inventory_open: bool,
     creative: Option<Creative>,
     sounds: Sounds,
+    debug: DebugScreen,
+    hand: Hand,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -180,6 +187,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         fov_scale: 1.0,
         screenshot_pending: false,
         day: DayClock::default(),
+        flat_world: false,
         grabbed: false,
         last_frame: Instant::now(),
         gfx: None,
@@ -198,6 +206,8 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         inventory_open: false,
         creative: None,
         sounds: Sounds::start(),
+        debug: DebugScreen::default(),
+        hand: Hand::default(),
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -595,6 +605,7 @@ impl Game {
                 self.set_render_distance(login.view_distance);
                 self.local
                     .join(login.entity_id, login.spawn.game_mode, login.hardcore);
+                self.flat_world = login.spawn.flat;
             }
             PlayEvent::ViewDistance(chunks) => self.set_render_distance(chunks),
             PlayEvent::Time(time) => {
@@ -640,6 +651,7 @@ impl Game {
                 let hardcore = self.local.hardcore();
                 self.local
                     .join(entity_id, respawn.spawn.game_mode, hardcore);
+                self.flat_world = respawn.spawn.flat;
             }
             PlayEvent::Chat {
                 text,
@@ -916,6 +928,9 @@ impl Game {
         self.local.advance(dt, input, &collider, &mut self.outgoing);
         let sender = self.net.as_ref().map(|net| net.sender.clone());
         for packet in self.outgoing.drain(..) {
+            if matches!(packet, Outgoing::Interact(InteractionPacket::Swing(_))) {
+                self.hand.swing();
+            }
             let Some(sender) = &sender else {
                 break;
             };
@@ -965,18 +980,68 @@ impl Game {
             .set_listener(eye, 180.0 - self.camera.yaw.to_degrees());
         self.mesh_dirty();
         self.day.advance(dt);
+        self.debug.frames.advance(dt);
+        self.hand.advance(dt);
+        let hand_visible = self.in_world_view() && !self.hud_hidden;
+        let target = self.crosshair_block();
+        let (outline, crack) = self.block_overlay(target);
+        let debug_snapshot = self.debug.shown().then(|| self.debug_snapshot(target));
         if let Some(gfx) = &mut self.gfx {
+            // The sky's void darkening counts from the world floor (y 0 in
+            // 1.8.9, the dimension's minimum here).
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
-                eye_y: eye.y as f32,
+                eye_y: (eye.y - f64::from(self.world.dimension.min_y)) as f32,
+                flat: self.flat_world,
                 ..SkyState::default()
             });
+            gfx.renderer.set_outline(outline);
+            gfx.renderer.set_cracks(crack.as_slice());
             for (slot, image) in self.entities.drain_uploads() {
                 gfx.renderer.write_entity_v774_texture(
                     slot,
                     [image.width, image.height],
                     &image.rgba,
                 );
+            }
+            if hand_visible {
+                let uuid = self
+                    .player
+                    .session
+                    .as_ref()
+                    .and_then(|session| parse_uuid(&session.uuid))
+                    .unwrap_or(0);
+                let [x, y, z] = self.local.eye().to_array().map(|v| v.floor() as i32);
+                let brightness = self.world.sky_light(x, y, z).map_or(1.0, |sky| {
+                    f32::from(sky.max(self.world.block_light(x, y, z).unwrap_or(0))) / 15.0
+                });
+                let scene = HandScene {
+                    item: self.world.held_item_name(),
+                    skin: self.entities.own_skin(&self.world, uuid),
+                    brightness,
+                    yaw: self.local.yaw(),
+                    pitch: self.local.pitch(),
+                };
+                let upload = self.hand.fill(
+                    &scene,
+                    entities::held_item_slot(),
+                    |name| {
+                        let dir = MinecraftDir::locate().ok()?;
+                        dir.version(VERSION_ID).ok()?.held_item_v774(name)
+                    },
+                    gfx.renderer.hand_v774_mut(),
+                );
+                if let Some(upload) = upload
+                    && !gfx.renderer.write_entity_v774_texture(
+                        upload.slot,
+                        upload.size,
+                        &upload.rgba,
+                    )
+                {
+                    log::warn!("held item texture rejected");
+                }
+            } else {
+                gfx.renderer.hand_v774_mut().clear();
             }
             let size = gfx.window.inner_size();
             let aspect = size.width as f32 / (size.height.max(1) as f32);
@@ -1044,6 +1109,9 @@ impl Game {
             }
             if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
+                if let Some(snapshot) = &debug_snapshot {
+                    self.debug.draw(ui, snapshot);
+                }
             }
             if self.inventory_open {
                 let mouse = (self.cursor.0 / scale, self.cursor.1 / scale);
@@ -1073,6 +1141,62 @@ impl Game {
         }
         if std::mem::take(&mut self.screenshot_pending) {
             self.save_screenshot(now);
+        }
+    }
+
+    fn in_world_view(&self) -> bool {
+        !self.freecam
+            && self.worlds.is_none()
+            && self.local.is_positioned()
+            && !self.death.screen_open()
+    }
+
+    fn crosshair_block(&self) -> Option<[i32; 3]> {
+        if !self.in_world_view() {
+            return None;
+        }
+        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        self.local.crosshair_hit(&collider).map(|hit| hit.pos)
+    }
+
+    fn block_overlay(&self, target: Option<[i32; 3]>) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
+        let dig = self
+            .local
+            .dig_progress()
+            .filter(|_| self.in_world_view())
+            .map(|(pos, progress)| ([pos.x, pos.y, pos.z], progress));
+        (v774_overlay::outline(target), v774_overlay::crack(dig))
+    }
+
+    fn debug_snapshot(&self, target: Option<[i32; 3]>) -> v774_debug::Snapshot {
+        let position = self.local.position();
+        let [bx, by, bz] = position.map(|v| v.floor() as i32);
+        let light = self
+            .world
+            .sky_light(bx, by, bz)
+            .map(|sky| (sky, self.world.block_light(bx, by, bz).unwrap_or(0)));
+        let biome = self
+            .world
+            .biome(bx, by, bz)
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(|id| self.world.registries.name(v774_debug::BIOME_REGISTRY, id))
+            .map(str::to_owned);
+        let target = target.and_then(|[tx, ty, tz]| {
+            let state = self.world.block(tx, ty, tz)?;
+            Some(v774_debug::Target {
+                block: [tx, ty, tz],
+                state_name: self.assets.registry.state_name(state)?,
+            })
+        });
+        v774_debug::Snapshot {
+            fps: self.debug.frames.fps(),
+            position,
+            yaw: self.local.yaw(),
+            pitch: self.local.pitch(),
+            light,
+            biome,
+            chunks: self.world.len(),
+            target,
         }
     }
 
@@ -1351,6 +1475,7 @@ impl ApplicationHandler for Game {
             WindowEvent::Focused(false) if self.worlds.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.controls.clear();
+                self.debug.release_keys();
                 // Vanilla pauses when the window loses focus while in the world.
                 if self.playing() {
                     self.open_pause();
@@ -1516,6 +1641,9 @@ impl ApplicationHandler for Game {
                         self.inventory_open = false;
                         self.set_grab(true);
                     }
+                    return;
+                }
+                if self.debug.key(code, pressed, event.repeat) {
                     return;
                 }
                 if pressed && !event.repeat {
