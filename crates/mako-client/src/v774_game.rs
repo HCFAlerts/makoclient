@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
-use mako_physics_v774::{Input, WorldCollider};
+use mako_physics_v774::{Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
 use mako_protocol::v774::play::BlockPos;
@@ -32,12 +32,13 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game_options::GameOptions;
 use crate::keybinds::{Action, Bind};
-use crate::net::Target;
+use crate::net::{Target, parse_uuid};
 use crate::v774_chat::ChatOverlay;
 use crate::v774_controls::Controls;
 use crate::v774_creative::Creative;
 use crate::v774_death::Death;
 use crate::v774_debug::{self, DebugScreen};
+use crate::v774_hand::{Hand, HandScene};
 use crate::v774_hud::{
     Hud, HudInput, MENU_HOTBAR_END, MENU_HOTBAR_FIRST, SlotIcon, SpriteSheet, draw_inventory,
     inventory_slot_at, item_icon, menu_icons, slot_icon,
@@ -142,6 +143,7 @@ struct Game {
     creative: Option<Creative>,
     sounds: Sounds,
     debug: DebugScreen,
+    hand: Hand,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -203,6 +205,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         creative: None,
         sounds: Sounds::start(),
         debug: DebugScreen::default(),
+        hand: Hand::default(),
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -921,6 +924,9 @@ impl Game {
         self.local.advance(dt, input, &collider, &mut self.outgoing);
         let sender = self.net.as_ref().map(|net| net.sender.clone());
         for packet in self.outgoing.drain(..) {
+            if matches!(packet, Outgoing::Interact(InteractionPacket::Swing(_))) {
+                self.hand.swing();
+            }
             let Some(sender) = &sender else {
                 break;
             };
@@ -971,6 +977,8 @@ impl Game {
         self.mesh_dirty();
         self.day.advance(dt);
         self.debug.frames.advance(dt);
+        self.hand.advance(dt);
+        let hand_visible = self.in_world_view() && !self.hud_hidden;
         let target = self.crosshair_block();
         let (outline, crack) = self.block_overlay(target);
         let debug_snapshot = self.debug.shown().then(|| self.debug_snapshot(target));
@@ -988,6 +996,45 @@ impl Game {
                     [image.width, image.height],
                     &image.rgba,
                 );
+            }
+            if hand_visible {
+                let uuid = self
+                    .player
+                    .session
+                    .as_ref()
+                    .and_then(|session| parse_uuid(&session.uuid))
+                    .unwrap_or(0);
+                let [x, y, z] = self.local.eye().to_array().map(|v| v.floor() as i32);
+                let brightness = self.world.sky_light(x, y, z).map_or(1.0, |sky| {
+                    f32::from(sky.max(self.world.block_light(x, y, z).unwrap_or(0))) / 15.0
+                });
+                let scene = HandScene {
+                    item: self.world.held_item_name(),
+                    skin: self.entities.own_skin(&self.world, uuid),
+                    brightness,
+                    yaw: self.local.yaw(),
+                    pitch: self.local.pitch(),
+                };
+                let upload = self.hand.fill(
+                    &scene,
+                    entities::held_item_slot(),
+                    |name| {
+                        let dir = MinecraftDir::locate().ok()?;
+                        dir.version(VERSION_ID).ok()?.held_item_v774(name)
+                    },
+                    gfx.renderer.hand_v774_mut(),
+                );
+                if let Some(upload) = upload
+                    && !gfx.renderer.write_entity_v774_texture(
+                        upload.slot,
+                        upload.size,
+                        &upload.rgba,
+                    )
+                {
+                    log::warn!("held item texture rejected");
+                }
+            } else {
+                gfx.renderer.hand_v774_mut().clear();
             }
             let size = gfx.window.inner_size();
             let aspect = size.width as f32 / (size.height.max(1) as f32);

@@ -140,6 +140,7 @@ mod v774_creative;
 mod v774_death;
 mod v774_debug;
 mod v774_game;
+mod v774_hand;
 mod v774_host;
 mod v774_hud;
 mod v774_icons;
