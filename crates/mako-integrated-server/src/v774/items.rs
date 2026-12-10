@@ -135,7 +135,11 @@ fn clip(
             (to - EPSILON).floor() as i32,
         )
     };
-    let other: Vec<usize> = (0..3).filter(|&i| i != axis).collect();
+    let other = match axis {
+        0 => [1, 2],
+        1 => [0, 2],
+        _ => [0, 1],
+    };
     let (a0, a1) = cells(low[other[0]], high[other[0]]);
     let (b0, b1) = cells(low[other[1]], high[other[1]]);
     let (s0, s1) = (
@@ -479,7 +483,7 @@ impl ItemEntities {
             payloads.extend(entity.move_payload());
         }
         if self.ticks.is_multiple_of(MERGE_EVERY) {
-            payloads.extend(self.merge(items, &mut gone));
+            payloads.extend(self.merge(items, &gone));
         }
         if !gone.is_empty() {
             self.list.retain(|entity| !gone.contains(&entity.id));
@@ -489,7 +493,7 @@ impl ItemEntities {
     }
 
     /// Merges equal stacks that lie close together into the larger one.
-    fn merge(&mut self, items: &ItemRegistry, gone: &mut Vec<i32>) -> Vec<Vec<u8>> {
+    fn merge(&mut self, items: &ItemRegistry, gone: &[i32]) -> Vec<Vec<u8>> {
         let mut payloads = Vec::new();
         let mut i = 0;
         while i < self.list.len() {

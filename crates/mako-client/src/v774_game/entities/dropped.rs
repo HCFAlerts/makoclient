@@ -88,6 +88,17 @@ pub fn stack_of(entity: &Entity) -> Option<&Slot> {
     }
 }
 
+/// What a frame needs to know about one dropped item besides its name.
+#[derive(Debug, Clone, Copy)]
+pub struct ItemLook {
+    pub count: i32,
+    pub uuid: u128,
+    /// Camera-relative feet position.
+    pub position: Vec3,
+    pub age: f32,
+    pub brightness: f32,
+}
+
 #[derive(Default)]
 pub struct DroppedItems {
     baked: FxHashMap<String, Option<HeldSprite>>,
@@ -172,16 +183,14 @@ impl DroppedItems {
 
     /// Draws one item entity at `position` (camera-relative feet). Items
     /// without a texture cell are skipped.
-    pub fn draw(
-        &mut self,
-        name: &str,
-        count: i32,
-        uuid: u128,
-        position: Vec3,
-        age: f32,
-        brightness: f32,
-        mesh: &mut EntityMeshV774,
-    ) {
+    pub fn draw(&mut self, name: &str, look: &ItemLook, mesh: &mut EntityMeshV774) {
+        let ItemLook {
+            count,
+            uuid,
+            position,
+            age,
+            brightness,
+        } = *look;
         let (Some(&slot), Some(Some(sprite))) = (self.resident.get(name), self.baked.get(name))
         else {
             return;
@@ -249,7 +258,7 @@ mod tests {
             low = low.min(height);
             high = high.max(height);
         }
-        assert!(low >= -1e-6 && low < 0.01, "{low}");
+        assert!((-1e-6..0.01).contains(&low), "{low}");
         assert!(high <= 0.2 + 1e-6 && high > 0.19, "{high}");
         let period = std::f32::consts::TAU * BOB_TICKS;
         assert!((bob(7.0, 0.4) - bob(7.0 + period, 0.4)).abs() < 1e-4);
@@ -348,13 +357,20 @@ mod tests {
         let mut items = DroppedItems::default();
         let mut mesh = EntityMeshV774::default();
         let at = Vec3::new(0.0, 0.0, 5.0);
-        items.draw("minecraft:stone", 1, 1, at, 0.0, 1.0, &mut mesh);
+        let look = |count| ItemLook {
+            count,
+            uuid: 1,
+            position: at,
+            age: 0.0,
+            brightness: 1.0,
+        };
+        items.draw("minecraft:stone", &look(1), &mut mesh);
         assert!(mesh.is_empty(), "not baked yet");
         items.frame = 1;
         items.ensure("minecraft:stone", &mut |_| Some(sprite(true)));
-        items.draw("minecraft:stone", 1, 1, at, 0.0, 1.0, &mut mesh);
+        items.draw("minecraft:stone", &look(1), &mut mesh);
         assert_eq!(mesh.quad_count(), 1);
-        items.draw("minecraft:stone", 40, 1, at, 0.0, 1.0, &mut mesh);
+        items.draw("minecraft:stone", &look(40), &mut mesh);
         assert_eq!(mesh.quad_count(), 1 + 4);
     }
 }

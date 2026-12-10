@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 
 use crate::skins::cache_dir;
 
-use dropped::{DroppedItems, ITEM_ENTITY, stack_of};
+use dropped::{DroppedItems, ITEM_ENTITY, ItemLook, stack_of};
 
 pub const SKIN_RING_SLOTS: usize = 32;
 const CULL_HALF: f32 = 1.5;
@@ -414,15 +414,14 @@ impl EntitiesV774Client {
                 if let Some(stack) = stack_of(entity)
                     && let Some(item) = world.item_name(stack.item_id)
                 {
-                    self.dropped.draw(
-                        item,
-                        stack.count,
-                        entity.uuid,
+                    let look = ItemLook {
+                        count: stack.count,
+                        uuid: entity.uuid,
                         position,
-                        pose.age,
+                        age: pose.age,
                         brightness,
-                        mesh,
-                    );
+                    };
+                    self.dropped.draw(item, &look, mesh);
                 }
                 continue;
             }
@@ -464,6 +463,8 @@ impl EntitiesV774Client {
 mod tests {
     use mako_protocol::v774::entities::LpVec3;
     use mako_protocol::v774::entities::clientbound::SpawnEntity;
+
+    use mako_protocol::v774::slot::Slot;
 
     use super::*;
 
@@ -656,6 +657,100 @@ mod tests {
             &mut mesh,
         );
         assert_eq!(mesh.quad_count(), zombie_quads + player_quads);
+    }
+
+    #[test]
+    fn dropped_items_fill_the_mesh_once_prepared() {
+        use mako_assets::{HELD_ATLAS, HeldModel, HeldQuad, ItemDisplay};
+        use mako_protocol::v774::configuration::{Registry, RegistryEntry};
+        use mako_protocol::v774::metadata::EntityDataEntry;
+        use mako_protocol::v774::metadata::EntityDataValue;
+        use mako_protocol::v774::metadata::clientbound::SetEntityData;
+
+        let entry = |id: &str| RegistryEntry {
+            id: id.into(),
+            data: None,
+        };
+        let mut world = World::new(mako_world_v774::Dimension::OVERWORLD);
+        world.registries = mako_world_v774::RegistryLookups::from_registries(
+            &[
+                Registry {
+                    id: "minecraft:entity_type".into(),
+                    entries: vec![entry("minecraft:player"), entry("minecraft:item")],
+                },
+                Registry {
+                    id: "minecraft:item".into(),
+                    entries: vec![entry("minecraft:air"), entry("minecraft:stone")],
+                },
+            ],
+            &[],
+        )
+        .expect("valid registry");
+        world.entities.spawn(&spawn(7, 70, 1, 2.0, 64.0, 0.0));
+        let mut sprite_for = |_: &str| {
+            Some(HeldSprite {
+                model: HeldModel {
+                    quads: vec![HeldQuad {
+                        corners: [
+                            [0.0, 1.0, 0.5],
+                            [1.0, 1.0, 0.5],
+                            [1.0, 0.0, 0.5],
+                            [0.0, 0.0, 0.5],
+                        ],
+                        uv: [[1.0, 1.0], [17.0, 1.0], [17.0, 17.0], [1.0, 17.0]],
+                        normal: [0.0, 0.0, 1.0],
+                        tint: 255,
+                    }],
+                    block: false,
+                    frame_turned: false,
+                    third_person: ItemDisplay::default(),
+                    first_person: ItemDisplay::default(),
+                },
+                atlas: Image {
+                    width: HELD_ATLAS,
+                    height: HELD_ATLAS,
+                    rgba: vec![255; (HELD_ATLAS * HELD_ATLAS * 4) as usize],
+                },
+            })
+        };
+        let camera = Camera::new(Vec3::new(0.0, 64.0, 0.0), -std::f32::consts::FRAC_PI_2, 0.0);
+        fn scene<'a>(world: &'a World, camera: &'a Camera) -> EntityScene<'a> {
+            EntityScene {
+                world,
+                camera,
+                aspect: 16.0 / 9.0,
+                dt: 0.05,
+                local_id: 99,
+                render_distance: 8,
+            }
+        }
+        let mut client = EntitiesV774Client::default();
+        let mut mesh = EntityMeshV774::default();
+        client.prepare_items(&world, [0.0, 64.0, 0.0], 64.0, &mut sprite_for);
+        client.fill(&scene(&world, &camera), &mut mesh);
+        assert!(mesh.is_empty(), "no stack yet");
+
+        world.entities.apply_metadata(&SetEntityData {
+            entity_id: 7,
+            entries: vec![EntityDataEntry {
+                index: 8,
+                value: EntityDataValue::ItemStack(Box::new(Slot {
+                    count: 20,
+                    item_id: 1,
+                    ..Default::default()
+                })),
+            }],
+        });
+        client.prepare_items(&world, [0.0, 64.0, 0.0], 64.0, &mut sprite_for);
+        assert_eq!(client.drain_item_uploads().count(), 1);
+        client.fill(&scene(&world, &camera), &mut mesh);
+        assert_eq!(
+            mesh.quad_count(),
+            3,
+            "twenty items are drawn as three copies"
+        );
+        client.prepare_items(&world, [0.0, 64.0, 0.0], 64.0, &mut sprite_for);
+        assert_eq!(client.drain_item_uploads().count(), 0, "baked only once");
     }
 
     #[test]
