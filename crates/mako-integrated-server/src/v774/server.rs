@@ -172,9 +172,12 @@ impl LocalServer {
 
     fn spawn_inner(
         config: ServerConfig,
-        world: ServerWorld,
+        mut world: ServerWorld,
         save: Option<SaveTarget>,
     ) -> Result<Self, ServerError> {
+        if config.blocks.state_count() > 0 {
+            world.set_light_opacity(super::world::light_opacity(&config.blocks));
+        }
         let (inbox, rx) = crossbeam_channel::unbounded();
         let thread = std::thread::Builder::new()
             .name("mako-integrated-server-v774".into())

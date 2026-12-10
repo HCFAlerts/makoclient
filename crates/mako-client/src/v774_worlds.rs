@@ -15,7 +15,7 @@ use winit::keyboard::KeyCode;
 use crate::widgets::Rect;
 
 const TEXT_SIZE: f32 = 8.0;
-const ROW_H: f32 = 36.0;
+const ROW_H: f32 = 42.0;
 const LIST_W: f32 = 270.0;
 const LIST_TOP: f32 = 32.0;
 const BUTTON_H: f32 = 20.0;
@@ -466,7 +466,7 @@ impl WorldScreen {
             };
             ui.text(
                 x,
-                rect.y + 12.0,
+                rect.y + 2.0 + ui.line_height(TEXT_SIZE),
                 &entry.folder,
                 TEXT_SIZE,
                 Weight::Regular,
@@ -474,7 +474,7 @@ impl WorldScreen {
             );
             ui.text(
                 x,
-                rect.y + 22.0,
+                rect.y + 2.0 + 2.0 * ui.line_height(TEXT_SIZE),
                 &detail,
                 TEXT_SIZE,
                 Weight::Regular,

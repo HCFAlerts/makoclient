@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use mako_protocol::v774::chunk::{ChunkData, SECTION_BLOCKS};
 use mako_world_v774::{AIR, BlockRegistry, BlockState, Dimension, Section};
 
-use super::world::encode_chunk;
+use super::world::{LightOpacity, encode_chunk, opacity_of};
 
 pub const SEA_LEVEL: i32 = 62;
 const STONE_LINE: i32 = 90;
@@ -191,6 +191,7 @@ pub struct TerrainWorld {
     blocks: TerrainBlocks,
     chunks: HashMap<(i32, i32), Vec<Section>>,
     dirty: HashSet<(i32, i32)>,
+    opacity: Option<LightOpacity>,
     continental: Noise,
     detail: Noise,
     patch: Noise,
@@ -204,6 +205,7 @@ impl TerrainWorld {
             blocks,
             chunks: HashMap::new(),
             dirty: HashSet::new(),
+            opacity: None,
             continental: Noise::new(seed as u64, 1),
             detail: Noise::new(seed as u64, 2),
             patch: Noise::new(seed as u64, 3),
@@ -480,6 +482,27 @@ impl TerrainWorld {
         }
     }
 
+    /// The first dry land on a square spiral around the origin, so a new
+    /// player does not start at the bottom of a lake. Falls back to the
+    /// water surface above the origin.
+    pub fn spawn_block(&self) -> (i32, i32, i32) {
+        const STEP: i32 = 8;
+        const RINGS: i32 = 64;
+        for ring in 0..=RINGS {
+            let r = ring * STEP;
+            for i in -ring..=ring {
+                let d = i * STEP;
+                for (x, z) in [(d, -r), (d, r), (-r, d), (r, d)] {
+                    let height = self.height_at(x, z);
+                    if height > SEA_LEVEL {
+                        return (x, height + 1, z);
+                    }
+                }
+            }
+        }
+        (0, self.surface_y(), 0)
+    }
+
     pub fn loaded_chunks(&self) -> usize {
         self.chunks.len()
     }
@@ -528,7 +551,18 @@ impl TerrainWorld {
     pub fn chunk_packet(&mut self, cx: i32, cz: i32) -> ChunkData {
         let dimension = self.dimension;
         let sections = self.column_mut(cx, cz).clone();
-        encode_chunk(dimension, cx, cz, &sections)
+        let table = self.opacity.as_ref();
+        let filters: Vec<BlockState> = [self.blocks.water, self.blocks.oak_leaves]
+            .into_iter()
+            .flatten()
+            .collect();
+        encode_chunk(dimension, cx, cz, &sections, &|state| {
+            opacity_of(table, &filters, state)
+        })
+    }
+
+    pub fn set_light_opacity(&mut self, opacity: LightOpacity) {
+        self.opacity = Some(opacity);
     }
 
     pub fn chunk_positions(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
@@ -633,6 +667,27 @@ mod tests {
             }
         }
         assert!(identical <= 1, "{identical} chunks identical across seeds");
+    }
+
+    #[test]
+    fn players_spawn_on_dry_land() {
+        for seed in [1, 7, 774, 1_796_890_499_091_746_897] {
+            let mut world = world(seed);
+            let (x, y, z) = world.spawn_block();
+            assert!(y > SEA_LEVEL, "seed {seed}: spawn y {y} is in the sea");
+            assert_eq!(
+                world.block(x, y, z),
+                Some(AIR),
+                "seed {seed}: feet in a block"
+            );
+            let ground = world.block(x, y - 1, z).unwrap();
+            assert_ne!(ground, AIR, "seed {seed}: nothing to stand on");
+            assert_ne!(
+                Some(ground),
+                world.blocks.water,
+                "seed {seed}: standing on water"
+            );
+        }
     }
 
     #[test]
