@@ -32,6 +32,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game_options::GameOptions;
 use crate::keybinds::{Action, Bind};
+use crate::limiter::FrameLimiter;
 use crate::net::{Target, parse_uuid};
 use crate::v774_chat::{ChatFormat, ChatOverlay, chat_formats};
 use crate::v774_controls::Controls;
@@ -153,6 +154,7 @@ struct Game {
     hand: Hand,
     particles: BlockParticles,
     particle_clock: f32,
+    limiter: FrameLimiter,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -218,6 +220,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         hand: Hand::default(),
         particles: BlockParticles::new(particle_seed()),
         particle_clock: 0.0,
+        limiter: FrameLimiter::default(),
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -434,7 +437,7 @@ impl Game {
                 &instance,
                 surface,
                 (size.width, size.height),
-                true,
+                self.options.vsync,
                 refresh_millihertz(&window),
             )) {
                 Ok(gpu) => {
@@ -453,6 +456,7 @@ impl Game {
             (None, None) => bail!("no graphics backend is available"),
         };
         let mut renderer = Renderer::from_opened(gpu, &self.assets.atlas)?;
+        renderer.set_low_latency(self.options.low_latency);
         renderer
             .world_mut()
             .set_tile_table(self.assets.tiles.clone());
@@ -1502,6 +1506,10 @@ impl Game {
     fn apply_options(&mut self, save: bool) {
         self.controls.apply_options(&self.options);
         self.set_fullscreen(self.options.fullscreen);
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_vsync(self.options.vsync);
+            gfx.renderer.set_low_latency(self.options.low_latency);
+        }
         if save && let Err(error) = self.options.save(crate::app::options_path().as_deref()) {
             log::warn!("cannot save options: {error}");
         }
@@ -1880,9 +1888,20 @@ impl ApplicationHandler for Game {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(gfx) = &self.gfx else {
+            return;
+        };
+        // The player's Max Framerate, paced like the 1.8.9 path.
+        match self
+            .limiter
+            .wait_until(Instant::now(), self.options.fps_limit())
+        {
+            Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
+            None => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                gfx.window.request_redraw();
+            }
         }
     }
 }
