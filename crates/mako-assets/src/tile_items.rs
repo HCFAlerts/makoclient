@@ -252,6 +252,25 @@ fn block_display() -> Value {
     json!({})
 }
 
+fn merged_display(models: &[Value]) -> Value {
+    let mut display = serde_json::Map::new();
+    for key in ["gui", "thirdperson", "firstperson"] {
+        let found = models
+            .iter()
+            .find_map(|model| model.get("display")?.get(key));
+        if let Some(found) = found {
+            display.insert(key.to_string(), found.clone());
+        }
+    }
+    display
+        .entry("thirdperson")
+        .or_insert_with(|| json!({"rotation": [10, -45, 170], "translation": [0, 1.5, -2.75], "scale": [0.375, 0.375, 0.375]}));
+    display.entry("firstperson").or_insert_with(
+        || json!({"rotation": [0, -135, 25], "translation": [0, 4, 2], "scale": [0.4, 0.4, 0.4]}),
+    );
+    Value::Object(display)
+}
+
 fn bake(
     parts: &[Part],
     display: &Value,
@@ -285,21 +304,33 @@ fn bake(
 
 impl VersionJar {
     fn item_display(&mut self, name: &str) -> Value {
-        let path = format!("assets/minecraft/models/item/{name}.json");
-        self.read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|json| json.get("display").cloned())
-            .filter(|display| display.get("gui").is_some())
-            .map(|mut display| {
-                if name.starts_with("skull_") {
-                    let scale = SKULL_GUI_SCALE;
-                    display["gui"]["scale"] = json!([scale, scale, scale]);
-                    display["gui"]["translation"] = json!([0.0, -4.0 * scale, 0.0]);
-                }
-                display
-            })
-            .unwrap_or_else(block_display)
+        let mut models = Vec::new();
+        let mut path = format!("item/{name}");
+        while models.len() < 4 {
+            let Some(model) = self
+                .read(&format!("assets/minecraft/models/{path}.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            else {
+                break;
+            };
+            let parent = model
+                .get("parent")
+                .and_then(Value::as_str)
+                .map(|parent| parent.trim_start_matches("minecraft:").to_string());
+            models.push(model);
+            match parent {
+                Some(parent) if !parent.contains("..") => path = parent,
+                _ => break,
+            }
+        }
+        let mut display = merged_display(&models);
+        if name.starts_with("skull_") && display.get("gui").is_some() {
+            let scale = SKULL_GUI_SCALE;
+            display["gui"]["scale"] = json!([scale, scale, scale]);
+            display["gui"]["translation"] = json!([0.0, -4.0 * scale, 0.0]);
+        }
+        display
     }
 
     pub fn tile_item_models(&mut self, atlas: &mut [u8], models: &mut ItemModels) -> usize {
@@ -379,6 +410,19 @@ mod tests {
         }
         assert_eq!(held.quads.len(), 18);
         assert!(held.block && !held.frame_turned);
+    }
+
+    #[test]
+    fn display_comes_from_the_parent_and_falls_back_to_a_block_in_hand() {
+        let item =
+            json!({"parent": "builtin/entity", "display": {"gui": {"scale": [0.5, 0.5, 0.5]}}});
+        let parent = json!({"display": {"thirdperson": {"scale": [0.2, 0.2, 0.2]}}});
+        let both = merged_display(&[item.clone(), parent]);
+        assert_eq!(both["thirdperson"]["scale"][0], 0.2);
+        assert_eq!(both["gui"]["scale"][0], 0.5);
+        let bare = merged_display(&[item]);
+        let held = ItemDisplay::from_json(bare.get("thirdperson"));
+        assert_eq!(held.scale, [0.375; 3]);
     }
 
     #[test]

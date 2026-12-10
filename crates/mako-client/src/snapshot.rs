@@ -1889,9 +1889,9 @@ fn chest_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: boo
         Worn::plain(276),
     ];
     for (index, worn) in items.into_iter().enumerate() {
-        let dx = 1.3 * (index as f32 - 2.5);
+        let dx = 0.95 * (index as f32 - 2.5);
         let mut player = snapshot_player(
-            Vec3::new(x + dx, y, z + 4.2),
+            Vec3::new(x + dx, y, z + 3.4),
             165.0 + 6.0 * index as f32,
             SkinModel::Classic,
             (None, None),
