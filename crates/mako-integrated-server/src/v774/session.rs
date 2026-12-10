@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use mako_physics_v774::dig::{self, DigBlock, DigState};
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
 use mako_protocol::packet::{
@@ -49,6 +50,11 @@ const ABILITIES_SURVIVAL: i8 = 0;
 const GAME_EVENT_WAIT_FOR_CHUNKS: u8 = 13;
 const MAX_COORDINATE: f64 = 3.0e7;
 const ACTION_START_DESTROY: i32 = 0;
+const ACTION_ABORT_DESTROY: i32 = 1;
+const ACTION_STOP_DESTROY: i32 = 2;
+/// Like vanilla, a STOP is accepted once most of the break time has passed,
+/// which leaves room for network jitter.
+const MIN_DIG_FRACTION: f32 = 0.7;
 const ACTION_PERFORM_RESPAWN: i32 = 0;
 const HOTBAR_MENU_FIRST: usize = 36;
 const MAIN_HAND: i32 = 0;
@@ -169,6 +175,8 @@ pub struct Session {
     vitals: Vitals,
     last_move: Option<[f64; 3]>,
     online: usize,
+    ticks: u64,
+    digging: Option<(BlockPos, u64)>,
 }
 
 impl Session {
@@ -193,6 +201,8 @@ impl Session {
             vitals: Vitals::new(),
             last_move: None,
             online: 0,
+            ticks: 0,
+            digging: None,
         }
     }
 
@@ -259,7 +269,8 @@ impl Session {
         self.loaded.len()
     }
 
-    pub fn tick_vitals(&mut self, out: &mut Output) -> Result<(), SessionError> {
+    pub fn tick(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        self.ticks += 1;
         if self.phase != Phase::Play || self.config.game_mode != GameMode::Survival {
             return Ok(());
         }
@@ -804,10 +815,10 @@ impl Session {
             }
             PlayerAction::ID => {
                 let action = PlayerAction::decode(payload)?;
-                if action.status == ACTION_START_DESTROY && !self.vitals.dead {
-                    self.break_block(action.location, action.sequence, world, out)?;
+                if self.vitals.dead {
+                    return Ok(());
                 }
-                Ok(())
+                self.player_action(&action, world, out)
             }
             SetCreativeModeSlot::ID => {
                 let set = SetCreativeModeSlot::decode(payload)?;
@@ -952,6 +963,91 @@ impl Session {
             _ => self.resend_block(pos, world, out)?,
         }
         out.send(&AcknowledgeBlockChange { sequence })
+    }
+
+    fn player_action(
+        &mut self,
+        action: &PlayerAction,
+        world: &mut ServerWorld,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let pos = action.location;
+        let ack = AcknowledgeBlockChange {
+            sequence: action.sequence,
+        };
+        match (self.config.game_mode, action.status) {
+            (GameMode::Creative, ACTION_START_DESTROY) => {
+                self.break_block(pos, action.sequence, world, out)
+            }
+            (GameMode::Survival, ACTION_START_DESTROY) => {
+                if self.dig_speed(pos, world) >= 1.0 {
+                    self.digging = None;
+                    return self.break_block(pos, action.sequence, world, out);
+                }
+                self.digging = Some((pos, self.ticks));
+                out.send(&ack)
+            }
+            (GameMode::Survival, ACTION_STOP_DESTROY) => match self.digging.take() {
+                Some((started, since))
+                    if started == pos
+                        && (self.ticks - since) as f32 * self.dig_speed(pos, world)
+                            >= MIN_DIG_FRACTION =>
+                {
+                    self.break_block(pos, action.sequence, world, out)
+                }
+                _ => {
+                    self.resend_block(pos, world, out)?;
+                    out.send(&ack)
+                }
+            },
+            (GameMode::Survival, ACTION_ABORT_DESTROY) => {
+                if self.digging.is_some_and(|(started, _)| started == pos) {
+                    self.digging = None;
+                }
+                out.send(&ack)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Break progress one tick adds to the block at `pos` for this player.
+    fn dig_speed(&self, pos: BlockPos, world: &mut ServerWorld) -> f32 {
+        let blocks = &self.config.blocks;
+        let Some(state) = world.block(pos.x, pos.y, pos.z) else {
+            return 0.0;
+        };
+        let block = match blocks.block_name(state) {
+            Some(name) => DigBlock::new(name, None),
+            None => DigBlock {
+                name: "",
+                protocol_id: None,
+                hardness: dig::UNKNOWN,
+            },
+        };
+        let eye = [
+            self.position[0].floor() as i32,
+            (self.position[1] + EYE_HEIGHT).floor() as i32,
+            self.position[2].floor() as i32,
+        ];
+        let eye_in_water = world
+            .block(eye[0], eye[1], eye[2])
+            .and_then(|state| blocks.short_name(state))
+            .is_some_and(|name| matches!(name, "water" | "bubble_column"));
+        let held = self.inventory.held_item();
+        let tool = if held.is_empty() {
+            None
+        } else {
+            u16::try_from(held.item_id)
+                .ok()
+                .and_then(|id| self.config.items.item(id))
+                .and_then(|item| item.tool.as_ref())
+        };
+        let state = DigState {
+            eye_in_water,
+            on_ground: self.on_ground,
+            ..DigState::default()
+        };
+        dig::destroy_progress(tool, &block, None, &state)
     }
 
     fn pick_up(&mut self, state: u32, out: &mut Output) -> Result<(), SessionError> {
@@ -1399,17 +1495,39 @@ mod tests {
         BlockPos { x, y, z }
     }
 
-    fn dig(session: &mut Session, world: &mut ServerWorld, at: BlockPos, sequence: i32) -> Output {
+    fn action(
+        session: &mut Session,
+        world: &mut ServerWorld,
+        status: i32,
+        at: BlockPos,
+        sequence: i32,
+    ) -> Output {
         feed(
             session,
             world,
             &PlayerAction {
-                status: 0,
+                status,
                 location: at,
                 face: 1,
                 sequence,
             },
         )
+    }
+
+    fn dig(session: &mut Session, world: &mut ServerWorld, at: BlockPos, sequence: i32) -> Output {
+        action(session, world, ACTION_START_DESTROY, at, sequence)
+    }
+
+    fn ticks(session: &mut Session, count: u32) {
+        for _ in 0..count {
+            session.tick(&mut Output::default()).unwrap();
+        }
+    }
+
+    fn mine(session: &mut Session, world: &mut ServerWorld, at: BlockPos, sequence: i32) -> Output {
+        dig(session, world, at, sequence);
+        ticks(session, 200);
+        action(session, world, ACTION_STOP_DESTROY, at, sequence)
     }
 
     fn place(
@@ -1809,7 +1927,7 @@ mod tests {
         }
         assert!(session.vitals().exhaustion > 4.0);
         let mut out = Output::default();
-        session.tick_vitals(&mut out).unwrap();
+        session.tick(&mut out).unwrap();
         let health = out
             .own
             .iter()
@@ -1827,7 +1945,7 @@ mod tests {
         let mut hit = None;
         for _ in 0..80 {
             let mut out = Output::default();
-            session.tick_vitals(&mut out).unwrap();
+            session.tick(&mut out).unwrap();
             if let Some(p) = out
                 .own
                 .iter()
@@ -1846,11 +1964,11 @@ mod tests {
     fn tick_vitals_is_a_no_op_in_creative_and_before_play() {
         let mut session = Session::new(ServerConfig::default());
         let mut out = Output::default();
-        session.tick_vitals(&mut out).unwrap();
+        session.tick(&mut out).unwrap();
         assert!(out.own.is_empty());
         let mut world = world();
         join(&mut session, &mut world);
-        session.tick_vitals(&mut out).unwrap();
+        session.tick(&mut out).unwrap();
         assert!(out.own.is_empty());
     }
 
@@ -1859,7 +1977,8 @@ mod tests {
         "minecraft:stone": {"states": [{"id": 1, "default": true}]},
         "minecraft:grass_block": {"states": [{"id": 9, "default": true}]},
         "minecraft:dirt": {"states": [{"id": 10, "default": true}]},
-        "minecraft:bedrock": {"states": [{"id": 85, "default": true}]}
+        "minecraft:bedrock": {"states": [{"id": 85, "default": true}]},
+        "minecraft:short_grass": {"states": [{"id": 86, "default": true}]}
     }"#;
 
     const TEST_ITEMS_REPORT: &[u8] =
@@ -1975,10 +2094,110 @@ mod tests {
         assert_eq!(world.block(4, -60, 0), Some(AIR));
     }
 
+    fn standing_survivor() -> (Session, ServerWorld) {
+        let (mut session, mut world, _) = survival_with_items();
+        move_to(&mut session, &mut world, 0.5, -60.0, 0.5, 1);
+        assert!(session.on_ground());
+        (session, world)
+    }
+
+    #[test]
+    fn survival_stop_breaks_only_after_most_of_the_break_time() {
+        let (mut session, mut world) = standing_survivor();
+        let grass = world.block(1, -61, 0);
+        let out = dig(&mut session, &mut world, pos(1, -61, 0), 1);
+        assert_eq!(
+            world.block(1, -61, 0),
+            grass,
+            "grass takes 18 ticks by hand"
+        );
+        assert_eq!(ids(&out), [AcknowledgeBlockChange::ID]);
+        ticks(&mut session, 12);
+        let out = action(
+            &mut session,
+            &mut world,
+            ACTION_STOP_DESTROY,
+            pos(1, -61, 0),
+            2,
+        );
+        assert_eq!(world.block(1, -61, 0), grass, "12 of 18 ticks is too early");
+        assert_eq!(
+            ids(&out),
+            [play_cb::BlockUpdate::ID, AcknowledgeBlockChange::ID]
+        );
+        assert_eq!(
+            AcknowledgeBlockChange::decode(&out.own[1])
+                .unwrap()
+                .sequence,
+            2
+        );
+
+        dig(&mut session, &mut world, pos(1, -61, 0), 3);
+        ticks(&mut session, 13);
+        let out = action(
+            &mut session,
+            &mut world,
+            ACTION_STOP_DESTROY,
+            pos(1, -61, 0),
+            4,
+        );
+        assert_eq!(world.block(1, -61, 0), Some(AIR));
+        assert_eq!(out.broadcast.len(), 2);
+        assert_eq!(slot_updates(&out).len(), 1, "the grass is picked up");
+    }
+
+    #[test]
+    fn survival_stop_needs_the_started_block_and_abort_clears_it() {
+        let (mut session, mut world) = standing_survivor();
+        dig(&mut session, &mut world, pos(1, -61, 0), 1);
+        ticks(&mut session, 30);
+        action(
+            &mut session,
+            &mut world,
+            ACTION_STOP_DESTROY,
+            pos(2, -61, 0),
+            2,
+        );
+        assert_ne!(world.block(2, -61, 0), Some(AIR), "never started");
+
+        dig(&mut session, &mut world, pos(1, -61, 0), 3);
+        ticks(&mut session, 10);
+        let out = action(
+            &mut session,
+            &mut world,
+            ACTION_ABORT_DESTROY,
+            pos(1, -61, 0),
+            4,
+        );
+        assert_eq!(ids(&out), [AcknowledgeBlockChange::ID]);
+        ticks(&mut session, 30);
+        action(
+            &mut session,
+            &mut world,
+            ACTION_STOP_DESTROY,
+            pos(1, -61, 0),
+            5,
+        );
+        assert_ne!(world.block(1, -61, 0), Some(AIR), "the dig was aborted");
+    }
+
+    #[test]
+    fn survival_breaks_plants_on_start_and_never_bedrock() {
+        let (mut session, mut world) = standing_survivor();
+        world.set_block(1, -60, 0, 86);
+        let out = dig(&mut session, &mut world, pos(1, -60, 0), 1);
+        assert_eq!(world.block(1, -60, 0), Some(AIR));
+        assert_eq!(out.broadcast.len(), 2);
+
+        world.set_block(1, -61, 0, 85);
+        mine(&mut session, &mut world, pos(1, -61, 0), 2);
+        assert_eq!(world.block(1, -61, 0), Some(85));
+    }
+
     #[test]
     fn breaking_pickups_fill_the_inventory_and_report_it() {
         let (mut session, mut world, _) = survival_with_items();
-        let out = dig(&mut session, &mut world, pos(1, -61, 0), 7);
+        let out = mine(&mut session, &mut world, pos(1, -61, 0), 7);
         assert_eq!(world.block(1, -61, 0), Some(AIR));
         let updates = slot_updates(&out);
         assert_eq!(updates.len(), 1);
@@ -1986,7 +2205,7 @@ mod tests {
         assert_eq!(updates[0].item.item_id, 1, "grass blocks drop themselves");
         assert_eq!(updates[0].item.count, 1);
 
-        let out = dig(&mut session, &mut world, pos(2, -61, 0), 8);
+        let out = mine(&mut session, &mut world, pos(2, -61, 0), 8);
         assert_eq!(slot_updates(&out)[0].item.count, 2);
 
         session.inventory.player_slots[39] = Slot {
@@ -1994,7 +2213,7 @@ mod tests {
             item_id: 1,
             ..Default::default()
         };
-        let out = dig(&mut session, &mut world, pos(3, -61, 0), 9);
+        let out = mine(&mut session, &mut world, pos(3, -61, 0), 9);
         let updates = slot_updates(&out);
         assert_eq!(updates.len(), 1);
         assert_eq!(

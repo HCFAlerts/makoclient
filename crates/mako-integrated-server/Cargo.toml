@@ -11,6 +11,7 @@ crossbeam-channel = "0.5"
 log.workspace = true
 lz4_flex = "0.11"
 mako-physics.workspace = true
+mako-physics-v774.workspace = true
 mako-protocol.workspace = true
 mako-world.workspace = true
 mako-world-v774.workspace = true
@@ -21,7 +22,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
-mako-physics-v774.workspace = true
 tempfile = "3"
 
 [[bench]]

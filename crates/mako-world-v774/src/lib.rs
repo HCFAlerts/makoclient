@@ -2,6 +2,7 @@ pub mod entities;
 pub mod inventory;
 pub mod motion;
 pub mod registry;
+pub mod tool;
 pub mod ui_state;
 
 use mako_protocol::v774::ConfiguredSession;
@@ -23,9 +24,10 @@ pub use inventory::{
 pub use motion::{EntityPose, Motion, MotionEvent, Motions, TICK_SECONDS, wrap_degrees};
 pub use registry::{
     BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, EntityTypeEntry,
-    EntityTypeRegistry, ItemEntry, ItemRegistry, RegistryError, RegistryLookups,
+    EntityTypeRegistry, ItemEntry, ItemRegistry, RegistryError, RegistryLookups, ReportNames,
     SoundEventRegistry,
 };
+pub use tool::{BlockSet, Tool, ToolRule};
 pub use ui_state::{
     BossBar, DISPLAY_SLOT_BELOW_NAME, DISPLAY_SLOT_LIST, DISPLAY_SLOT_SIDEBAR, Objective,
     ScoreEntry, Scoreboard, Team, TickingState, TitleState, UiState, WorldBorder,

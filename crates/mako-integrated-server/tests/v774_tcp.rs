@@ -281,7 +281,7 @@ fn digging_and_placing_blocks_work_over_a_real_tcp_session() {
     let hit = target(&client.world);
     assert_eq!(hit.pos, [0, -61, 0]);
     assert_eq!(hit.face, Direction::Up);
-    for packet in interactor.press_attack(Some(&hit), true) {
+    for packet in interactor.press_attack(Some(&hit), true, 0.0) {
         interact(&sender, packet);
     }
     let updates = pump_until_ack(&mut play, &options, &mut client.world, 1);

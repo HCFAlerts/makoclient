@@ -293,8 +293,15 @@ pub trait CollisionWorld {
     fn block_boxes(&self, x: i32, y: i32, z: i32, out: &mut Vec<Aabb>);
 
     fn is_loaded(&self, chunk_x: i32, chunk_z: i32) -> bool;
+
+    /// The real world behind this view, for block names, tags and the held
+    /// item. Test worlds have none.
+    fn dig_world(&self) -> Option<WorldCollider<'_>> {
+        None
+    }
 }
 
+#[derive(Clone, Copy)]
 pub struct WorldCollider<'a> {
     pub world: &'a World,
     pub registry: &'a BlockRegistry,
@@ -322,6 +329,10 @@ impl CollisionWorld for WorldCollider<'_> {
 
     fn is_loaded(&self, chunk_x: i32, chunk_z: i32) -> bool {
         self.world.column(chunk_x, chunk_z).is_some()
+    }
+
+    fn dig_world(&self) -> Option<WorldCollider<'_>> {
+        Some(*self)
     }
 }
 
