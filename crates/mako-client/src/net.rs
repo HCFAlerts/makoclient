@@ -1,5 +1,5 @@
-use std::sync::mpsc::TryRecvError;
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
@@ -10,6 +10,7 @@ use mako_physics::{
     Abilities, Attribute, DigStatus, EntityAction, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier,
     MovePacket, TickOutput,
 };
+use mako_protocol::Error;
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline_with,
@@ -556,16 +557,17 @@ impl NetSession {
                     yaw,
                     pitch,
                 };
-                self.connection
-                    .send(ClientPacket::PositionAndLook(PlayerPositionAndLook {
+                self.send_packet(
+                    ClientPacket::PositionAndLook(PlayerPositionAndLook {
                         x,
                         y,
                         z,
                         yaw,
                         pitch,
                         on_ground: false,
-                    }))
-                    .context("cannot confirm teleport")?;
+                    }),
+                    "cannot confirm teleport",
+                )?;
                 changes.player.push(PlayerUpdate::Teleport(Teleport {
                     x,
                     y,
@@ -1041,13 +1043,14 @@ impl NetSession {
                 accepted,
             } => {
                 if window_id == 0 && !accepted {
-                    self.connection
-                        .send(ClientPacket::ConfirmTransaction(ConfirmTransaction {
+                    self.send_packet(
+                        ClientPacket::ConfirmTransaction(ConfirmTransaction {
                             window_id: 0,
                             action,
                             accepted: true,
-                        }))
-                        .context("cannot confirm transaction")?;
+                        }),
+                        "cannot confirm transaction",
+                    )?;
                 }
                 changes.windows.push(WindowUpdate::Confirm {
                     window_id,
@@ -1087,16 +1090,36 @@ impl NetSession {
         Ok(())
     }
 
+    fn send_packet(&self, packet: ClientPacket, what: &'static str) -> Result<()> {
+        match self.connection.send(packet) {
+            Ok(()) => Ok(()),
+            Err(Error::ConnectionClosed) => {
+                let reason = closed_reason(self.connection.events(), CLOSE_DRAIN_TIMEOUT);
+                log::warn!(
+                    "send failed ({what}): connection closed, server kick reason {}",
+                    if reason.is_some() {
+                        "found"
+                    } else {
+                        "not found"
+                    }
+                );
+                Err(closed_error(reason))
+            }
+            Err(error) => Err(error).context(what),
+        }
+    }
+
     pub fn send_resource_pack_status(
         &mut self,
         hash: String,
         status: mako_protocol::play::serverbound::ResourcePackResult,
     ) -> Result<()> {
-        self.connection
-            .send(ClientPacket::ResourcePackStatus(
+        self.send_packet(
+            ClientPacket::ResourcePackStatus(
                 mako_protocol::play::serverbound::ResourcePackStatus { hash, status },
-            ))
-            .context("cannot send resource pack status")
+            ),
+            "cannot send resource pack status",
+        )
     }
 
     pub fn send_packets(&mut self, packets: Vec<ClientPacket>) -> Result<()> {
@@ -1104,9 +1127,7 @@ impl NetSession {
             return Ok(());
         }
         for packet in packets {
-            self.connection
-                .send(packet)
-                .context("cannot send window packet")?;
+            self.send_packet(packet, "cannot send window packet")?;
         }
         Ok(())
     }
@@ -1115,19 +1136,21 @@ impl NetSession {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::HeldItemChange(HeldItemChange {
+        self.send_packet(
+            ClientPacket::HeldItemChange(HeldItemChange {
                 slot: i16::from(slot),
-            }))
-            .context("cannot send held item change")
+            }),
+            "cannot send held item change",
+        )
     }
 
     pub fn send_respawn(&mut self) -> Result<()> {
-        self.connection
-            .send(ClientPacket::ClientStatus(ClientStatus {
+        self.send_packet(
+            ClientPacket::ClientStatus(ClientStatus {
                 action: ClientStatus::PERFORM_RESPAWN,
-            }))
-            .context("cannot send respawn")
+            }),
+            "cannot send respawn",
+        )
     }
 
     pub fn send_chat(&mut self, message: &str) -> Result<()> {
@@ -1135,9 +1158,7 @@ impl NetSession {
         if message.trim().is_empty() {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::Chat(Chat { message }))
-            .context("cannot send chat")
+        self.send_packet(ClientPacket::Chat(Chat { message }), "cannot send chat")
     }
 
     pub fn send_tab_complete(
@@ -1145,21 +1166,20 @@ impl NetSession {
         text: &str,
         looked_at_block: Option<Position>,
     ) -> Result<()> {
-        self.connection
-            .send(ClientPacket::TabComplete(TabComplete {
+        self.send_packet(
+            ClientPacket::TabComplete(TabComplete {
                 text: text.to_owned(),
                 looked_at_block,
-            }))
-            .context("cannot send tab complete")
+            }),
+            "cannot send tab complete",
+        )
     }
 
     pub fn send_swing(&mut self) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::Animation(Animation))
-            .context("cannot send arm swing")
+        self.send_packet(ClientPacket::Animation(Animation), "cannot send arm swing")
     }
 
     pub fn send_dig(&mut self, status: DigStatus, block: [i32; 3], face: u8) -> Result<()> {
@@ -1171,8 +1191,8 @@ impl NetSession {
             DigStatus::Abort => DigStatusPacket::Abort,
             DigStatus::Finish => DigStatusPacket::Finish,
         };
-        self.connection
-            .send(ClientPacket::PlayerDigging(PlayerDigging {
+        self.send_packet(
+            ClientPacket::PlayerDigging(PlayerDigging {
                 status,
                 position: Position {
                     x: block[0],
@@ -1180,19 +1200,19 @@ impl NetSession {
                     z: block[2],
                 },
                 face,
-            }))
-            .context("cannot send digging")
+            }),
+            "cannot send digging",
+        )
     }
 
     pub fn send_use_item(&mut self, item: Option<ItemStack>) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::BlockPlacement(PlayerBlockPlacement::in_air(
-                item,
-            )))
-            .context("cannot send item use")
+        self.send_packet(
+            ClientPacket::BlockPlacement(PlayerBlockPlacement::in_air(item)),
+            "cannot send item use",
+        )
     }
 
     pub fn send_use_on_block(
@@ -1205,8 +1225,8 @@ impl NetSession {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::BlockPlacement(PlayerBlockPlacement {
+        self.send_packet(
+            ClientPacket::BlockPlacement(PlayerBlockPlacement {
                 position: Position {
                     x: block[0],
                     y: block[1],
@@ -1215,21 +1235,23 @@ impl NetSession {
                 face,
                 item,
                 cursor,
-            }))
-            .context("cannot send block use")
+            }),
+            "cannot send block use",
+        )
     }
 
     pub fn send_release_use(&mut self) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::PlayerDigging(PlayerDigging {
+        self.send_packet(
+            ClientPacket::PlayerDigging(PlayerDigging {
                 status: DigStatusPacket::ReleaseUse,
                 position: Position { x: 0, y: 0, z: 0 },
                 face: 0,
-            }))
-            .context("cannot send item release")
+            }),
+            "cannot send item release",
+        )
     }
 
     pub fn send_interact(&mut self, target: i32, hit: Option<[f32; 3]>) -> Result<()> {
@@ -1240,21 +1262,23 @@ impl NetSession {
             Some([x, y, z]) => UseAction::InteractAt { x, y, z },
             None => UseAction::Interact,
         };
-        self.connection
-            .send(ClientPacket::UseEntity(UseEntity { target, action }))
-            .context("cannot send interaction")
+        self.send_packet(
+            ClientPacket::UseEntity(UseEntity { target, action }),
+            "cannot send interaction",
+        )
     }
 
     pub fn send_attack(&mut self, target: i32) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
-        self.connection
-            .send(ClientPacket::UseEntity(UseEntity {
+        self.send_packet(
+            ClientPacket::UseEntity(UseEntity {
                 target,
                 action: UseAction::Attack,
-            }))
-            .context("cannot send attack")
+            }),
+            "cannot send attack",
+        )
     }
 
     pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {
@@ -1262,13 +1286,14 @@ impl NetSession {
             return Ok(());
         }
         if let Some(abilities) = output.abilities {
-            self.connection
-                .send(ClientPacket::PlayerAbilities(PlayerAbilitiesPacket {
+            self.send_packet(
+                ClientPacket::PlayerAbilities(PlayerAbilitiesPacket {
                     flags: ability_flags(&abilities),
                     fly_speed: abilities.fly_speed,
                     walk_speed: abilities.walk_speed,
-                }))
-                .context("cannot send abilities")?;
+                }),
+                "cannot send abilities",
+            )?;
         }
         for action in [output.sprint_action, output.sneak_action]
             .into_iter()
@@ -1280,22 +1305,24 @@ impl NetSession {
                 EntityAction::StartSprinting => EntityActionKind::StartSprinting,
                 EntityAction::StopSprinting => EntityActionKind::StopSprinting,
             };
-            self.connection
-                .send(ClientPacket::EntityAction(EntityActionPacket {
+            self.send_packet(
+                ClientPacket::EntityAction(EntityActionPacket {
                     entity_id: self.entity_id,
                     action,
                     jump_boost: 0,
-                }))
-                .context("cannot send entity action")?;
+                }),
+                "cannot send entity action",
+            )?;
         }
         if let Some(jump_boost) = output.horse_jump {
-            self.connection
-                .send(ClientPacket::EntityAction(EntityActionPacket {
+            self.send_packet(
+                ClientPacket::EntityAction(EntityActionPacket {
                     entity_id: self.entity_id,
                     action: EntityActionKind::HorseJump,
                     jump_boost,
-                }))
-                .context("cannot send horse jump")?;
+                }),
+                "cannot send horse jump",
+            )?;
         }
         let steer = output.steer;
         let packet = match output.packet {
@@ -1328,9 +1355,7 @@ impl NetSession {
                 on_ground,
             }),
         };
-        self.connection
-            .send(packet)
-            .context("cannot send movement")?;
+        self.send_packet(packet, "cannot send movement")?;
         if let Some(steer) = steer {
             let mut flags = 0;
             if steer.jump {
@@ -1339,13 +1364,14 @@ impl NetSession {
             if steer.sneak {
                 flags |= STEER_UNMOUNT;
             }
-            self.connection
-                .send(ClientPacket::SteerVehicle(SteerVehicle {
+            self.send_packet(
+                ClientPacket::SteerVehicle(SteerVehicle {
                     sideways: steer.sideways,
                     forward: steer.forward,
                     flags,
-                }))
-                .context("cannot send steer input")?;
+                }),
+                "cannot send steer input",
+            )?;
         }
         Ok(())
     }
@@ -1626,6 +1652,27 @@ fn push_object_up(world: &mut World, id: i32) {
     }
 }
 
+const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(750);
+
+fn closed_reason(events: &Receiver<ServerEvent>, wait: Duration) -> Option<String> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(ServerEvent::Disconnected(reason)) => return Some(reason),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn closed_error(reason: Option<String>) -> anyhow::Error {
+    match reason {
+        Some(reason) => anyhow!("disconnected: {reason}"),
+        None => anyhow!("Connection closed by the server"),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1636,7 +1683,6 @@ pub(crate) mod tests {
     use mako_world::Section;
     use std::io::BufReader;
     use std::net::{TcpListener, TcpStream};
-    use std::time::Duration;
 
     pub(crate) struct Server {
         stream: TcpStream,
@@ -2378,5 +2424,64 @@ pub(crate) mod tests {
         assert_eq!(seen_plugin[0].0, mako_mods::control::CHANNEL);
         assert!(disconnected.unwrap().contains("Bye"));
         let _ = server.join();
+    }
+    #[test]
+    fn closed_reason_finds_a_queued_kick_after_other_events() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(ServerEvent::ActionBar("x".into())).unwrap();
+        tx.send(ServerEvent::Disconnected("Bot check failed".into()))
+            .unwrap();
+        assert_eq!(
+            closed_reason(&rx, Duration::from_secs(1)).as_deref(),
+            Some("Bot check failed")
+        );
+    }
+
+    #[test]
+    fn closed_reason_is_none_when_the_channel_ends_without_a_kick() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(ServerEvent::ActionBar("x".into())).unwrap();
+        drop(tx);
+        assert_eq!(closed_reason(&rx, Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn closed_reason_gives_up_after_the_wait() {
+        let (_tx, rx) = std::sync::mpsc::channel::<ServerEvent>();
+        let started = Instant::now();
+        assert_eq!(closed_reason(&rx, Duration::from_millis(50)), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn closed_error_text_matches_the_disconnect_screen_format() {
+        assert_eq!(
+            closed_error(Some("Kicked".into())).to_string(),
+            "disconnected: Kicked"
+        );
+        assert_eq!(
+            closed_error(None).to_string(),
+            "Connection closed by the server"
+        );
+    }
+
+    #[test]
+    fn a_failed_send_reports_the_kick_the_server_sent_first() {
+        let (mut net, mut server) = Server::connect(7);
+        server.send(&cb::Disconnect {
+            reason: "{\"text\":\"Antibot check failed\"}".into(),
+        });
+        drop(server);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let error = loop {
+            assert!(Instant::now() < deadline);
+            if let Err(error) = net.send_respawn() {
+                break error;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let text = error.to_string();
+        assert!(text.starts_with("disconnected: "), "{text}");
+        assert!(text.contains("Antibot check failed"), "{text}");
     }
 }
