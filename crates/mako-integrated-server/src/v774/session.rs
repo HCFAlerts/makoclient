@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mako_physics_v774::dig::{self, DigBlock, DigState};
+
+use super::drops;
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
 use mako_protocol::packet::{
@@ -981,7 +983,9 @@ impl Session {
                 })?;
                 if self.config.game_mode == GameMode::Survival {
                     self.vitals.broke_block();
-                    self.pick_up(state, out)?;
+                    if self.harvests(state) {
+                        self.pick_up(state, out)?;
+                    }
                 }
             }
             _ => self.resend_block(pos, world, out)?,
@@ -1074,14 +1078,38 @@ impl Session {
         dig::destroy_progress(tool, &block, None, &state)
     }
 
-    fn pick_up(&mut self, state: u32, out: &mut Output) -> Result<(), SessionError> {
+    /// Whether breaking `state` with the held item yields drops: blocks that
+    /// need a tool (stone, ores) drop nothing when dug by hand.
+    fn harvests(&self, state: u32) -> bool {
         let Some(name) = self.config.blocks.block_name(state) else {
+            return true;
+        };
+        let block = DigBlock::new(name, None);
+        if !block.hardness.requires_tool {
+            return true;
+        }
+        let held = self.inventory.held_item();
+        let tool = (!held.is_empty())
+            .then(|| u16::try_from(held.item_id).ok())
+            .flatten()
+            .and_then(|id| self.config.items.item(id))
+            .and_then(|item| item.tool.as_ref());
+        dig::tool_is_correct(tool, &block, None)
+    }
+
+    fn pick_up(&mut self, state: u32, out: &mut Output) -> Result<(), SessionError> {
+        let Some(short) = self.config.blocks.short_name(state) else {
             return Ok(());
         };
-        let Some(item) = self.config.items.index(name) else {
+        let Some((name, count)) = drops::harvest_drop(short) else {
             return Ok(());
         };
-        let changed = self.inventory.fill(i32::from(item), 1, &self.config.items);
+        let Some(item) = self.config.items.index(&name) else {
+            return Ok(());
+        };
+        let changed = self
+            .inventory
+            .fill(i32::from(item), count, &self.config.items);
         self.send_slot_updates(&changed, out)
     }
 
@@ -2232,7 +2260,7 @@ mod tests {
         let updates = slot_updates(&out);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].slot, 39, "the first free hotbar slot");
-        assert_eq!(updates[0].item.item_id, 1, "grass blocks drop themselves");
+        assert_eq!(updates[0].item.item_id, 0, "grass blocks drop dirt");
         assert_eq!(updates[0].item.count, 1);
 
         let out = mine(&mut session, &mut world, pos(2, -61, 0), 8);
