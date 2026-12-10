@@ -856,6 +856,9 @@ impl Session {
             }
             SetCreativeModeSlot::ID => {
                 let set = SetCreativeModeSlot::decode(payload)?;
+                if self.config.game_mode != GameMode::Creative {
+                    return Ok(());
+                }
                 if let Some(menu) = usize::try_from(set.slot)
                     .ok()
                     .filter(|&i| i < PLAYER_MENU_SLOTS)
@@ -2134,18 +2137,11 @@ mod tests {
             1
         );
 
-        feed(
-            &mut session,
-            &mut world,
-            &SetCreativeModeSlot {
-                slot: 36,
-                item: Slot {
-                    count: 1,
-                    item_id: 0,
-                    ..Default::default()
-                },
-            },
-        );
+        session.inventory.player_slots[36] = Slot {
+            count: 1,
+            item_id: 0,
+            ..Default::default()
+        };
         let out = place(&mut session, &mut world, pos(3, -61, 0), 1, 2);
         assert_eq!(world.block(3, -60, 0), Some(10));
         let updates = slot_updates(&out);
@@ -2397,6 +2393,25 @@ mod tests {
         feed(&mut session, &mut world, &play_sb::SetHeldSlot { slot: 2 });
         place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
         assert_eq!(session.inventory().player_slots[38].count, 1);
+    }
+
+    #[test]
+    fn survival_players_cannot_set_creative_slots() {
+        let (mut session, mut world, _) = survival_with_items();
+        let before = session.inventory().player_slots[40].clone();
+        feed(
+            &mut session,
+            &mut world,
+            &SetCreativeModeSlot {
+                slot: 40,
+                item: Slot {
+                    count: 64,
+                    item_id: 2,
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(session.inventory().player_slots[40], before);
     }
 
     #[test]

@@ -32,7 +32,8 @@ const POSITION_QUANTUM: f64 = 4096.0;
 const MAX_QUANTIZED_DELTA: i64 = 32_767;
 
 fn angle_byte(degrees: f32) -> i8 {
-    (degrees * (256.0 / 360.0)) as i8
+    // Wrap first: a float-to-int cast saturates, so 200 degrees would stick at 127.
+    (degrees.rem_euclid(360.0) * (256.0 / 360.0)) as u8 as i8
 }
 
 fn quantized(position: [f64; 3]) -> [i64; 3] {
@@ -239,8 +240,10 @@ impl LocalServer {
 impl Drop for LocalServer {
     fn drop(&mut self) {
         let _ = self.inbox.send(Inbound::Shutdown);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && let Ok(Some(error)) = thread.join()
+        {
+            log::error!("the 1.21.11 world was not fully saved: {error}");
         }
     }
 }
@@ -530,19 +533,26 @@ impl State {
                     .insert(cx, cz, SavedChunkV774 { sections: diff });
             }
         }
-        if dirty {
-            target.write_chunks()?;
+        // Every part is written even when an earlier one fails, so one bad
+        // file does not cost the players or the world metadata.
+        let mut first_error = None;
+        if dirty && let Err(error) = target.write_chunks() {
+            first_error.get_or_insert(error);
         }
         target.meta.time_of_day = self.time_of_day;
-        target.write_meta_now(now_ms())?;
+        if let Err(error) = target.write_meta_now(now_ms()) {
+            first_error.get_or_insert(error);
+        }
         let game_mode = self.config.game_mode;
         for peer in self.peers.values() {
             if peer.session.phase() == Phase::Play {
                 let data = player_data(game_mode, target, &peer.session);
-                write_player(target.dir(), peer.session.uuid(), &data)?;
+                if let Err(error) = write_player(target.dir(), peer.session.uuid(), &data) {
+                    first_error.get_or_insert(error);
+                }
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn leave(&mut self, id: u64) {
@@ -715,5 +725,20 @@ fn thread_main(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return state.save_error,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::angle_byte;
+
+    #[test]
+    fn angles_wrap_into_one_byte() {
+        assert_eq!(angle_byte(0.0), 0);
+        assert_eq!(angle_byte(90.0), 64);
+        assert_eq!(angle_byte(180.0), -128);
+        assert_eq!(angle_byte(270.0), -64);
+        assert_eq!(angle_byte(450.0), 64, "past a full turn");
+        assert_eq!(angle_byte(-90.0), -64);
     }
 }

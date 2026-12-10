@@ -580,6 +580,9 @@ impl Game {
 
     fn apply(&mut self, event: PlayEvent) {
         if self.death.apply_event(&event, self.local.entity_id()) {
+            // The death screen takes the mouse: no inventory may stay open over it.
+            self.inventory_open = false;
+            self.creative = None;
             self.set_grab(false);
         }
         if let PlayEvent::Position(sync) = &event
@@ -1613,7 +1616,8 @@ impl ApplicationHandler for Game {
                             self.inventory_open = false;
                             self.set_grab(true);
                         }
-                    } else if !self.death.screen_open() {
+                    } else if !self.death.screen_open() || self.local.hardcore() {
+                        // A hardcore death has no respawn; the pause menu is the way out.
                         self.open_pause();
                     }
                     return;
