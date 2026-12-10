@@ -246,15 +246,15 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
         "the grass is dug out"
     );
     assert_eq!(slots.len(), 1);
-    assert_eq!(slots[0].slot as usize, MENU_HOTBAR_FIRST + 3);
-    assert_eq!(slots[0].item.item_id, 1, "grass blocks drop themselves");
     assert_eq!(
-        slots[0].item.count, 1,
-        "full loadout stacks overflow into the first free slot"
+        slots[0].slot as usize, MENU_HOTBAR_FIRST,
+        "the dirt goes back onto the dirt stack"
     );
+    assert_eq!(slots[0].item.item_id, 0, "grass blocks drop dirt");
+    assert_eq!(slots[0].item.count, 64);
     assert_eq!(
-        client.world.inventory.player_slots[MENU_HOTBAR_FIRST + 3].count,
-        1
+        client.world.inventory.player_slots[MENU_HOTBAR_FIRST].count,
+        64
     );
 
     let click = |state_id: i32, button: i8| ContainerClick {
@@ -290,7 +290,7 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
             _ => {}
         }
     }
-    assert_eq!(slot_count, Some(31), "right-clicking leaves half the stack");
+    assert_eq!(slot_count, Some(32), "right-clicking leaves half the stack");
     assert_eq!(
         cursor_count,
         Some(32),
@@ -299,7 +299,7 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
     assert_eq!(client.world.inventory.cursor.count, 32);
     assert_eq!(
         client.world.inventory.player_slots[MENU_HOTBAR_FIRST].count,
-        31
+        32
     );
 
     sender
@@ -317,7 +317,7 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
                 client.world.inventory.apply_slot(&packet);
                 if packet.slot as usize == MENU_HOTBAR_FIRST {
                     assert_eq!(
-                        packet.item.count, 63,
+                        packet.item.count, 64,
                         "left-clicking merges the carried half back"
                     );
                     merged = true;
@@ -339,13 +339,13 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
     let host = serve(&saves, &folder);
     let (client, _) = Client::join(&host, "Packer", 23, &options);
     assert_eq!(
-        client.world.inventory.player_slots[MENU_HOTBAR_FIRST].count, 63,
+        client.world.inventory.player_slots[MENU_HOTBAR_FIRST].count, 64,
         "the spent dirt count survives a restart"
     );
     assert_eq!(
         client.world.inventory.player_slots[MENU_HOTBAR_FIRST + 3].count,
-        1,
-        "the picked-up grass block survives a restart"
+        0,
+        "the dug dirt went onto the dirt stack, not a new slot"
     );
     drop(client);
     host.stop().unwrap();

@@ -1,4 +1,5 @@
 mod announce;
+mod drops;
 mod registries;
 mod save;
 mod server;
