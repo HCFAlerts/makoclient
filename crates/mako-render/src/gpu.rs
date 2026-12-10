@@ -10,7 +10,7 @@ use crate::blur::{BackgroundBlur, BlurLook};
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::{Camera, world_far};
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
-use crate::crack::{Crack, CrackRenderer};
+use crate::crack::{Crack, CrackRenderer, FaceCrack};
 use crate::daylight::{
     Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
@@ -161,7 +161,7 @@ pub struct Renderer {
     entity_renderer: EntityRenderer,
     entities_v774_renderer: crate::v774::EntitiesV774,
     outline: OutlineRenderer,
-    outline_target: Option<(Vec3, Vec3)>,
+    outline_target: Vec<(Vec3, Vec3)>,
     sky: SkyRenderer,
     water_overlay: WaterOverlay,
     screen_overlay: ScreenOverlay,
@@ -189,6 +189,7 @@ pub struct Renderer {
     panorama_time: f64,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
+    face_crack_list: Vec<FaceCrack>,
     tiles: TileRenderer,
     lod: LodRenderer,
     started: Instant,
@@ -992,7 +993,7 @@ impl Renderer {
             entity_renderer,
             entities_v774_renderer,
             outline,
-            outline_target: None,
+            outline_target: Vec::new(),
             sky,
             water_overlay,
             screen_overlay,
@@ -1020,6 +1021,7 @@ impl Renderer {
             panorama_time: 0.0,
             cracks,
             crack_list: Vec::new(),
+            face_crack_list: Vec::new(),
             tiles,
             lod,
             started: Instant::now(),
@@ -1597,7 +1599,14 @@ impl Renderer {
     }
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
-        self.outline_target = target;
+        self.outline_target.clear();
+        self.outline_target.extend(target);
+    }
+
+    /// Outlines several boxes at once, at most `MAX_OUTLINE_BOXES`.
+    pub fn set_outline_boxes(&mut self, boxes: &[(Vec3, Vec3)]) {
+        self.outline_target.clear();
+        self.outline_target.extend_from_slice(boxes);
     }
 
     pub fn set_outline_style(&mut self, style: OutlineStyle) {
@@ -1611,6 +1620,11 @@ impl Renderer {
     pub fn set_cracks(&mut self, cracks: &[Crack]) {
         self.crack_list.clear();
         self.crack_list.extend_from_slice(cracks);
+    }
+
+    pub fn set_face_cracks(&mut self, cracks: &[FaceCrack]) {
+        self.face_crack_list.clear();
+        self.face_crack_list.extend_from_slice(cracks);
     }
 
     pub fn set_tile_sheet(&self, image: &Image) -> bool {
@@ -2011,13 +2025,14 @@ impl Renderer {
                 &mut self.frame_arena,
                 &view_proj,
                 &self.crack_list,
+                &self.face_crack_list,
             );
         }
         self.outline.prepare(
             &mut self.frame_uniforms,
             &view_proj,
             scene_size,
-            self.outline_target,
+            &self.outline_target,
         );
         let (gui_width, gui_height) = self.ui.size();
         let gui_projection = Mat4::orthographic_rh(

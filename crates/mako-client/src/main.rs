@@ -146,6 +146,7 @@ mod v774_hud;
 mod v774_icons;
 mod v774_join;
 mod v774_overlay;
+mod v774_particles;
 mod v774_pause;
 mod v774_player;
 mod v774_sounds;

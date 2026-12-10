@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
-use mako_physics_v774::{Input, InteractionPacket, WorldCollider};
+use mako_physics_v774::{BlockHit, Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
 use mako_protocol::v774::play::BlockPos;
@@ -15,12 +15,11 @@ use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
-use mako_render::crack::Crack;
-use mako_render::v774::{MesherV774, ModelSetV774};
+use mako_render::v774::{MesherV774, ModelSetV774, TintKind, tint_rgb};
 use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
 use mako_world::SectionPos;
 use mako_world_v774::{
-    BlockRegistry, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
+    BlockRegistry, BlockState, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
 };
 use rustc_hash::FxHashSet;
 use winit::application::ApplicationHandler;
@@ -46,6 +45,7 @@ use crate::v774_hud::{
 use crate::v774_icons::ItemIcons;
 use crate::v774_join;
 use crate::v774_overlay;
+use crate::v774_particles::{self, BlockParticles, Texture};
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
@@ -67,6 +67,9 @@ const MAX_EVENTS_PER_FRAME: usize = 512;
 const MAX_PITCH_DEGREES: f32 = 89.0;
 const DEFAULT_RENDER_DISTANCE: u32 = 8;
 const GAME_MODE_CREATIVE: i8 = 1;
+const PARTICLE_TICK: f32 = 0.05;
+const MAX_PARTICLE_TICKS: u32 = 3;
+const LEVEL_EVENT_BLOCK_BREAK: i32 = 2001;
 
 enum NetMessage {
     Event(Box<PlayEvent>),
@@ -145,6 +148,8 @@ struct Game {
     sounds: Sounds,
     debug: DebugScreen,
     hand: Hand,
+    particles: BlockParticles,
+    particle_clock: f32,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -208,6 +213,8 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         sounds: Sounds::start(),
         debug: DebugScreen::default(),
         hand: Hand::default(),
+        particles: BlockParticles::new(particle_seed()),
+        particle_clock: 0.0,
     };
     event_loop.run_app(&mut game)?;
     match game.failure {
@@ -224,6 +231,12 @@ fn connect(target: &Target) -> Result<Net> {
     let (tx, rx) = mpsc::channel();
     spawn_network(play, options, tx)?;
     Ok(Net { rx, sender })
+}
+
+fn particle_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_nanos() as u64)
 }
 
 fn load_assets() -> Result<Assets> {
@@ -650,6 +663,7 @@ impl Game {
             }
             PlayEvent::Respawn(respawn) => {
                 self.dirty.clear();
+                self.particles.clear();
                 let entity_id = self.local.entity_id();
                 let hardcore = self.local.hardcore();
                 self.local
@@ -751,6 +765,12 @@ impl Game {
             PlayEvent::Explosion(explosion) => self.sounds.on_explosion(&explosion),
             PlayEvent::LevelEvent(packet) => {
                 self.sounds.on_level_event(&packet, &self.assets.registry);
+                if packet.event == LEVEL_EVENT_BLOCK_BREAK {
+                    let at = [packet.location.x, packet.location.y, packet.location.z];
+                    if let Some(texture) = self.particle_texture(packet.data as BlockState) {
+                        self.particles.destroy(at, texture);
+                    }
+                }
             }
             _ => {}
         }
@@ -986,7 +1006,9 @@ impl Game {
         self.debug.frames.advance(dt);
         self.hand.advance(dt);
         let hand_visible = self.in_world_view() && !self.hud_hidden;
-        let target = self.crosshair_block();
+        let hit = self.crosshair_hit();
+        let target = hit.map(|hit| hit.pos);
+        self.tick_particles(dt, hit);
         let (outline, crack) = self.block_overlay(target);
         let debug_snapshot = self.debug.shown().then(|| self.debug_snapshot(target));
         if let Some(gfx) = &mut self.gfx {
@@ -998,8 +1020,18 @@ impl Game {
                 flat: self.flat_world,
                 ..SkyState::default()
             });
-            gfx.renderer.set_outline(outline);
-            gfx.renderer.set_cracks(crack.as_slice());
+            let batch = gfx.renderer.particle_batch_mut();
+            batch.clear();
+            let partial = f64::from(self.particle_clock / PARTICLE_TICK);
+            self.particles.fill(batch, partial);
+            gfx.renderer.set_outline_boxes(&outline);
+            let (cube, faces) = match &crack {
+                Some(v774_overlay::BlockCrack::Cube(cube)) => (Some(*cube), None),
+                Some(v774_overlay::BlockCrack::Faces(faces)) => (None, Some(faces.clone())),
+                None => (None, None),
+            };
+            gfx.renderer.set_cracks(cube.as_slice());
+            gfx.renderer.set_face_cracks(faces.as_slice());
             for (slot, image) in self.entities.drain_uploads() {
                 gfx.renderer.write_entity_v774_texture(
                     slot,
@@ -1154,21 +1186,101 @@ impl Game {
             && !self.death.screen_open()
     }
 
-    fn crosshair_block(&self) -> Option<[i32; 3]> {
+    fn crosshair_hit(&self) -> Option<BlockHit> {
         if !self.in_world_view() {
             return None;
         }
         let collider = WorldCollider::new(&self.world, &self.assets.registry);
-        self.local.crosshair_hit(&collider).map(|hit| hit.pos)
+        self.local.crosshair_hit(&collider)
     }
 
-    fn block_overlay(&self, target: Option<[i32; 3]>) -> (Option<(Vec3, Vec3)>, Option<Crack>) {
+    /// The particle texture and tint of a block state, `None` for air,
+    /// liquids and states without a model.
+    fn particle_texture(&self, state: BlockState) -> Option<Texture> {
+        let assets = &self.assets;
+        let model = assets
+            .models
+            .model(state)
+            .filter(|model| !model.is_liquid)?;
+        let rect = *assets.tiles.get(usize::from(model.particle))?;
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return None;
+        }
+        let name = assets
+            .registry
+            .block(state)
+            .map_or("", |entry| &entry.short_name);
+        let mesher_rgb = (model.tint_kind != TintKind::None).then(|| tint_rgb(model.tint_kind));
+        Some(Texture {
+            rect,
+            tint: v774_particles::tint_of(name, mesher_rgb),
+        })
+    }
+
+    /// Runs the particles at 20 ticks a second and, while a block is being
+    /// mined, adds a speck on the face under the crosshair each tick.
+    fn tick_particles(&mut self, dt: f32, hit: Option<BlockHit>) {
+        self.particle_clock += dt;
+        let mut ticks = 0;
+        while self.particle_clock >= PARTICLE_TICK {
+            self.particle_clock -= PARTICLE_TICK;
+            ticks = (ticks + 1).min(MAX_PARTICLE_TICKS);
+        }
+        let digging = self
+            .local
+            .dig_progress()
+            .filter(|_| self.in_world_view())
+            .and_then(|(pos, _)| hit.filter(|hit| hit.pos == [pos.x, pos.y, pos.z]));
+        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        for _ in 0..ticks {
+            self.particles.tick(&collider, |x, y, z| {
+                [
+                    self.world.sky_light(x, y, z).unwrap_or(15),
+                    self.world.block_light(x, y, z).unwrap_or(0),
+                ]
+            });
+            let Some(hit) = digging else {
+                continue;
+            };
+            let [x, y, z] = hit.pos;
+            let state = self.world.block(x, y, z);
+            let Some(texture) = state.and_then(|state| self.particle_texture(state)) else {
+                continue;
+            };
+            let shape =
+                v774_overlay::shape_boxes(&self.assets.models, &self.assets.registry, state);
+            self.particles.hit(
+                hit.pos,
+                hit.face.id() as u8,
+                v774_overlay::bounds(&shape),
+                texture,
+            );
+        }
+    }
+
+    fn block_overlay(
+        &self,
+        target: Option<[i32; 3]>,
+    ) -> (Vec<(Vec3, Vec3)>, Option<v774_overlay::BlockCrack>) {
         let dig = self
             .local
             .dig_progress()
             .filter(|_| self.in_world_view())
             .map(|(pos, progress)| ([pos.x, pos.y, pos.z], progress));
-        (v774_overlay::outline(target), v774_overlay::crack(dig))
+        let state_at = |[x, y, z]: [i32; 3]| self.world.block(x, y, z);
+        let assets = &self.assets;
+        let outline = target.map_or_else(Vec::new, |block| {
+            let shape =
+                v774_overlay::shape_boxes(&assets.models, &assets.registry, state_at(block));
+            v774_overlay::outline(block, &shape)
+        });
+        let crack = v774_overlay::crack(
+            dig,
+            &assets.models,
+            &assets.registry,
+            dig.and_then(|(block, _)| state_at(block)),
+        );
+        (outline, crack)
     }
 
     fn debug_snapshot(&self, target: Option<[i32; 3]>) -> v774_debug::Snapshot {
