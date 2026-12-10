@@ -41,10 +41,11 @@ const COMMAND_STOP_SPRINTING: i32 = 2;
 // Entity data indices of the player's own entity (Entity, then Player).
 const METADATA_AIR_SUPPLY: u8 = 1;
 const METADATA_FROZEN_TICKS: u8 = 7;
-const METADATA_ADDITIONAL_HEARTS: u8 = 15;
+const METADATA_ADDITIONAL_HEARTS: u8 = 17;
 pub const MAX_AIR_SUPPLY: i32 = 300;
 const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const EFFECT_FLAG_AMBIENT: u8 = 0x01;
+const GAME_EVENT_CHANGE_GAME_MODE: u8 = 3;
 const EFFECT_FLAG_ICON: u8 = 0x04;
 const EFFECT_INFINITE: i32 = -1;
 
@@ -481,6 +482,9 @@ impl LocalPlayer {
             }
             PlayEvent::SetEntityData(packet) if packet.entity_id == self.entity_id => {
                 self.apply_metadata(packet)
+            }
+            PlayEvent::GameEvent(event) if event.reason == GAME_EVENT_CHANGE_GAME_MODE => {
+                self.game_mode = event.value as i8;
             }
             _ => return false,
         }
@@ -1325,7 +1329,7 @@ mod tests {
             entries: vec![
                 entry(1, EntityDataValue::Int(140)),
                 entry(7, EntityDataValue::Int(90)),
-                entry(15, EntityDataValue::Float(3.5)),
+                entry(METADATA_ADDITIONAL_HEARTS, EntityDataValue::Float(3.5)),
                 entry(2, EntityDataValue::Int(77)),
             ],
         };
@@ -1404,7 +1408,7 @@ mod tests {
                     value: EntityDataValue::Int(140),
                 },
                 EntityDataEntry {
-                    index: 15,
+                    index: METADATA_ADDITIONAL_HEARTS,
                     value: EntityDataValue::Float(2.0),
                 },
             ],
@@ -1535,6 +1539,23 @@ mod tests {
         assert!(!local.hardcore());
         assert_eq!(local.vitals(), VitalSigns::default());
         assert!(!local.is_positioned());
+    }
+
+    #[test]
+    fn a_game_mode_change_event_switches_the_game_mode() {
+        let mut local = LocalPlayer::new();
+        local.join(5, 1, false);
+        let event = mako_protocol::v774::play::clientbound::GameEvent {
+            reason: GAME_EVENT_CHANGE_GAME_MODE,
+            value: 0.0,
+        };
+        assert!(local.apply_event(&PlayEvent::GameEvent(event), &mut Vec::new()));
+        assert_eq!(local.game_mode(), 0);
+        let rain = mako_protocol::v774::play::clientbound::GameEvent {
+            reason: 1,
+            value: 0.0,
+        };
+        assert!(!local.apply_event(&PlayEvent::GameEvent(rain), &mut Vec::new()));
     }
 
     #[test]
