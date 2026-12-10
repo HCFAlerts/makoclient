@@ -134,12 +134,22 @@ fn push(start: Instant, tx: &Sender<Message>, direction: Direction, payload: &[u
     }));
 }
 
+const TYPED_PLUGIN_CHANNELS: [&[u8]; 3] = [b"MC|BEdit", b"MC|BSign", b"MC|ItemName"];
+
+fn plugin_channel(mut rest: &[u8]) -> Option<&[u8]> {
+    let len = usize::try_from(read_var_int(&mut rest).ok()?).ok()?;
+    rest.get(..len)
+}
+
 pub fn is_private_outgoing(payload: &[u8]) -> bool {
     let mut rest = payload;
     let Ok(id) = read_var_int(&mut rest) else {
         return true;
     };
-    [Chat::ID, TabComplete::ID, UpdateSign::ID, PluginMessage::ID].contains(&id)
+    if id == PluginMessage::ID {
+        return plugin_channel(rest).is_none_or(|channel| TYPED_PLUGIN_CHANNELS.contains(&channel));
+    }
+    [Chat::ID, TabComplete::ID, UpdateSign::ID].contains(&id)
 }
 
 fn write_loop(mut encoder: ZlibEncoder<BufWriter<File>>, rx: mpsc::Receiver<Message>) {
@@ -429,15 +439,28 @@ mod tests {
         assert_eq!(reader.next_record().unwrap(), None);
     }
 
+    fn plugin_message(channel: &[u8]) -> Vec<u8> {
+        let mut payload = vec![PluginMessage::ID as u8, channel.len() as u8];
+        payload.extend_from_slice(channel);
+        payload.extend_from_slice(&[1, 2, 3]);
+        payload
+    }
+
     #[test]
     fn typed_text_packets_are_never_recorded_from_the_client() {
         assert_eq!(Chat::ID, 0x01);
         assert_eq!(TabComplete::ID, 0x14);
         assert_eq!(UpdateSign::ID, 0x12);
         assert_eq!(PluginMessage::ID, 0x17);
-        for id in [0x01u8, 0x12, 0x14, 0x17] {
+        for id in [0x01u8, 0x12, 0x14] {
             assert!(is_private_outgoing(&[id, 9, 9]));
         }
+        for channel in TYPED_PLUGIN_CHANNELS {
+            assert!(is_private_outgoing(&plugin_message(channel)));
+        }
+        assert!(!is_private_outgoing(&plugin_message(b"MC|Brand")));
+        assert!(!is_private_outgoing(&plugin_message(b"REGISTER")));
+        assert!(is_private_outgoing(&[0x17, 9, b'a']));
         assert!(is_private_outgoing(&[]));
         assert!(!is_private_outgoing(&[0x00, 7]));
         assert!(!is_private_outgoing(&[0x03, 1]));

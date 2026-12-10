@@ -29,7 +29,8 @@ Send the `.makorec` file to the Mako team (chat message or file share). Say what
 
 - What the server sent to you after the join finished (Play packets). This includes chat, player names and the world.
 - What your client sent in the game (Play packets): your position, look, held slot, clicks, and the other game actions. It helps when the server reacts to something your client did, for example a kick.
-- Not inside: login, encryption, your Microsoft or Minecraft token, and the text you type. Chat you type and commands are not saved, and neither are sign text, tab-complete text and plugin messages (these can hold typed text). The client drops these packets before they are written.
+- Not inside: login, encryption, your Microsoft or Minecraft token, and the text you type. Chat you type and commands are not saved. Neither are tab-complete text, sign text, or the book and anvil-rename plugin messages (channels `MC|BEdit`, `MC|BSign`, `MC|ItemName`), because they hold typed text. The client drops these packets before they are written.
+- Other plugin messages from your client are saved with their payload, for example the brand (`MC|Brand`) and channel registration (`REGISTER`). Anti-cheat plugins read these, so they help when a kick is about the client.
 
 The file shows what the server showed you. Do not send a file from a private server unless the owner is fine with it.
 
