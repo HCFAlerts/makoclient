@@ -5,7 +5,7 @@ use mako_protocol::v774::slot::Slot;
 use mako_render::{Renderer, Ui, Weight, rgb, rgba};
 use mako_world_v774::{InventoryState, ItemRegistry, PLAYER_MENU_SLOTS, RegistryLookups};
 
-use crate::v774_player::LocalPlayer;
+use crate::v774_player::{LocalPlayer, MAX_AIR_SUPPLY};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 
 const WHITE: u32 = 0xffffff;
@@ -29,6 +29,22 @@ const XP_WIDTH: f32 = 182.0;
 const XP_HEIGHT: f32 = 5.0;
 const XP_TOP_FROM_BOTTOM: f32 = 29.0;
 const XP_LEVEL_GREEN: u32 = 0x80ff20;
+const HEART_ROW_STEP: f32 = 10.0;
+const MIN_HEART_ROW_STEP: f32 = 3.0;
+const MAX_HEART_SLOTS: u32 = 100;
+const FROZEN_TICKS_FOR_HEARTS: i32 = 140;
+const AIR_ROW_GAP: f32 = 10.0;
+const AIR_BUBBLE_TICKS: i32 = 30;
+const AIR_BURST_TICKS: i32 = 2;
+const EFFECT_BACKGROUND_SIZE: f32 = 24.0;
+const EFFECT_ICON_SIZE: f32 = 18.0;
+const EFFECT_ICON_INSET: f32 = 3.0;
+const EFFECT_STEP: f32 = 25.0;
+const EFFECT_ROW_STEP: f32 = 26.0;
+const EFFECT_TOP: f32 = 1.0;
+const EFFECT_BLINK_TICKS: i32 = 200;
+const EFFECT_FAST_BLINK_TICKS: i32 = 100;
+const EFFECT_DIM: f32 = 0.5;
 
 pub const MENU_RESULT: usize = 0;
 pub const MENU_GRID_FIRST: usize = 1;
@@ -437,6 +453,59 @@ const FOOD_HALF: Sprite = Sprite::new(
     9,
 );
 
+const MISC_ROW: u32 = 92;
+const FOOD_EMPTY_HUNGER: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/food_empty_hunger.png",
+    0,
+    MISC_ROW,
+    9,
+    9,
+);
+const FOOD_FULL_HUNGER: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/food_full_hunger.png",
+    10,
+    MISC_ROW,
+    9,
+    9,
+);
+const FOOD_HALF_HUNGER: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/food_half_hunger.png",
+    20,
+    MISC_ROW,
+    9,
+    9,
+);
+const AIR: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/air.png",
+    30,
+    MISC_ROW,
+    9,
+    9,
+);
+const AIR_BURSTING: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/air_bursting.png",
+    40,
+    MISC_ROW,
+    9,
+    9,
+);
+
+const EFFECT_ROW: u32 = 104;
+const EFFECT_BACKGROUND: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/effect_background.png",
+    0,
+    EFFECT_ROW,
+    24,
+    24,
+);
+const EFFECT_BACKGROUND_AMBIENT: Sprite = Sprite::new(
+    "assets/minecraft/textures/gui/sprites/hud/effect_background_ambient.png",
+    24,
+    EFFECT_ROW,
+    24,
+    24,
+);
+
 const ARMOR_ROW: u32 = 50;
 const ARMOR_EMPTY: Sprite = Sprite::new(
     "assets/minecraft/textures/gui/sprites/hud/armor_empty.png",
@@ -497,20 +566,193 @@ const SPRITES: &[Sprite] = &[
     ARMOR_EMPTY,
     ARMOR_HALF,
     ARMOR_FULL,
+    FOOD_EMPTY_HUNGER,
+    FOOD_FULL_HUNGER,
+    FOOD_HALF_HUNGER,
+    AIR,
+    AIR_BURSTING,
+    EFFECT_BACKGROUND,
+    EFFECT_BACKGROUND_AMBIENT,
     XP_BACKGROUND,
     XP_PROGRESS,
 ];
 
+const VARIANT_ROW: u32 = 80;
+const EFFECT_ICON_ROW: u32 = 130;
+const HUD_SPRITES: &str = "assets/minecraft/textures/gui/sprites/hud/";
+const EFFECT_TEXTURES: &str = "assets/minecraft/textures/mob_effect/";
+
+/// Every effect the HUD can show, with whether its icon sits in the harmful row.
+/// The position in this list is the icon's slot in the atlas.
+const EFFECTS: [(&str, bool); 40] = [
+    ("absorption", false),
+    ("bad_omen", false),
+    ("blindness", true),
+    ("breath_of_the_nautilus", false),
+    ("conduit_power", false),
+    ("darkness", true),
+    ("dolphins_grace", false),
+    ("fire_resistance", false),
+    ("glowing", false),
+    ("haste", false),
+    ("health_boost", false),
+    ("hero_of_the_village", false),
+    ("hunger", true),
+    ("infested", true),
+    ("instant_damage", true),
+    ("instant_health", false),
+    ("invisibility", false),
+    ("jump_boost", false),
+    ("levitation", true),
+    ("luck", false),
+    ("mining_fatigue", true),
+    ("nausea", true),
+    ("night_vision", false),
+    ("oozing", true),
+    ("poison", true),
+    ("raid_omen", false),
+    ("regeneration", false),
+    ("resistance", false),
+    ("saturation", false),
+    ("slow_falling", false),
+    ("slowness", true),
+    ("speed", false),
+    ("strength", false),
+    ("trial_omen", false),
+    ("unluck", true),
+    ("water_breathing", false),
+    ("weakness", true),
+    ("weaving", true),
+    ("wind_charged", true),
+    ("wither", true),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeartKind {
+    Normal,
+    Poisoned,
+    Withered,
+    Frozen,
+    Absorbing,
+}
+
+const HEART_VARIANTS: [(HeartKind, &str); 4] = [
+    (HeartKind::Poisoned, "poisoned"),
+    (HeartKind::Withered, "withered"),
+    (HeartKind::Frozen, "frozen"),
+    (HeartKind::Absorbing, "absorbing"),
+];
+
+fn variant_heart_at(variant: usize, hardcore: bool, half: bool, blinking: bool) -> (u32, u32) {
+    let index =
+        ((variant * 2 + usize::from(hardcore)) * 2 + usize::from(half)) * 2 + usize::from(blinking);
+    (index as u32 * 10, VARIANT_ROW)
+}
+
+fn heart_src(kind: HeartKind, hardcore: bool, filled: Fill, blinking: bool) -> Option<[f32; 4]> {
+    let half = match filled {
+        Fill::Empty => return None,
+        Fill::Half => true,
+        Fill::Full => false,
+    };
+    let Some(variant) = HEART_VARIANTS.iter().position(|(k, _)| *k == kind) else {
+        let sprites = if hardcore {
+            &HARDCORE_HEARTS
+        } else {
+            &NORMAL_HEARTS
+        };
+        let sprite = match (half, blinking) {
+            (false, false) => sprites.full,
+            (true, false) => sprites.half,
+            (false, true) => sprites.full_blinking,
+            (true, true) => sprites.half_blinking,
+        };
+        return Some(sprite.src());
+    };
+    let (x, y) = variant_heart_at(variant, hardcore, half, blinking);
+    Some([x as f32, y as f32, ICON_SIZE, ICON_SIZE])
+}
+
+fn effect_src(icon: u16) -> [f32; 4] {
+    [
+        (u32::from(icon) * EFFECT_ICON_SIZE as u32) as f32,
+        EFFECT_ICON_ROW as f32,
+        EFFECT_ICON_SIZE,
+        EFFECT_ICON_SIZE,
+    ]
+}
+
+/// The atlas slot of an effect icon and whether it belongs in the harmful row.
+pub fn effect_icon(name: &str) -> Option<(u16, bool)> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    EFFECTS
+        .iter()
+        .position(|(effect, _)| *effect == name)
+        .map(|slot| (slot as u16, EFFECTS[slot].1))
+}
+
+struct Placement {
+    path: String,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+fn placements() -> Vec<Placement> {
+    let mut all: Vec<Placement> = SPRITES
+        .iter()
+        .map(|sprite| Placement {
+            path: sprite.path.to_string(),
+            x: sprite.x,
+            y: sprite.y,
+            w: sprite.w,
+            h: sprite.h,
+        })
+        .collect();
+    for (variant, (_, name)) in HEART_VARIANTS.iter().enumerate() {
+        for hardcore in [false, true] {
+            for half in [false, true] {
+                for blinking in [false, true] {
+                    let (x, y) = variant_heart_at(variant, hardcore, half, blinking);
+                    all.push(Placement {
+                        path: format!(
+                            "{HUD_SPRITES}heart/{name}_{}{}{}.png",
+                            if hardcore { "hardcore_" } else { "" },
+                            if half { "half" } else { "full" },
+                            if blinking { "_blinking" } else { "" },
+                        ),
+                        x,
+                        y,
+                        w: ICON_SIZE as u32,
+                        h: ICON_SIZE as u32,
+                    });
+                }
+            }
+        }
+    }
+    for (slot, (name, _)) in EFFECTS.iter().enumerate() {
+        all.push(Placement {
+            path: format!("{EFFECT_TEXTURES}{name}.png"),
+            x: slot as u32 * EFFECT_ICON_SIZE as u32,
+            y: EFFECT_ICON_ROW,
+            w: EFFECT_ICON_SIZE as u32,
+            h: EFFECT_ICON_SIZE as u32,
+        });
+    }
+    all
+}
+
 pub struct SpriteSheet {
-    images: Vec<Option<Image>>,
+    images: Vec<(u32, u32, Option<Image>)>,
 }
 
 impl SpriteSheet {
     pub fn load(jar: &mut VersionJar) -> Self {
-        let images = SPRITES
-            .iter()
-            .map(
-                |sprite| match jar.read(sprite.path).and_then(|bytes| decode_png(&bytes)) {
+        let images = placements()
+            .into_iter()
+            .map(|sprite| {
+                let image = match jar.read(&sprite.path).and_then(|bytes| decode_png(&bytes)) {
                     Ok(image) if image.width == sprite.w && image.height == sprite.h => Some(image),
                     Ok(image) => {
                         log::warn!(
@@ -527,19 +769,20 @@ impl SpriteSheet {
                         log::warn!("cannot read the HUD sprite {}: {error}", sprite.path);
                         None
                     }
-                },
-            )
+                };
+                (sprite.x, sprite.y, image)
+            })
             .collect();
         Self { images }
     }
 
     pub fn upload(&self, renderer: &Renderer) {
-        for (sprite, image) in SPRITES.iter().zip(&self.images) {
+        for (x, y, image) in &self.images {
             let Some(image) = image else {
                 continue;
             };
-            if !renderer.set_gui_region(sprite.x, sprite.y, image) {
-                log::warn!("cannot upload the HUD sprite {}", sprite.path);
+            if !renderer.set_gui_region(*x, *y, image) {
+                log::warn!("cannot upload a HUD sprite at {x},{y}");
             }
         }
     }
@@ -595,16 +838,36 @@ pub fn crosshair_pos(width: f32, height: f32) -> (f32, f32) {
     )
 }
 
-pub fn heart_pos(width: f32, height: f32, slot: u32) -> (f32, f32) {
+pub fn health_hearts(max_health: f32) -> u32 {
+    ((max_health / 2.0).ceil().max(1.0) as u32).min(MAX_HEART_SLOTS)
+}
+
+pub fn absorption_hearts(absorption: i32) -> u32 {
+    (absorption.max(0) as u32).div_ceil(2)
+}
+
+pub fn heart_rows(hearts: u32) -> u32 {
+    hearts.div_ceil(BAR_SLOTS).max(1)
+}
+
+pub fn heart_row_step(rows: u32) -> f32 {
+    (HEART_ROW_STEP - rows.saturating_sub(2) as f32).max(MIN_HEART_ROW_STEP)
+}
+
+pub fn heart_pos(width: f32, height: f32, index: u32, rows: u32) -> (f32, f32) {
+    let row = (index / BAR_SLOTS).min(rows.saturating_sub(1));
     (
-        hotbar_left(width) + slot as f32 * ICON_STEP,
-        height - BAR_TOP_FROM_BOTTOM,
+        hotbar_left(width) + (index % BAR_SLOTS) as f32 * ICON_STEP,
+        height - BAR_TOP_FROM_BOTTOM - row as f32 * heart_row_step(rows),
     )
 }
 
-pub fn armor_pos(width: f32, height: f32, slot: u32) -> (f32, f32) {
-    let (x, y) = heart_pos(width, height, slot);
-    (x, y - ARMOR_ROW_GAP)
+pub fn armor_pos(width: f32, height: f32, slot: u32, rows: u32) -> (f32, f32) {
+    let top = height - BAR_TOP_FROM_BOTTOM - (rows.saturating_sub(1)) as f32 * heart_row_step(rows);
+    (
+        hotbar_left(width) + slot as f32 * ICON_STEP,
+        top - ARMOR_ROW_GAP,
+    )
 }
 
 pub fn food_pos(width: f32, height: f32, slot: u32) -> (f32, f32) {
@@ -614,12 +877,87 @@ pub fn food_pos(width: f32, height: f32, slot: u32) -> (f32, f32) {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+pub fn air_pos(width: f32, height: f32, slot: u32) -> (f32, f32) {
+    let (x, y) = food_pos(width, height, slot);
+    (x, y - AIR_ROW_GAP)
+}
+
+fn ceil_div(value: i32, divisor: i32) -> i32 {
+    if value <= 0 {
+        0
+    } else {
+        (value + divisor - 1) / divisor
+    }
+}
+
+/// Whole bubbles and the bubble that is bursting, counted from the right.
+pub fn air_bubbles(air: i32) -> (u32, u32) {
+    let full = ceil_div(air - AIR_BURST_TICKS, AIR_BUBBLE_TICKS);
+    let total = ceil_div(air, AIR_BUBBLE_TICKS);
+    (full as u32, (total - full).max(0) as u32)
+}
+
+pub fn air_visible(air: i32, eyes_in_water: bool) -> bool {
+    eyes_in_water || air < MAX_AIR_SUPPLY
+}
+
+/// Top-right position of the effect icons: the beneficial row first, the
+/// harmful row below, each newest-first from the right edge.
+pub fn effect_positions(width: f32, effects: &[EffectIcon]) -> Vec<(f32, f32)> {
+    let (mut good, mut bad) = (0u32, 0u32);
+    effects
+        .iter()
+        .map(|effect| {
+            let count = if effect.harmful { &mut bad } else { &mut good };
+            *count += 1;
+            (
+                width - EFFECT_STEP * *count as f32,
+                EFFECT_TOP + if effect.harmful { EFFECT_ROW_STEP } else { 0.0 },
+            )
+        })
+        .collect()
+}
+
+/// Icons fade in and out during the last ten seconds, faster in the last five.
+pub fn effect_alpha(duration: i32) -> f32 {
+    if !(0..=EFFECT_BLINK_TICKS).contains(&duration) {
+        return 1.0;
+    }
+    let half_period = if duration <= EFFECT_FAST_BLINK_TICKS {
+        5
+    } else {
+        10
+    };
+    if (duration / half_period) % 2 == 0 {
+        1.0
+    } else {
+        EFFECT_DIM
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectIcon {
+    pub icon: u16,
+    pub harmful: bool,
+    pub ambient: bool,
+    pub duration: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct HudInput {
     pub health: f32,
+    pub max_health: f32,
+    pub absorption: i32,
+    pub poisoned: bool,
+    pub withered: bool,
+    pub frozen: bool,
+    pub hunger: bool,
     pub food: i32,
     pub saturation: f32,
     pub armor: i32,
+    pub air: i32,
+    pub eyes_in_water: bool,
+    pub effects: Vec<EffectIcon>,
     pub xp_progress: f32,
     pub xp_level: i32,
     pub game_mode: i8,
@@ -635,10 +973,30 @@ impl HudInput {
         let vitals = player.vitals();
         Self {
             health: vitals.health,
+            max_health: player.max_health(),
+            absorption: player.absorption_points(),
+            poisoned: player.has_effect("minecraft:poison"),
+            withered: player.has_effect("minecraft:wither"),
+            frozen: player.frozen_ticks() >= FROZEN_TICKS_FOR_HEARTS,
+            hunger: player.has_effect("minecraft:hunger"),
             food: vitals.food,
             saturation: vitals.saturation,
-            // The minecraft:armor attribute is not resolved client-side yet.
-            armor: 0,
+            armor: player.armor_points(),
+            air: player.air_supply(),
+            eyes_in_water: player.eyes_in_water(),
+            effects: player
+                .status_effects()
+                .filter(|(_, effect)| effect.show_icon)
+                .filter_map(|(name, effect)| {
+                    let (icon, harmful) = effect_icon(name)?;
+                    Some(EffectIcon {
+                        icon,
+                        harmful,
+                        ambient: effect.ambient,
+                        duration: effect.duration,
+                    })
+                })
+                .collect(),
             xp_progress: player.xp_progress(),
             xp_level: player.xp_level(),
             game_mode: player.game_mode(),
@@ -647,6 +1005,18 @@ impl HudInput {
             grabbed,
             freecam,
             hotbar: [SlotIcon::EMPTY; 9],
+        }
+    }
+
+    pub fn heart_kind(&self) -> HeartKind {
+        if self.withered {
+            HeartKind::Withered
+        } else if self.poisoned {
+            HeartKind::Poisoned
+        } else if self.frozen {
+            HeartKind::Frozen
+        } else {
+            HeartKind::Normal
         }
     }
 }
@@ -720,10 +1090,14 @@ impl Hud {
         self.hotbar(ui, width, height, input);
         if bars_visible(input.game_mode) {
             self.experience(ui, width, height, input);
-            self.hearts(ui, width, height, input);
-            self.armor(ui, width, height, input.armor);
-            self.food(ui, width, height, input.food);
+            let hearts = health_hearts(input.max_health) + absorption_hearts(input.absorption);
+            let rows = heart_rows(hearts);
+            self.hearts(ui, width, height, input, rows);
+            self.armor(ui, width, height, input.armor, rows);
+            self.food(ui, width, height, input);
+            self.air(ui, width, height, input);
         }
+        self.effects(ui, width, input);
     }
 
     fn experience(&self, ui: &mut Ui, width: f32, height: f32, input: &HudInput) {
@@ -781,59 +1155,53 @@ impl Hud {
         );
     }
 
-    fn hearts(&self, ui: &mut Ui, width: f32, height: f32, input: &HudInput) {
+    fn hearts(&self, ui: &mut Ui, width: f32, height: f32, input: &HudInput, rows: u32) {
         let sprites = if input.hardcore {
             &HARDCORE_HEARTS
         } else {
             &NORMAL_HEARTS
         };
+        let kind = input.heart_kind();
         let blink = self.vitals.blinking();
         let old = self.vitals.old_health();
         let points = health_points(input.health);
-        for slot in (0..BAR_SLOTS).rev() {
-            let (x, y) = heart_pos(width, height, slot);
-            let y = y + self.vitals.heart_offset(slot);
+        let health_slots = health_hearts(input.max_health);
+        let total = health_slots + absorption_hearts(input.absorption);
+        for index in (0..total).rev() {
+            let (x, y) = heart_pos(width, height, index, rows);
+            let y = y + self.vitals.heart_offset(index % BAR_SLOTS);
+            let draw = |ui: &mut Ui, src: [f32; 4]| {
+                ui.sprite(x, y, ICON_SIZE, ICON_SIZE, src, rgb(WHITE));
+            };
+            if index >= health_slots {
+                draw(ui, sprites.container.src());
+                let filled = fill(input.absorption, index - health_slots);
+                if let Some(src) = heart_src(HeartKind::Absorbing, input.hardcore, filled, false) {
+                    draw(ui, src);
+                }
+                continue;
+            }
             let container = if blink {
                 sprites.container_blinking
             } else {
                 sprites.container
             };
-            ui.sprite(x, y, ICON_SIZE, ICON_SIZE, container.src(), rgb(WHITE));
-            if blink {
-                match fill(old, slot) {
-                    Fill::Full => ui.sprite(
-                        x,
-                        y,
-                        ICON_SIZE,
-                        ICON_SIZE,
-                        sprites.full_blinking.src(),
-                        rgb(WHITE),
-                    ),
-                    Fill::Half => ui.sprite(
-                        x,
-                        y,
-                        ICON_SIZE,
-                        ICON_SIZE,
-                        sprites.half_blinking.src(),
-                        rgb(WHITE),
-                    ),
-                    Fill::Empty => {}
-                }
+            draw(ui, container.src());
+            if blink && let Some(src) = heart_src(kind, input.hardcore, fill(old, index), true) {
+                draw(ui, src);
             }
-            match fill(points, slot) {
-                Fill::Full => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, sprites.full.src(), rgb(WHITE)),
-                Fill::Half => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, sprites.half.src(), rgb(WHITE)),
-                Fill::Empty => {}
+            if let Some(src) = heart_src(kind, input.hardcore, fill(points, index), false) {
+                draw(ui, src);
             }
         }
     }
 
-    fn armor(&self, ui: &mut Ui, width: f32, height: f32, points: i32) {
+    fn armor(&self, ui: &mut Ui, width: f32, height: f32, points: i32, rows: u32) {
         if points <= 0 {
             return;
         }
         for slot in 0..BAR_SLOTS {
-            let (x, y) = armor_pos(width, height, slot);
+            let (x, y) = armor_pos(width, height, slot, rows);
             let sprite = match fill(points, slot) {
                 Fill::Full => ARMOR_FULL,
                 Fill::Half => ARMOR_HALF,
@@ -843,16 +1211,63 @@ impl Hud {
         }
     }
 
-    fn food(&self, ui: &mut Ui, width: f32, height: f32, food: i32) {
+    fn food(&self, ui: &mut Ui, width: f32, height: f32, input: &HudInput) {
+        let (empty, full, half) = if input.hunger {
+            (FOOD_EMPTY_HUNGER, FOOD_FULL_HUNGER, FOOD_HALF_HUNGER)
+        } else {
+            (FOOD_EMPTY, FOOD_FULL, FOOD_HALF)
+        };
         for slot in 0..BAR_SLOTS {
             let (x, y) = food_pos(width, height, slot);
             let y = y + self.vitals.food_offset(slot);
-            ui.sprite(x, y, ICON_SIZE, ICON_SIZE, FOOD_EMPTY.src(), rgb(WHITE));
-            match fill(food, slot) {
-                Fill::Full => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, FOOD_FULL.src(), rgb(WHITE)),
-                Fill::Half => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, FOOD_HALF.src(), rgb(WHITE)),
+            ui.sprite(x, y, ICON_SIZE, ICON_SIZE, empty.src(), rgb(WHITE));
+            match fill(input.food, slot) {
+                Fill::Full => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, full.src(), rgb(WHITE)),
+                Fill::Half => ui.sprite(x, y, ICON_SIZE, ICON_SIZE, half.src(), rgb(WHITE)),
                 Fill::Empty => {}
             }
+        }
+    }
+
+    fn air(&self, ui: &mut Ui, width: f32, height: f32, input: &HudInput) {
+        if !air_visible(input.air, input.eyes_in_water) {
+            return;
+        }
+        let (full, bursting) = air_bubbles(input.air);
+        for slot in 0..full + bursting {
+            let (x, y) = air_pos(width, height, slot);
+            let sprite = if slot < full { AIR } else { AIR_BURSTING };
+            ui.sprite(x, y, ICON_SIZE, ICON_SIZE, sprite.src(), rgb(WHITE));
+        }
+    }
+
+    fn effects(&self, ui: &mut Ui, width: f32, input: &HudInput) {
+        for (effect, (x, y)) in input
+            .effects
+            .iter()
+            .zip(effect_positions(width, &input.effects))
+        {
+            let background = if effect.ambient {
+                EFFECT_BACKGROUND_AMBIENT
+            } else {
+                EFFECT_BACKGROUND
+            };
+            ui.sprite(
+                x,
+                y,
+                EFFECT_BACKGROUND_SIZE,
+                EFFECT_BACKGROUND_SIZE,
+                background.src(),
+                rgb(WHITE),
+            );
+            ui.sprite(
+                x + EFFECT_ICON_INSET,
+                y + EFFECT_ICON_INSET,
+                EFFECT_ICON_SIZE,
+                EFFECT_ICON_SIZE,
+                effect_src(effect.icon),
+                rgba(WHITE, effect_alpha(effect.duration)),
+            );
         }
     }
 }
@@ -869,9 +1284,18 @@ mod tests {
     fn input() -> HudInput {
         HudInput {
             health: 20.0,
+            max_health: 20.0,
+            absorption: 0,
+            poisoned: false,
+            withered: false,
+            frozen: false,
+            hunger: false,
             food: 20,
             saturation: 5.0,
             armor: 0,
+            air: MAX_AIR_SUPPLY,
+            eyes_in_water: false,
+            effects: Vec::new(),
             xp_progress: 0.0,
             xp_level: 0,
             game_mode: GAME_MODE_SURVIVAL,
@@ -910,13 +1334,13 @@ mod tests {
         let left = hotbar_left(WIDTH);
         let right = (WIDTH / 2.0 + HOTBAR_HALF).floor();
         assert_eq!(right, 304.0);
-        assert_eq!(heart_pos(WIDTH, HEIGHT, 0), (122.0, 201.0));
-        assert_eq!(heart_pos(WIDTH, HEIGHT, 9), (194.0, 201.0));
-        assert_eq!(armor_pos(WIDTH, HEIGHT, 0), (122.0, 191.0));
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 0, 1), (122.0, 201.0));
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 9, 1), (194.0, 201.0));
+        assert_eq!(armor_pos(WIDTH, HEIGHT, 0, 1), (122.0, 191.0));
         assert_eq!(food_pos(WIDTH, HEIGHT, 0), (295.0, 201.0));
         assert_eq!(food_pos(WIDTH, HEIGHT, 9), (223.0, 201.0));
         assert_eq!(food_pos(WIDTH, HEIGHT, 0).0 + ICON_SIZE, right);
-        assert_eq!(heart_pos(WIDTH, HEIGHT, 0).0, left);
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 0, 1).0, left);
     }
 
     #[test]
@@ -1129,6 +1553,237 @@ mod tests {
         assert_eq!(creative.game_mode, 1);
         assert!(creative.hardcore);
         assert_eq!(creative.health, 0.0);
+    }
+
+    #[test]
+    fn extra_heart_rows_stack_upwards_and_lift_the_armor() {
+        assert_eq!(health_hearts(20.0), 10);
+        assert_eq!(health_hearts(30.0), 15);
+        assert_eq!(health_hearts(1.0), 1);
+        assert_eq!(absorption_hearts(0), 0);
+        assert_eq!(absorption_hearts(1), 1);
+        assert_eq!(absorption_hearts(4), 2);
+        assert_eq!(heart_rows(10), 1);
+        assert_eq!(heart_rows(11), 2);
+        assert_eq!(heart_rows(30), 3);
+        assert_eq!(heart_row_step(2), 10.0);
+        assert_eq!(heart_row_step(3), 9.0);
+        assert_eq!(heart_row_step(40), 3.0);
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 10, 2), (122.0, 191.0));
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 11, 2), (130.0, 191.0));
+        assert_eq!(heart_pos(WIDTH, HEIGHT, 20, 3), (122.0, 183.0));
+        assert_eq!(armor_pos(WIDTH, HEIGHT, 0, 1), (122.0, 191.0));
+        assert_eq!(armor_pos(WIDTH, HEIGHT, 0, 2), (122.0, 181.0));
+        assert_eq!(armor_pos(WIDTH, HEIGHT, 3, 3), (146.0, 173.0));
+    }
+
+    #[test]
+    fn absorption_adds_golden_hearts_with_their_containers() {
+        let base = quads(&input(), 1280, 720, 3.0);
+        let mut padded = input();
+        padded.absorption = 5;
+        assert_eq!(quads(&padded, 1280, 720, 3.0) - base, 3 + 3);
+        let mut tall = input();
+        tall.max_health = 40.0;
+        tall.health = 40.0;
+        assert_eq!(quads(&tall, 1280, 720, 3.0) - base, 2 * 10);
+    }
+
+    #[test]
+    fn heart_variants_follow_the_effects_with_wither_first() {
+        let mut state = input();
+        assert_eq!(state.heart_kind(), HeartKind::Normal);
+        state.frozen = true;
+        assert_eq!(state.heart_kind(), HeartKind::Frozen);
+        state.poisoned = true;
+        assert_eq!(state.heart_kind(), HeartKind::Poisoned);
+        state.withered = true;
+        assert_eq!(state.heart_kind(), HeartKind::Withered);
+        let base = quads(&input(), 1280, 720, 3.0);
+        assert_eq!(quads(&state, 1280, 720, 3.0), base);
+    }
+
+    #[test]
+    fn every_heart_variant_has_its_own_atlas_cell() {
+        let normal = heart_src(HeartKind::Normal, false, Fill::Full, false).unwrap();
+        assert_eq!(normal, HEART_FULL.src());
+        assert_eq!(
+            heart_src(HeartKind::Normal, true, Fill::Half, true).unwrap(),
+            HEART_HARDCORE_HALF_BLINKING.src()
+        );
+        assert!(heart_src(HeartKind::Poisoned, false, Fill::Empty, false).is_none());
+        let mut cells = Vec::new();
+        for kind in [
+            HeartKind::Poisoned,
+            HeartKind::Withered,
+            HeartKind::Frozen,
+            HeartKind::Absorbing,
+        ] {
+            for hardcore in [false, true] {
+                for filled in [Fill::Full, Fill::Half] {
+                    for blinking in [false, true] {
+                        cells.push(heart_src(kind, hardcore, filled, blinking).unwrap());
+                    }
+                }
+            }
+        }
+        assert_eq!(cells.len(), 32);
+        for (i, a) in cells.iter().enumerate() {
+            assert_eq!(a[1], VARIANT_ROW as f32);
+            assert!(cells[i + 1..].iter().all(|b| a[0] != b[0]));
+        }
+    }
+
+    #[test]
+    fn the_atlas_cells_never_overlap() {
+        let all = placements();
+        assert_eq!(all.len(), SPRITES.len() + 32 + EFFECTS.len());
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.x + a.w <= mako_assets::GUI_ATLAS_SIZE);
+            assert!(a.y + a.h <= mako_assets::GUI_ICONS_TOP);
+            for b in &all[i + 1..] {
+                let apart =
+                    a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{} overlaps {}", a.path, b.path);
+            }
+        }
+        assert!(all.iter().any(|p| {
+            p.path
+                .ends_with("heart/withered_hardcore_half_blinking.png")
+        }));
+        assert!(
+            all.iter()
+                .any(|p| p.path.ends_with("mob_effect/wither.png"))
+        );
+    }
+
+    #[test]
+    fn air_bubbles_pop_for_two_ticks_before_a_bubble_is_lost() {
+        assert_eq!(air_bubbles(300), (10, 0));
+        assert_eq!(air_bubbles(299), (10, 0));
+        assert_eq!(air_bubbles(270), (9, 0));
+        assert_eq!(air_bubbles(32), (1, 1));
+        assert_eq!(air_bubbles(31), (1, 1));
+        assert_eq!(air_bubbles(30), (1, 0));
+        assert_eq!(air_bubbles(1), (0, 1));
+        assert_eq!(air_bubbles(0), (0, 0));
+        assert_eq!(air_bubbles(-15), (0, 0));
+        assert_eq!(air_pos(WIDTH, HEIGHT, 0), (295.0, 191.0));
+        assert_eq!(air_pos(WIDTH, HEIGHT, 9), (223.0, 191.0));
+    }
+
+    #[test]
+    fn the_air_row_shows_underwater_or_while_air_is_missing() {
+        let base = quads(&input(), 1280, 720, 3.0);
+        assert!(!air_visible(MAX_AIR_SUPPLY, false));
+        assert!(air_visible(MAX_AIR_SUPPLY, true));
+        assert!(air_visible(299, false));
+        let mut diving = input();
+        diving.eyes_in_water = true;
+        assert_eq!(quads(&diving, 1280, 720, 3.0) - base, 10);
+        diving.air = 150;
+        assert_eq!(quads(&diving, 1280, 720, 3.0) - base, 5);
+        diving.air = 31;
+        assert_eq!(quads(&diving, 1280, 720, 3.0) - base, 2);
+        diving.air = 0;
+        assert_eq!(quads(&diving, 1280, 720, 3.0) - base, 0);
+        diving.game_mode = 1;
+        let mut creative = input();
+        creative.game_mode = 1;
+        assert_eq!(
+            quads(&diving, 1280, 720, 3.0),
+            quads(&creative, 1280, 720, 3.0)
+        );
+    }
+
+    #[test]
+    fn the_hunger_effect_swaps_the_food_sprites_without_changing_the_count() {
+        let mut hungry = input();
+        hungry.hunger = true;
+        assert_eq!(
+            quads(&hungry, 1280, 720, 3.0),
+            quads(&input(), 1280, 720, 3.0)
+        );
+        assert_ne!(FOOD_FULL_HUNGER.src(), FOOD_FULL.src());
+        assert_ne!(FOOD_HALF_HUNGER.src(), FOOD_HALF.src());
+        assert_ne!(FOOD_EMPTY_HUNGER.src(), FOOD_EMPTY.src());
+    }
+
+    fn effect(icon: &str, ambient: bool, duration: i32) -> EffectIcon {
+        let (icon, harmful) = effect_icon(icon).unwrap();
+        EffectIcon {
+            icon,
+            harmful,
+            ambient,
+            duration,
+        }
+    }
+
+    #[test]
+    fn effect_names_map_to_icons_and_rows() {
+        assert_eq!(effect_icon("minecraft:absorption"), Some((0, false)));
+        assert_eq!(effect_icon("wither"), Some((39, true)));
+        assert_eq!(effect_icon("minecraft:speed").map(|e| e.1), Some(false));
+        assert_eq!(effect_icon("minecraft:poison").map(|e| e.1), Some(true));
+        assert_eq!(effect_icon("minecraft:glowing").map(|e| e.1), Some(false));
+        assert_eq!(effect_icon("minecraft:made_up"), None);
+        let mut slots: Vec<_> = EFFECTS.iter().map(|(name, _)| *name).collect();
+        let sorted = {
+            let mut copy = slots.clone();
+            copy.sort_unstable();
+            copy
+        };
+        assert_eq!(slots, sorted);
+        slots.dedup();
+        assert_eq!(slots.len(), EFFECTS.len());
+    }
+
+    #[test]
+    fn effects_line_up_from_the_top_right_in_two_rows() {
+        let effects = [
+            effect("speed", false, 1000),
+            effect("poison", false, 1000),
+            effect("regeneration", true, 1000),
+            effect("hunger", false, 1000),
+        ];
+        assert_eq!(
+            effect_positions(WIDTH, &effects),
+            [(402.0, 1.0), (402.0, 27.0), (377.0, 1.0), (377.0, 27.0)]
+        );
+        assert!(effect_positions(WIDTH, &[]).is_empty());
+    }
+
+    #[test]
+    fn effect_icons_draw_a_background_and_an_icon_each() {
+        let base = quads(&input(), 1280, 720, 3.0);
+        let mut state = input();
+        state.effects = vec![
+            effect("speed", false, -1),
+            effect("night_vision", true, 50),
+            effect("wither", false, 400),
+        ];
+        assert_eq!(quads(&state, 1280, 720, 3.0) - base, 6);
+        state.game_mode = 1;
+        let mut creative = input();
+        creative.game_mode = 1;
+        assert_eq!(
+            quads(&state, 1280, 720, 3.0) - quads(&creative, 1280, 720, 3.0),
+            6
+        );
+    }
+
+    #[test]
+    fn ending_effects_blink_faster_and_long_ones_stay_solid() {
+        assert_eq!(effect_alpha(-1), 1.0);
+        assert_eq!(effect_alpha(201), 1.0);
+        assert_eq!(effect_alpha(200), 1.0);
+        assert_eq!(effect_alpha(190), EFFECT_DIM);
+        assert_eq!(effect_alpha(180), 1.0);
+        assert_eq!(effect_alpha(100), 1.0);
+        assert_eq!(effect_alpha(96), EFFECT_DIM);
+        assert_eq!(effect_alpha(89), EFFECT_DIM);
+        assert_eq!(effect_alpha(80), 1.0);
+        assert_eq!(effect_alpha(0), 1.0);
     }
 
     #[test]
