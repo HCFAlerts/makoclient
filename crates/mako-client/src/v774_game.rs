@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
-use mako_physics_v774::{BlockHit, Input, InteractionPacket, WorldCollider};
+use mako_physics_v774::{BlockHit, BlockPhysicsTable, Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::clientbound::CloseContainer as ClosedContainer;
 use mako_protocol::v774::entities::serverbound::{CloseContainer, HashedSlot, PlayerAction};
@@ -85,6 +85,7 @@ enum NetMessage {
 
 struct Assets {
     registry: BlockRegistry,
+    physics: BlockPhysicsTable,
     items: ItemRegistry,
     models: ModelSetV774,
     atlas: BlockAtlas,
@@ -285,6 +286,7 @@ fn load_assets() -> Result<Assets> {
     }
     let icons = ItemIcons::new(move |path| jar.read(path).ok());
     Ok(Assets {
+        physics: BlockPhysicsTable::new(&registry),
         registry,
         items,
         models,
@@ -1002,7 +1004,8 @@ impl Game {
         } else {
             Input::default()
         };
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         self.local.advance(dt, input, &collider, &mut self.outgoing);
         let sender = self.net.as_ref().map(|net| net.sender.clone());
         for packet in self.outgoing.drain(..) {
@@ -1273,7 +1276,8 @@ impl Game {
         if !self.in_world_view() {
             return None;
         }
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         self.local.crosshair_hit(&collider)
     }
 
@@ -1314,7 +1318,8 @@ impl Game {
             .dig_progress()
             .filter(|_| self.in_world_view())
             .and_then(|(pos, _)| hit.filter(|hit| hit.pos == [pos.x, pos.y, pos.z]));
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         for _ in 0..ticks {
             self.particles.tick(&collider, |x, y, z| {
                 [
