@@ -954,6 +954,18 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: Some((0.0, 0.93)),
         settings: &[
             toggle(
+                "show_logo",
+                "Show Logo",
+                "Shows the server logo from the address.",
+                false,
+            ),
+            toggle(
+                "hide_port",
+                "Hide Port",
+                "Hides the port number from the address.",
+                false,
+            ),
+            toggle(
                 "singleplayer",
                 "Show Singleplayer",
                 "Shows the word Singleplayer when you play alone.",
