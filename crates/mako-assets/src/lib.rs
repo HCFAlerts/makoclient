@@ -315,6 +315,17 @@ impl VersionJar {
         Ok(layers)
     }
 
+    /// Sorted entry names that start with `prefix` and end with `suffix`.
+    pub fn names_with(&self, prefix: &str, suffix: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .entry_names()
+            .into_iter()
+            .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
     fn entry_names(&self) -> Vec<String> {
         let names: HashSet<String> = self
             .archive

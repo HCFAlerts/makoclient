@@ -1,5 +1,7 @@
 mod announce;
+mod crafting;
 mod drops;
+mod recipes;
 mod registries;
 mod save;
 mod server;
@@ -10,6 +12,7 @@ mod vitals;
 mod world;
 
 pub use announce::{LAN_GROUP, LAN_PORT, LanAnnouncement};
+pub use recipes::{Crafted, RecipeBook};
 pub use registries::{OVERWORLD, item_blocks, overworld_dimension_type};
 pub use save::{
     ChunkStoreV774, FORMAT_VERSION as SAVE_FORMAT_VERSION, ItemPatch, PlayerDataV774, SaveLock,

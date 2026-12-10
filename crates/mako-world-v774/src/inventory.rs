@@ -10,6 +10,12 @@ use rustc_hash::FxHashMap;
 use crate::registry::{ItemRegistry, RegistryLookups};
 
 pub const PLAYER_MENU_SLOTS: usize = 46;
+/// The menu type of a crafting table in the `minecraft:menu` registry.
+pub const MENU_CRAFTING: i32 = 12;
+/// Slots of a crafting table menu: result, 3x3 grid, then the player's 36 storage slots.
+pub const CRAFTING_TABLE_SLOTS: usize = 46;
+/// Menu slots before the player's storage in a crafting table menu.
+pub const CRAFTING_TABLE_CRAFT_SLOTS: usize = 10;
 
 const HOTBAR_START: usize = 36;
 const OFFHAND_SLOT: usize = 45;
@@ -50,7 +56,7 @@ fn player_fill_order() -> impl Iterator<Item = usize> {
     (HOTBAR_START..PLAYER_MENU_SLOTS - 1).chain(9..HOTBAR_START)
 }
 
-fn same_kind(a: &Slot, b: &Slot) -> bool {
+pub fn same_kind(a: &Slot, b: &Slot) -> bool {
     a.item_id == b.item_id && a.added == b.added && a.removed == b.removed
 }
 
@@ -60,7 +66,7 @@ fn empty_when_zero(slot: &mut Slot) {
     }
 }
 
-fn click_left(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
+pub fn click_left(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
     if cursor.is_empty() {
         return (Slot::empty(), slot);
     }
@@ -80,7 +86,7 @@ fn click_left(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, 
     (cursor, slot)
 }
 
-fn click_right(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
+pub fn click_right(mut slot: Slot, mut cursor: Slot, items: &ItemRegistry) -> (Slot, Slot) {
     if cursor.is_empty() {
         if slot.is_empty() {
             return (slot, cursor);
@@ -180,6 +186,9 @@ impl InventoryState {
             open.state_id = p.state_id;
             open.slots = p.items.clone();
             self.cursor = p.carried_item.clone();
+            for index in CRAFTING_TABLE_CRAFT_SLOTS..CRAFTING_TABLE_SLOTS {
+                self.mirror_table_slot(index);
+            }
             return true;
         }
         false
@@ -222,9 +231,28 @@ impl InventoryState {
             }
             open.state_id = p.state_id;
             open.slots[idx] = p.item.clone();
+            self.mirror_table_slot(idx);
             return true;
         }
         false
+    }
+
+    /// A crafting table menu shares the player's storage slots: they sit in
+    /// menu slots 10 and up, one above the player menu index.
+    fn mirror_table_slot(&mut self, index: usize) {
+        if !(CRAFTING_TABLE_CRAFT_SLOTS..CRAFTING_TABLE_SLOTS).contains(&index) {
+            return;
+        }
+        let Some(open) = self
+            .open_container
+            .as_ref()
+            .filter(|open| open.kind == MENU_CRAFTING)
+        else {
+            return;
+        };
+        if let Some(slot) = open.slots.get(index) {
+            self.player_slots[index - 1] = slot.clone();
+        }
     }
 
     pub fn apply_data(&mut self, p: &ContainerSetData) -> bool {
@@ -719,5 +747,56 @@ mod tests {
         assert_eq!(world.inventory.cooldown("minecraft:ender_pearl"), 1);
         world.inventory.tick_cooldowns();
         assert_eq!(world.inventory.cooldown("minecraft:ender_pearl"), 0);
+    }
+
+    #[test]
+    fn a_crafting_table_menu_shares_the_players_storage_slots() {
+        let mut inventory = InventoryState::default();
+        inventory.open_screen(&OpenScreen {
+            container_id: 5,
+            kind: MENU_CRAFTING,
+            title: Nbt::String("Crafting".into()),
+        });
+        let mut items = vec![Slot::empty(); CRAFTING_TABLE_SLOTS];
+        items[0] = item(4, 2);
+        items[10] = item(7, 3);
+        items[45] = item(8, 64);
+        assert!(inventory.apply_content(&ContainerSetContent {
+            container_id: 5,
+            state_id: 6,
+            items,
+            carried_item: item(9, 1),
+        }));
+        assert_eq!(inventory.player_slots[9], item(7, 3));
+        assert_eq!(inventory.player_slots[44], item(8, 64));
+        assert_eq!(
+            inventory.player_slots[0],
+            Slot::empty(),
+            "the result is not the player's"
+        );
+        assert_eq!(inventory.cursor, item(9, 1));
+
+        assert!(inventory.apply_slot(&ContainerSetSlot {
+            container_id: 5,
+            state_id: 7,
+            slot: 37,
+            item: item(2, 5),
+        }));
+        assert_eq!(inventory.player_slots[36], item(2, 5));
+        assert!(inventory.apply_slot(&ContainerSetSlot {
+            container_id: 5,
+            state_id: 8,
+            slot: 3,
+            item: item(1, 1),
+        }));
+        assert_eq!(
+            inventory.player_slots[2],
+            Slot::empty(),
+            "grid slots stay in the menu"
+        );
+        assert_eq!(
+            inventory.open_container.as_ref().unwrap().slots[3],
+            item(1, 1)
+        );
     }
 }

@@ -14,10 +14,15 @@ use mako_protocol::v774::chunk::UnloadChunk;
 use mako_protocol::v774::configuration::KnownPack;
 use mako_protocol::v774::configuration::clientbound as cfg_cb;
 use mako_protocol::v774::configuration::serverbound as cfg_sb;
-use mako_protocol::v774::entities::clientbound::{AcknowledgeBlockChange, HurtAnimation};
-use mako_protocol::v774::entities::serverbound::{ContainerClick, PlayerAction, UseItemOn};
+use mako_protocol::v774::entities::clientbound::{
+    AcknowledgeBlockChange, HurtAnimation, OpenScreen,
+};
+use mako_protocol::v774::entities::serverbound::{
+    CloseContainer, ContainerClick, PlayerAction, UseItemOn,
+};
 use mako_protocol::v774::hud::clientbound as hud_cb;
 use mako_protocol::v774::login::{LoginAcknowledged, LoginStart, LoginSuccess};
+use mako_protocol::v774::nbt::Nbt;
 use mako_protocol::v774::play::clientbound as play_cb;
 use mako_protocol::v774::play::serverbound as play_sb;
 use mako_protocol::v774::play::{BlockPos, GlobalPos, SpawnInfo};
@@ -26,13 +31,15 @@ use mako_protocol::v774::slot::clientbound::{
     ContainerSetContent, ContainerSetSlot, SetCursorItem,
 };
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
-use mako_world_v774::inventory::PLAYER_MENU_SLOTS;
+use mako_world_v774::inventory::{MENU_CRAFTING, PLAYER_MENU_SLOTS};
 use mako_world_v774::{
     AIR, BlockRegistry, Dimension, InventoryState, ItemRegistry,
     player_inventory_slot_to_menu_index,
 };
 use thiserror::Error;
 
+use super::crafting::Crafting;
+use super::recipes::RecipeBook;
 use super::registries;
 use super::save::SaveTarget;
 use super::vitals::{Vitals, VitalsChange};
@@ -77,9 +84,8 @@ const LOADOUT_ITEMS: [&str; 9] = [
     "minecraft:oak_leaves",
 ];
 const STARTING_LOADOUT_COUNT: i32 = 64;
-const CLICK_LEFT: i8 = 0;
-const CLICK_RIGHT: i8 = 1;
-const CLICK_MODE_PICKUP: i32 = 0;
+const CRAFTING_TABLE: &str = "crafting_table";
+const CRAFTING_TITLE: &str = "Crafting";
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -106,6 +112,7 @@ pub struct ServerConfig {
     pub fall_reset_states: Arc<[u32]>,
     pub items: Arc<ItemRegistry>,
     pub blocks: Arc<BlockRegistry>,
+    pub recipes: Arc<RecipeBook>,
 }
 
 impl Default for ServerConfig {
@@ -122,6 +129,7 @@ impl Default for ServerConfig {
             fall_reset_states: Arc::from([]),
             items: Arc::new(ItemRegistry::empty()),
             blocks: Arc::new(BlockRegistry::empty()),
+            recipes: Arc::new(RecipeBook::empty()),
         }
     }
 }
@@ -187,6 +195,7 @@ pub struct Session {
     loaded: HashSet<(i32, i32)>,
     next_teleport: i32,
     inventory: InventoryState,
+    crafting: Crafting,
     vitals: Vitals,
     last_move: Option<[f64; 3]>,
     online: usize,
@@ -215,6 +224,7 @@ impl Session {
             loaded: HashSet::new(),
             next_teleport: 1,
             inventory: InventoryState::default(),
+            crafting: Crafting::default(),
             vitals: Vitals::new(),
             last_move: None,
             online: 0,
@@ -881,6 +891,10 @@ impl Session {
                 }
                 Ok(())
             }
+            CloseContainer::ID => {
+                let close = CloseContainer::decode(payload)?;
+                self.close_container(&close, out)
+            }
             UseItemOn::ID => {
                 let action = UseItemOn::decode(payload)?;
                 if self.vitals.dead {
@@ -911,31 +925,71 @@ impl Session {
         click: &ContainerClick,
         out: &mut Output,
     ) -> Result<(), SessionError> {
-        if click.container_id != 0
-            || click.mode != CLICK_MODE_PICKUP
-            || (click.button != CLICK_LEFT && click.button != CLICK_RIGHT)
-        {
+        if click.container_id != self.crafting.container_id() {
             return Ok(());
         }
-        if click.state_id != self.inventory.player_state_id {
-            return self.send_inventory(out);
+        if click.state_id != self.crafting.state_id(&self.inventory) {
+            return self.send_menu(out);
         }
-        if !self
-            .inventory
-            .click(click.slot, click.button, &self.config.items)
-        {
+        let changed = self.crafting.click(
+            &mut self.inventory,
+            &self.config.recipes,
+            &self.config.items,
+            click.slot,
+            click.button,
+            click.mode,
+        );
+        if changed.is_empty() {
             return Ok(());
         }
-        self.inventory.bump_state_id();
-        let menu = usize::try_from(click.slot)
-            .ok()
-            .filter(|&i| i < PLAYER_MENU_SLOTS);
-        if let Some(menu) = menu {
-            self.send_slot_update(menu, out)?;
+        let state_id = self.crafting.bump_state_id(&mut self.inventory);
+        for slot in changed {
+            out.send(&ContainerSetSlot {
+                container_id: self.crafting.container_id(),
+                state_id,
+                slot: slot as i16,
+                item: self.crafting.slot(&self.inventory, slot),
+            })?;
         }
         out.send(&SetCursorItem {
             item: self.inventory.cursor.clone(),
         })
+    }
+
+    fn send_menu(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        out.send(&ContainerSetContent {
+            container_id: self.crafting.container_id(),
+            state_id: self.crafting.state_id(&self.inventory),
+            items: self.crafting.contents(&self.inventory),
+            carried_item: self.inventory.cursor.clone(),
+        })
+    }
+
+    fn close_container(
+        &mut self,
+        close: &CloseContainer,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        if close.container_id != self.crafting.container_id() {
+            return Ok(());
+        }
+        self.crafting.close(&mut self.inventory, &self.config.items);
+        self.send_inventory(out)
+    }
+
+    fn is_crafting_table(&self, state: u32) -> bool {
+        self.config.blocks.short_name(state) == Some(CRAFTING_TABLE)
+    }
+
+    fn open_crafting_table(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        self.crafting.close(&mut self.inventory, &self.config.items);
+        let container_id = self.crafting.open_table();
+        out.send(&OpenScreen {
+            container_id,
+            kind: MENU_CRAFTING,
+            title: Nbt::String(CRAFTING_TITLE.into()),
+        })?;
+        self.send_menu(out)
     }
 
     fn within_reach(&self, pos: BlockPos) -> bool {
@@ -1148,6 +1202,15 @@ impl Session {
         world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
+        let clicked = world.block(action.location.x, action.location.y, action.location.z);
+        if clicked.is_some_and(|state| self.is_crafting_table(state))
+            && self.within_reach(action.location)
+        {
+            self.open_crafting_table(out)?;
+            return out.send(&AcknowledgeBlockChange {
+                sequence: action.sequence,
+            });
+        }
         let (dx, dy, dz) = match action.direction {
             0 => (0, -1, 0),
             1 => (0, 1, 0),
@@ -1197,9 +1260,11 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use super::super::crafting::{MODE_PICKUP, MODE_QUICK_MOVE};
     use super::*;
     use mako_protocol::v774::chunk::ChunkData;
     use mako_world_v774::World;
+    use mako_world_v774::inventory::{CLICK_LEFT, CLICK_RIGHT};
 
     use crate::v774::world::FlatBlocks;
 
@@ -2294,7 +2359,7 @@ mod tests {
             state_id: 0,
             slot: 36,
             button: CLICK_RIGHT,
-            mode: CLICK_MODE_PICKUP,
+            mode: MODE_PICKUP,
             changed_slots: Vec::new(),
             cursor: None,
         };
@@ -2361,7 +2426,10 @@ mod tests {
                 ..click.clone()
             },
         );
-        assert!(out.own.is_empty(), "the crafting grid is not clickable");
+        assert!(
+            out.own.is_empty(),
+            "an empty grid slot has nothing to click"
+        );
 
         let out = feed(
             &mut session,
@@ -2379,7 +2447,7 @@ mod tests {
             &mut world,
             &ContainerClick {
                 state_id: 2,
-                mode: 1,
+                mode: 4,
                 ..click.clone()
             },
         );
@@ -2446,5 +2514,367 @@ mod tests {
             },
         );
         assert!(out.broadcast.is_empty());
+    }
+
+    const CRAFT_ITEMS: &[u8] = br#"{
+        "minecraft:crafting_table": {}, "minecraft:oak_log": {},
+        "minecraft:oak_planks": {}, "minecraft:stick": {}
+    }"#;
+    const CRAFT_BLOCKS: &[u8] = br#"{
+        "minecraft:air": {"states": [{"id": 0, "default": true}]},
+        "minecraft:stone": {"states": [{"id": 1, "default": true}]},
+        "minecraft:crafting_table": {"states": [{"id": 200, "default": true}]}
+    }"#;
+    const CRAFT_RECIPES: [&str; 3] = [
+        r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:oak_log"],"result":{"id":"minecraft:oak_planks","count":4}}"#,
+        r###"{"type":"minecraft:crafting_shaped","key":{"#":"minecraft:oak_planks"},"pattern":["##","##"],"result":{"id":"minecraft:crafting_table"}}"###,
+        r###"{"type":"minecraft:crafting_shaped","key":{"#":"minecraft:oak_planks"},"pattern":["#","#"],"result":{"id":"minecraft:stick","count":4}}"###,
+    ];
+    const TABLE_BLOCK: u32 = 200;
+    const MENU_CRAFTING_TYPE: i32 = 12;
+
+    fn crafting_session() -> (Session, ServerWorld) {
+        let items = ItemRegistry::from_items_report(CRAFT_ITEMS).unwrap();
+        let blocks = BlockRegistry::from_blocks_report(CRAFT_BLOCKS).unwrap();
+        let files: Vec<Vec<u8>> = CRAFT_RECIPES
+            .iter()
+            .map(|recipe| recipe.as_bytes().to_vec())
+            .collect();
+        let recipes = RecipeBook::load(&items, &files, &mut |_| None);
+        let config = ServerConfig {
+            game_mode: GameMode::Survival,
+            items: Arc::new(items),
+            blocks: Arc::new(blocks),
+            recipes: Arc::new(recipes),
+            ..Default::default()
+        };
+        let mut session = Session::new(config);
+        let mut world = world();
+        join(&mut session, &mut world);
+        session.inventory.player_slots = vec![Slot::empty(); PLAYER_MENU_SLOTS];
+        (session, world)
+    }
+
+    fn item(session: &Session, name: &str) -> i32 {
+        i32::from(session.config.items.index(name).unwrap())
+    }
+
+    fn stack(id: i32, count: i32) -> Slot {
+        Slot {
+            count,
+            item_id: id,
+            ..Default::default()
+        }
+    }
+
+    fn menu_click(
+        session: &mut Session,
+        world: &mut ServerWorld,
+        slot: i16,
+        button: i8,
+        mode: i32,
+    ) -> Output {
+        let click = ContainerClick {
+            container_id: session.crafting.container_id(),
+            state_id: session.crafting.state_id(&session.inventory),
+            slot,
+            button,
+            mode,
+            changed_slots: Vec::new(),
+            cursor: None,
+        };
+        feed(session, world, &click)
+    }
+
+    fn total(session: &Session, id: i32) -> i32 {
+        session
+            .inventory
+            .player_slots
+            .iter()
+            .skip(5)
+            .filter(|slot| !slot.is_empty() && slot.item_id == id)
+            .map(|slot| slot.count)
+            .sum()
+    }
+
+    fn open_table(session: &mut Session, world: &mut ServerWorld) -> Output {
+        assert!(world.set_block(2, -61, 0, TABLE_BLOCK));
+        place(session, world, pos(2, -61, 0), 1, 1)
+    }
+
+    #[test]
+    fn the_player_grid_crafts_planks_from_a_log() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        let planks = item(&session, "minecraft:oak_planks");
+        session.inventory.player_slots[36] = stack(log, 3);
+        menu_click(&mut session, &mut world, 36, CLICK_LEFT, MODE_PICKUP);
+        let out = menu_click(&mut session, &mut world, 1, CLICK_RIGHT, MODE_PICKUP);
+        let updates = slot_updates(&out);
+        let result = updates.iter().find(|update| update.slot == 0).unwrap();
+        assert_eq!(result.container_id, 0);
+        assert_eq!(result.item, stack(planks, 4), "one log makes four planks");
+        assert_eq!(session.inventory().cursor, stack(log, 2));
+
+        let out = menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_PICKUP);
+        assert!(
+            out.own.is_empty(),
+            "the result cannot be taken onto another item"
+        );
+        menu_click(&mut session, &mut world, 36, CLICK_LEFT, MODE_PICKUP);
+        assert!(session.inventory().cursor.is_empty());
+
+        let out = menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(session.inventory().cursor, stack(planks, 4));
+        assert!(session.inventory().player_slots[1].is_empty());
+        assert!(session.inventory().player_slots[0].is_empty());
+        let updates = slot_updates(&out);
+        assert!(updates.iter().any(|u| u.slot == 1 && u.item.is_empty()));
+        assert!(updates.iter().any(|u| u.slot == 0 && u.item.is_empty()));
+    }
+
+    #[test]
+    fn the_result_stacks_onto_the_cursor() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        let planks = item(&session, "minecraft:oak_planks");
+        session.inventory.player_slots[1] = stack(log, 2);
+        session.inventory.player_slots[0] = stack(planks, 4);
+        session.inventory.cursor = stack(planks, 10);
+        menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(session.inventory().cursor, stack(planks, 14));
+        assert_eq!(session.inventory().player_slots[1], stack(log, 1));
+        assert_eq!(session.inventory().player_slots[0], stack(planks, 4));
+    }
+
+    #[test]
+    fn shift_clicking_the_result_crafts_as_many_as_fit() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        let planks = item(&session, "minecraft:oak_planks");
+        session.inventory.player_slots[1] = stack(log, 2);
+        session.inventory.player_slots[0] = stack(planks, 4);
+        menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_QUICK_MOVE);
+        assert_eq!(total(&session, planks), 8, "two logs make two crafts");
+        assert!(session.inventory().player_slots[1].is_empty());
+        assert!(session.inventory().player_slots[0].is_empty());
+        assert_eq!(session.inventory().player_slots[44], stack(planks, 8));
+    }
+
+    #[test]
+    fn shift_clicking_the_result_stops_when_the_inventory_is_full() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        let planks = item(&session, "minecraft:oak_planks");
+        let stone = 999;
+        for slot in 9..45 {
+            session.inventory.player_slots[slot] = stack(stone, 64);
+        }
+        session.inventory.player_slots[44] = stack(planks, 60);
+        session.inventory.player_slots[1] = stack(log, 5);
+        session.inventory.player_slots[0] = stack(planks, 4);
+        menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_QUICK_MOVE);
+        assert_eq!(total(&session, planks), 64, "only the first craft fits");
+        assert_eq!(session.inventory().player_slots[1], stack(log, 4));
+        assert_eq!(session.inventory().player_slots[0], stack(planks, 4));
+    }
+
+    #[test]
+    fn shift_clicking_moves_between_hotbar_and_main_and_out_of_the_grid() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        session.inventory.player_slots[36] = stack(log, 7);
+        menu_click(&mut session, &mut world, 36, CLICK_LEFT, MODE_QUICK_MOVE);
+        assert!(session.inventory().player_slots[36].is_empty());
+        assert_eq!(session.inventory().player_slots[9], stack(log, 7));
+        session.inventory.player_slots[2] = stack(log, 1);
+        let out = menu_click(&mut session, &mut world, 2, CLICK_LEFT, MODE_QUICK_MOVE);
+        assert_eq!(
+            session.inventory().player_slots[9],
+            stack(log, 8),
+            "the grid stack joins the matching one first"
+        );
+        assert!(
+            slot_updates(&out)
+                .iter()
+                .any(|u| u.slot == 2 && u.item.is_empty()),
+            "the grid slot is reported empty"
+        );
+    }
+
+    #[test]
+    fn closing_the_player_menu_returns_the_grid() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        session.inventory.player_slots[3] = stack(log, 5);
+        session.inventory.cursor = stack(log, 2);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &CloseContainer { container_id: 0 },
+        );
+        assert!(session.inventory().player_slots[3].is_empty());
+        assert!(session.inventory().cursor.is_empty());
+        assert_eq!(total(&session, log), 7);
+        assert_eq!(inventory_content(&out).container_id, 0);
+    }
+
+    #[test]
+    fn using_a_crafting_table_opens_the_three_by_three_menu() {
+        let (mut session, mut world) = crafting_session();
+        let planks = item(&session, "minecraft:oak_planks");
+        session.inventory.player_slots[36] = stack(planks, 8);
+        session.inventory.player_slots[9] = stack(planks, 1);
+        let out = open_table(&mut session, &mut world);
+        let screen = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == OpenScreen::ID)
+            .map(|p| OpenScreen::decode(p).unwrap())
+            .unwrap();
+        assert_eq!(screen.kind, MENU_CRAFTING_TYPE);
+        assert!(screen.container_id > 0);
+        let content = inventory_content(&out);
+        assert_eq!(content.container_id, screen.container_id);
+        assert_eq!(content.items.len(), 46);
+        assert_eq!(
+            content.items[10],
+            stack(planks, 1),
+            "storage follows the grid"
+        );
+        assert_eq!(content.items[37], stack(planks, 8), "the hotbar is last");
+        assert_eq!(world.block(2, -61, 0), Some(TABLE_BLOCK));
+        assert_eq!(world.block(2, -60, 0), Some(AIR), "nothing is placed");
+        assert!(
+            out.own
+                .iter()
+                .any(|p| packet_id(p).unwrap() == AcknowledgeBlockChange::ID)
+        );
+    }
+
+    #[test]
+    fn the_crafting_table_crafts_with_a_three_by_three_grid() {
+        let (mut session, mut world) = crafting_session();
+        let planks = item(&session, "minecraft:oak_planks");
+        let table = item(&session, "minecraft:crafting_table");
+        session.inventory.player_slots[36] = stack(planks, 4);
+        open_table(&mut session, &mut world);
+        let id = session.crafting.container_id();
+        menu_click(&mut session, &mut world, 37, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(session.inventory().cursor, stack(planks, 4));
+        for slot in [5, 6, 8] {
+            let out = menu_click(&mut session, &mut world, slot, CLICK_RIGHT, MODE_PICKUP);
+            assert!(slot_updates(&out).iter().all(|u| u.container_id == id));
+        }
+        let out = menu_click(&mut session, &mut world, 9, CLICK_RIGHT, MODE_PICKUP);
+        let result = slot_updates(&out)
+            .into_iter()
+            .find(|u| u.slot == 0)
+            .unwrap();
+        assert_eq!(
+            result.item,
+            stack(table, 1),
+            "the square sits low and right"
+        );
+        menu_click(&mut session, &mut world, 0, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(session.inventory().cursor, stack(table, 1));
+        let contents = session.crafting.contents(&session.inventory);
+        assert!(contents[..10].iter().all(Slot::is_empty));
+    }
+
+    #[test]
+    fn the_table_menu_edits_the_player_inventory_slots() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        session.inventory.player_slots[36] = stack(log, 4);
+        open_table(&mut session, &mut world);
+        let id = session.crafting.container_id();
+        let out = menu_click(&mut session, &mut world, 37, CLICK_RIGHT, MODE_PICKUP);
+        let update = slot_updates(&out)
+            .into_iter()
+            .find(|u| u.slot == 37)
+            .unwrap();
+        assert_eq!(update.container_id, id);
+        assert_eq!(update.item, stack(log, 2));
+        assert_eq!(session.inventory().player_slots[36], stack(log, 2));
+        assert_eq!(session.inventory().cursor, stack(log, 2));
+    }
+
+    #[test]
+    fn closing_the_table_returns_the_grid_and_syncs_the_inventory() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        open_table(&mut session, &mut world);
+        let id = session.crafting.container_id();
+        session.inventory.cursor = stack(log, 1);
+        menu_click(&mut session, &mut world, 5, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(session.crafting.slot(&session.inventory, 5), stack(log, 1));
+        let out = feed(
+            &mut session,
+            &mut world,
+            &CloseContainer { container_id: id },
+        );
+        assert_eq!(session.crafting.container_id(), 0);
+        assert_eq!(total(&session, log), 1);
+        assert_eq!(session.inventory().player_slots[36], stack(log, 1));
+        assert_eq!(inventory_content(&out).container_id, 0);
+        let out = menu_click(&mut session, &mut world, 36, CLICK_LEFT, MODE_PICKUP);
+        assert_eq!(
+            slot_updates(&out)[0].container_id,
+            0,
+            "the player menu is back"
+        );
+    }
+
+    #[test]
+    fn menu_clicks_for_another_container_or_state_are_not_applied() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        session.inventory.player_slots[36] = stack(log, 4);
+        open_table(&mut session, &mut world);
+        let id = session.crafting.container_id();
+        let state_id = session.crafting.state_id(&session.inventory);
+        let click = ContainerClick {
+            container_id: id,
+            state_id,
+            slot: 37,
+            button: CLICK_LEFT,
+            mode: MODE_PICKUP,
+            changed_slots: Vec::new(),
+            cursor: None,
+        };
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                container_id: 0,
+                ..click.clone()
+            },
+        );
+        assert!(out.own.is_empty(), "the player menu is not open");
+        let out = feed(
+            &mut session,
+            &mut world,
+            &ContainerClick {
+                state_id: state_id + 5,
+                ..click
+            },
+        );
+        assert!(slot_updates(&out).is_empty());
+        assert_eq!(inventory_content(&out).container_id, id);
+        assert!(session.inventory().cursor.is_empty());
+    }
+
+    #[test]
+    fn a_crafting_table_out_of_reach_does_not_open() {
+        let (mut session, mut world) = crafting_session();
+        assert!(world.set_block(40, -61, 0, TABLE_BLOCK));
+        let out = place(&mut session, &mut world, pos(40, -61, 0), 1, 1);
+        assert_eq!(session.crafting.container_id(), 0);
+        assert!(
+            !out.own
+                .iter()
+                .any(|p| packet_id(p).unwrap() == OpenScreen::ID)
+        );
     }
 }
