@@ -123,7 +123,8 @@ const previewCatalogue = {
     id,
     name: `Minecraft ${id}`,
     summary: { "1.8.9": "Legacy PvP", "1.21.11": "Modern SMP" }[id] ?? "",
-    available: id === "1.8.9",
+    // `?dev` mirrors a Dev build, where 1.21.11 is playable too.
+    available: id === "1.8.9" || (id === "1.21.11" && previewOptions.has("dev")),
   })),
   graphics_apis: ["dx12", "vulkan"],
 };
@@ -837,8 +838,13 @@ function versionLines() {
     if (!lines.has(line)) lines.set(line, []);
     lines.get(line).push(version);
   }
-  const ready = ([, versions]) => versions.some(({ available }) => available);
-  return new Map([...lines].sort((a, b) => ready(b) - ready(a)));
+  // Oldest family on the left: 1.8, then 1.21.x, then 26.x.
+  const key = (line) => line.split(".").map(Number);
+  const older = ([a], [b]) => {
+    const [x, y] = [key(a), key(b)];
+    return x[0] - y[0] || (x[1] ?? 0) - (y[1] ?? 0);
+  };
+  return new Map([...lines].sort(older));
 }
 
 function span(className, textContent = "") {
@@ -938,9 +944,14 @@ $("#version-list").addEventListener("click", (event) => {
   if (!card) return;
   const { line } = card.dataset;
   const versions = versionLines().get(line);
+  const playable = versions.filter((version) => version.available);
+  // One playable version in the family (1.8.9, 1.21.11 today): pick it and close, no second screen.
+  if (playable.length === 1) {
+    pickAndClose(playable[0].id);
+    return;
+  }
   showVersionLine(line);
   if (versions.length === 1) {
-    if (versions[0].available) chooseVersion(versions[0].id);
     $("#version-back").focus();
     return;
   }
@@ -970,8 +981,13 @@ $("#version-exact").addEventListener("keydown", (event) => {
 $("#version-exact").addEventListener("click", (event) => {
   const item = event.target.closest("[role=option]");
   if (!item || item.getAttribute("aria-disabled") === "true") return;
-  chooseVersion(item.dataset.value);
+  pickAndClose(item.dataset.value);
 });
+
+function pickAndClose(id) {
+  versionDialog.close();
+  chooseVersion(id);
+}
 
 async function chooseVersion(id) {
   if (actionBusy() || id === state.preferences.game_version) return;
