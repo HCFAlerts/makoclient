@@ -446,11 +446,11 @@ fn scene_ping(
     let json = serde_json::json!({ "text": motd }).to_string();
     crate::menu::Ping::Online {
         motd: crate::chat::parse(&json, lang),
-        online,
-        max,
-        millis,
-        version: "1.8.9".into(),
-        protocol: mako_protocol::PROTOCOL_VERSION,
+        online: Some(online),
+        max: Some(max),
+        millis: Some(millis),
+        version: Some("1.8.9".into()),
+        protocol: Some(mako_protocol::PROTOCOL_VERSION),
         favicon: None,
     }
 }
@@ -499,8 +499,8 @@ fn servers_scene(
                     online,
                     max,
                     millis,
-                    version: version.into(),
-                    protocol,
+                    version: Some(version.into()),
+                    protocol: Some(protocol),
                     favicon,
                 },
                 other => other,

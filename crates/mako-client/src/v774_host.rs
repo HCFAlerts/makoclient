@@ -155,6 +155,6 @@ mod tests {
             mako_protocol::ProtocolVersion::V1_21_11,
         )
         .unwrap();
-        assert_eq!(status.version.protocol, 774);
+        assert_eq!(status.version.map(|v| v.protocol), Some(774));
     }
 }
