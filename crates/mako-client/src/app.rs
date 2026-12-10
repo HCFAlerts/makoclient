@@ -1702,11 +1702,15 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
-    fn start_connect(&mut self, mut target: Target) {
+    fn connect_target(&self, mut target: Target) -> Target {
         target.view_distance = Some(self.game_options.render_distance);
         target.client_settings = Some(self.client_settings());
         target.record_packets = self.options.record_packets || self.game_options.record_packets;
-        let target = target.with_session(self.options.session.clone());
+        target.with_session(self.options.session.clone())
+    }
+
+    fn start_connect(&mut self, target: Target) {
+        let target = self.connect_target(target);
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();
@@ -10041,6 +10045,40 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn the_next_join_uses_the_account_picked_in_game() {
+        let mut app = zoom_app();
+        app.in_game = false;
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            name: "Main".into(),
+            access_token: mako_auth::Secret::new("SECRET-VALUE".into()),
+        });
+        let picked = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Alt".into(),
+            access_token: mako_auth::Secret::new("OTHER-SECRET".into()),
+        };
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: picked.clone(),
+            },
+        ));
+        app.poll_launcher();
+
+        let target = app.connect_target(Target::parse("example.org", "Main").unwrap());
+        assert_eq!(target.name, "Alt");
+        let session = target.session.expect("the join has no session");
+        assert!(
+            session.uuid == picked.uuid
+                && session.name == picked.name
+                && session.access_token.expose() == "OTHER-SECRET",
+            "the join does not use the account picked in game"
+        );
     }
 
     #[test]
