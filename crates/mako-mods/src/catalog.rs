@@ -1608,6 +1608,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 "Shows the text below the list.",
                 true,
             ),
+            toggle(
+                "heads",
+                "Show heads",
+                "Shows the player skin heads.",
+                true,
+            ),
             range(
                 "scale",
                 "Size",
