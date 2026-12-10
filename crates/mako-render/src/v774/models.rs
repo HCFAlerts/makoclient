@@ -349,7 +349,15 @@ impl Builder {
                 .as_deref()
                 .and_then(|name| self.tile(set, name))
                 .unwrap_or(0);
+            // A solid block with an overlay layer on its faces (the grass block
+            // side) needs alpha testing, or the overlay's clear pixels draw black
+            // over the face under it.
+            let overlay = baked_model
+                .quads
+                .iter()
+                .any(|quad| quad.texture.ends_with("_overlay"));
             let pass = match render_class {
+                BlockRenderClass::Opaque | BlockRenderClass::Air if overlay => PASS_CUTOUT as u8,
                 BlockRenderClass::Opaque | BlockRenderClass::Air => PASS_OPAQUE as u8,
                 BlockRenderClass::Cutout => PASS_CUTOUT as u8,
                 BlockRenderClass::Translucent | BlockRenderClass::Liquid => PASS_TRANSLUCENT as u8,
@@ -582,6 +590,35 @@ mod tests {
         assert_eq!(water.pass, PASS_TRANSLUCENT as u8);
         assert_eq!(water.tint_kind, TintKind::Water);
         assert_eq!(set.quads(water).len(), 6);
+    }
+
+    #[test]
+    fn a_solid_block_with_an_overlay_is_drawn_with_alpha_testing() {
+        let reg = BlockRegistry::from_blocks_report(
+            br#"{
+            "minecraft:air": {"states": [{"id": 0, "default": true}]},
+            "minecraft:grass_block": {"states": [{"id": 1, "default": true}]}
+        }"#,
+        )
+        .unwrap();
+        let mut assets = sample_assets();
+        assets.insert(
+            "assets/minecraft/blockstates/grass_block.json".into(),
+            br#"{"variants": {"": {"model": "minecraft:block/grass_block"}}}"#.to_vec(),
+        );
+        assets.insert(
+            "assets/minecraft/models/block/grass_block.json".into(),
+            br##"{"textures": {"side": "minecraft:block/grass_block_side", "overlay": "minecraft:block/grass_block_side_overlay"},
+                "elements": [
+                    {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"north": {"texture": "#side", "cullface": "north"}}},
+                    {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"north": {"texture": "#overlay", "tintindex": 0, "cullface": "north"}}}
+                ]}"##
+                .to_vec(),
+        );
+        let set = ModelSetV774::build(&reg, &mut |p| assets.get(p).cloned());
+        let grass = set.model(1).unwrap();
+        assert_eq!(grass.pass, PASS_CUTOUT as u8);
+        assert_eq!(set.quads(grass).len(), 2);
     }
 
     #[test]

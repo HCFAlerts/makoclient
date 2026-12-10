@@ -61,6 +61,19 @@ const MAIN_HAND: i32 = 0;
 const EYE_HEIGHT: f64 = 1.62;
 const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
 const STARTING_LOADOUT_SLOTS: usize = 4;
+const CREATIVE_LOADOUT_SLOTS: usize = 9;
+// Building blocks for the starting hotbar, in this order when the server has them.
+const LOADOUT_ITEMS: [&str; 9] = [
+    "minecraft:dirt",
+    "minecraft:grass_block",
+    "minecraft:stone",
+    "minecraft:cobblestone",
+    "minecraft:oak_planks",
+    "minecraft:oak_log",
+    "minecraft:glass",
+    "minecraft:sand",
+    "minecraft:oak_leaves",
+];
 const STARTING_LOADOUT_COUNT: i32 = 64;
 const CLICK_LEFT: i8 = 0;
 const CLICK_RIGHT: i8 = 1;
@@ -483,9 +496,10 @@ impl Session {
     }
 
     fn starting_loadout(&mut self) {
-        if self.config.game_mode != GameMode::Survival {
-            return;
-        }
+        let slots = match self.config.game_mode {
+            GameMode::Survival => STARTING_LOADOUT_SLOTS,
+            GameMode::Creative => CREATIVE_LOADOUT_SLOTS,
+        };
         if self
             .inventory
             .player_slots
@@ -494,9 +508,17 @@ impl Session {
         {
             return;
         }
-        let mut placeable: Vec<i32> = self.config.item_blocks.keys().copied().collect();
-        placeable.sort_unstable();
-        for (hotbar, item_id) in placeable.iter().take(STARTING_LOADOUT_SLOTS).enumerate() {
+        let mut placeable: Vec<i32> = LOADOUT_ITEMS
+            .iter()
+            .filter_map(|name| self.config.items.index(name))
+            .map(i32::from)
+            .filter(|id| self.config.item_blocks.contains_key(id))
+            .collect();
+        if placeable.is_empty() {
+            placeable = self.config.item_blocks.keys().copied().collect();
+            placeable.sort_unstable();
+        }
+        for (hotbar, item_id) in placeable.iter().take(slots).enumerate() {
             let max = mako_world_v774::max_stack_size(&self.config.items, *item_id);
             self.inventory.player_slots[HOTBAR_MENU_FIRST + hotbar] = Slot {
                 count: max.min(STARTING_LOADOUT_COUNT),
@@ -515,8 +537,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         let client = i32::from(self.client_view_distance).max(2);
         self.radius = self.config.view_distance.clamp(2, 32).min(client);
-        let surface = world.surface_y();
-        self.position = [0.5, f64::from(surface), 0.5];
+        self.position = world.spawn_point();
         if let Some(save) = save {
             self.restore(save);
         }
@@ -546,7 +567,7 @@ impl Session {
         world: &mut ServerWorld,
         out: &mut Output,
     ) -> Result<(), SessionError> {
-        let surface = world.surface_y();
+        let spawn = world.spawn_point();
         out.send(&play_cb::PlayerAbilities {
             flags: match self.config.game_mode {
                 GameMode::Creative => ABILITIES_CREATIVE,
@@ -563,9 +584,9 @@ impl Session {
             global_pos: GlobalPos {
                 dimension: registries::OVERWORLD.into(),
                 position: BlockPos {
-                    x: 0,
-                    y: surface,
-                    z: 0,
+                    x: spawn[0].floor() as i32,
+                    y: spawn[1].floor() as i32,
+                    z: spawn[2].floor() as i32,
                 }
                 .to_packed(),
             },
@@ -652,11 +673,13 @@ impl Session {
         out: &mut Output,
     ) -> Result<(), SessionError> {
         self.vitals.respawn();
-        let surface = world.surface_y();
-        self.position = [0.5, f64::from(surface), 0.5];
+        self.position = world.spawn_point();
         self.yaw = 0.0;
         self.pitch = 0.0;
-        self.center = (0, 0);
+        self.center = (
+            (self.position[0].floor() as i32) >> 4,
+            (self.position[2].floor() as i32) >> 4,
+        );
         self.loaded.clear();
         self.last_move = None;
         out.send(&play_cb::Respawn {
@@ -920,6 +943,7 @@ impl Session {
                 location: pos,
                 block_state: state as i32,
             })?;
+            out.send_all(&world.light_update(pos.x >> 4, pos.z >> 4))?;
         }
         Ok(())
     }
@@ -1559,11 +1583,13 @@ mod tests {
         join(&mut session, &mut world);
         let out = dig(&mut session, &mut world, pos(1, -61, 0), 7);
         assert_eq!(world.block(1, -61, 0), Some(AIR));
-        assert_eq!(out.broadcast.len(), 2);
+        assert_eq!(out.broadcast.len(), 3);
         let update = play_cb::BlockUpdate::decode(&out.broadcast[0]).unwrap();
         assert_eq!(update.location, pos(1, -61, 0));
         assert_eq!(update.block_state, 0);
-        let effect = hud_cb::LevelEvent::decode(&out.broadcast[1]).unwrap();
+        let light = play_cb::UpdateLight::decode(&out.broadcast[1]).unwrap();
+        assert_eq!((light.chunk_x, light.chunk_z), (0, 0));
+        let effect = hud_cb::LevelEvent::decode(&out.broadcast[2]).unwrap();
         assert_eq!(effect.event, LEVEL_EVENT_BLOCK_BREAK);
         assert_eq!(effect.location, pos(1, -61, 0));
         assert_eq!(effect.data, FlatBlocks::default().grass as i32);
@@ -1623,7 +1649,11 @@ mod tests {
 
         let out = place(&mut session, &mut world, pos(2, -60, 0), 5, 10);
         assert_eq!(world.block(3, -60, 0), Some(1));
-        assert_eq!(out.broadcast.len(), 1);
+        assert_eq!(out.broadcast.len(), 2);
+        assert_eq!(
+            packet_id(&out.broadcast[1]).unwrap(),
+            play_cb::UpdateLight::ID
+        );
     }
 
     #[test]
@@ -2142,7 +2172,7 @@ mod tests {
             4,
         );
         assert_eq!(world.block(1, -61, 0), Some(AIR));
-        assert_eq!(out.broadcast.len(), 2);
+        assert_eq!(out.broadcast.len(), 3, "block, light and break effect");
         assert_eq!(slot_updates(&out).len(), 1, "the grass is picked up");
     }
 
@@ -2187,7 +2217,7 @@ mod tests {
         world.set_block(1, -60, 0, 86);
         let out = dig(&mut session, &mut world, pos(1, -60, 0), 1);
         assert_eq!(world.block(1, -60, 0), Some(AIR));
-        assert_eq!(out.broadcast.len(), 2);
+        assert_eq!(out.broadcast.len(), 3);
 
         world.set_block(1, -61, 0, 85);
         mine(&mut session, &mut world, pos(1, -61, 0), 2);
@@ -2335,6 +2365,14 @@ mod tests {
     #[test]
     fn placing_with_an_empty_or_unknown_item_is_refused() {
         let (mut session, mut world) = with_items();
+        feed(
+            &mut session,
+            &mut world,
+            &SetCreativeModeSlot {
+                slot: 36,
+                item: Slot::default(),
+            },
+        );
         let out = place(&mut session, &mut world, pos(2, -61, 0), 1, 1);
         assert!(out.broadcast.is_empty());
         assert_eq!(world.block(2, -60, 0), Some(AIR));

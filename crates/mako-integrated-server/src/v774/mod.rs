@@ -21,4 +21,4 @@ pub use session::{Output, Phase, ServerConfig, Session, SessionError};
 pub use tcp::{DEFAULT_PORT, HostConfig, TcpHost};
 pub use terrain::{SEA_LEVEL, TerrainBlocks, TerrainWorld};
 pub use vitals::{Vitals, VitalsChange, fall_reset_states};
-pub use world::{FlatBlocks, FlatWorld, ServerWorld, encode_chunk};
+pub use world::{FlatBlocks, FlatWorld, LightOpacity, ServerWorld, encode_chunk, light_opacity};
