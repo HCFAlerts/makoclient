@@ -60,6 +60,7 @@ const FLAG_SPRINTING: u8 = 0x08;
 pub struct Target {
     pub host: String,
     pub port: u16,
+    pub explicit_port: bool,
     pub name: String,
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
@@ -69,13 +70,12 @@ pub struct Target {
 
 impl Target {
     pub fn parse(address: &str, name: &str) -> Result<Self> {
-        let (host, port) = match address.rsplit_once(':') {
-            Some((host, port)) => (host, port.parse().context("invalid port")?),
-            None => (address, 25565),
-        };
+        let (host, port) =
+            mako_protocol::resolve::split_address(address).context("invalid server address")?;
         Ok(Self {
-            host: host.to_string(),
-            port,
+            host,
+            port: port.unwrap_or(mako_protocol::resolve::DEFAULT_PORT),
+            explicit_port: port.is_some(),
             name: name.to_string(),
             session: None,
             view_distance: None,
@@ -129,10 +129,12 @@ fn open(target: &Target) -> Result<Connection> {
     if let Some(chunks) = target.view_distance {
         config.view_distance = protocol_view_distance(chunks);
     }
+    let endpoint =
+        mako_protocol::resolve::resolve(&target.host, target.explicit_port.then_some(target.port));
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(
-            &target.host,
-            target.port,
+            &endpoint.host,
+            endpoint.port,
             &target.name,
             config,
         )?);
@@ -143,8 +145,8 @@ fn open(target: &Target) -> Result<Connection> {
             .map_err(|error| error.to_string())
     };
     Ok(connect_online_with(
-        &target.host,
-        target.port,
+        &endpoint.host,
+        endpoint.port,
         &session.name,
         &join,
         config,
