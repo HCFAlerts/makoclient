@@ -57,9 +57,17 @@ pub enum PauseAction {
 pub struct Pause {
     page: Page,
     dragging: Option<Slider>,
+    singleplayer: bool,
 }
 
 impl Pause {
+    pub fn new(singleplayer: bool) -> Self {
+        Self {
+            singleplayer,
+            ..Self::default()
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.page != Page::Closed
     }
@@ -251,7 +259,8 @@ impl Pause {
             let label = match widget {
                 Widget::Resume => "Back to Game".to_string(),
                 Widget::Options => "Options...".to_string(),
-                Widget::Quit => "Save and Quit to Launcher".to_string(),
+                Widget::Quit if self.singleplayer => "Save and Quit to Title".to_string(),
+                Widget::Quit => "Disconnect".to_string(),
                 Widget::Fov => options.label(Slider::Fov),
                 Widget::Sensitivity => options.label(Slider::Sensitivity),
                 Widget::Invert => format!("Invert Mouse: {}", on_off(options.invert_mouse)),

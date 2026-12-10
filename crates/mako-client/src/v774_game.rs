@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
 use mako_physics_v774::{Input, WorldCollider};
+use mako_protocol::Packet;
 use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
 use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::SyncPosition;
@@ -41,6 +42,7 @@ use crate::v774_join;
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_sounds::Sounds;
+use crate::v774_worlds::{WorldAction, WorldScreen};
 
 mod entities;
 use entities::EntitiesV774Client;
@@ -76,6 +78,19 @@ struct Assets {
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
 }
 
+struct Net {
+    rx: Receiver<NetMessage>,
+    sender: PlaySender,
+}
+
+/// How the 1.21.11 window starts: joining a server, or the singleplayer world
+/// screen. `Singleplayer` carries the player's name and session for joining
+/// the local world.
+pub enum Start {
+    Connect(Target),
+    Singleplayer(Target),
+}
+
 struct Gfx {
     window: Arc<Window>,
     renderer: Renderer,
@@ -83,7 +98,11 @@ struct Gfx {
 
 struct Game {
     target_name: String,
-    rx: Receiver<NetMessage>,
+    net: Option<Net>,
+    player: Target,
+    singleplayer: bool,
+    hosted: Option<crate::v774_host::Hosted>,
+    worlds: Option<WorldScreen>,
     assets: Assets,
     world: World,
     mesher: MesherV774,
@@ -102,7 +121,6 @@ struct Game {
     render_distance: u32,
     freecam: bool,
     local: LocalPlayer,
-    sender: PlaySender,
     outgoing: Vec<Outgoing>,
     hud: Hud,
     chat: ChatOverlay,
@@ -115,23 +133,34 @@ struct Game {
     sounds: Sounds,
 }
 
-pub fn run(target: &Target, freecam: bool) -> Result<()> {
+pub fn run(start: Start, freecam: bool) -> Result<()> {
     let assets = load_assets()?;
     let options = GameOptions::load(crate::app::options_path().as_deref());
-    let connect = ConnectOptions::default();
-    log::info!("connecting to {}:{}", target.host, target.port);
-    let play = v774_join::connect(target, &connect)?;
-    let sender = play.sender();
-    let (tx, rx) = mpsc::channel();
-    spawn_network(play, connect, tx)?;
-
+    let (net, player, target_name, worlds) = match start {
+        Start::Connect(target) => {
+            let net = connect(&target)?;
+            let name = format!("{}:{}", target.host, target.port);
+            (Some(net), target, name, None)
+        }
+        Start::Singleplayer(player) => (
+            None,
+            player,
+            "Singleplayer".to_string(),
+            Some(WorldScreen::new(crate::v774_host::saves())),
+        ),
+    };
+    let singleplayer = worlds.is_some();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut assets = assets;
     let language = std::mem::take(&mut assets.language);
     let mut game = Game {
-        target_name: format!("{}:{}", target.host, target.port),
-        rx,
+        target_name,
+        net,
+        player,
+        singleplayer,
+        hosted: None,
+        worlds,
         assets,
         world: World::new(Dimension::OVERWORLD),
         mesher: MesherV774::with_settings(TerrainSettings::default()),
@@ -139,7 +168,7 @@ pub fn run(target: &Target, freecam: bool) -> Result<()> {
         camera: Camera::new(Vec3::new(0.0, 100.0, 0.0), 0.0, 0.0),
         controls: Controls::new(&options),
         options,
-        pause: Pause::default(),
+        pause: Pause::new(singleplayer),
         hud_hidden: false,
         fov_scale: 1.0,
         screenshot_pending: false,
@@ -150,7 +179,6 @@ pub fn run(target: &Target, freecam: bool) -> Result<()> {
         render_distance: DEFAULT_RENDER_DISTANCE,
         freecam,
         local: LocalPlayer::new(),
-        sender,
         outgoing: Vec::new(),
         hud: Hud::default(),
         chat: ChatOverlay::new(language),
@@ -167,6 +195,16 @@ pub fn run(target: &Target, freecam: bool) -> Result<()> {
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+fn connect(target: &Target) -> Result<Net> {
+    let options = ConnectOptions::default();
+    log::info!("connecting to {}:{}", target.host, target.port);
+    let play = v774_join::connect(target, &options)?;
+    let sender = play.sender();
+    let (tx, rx) = mpsc::channel();
+    spawn_network(play, options, tx)?;
+    Ok(Net { rx, sender })
 }
 
 fn load_assets() -> Result<Assets> {
@@ -432,24 +470,36 @@ impl Game {
             changed_slots: vec![(menu, hashed(slot))],
             cursor: hashed(&self.world.inventory.cursor),
         };
-        if let Err(error) = self.sender.send(&packet) {
-            log::warn!("cannot send a container click: {error}");
-        }
+        self.send(&packet, "a container click");
     }
 
     fn drain_network(&mut self, event_loop: &ActiveEventLoop) {
         for _ in 0..MAX_EVENTS_PER_FRAME {
-            match self.rx.try_recv() {
+            let Some(net) = &self.net else {
+                return;
+            };
+            match net.rx.try_recv() {
                 Ok(NetMessage::Event(event)) => self.apply(*event),
                 Ok(NetMessage::Dimension(dimension)) => self.reset_world(dimension),
                 Ok(NetMessage::Registries(lookups)) => self.world.registries = *lookups,
                 Ok(NetMessage::Closed(reason)) => {
+                    if self.singleplayer {
+                        self.leave_world();
+                        if let Some(worlds) = &mut self.worlds {
+                            worlds.show_error(format!("The world closed: {reason}"));
+                        }
+                        return;
+                    }
                     self.failure = Some(anyhow!("the 1.21.11 connection ended: {reason}"));
                     event_loop.exit();
                     return;
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
+                    if self.singleplayer {
+                        self.leave_world();
+                        return;
+                    }
                     event_loop.exit();
                     return;
                 }
@@ -815,8 +865,12 @@ impl Game {
         };
         let collider = WorldCollider::new(&self.world, &self.assets.registry);
         self.local.advance(dt, input, &collider, &mut self.outgoing);
+        let sender = self.net.as_ref().map(|net| net.sender.clone());
         for packet in self.outgoing.drain(..) {
-            if let Err(error) = packet.send(&self.sender) {
+            let Some(sender) = &sender else {
+                break;
+            };
+            if let Err(error) = packet.send(sender) {
                 log::warn!("cannot send a packet: {error}");
                 break;
             }
@@ -895,6 +949,15 @@ impl Game {
             let scale = crate::hud::gui_scale(width, height);
             let ui = gfx.renderer.ui_mut();
             ui.begin(width, height, scale);
+            if let Some(worlds) = &self.worlds {
+                let cursor = (
+                    self.cursor.0 / scale.max(1.0),
+                    self.cursor.1 / scale.max(1.0),
+                );
+                worlds.draw(ui, cursor);
+                gfx.renderer.render(&self.camera);
+                return;
+            }
             if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
             }
@@ -956,6 +1019,68 @@ impl Game {
         self.chat.local_message(&line, now);
     }
 
+    fn send<P: Packet>(&self, packet: &P, what: &str) {
+        if let Some(net) = &self.net
+            && let Err(error) = net.sender.send(packet)
+        {
+            log::warn!("cannot send {what}: {error}");
+        }
+    }
+
+    /// Starts the integrated server for a saved world and joins it.
+    fn enter_world(&mut self, folder: &str) {
+        let result = (|| -> Result<(crate::v774_host::Hosted, Net)> {
+            let hosted = crate::v774_host::open_world(
+                folder,
+                mako_integrated_server::v774::HostConfig::localhost(0),
+            )?;
+            let address = format!("127.0.0.1:{}", hosted.address().port());
+            let target = Target::parse(&address, &self.player.name)?
+                .with_session(self.player.session.clone());
+            let net = connect(&target)?;
+            Ok((hosted, net))
+        })();
+        match result {
+            Ok((hosted, net)) => {
+                self.hosted = Some(hosted);
+                self.net = Some(net);
+                self.worlds = None;
+                self.set_grab(true);
+            }
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error:#}");
+                if let Some(worlds) = &mut self.worlds {
+                    worlds.show_error(format!("Cannot open the world: {error:#}"));
+                }
+            }
+        }
+    }
+
+    /// Leaves the singleplayer world: the server saves it while shutting down.
+    fn leave_world(&mut self) {
+        self.set_grab(false);
+        let net = self.net.take();
+        if let Some(hosted) = self.hosted.take() {
+            drop(hosted);
+        }
+        drop(net);
+        self.pause.close();
+        self.inventory_open = false;
+        self.death = Death::default();
+        self.local = LocalPlayer::new();
+        self.outgoing.clear();
+        self.reset_world(Dimension::OVERWORLD);
+        self.worlds = Some(WorldScreen::new(crate::v774_host::saves()));
+    }
+
+    fn world_action(&mut self, action: WorldAction, event_loop: &ActiveEventLoop) {
+        match action {
+            WorldAction::None => {}
+            WorldAction::Play(folder) => self.enter_world(&folder),
+            WorldAction::Quit => event_loop.exit(),
+        }
+    }
+
     /// The player is in the world: no screen, chat or menu owns the input.
     fn playing(&self) -> bool {
         self.grabbed
@@ -992,6 +1117,7 @@ impl Game {
         match action {
             PauseAction::None => {}
             PauseAction::Resume => self.set_grab(true),
+            PauseAction::Quit if self.singleplayer => self.leave_world(),
             PauseAction::Quit => event_loop.exit(),
             PauseAction::Options { save } => self.apply_options(save),
         }
@@ -1050,9 +1176,7 @@ impl Game {
             },
             include_data: self.ctrl,
         };
-        if let Err(error) = self.sender.send(&packet) {
-            log::warn!("cannot send pick block: {error}");
-        }
+        self.send(&packet, "pick block");
     }
 
     fn drop_item(&mut self, whole_stack: bool) {
@@ -1066,9 +1190,7 @@ impl Game {
             face: 0,
             sequence: 0,
         };
-        if let Err(error) = self.sender.send(&packet) {
-            log::warn!("cannot send drop item: {error}");
-        }
+        self.send(&packet, "drop item");
     }
 
     fn swap_hands(&mut self) {
@@ -1078,9 +1200,7 @@ impl Game {
             face: 0,
             sequence: 0,
         };
-        if let Err(error) = self.sender.send(&packet) {
-            log::warn!("cannot send swap hands: {error}");
-        }
+        self.send(&packet, "swap hands");
     }
 
     fn scroll_hotbar(&mut self, notches: i32) {
@@ -1138,6 +1258,7 @@ impl ApplicationHandler for Game {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::Focused(false) if self.worlds.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.controls.clear();
                 // Vanilla pauses when the window loses focus while in the world.
@@ -1157,12 +1278,28 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = crate::app::wheel_notches(delta);
-                if self.playing() {
+                if self.worlds.is_some() {
+                    let (size, _) = self.gui_geometry();
+                    if let Some(worlds) = &mut self.worlds {
+                        worlds.scroll(notches, size.1);
+                    }
+                } else if self.playing() {
                     self.scroll_hotbar(notches);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                if self.worlds.is_some() {
+                    if pressed && button == MouseButton::Left {
+                        let (size, cursor) = self.gui_geometry();
+                        let action = self
+                            .worlds
+                            .as_mut()
+                            .map_or(WorldAction::None, |worlds| worlds.press(cursor, size));
+                        self.world_action(action, event_loop);
+                    }
+                    return;
+                }
                 if self.pause.is_open() {
                     if button == MouseButton::Left {
                         if pressed {
@@ -1212,6 +1349,13 @@ impl ApplicationHandler for Game {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                if let Some(worlds) = &mut self.worlds {
+                    if pressed {
+                        let action = worlds.key(code, event.text.as_deref());
+                        self.world_action(action, event_loop);
+                    }
+                    return;
+                }
                 if self.chat.is_open() {
                     if pressed {
                         let outcome = self.chat.key(
@@ -1222,7 +1366,8 @@ impl ApplicationHandler for Game {
                             event.repeat,
                         );
                         if let Some(send) = outcome.send
-                            && let Err(error) = send.deliver(&self.sender)
+                            && let Some(net) = &self.net
+                            && let Err(error) = send.deliver(&net.sender)
                         {
                             log::warn!("cannot send a chat packet: {error}");
                         }

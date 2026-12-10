@@ -144,6 +144,7 @@ mod v774_join;
 mod v774_pause;
 mod v774_player;
 mod v774_sounds;
+mod v774_worlds;
 mod view;
 mod view_bob;
 mod view_hurt;
@@ -276,6 +277,10 @@ fn main() -> Result<()> {
         if connect.is_none() && has("--headless") {
             bail!("--game-version 1.21.11 --headless needs --connect <host[:port]>");
         }
+        if connect.is_none() && !hosting && !has("--headless") {
+            let player = Target::parse("127.0.0.1", name)?.with_session(session.clone());
+            return v774_game::run(v774_game::Start::Singleplayer(player), has("--freecam"));
+        }
         let mut hosted = None;
         let target = match connect {
             Some(target) => target,
@@ -302,7 +307,7 @@ fn main() -> Result<()> {
         };
         let _hosted = hosted;
         if !has("--headless") {
-            return v774_game::run(&target, has("--freecam"));
+            return v774_game::run(v774_game::Start::Connect(target), has("--freecam"));
         }
         let seconds = value("--seconds")
             .map(str::parse)

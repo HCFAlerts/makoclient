@@ -1,9 +1,10 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use mako_assets::MinecraftDir;
 use mako_integrated_server::v774::{
-    FlatBlocks, HostConfig, LocalServer, ServerConfig, TcpHost, item_blocks,
+    FlatBlocks, HostConfig, LocalServer, SavesV774, ServerConfig, TcpHost, item_blocks,
 };
 use mako_world_v774::{BlockRegistry, ItemRegistry};
 
@@ -25,6 +26,33 @@ fn read_registries() -> Option<(BlockRegistry, Option<ItemRegistry>)> {
     let blocks = BlockRegistry::from_file(&report).ok()?;
     let items = ItemRegistry::from_file(&report.with_file_name("items.json")).ok();
     Some((blocks, items))
+}
+
+/// The 1.21.11 singleplayer worlds, next to the 1.8.9 `saves` folder.
+pub fn saves() -> SavesV774 {
+    SavesV774::new(
+        MinecraftDir::locate()
+            .ok()
+            .map(|dir| dir.root().join("saves-1.21.11")),
+    )
+}
+
+/// Opens a saved world and serves it on `config`. Dropping the result saves it.
+pub fn open_world(folder: &str, config: HostConfig) -> Result<Hosted> {
+    let (blocks, items) =
+        read_registries().context("the 1.21.11 block and item lists are missing")?;
+    let blocks = Arc::new(blocks);
+    let items = Arc::new(items.unwrap_or_else(ItemRegistry::empty));
+    let target = saves()
+        .open_locked(folder, blocks.clone(), items)
+        .with_context(|| format!("cannot open the world {folder}"))?;
+    let flat = FlatBlocks::from_registry(&blocks);
+    let server = LocalServer::spawn_saved(ServerConfig::default(), flat, target)
+        .context("cannot start the server")?;
+    let host = TcpHost::start(server, config)
+        .with_context(|| format!("cannot listen on {}", config.bind))?;
+    log::info!("1.21.11 world {folder} is open on {}", host.local_addr());
+    Ok(Hosted { host })
 }
 
 pub fn start(config: HostConfig) -> Result<Hosted> {
