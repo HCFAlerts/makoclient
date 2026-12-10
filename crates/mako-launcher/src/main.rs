@@ -1069,6 +1069,7 @@ fn main() -> Result<()> {
                 }
             };
             let minecraft_dir = config_path.with_file_name("minecraft");
+            import::set_launcher_minecraft_dir(minecraft_dir.clone());
             let settings = update_settings(app);
             let current_version = app.package_info().version.to_string();
             let updated_to = update::take_install_confirmation(

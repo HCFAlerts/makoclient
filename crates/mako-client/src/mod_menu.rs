@@ -5790,7 +5790,7 @@ impl ModMenu {
                 let right = Self::import_right(ui, rect, &buttons);
                 let text = (
                     "No other client found on this computer",
-                    "Lunar Client, Feather Client and Dawn are found by themselves",
+                    "Lunar Client, Dawn and Minecraft are found by themselves",
                 );
                 self.import_text(ui, rect, right, text, white);
                 self.import_buttons(ui, rect, &buttons);
