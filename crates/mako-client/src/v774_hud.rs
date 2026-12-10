@@ -30,6 +30,9 @@ const XP_HEIGHT: f32 = 5.0;
 const XP_TOP_FROM_BOTTOM: f32 = 29.0;
 const XP_LEVEL_GREEN: u32 = 0x80ff20;
 
+pub const MENU_RESULT: usize = 0;
+pub const MENU_GRID_FIRST: usize = 1;
+pub const MENU_GRID_END: usize = 5;
 pub const MENU_MAIN_FIRST: usize = 9;
 pub const MENU_HOTBAR_FIRST: usize = 36;
 pub const MENU_HOTBAR_END: usize = 45;
@@ -38,6 +41,12 @@ pub const INV_PANEL_HEIGHT: f32 = 166.0;
 const INV_CELL: f32 = 18.0;
 const INV_ICON: f32 = 16.0;
 const INV_CELLS_X: f32 = 7.0;
+const INV_GRID_X: f32 = 97.0;
+const INV_GRID_Y: f32 = 17.0;
+const INV_RESULT_X: f32 = 153.0;
+const INV_RESULT_Y: f32 = 27.0;
+const INV_ARROW_X: f32 = 135.0;
+const INV_ARROW_Y: f32 = 28.0;
 const INV_MAIN_Y: f32 = 84.0;
 const INV_HOTBAR_Y: f32 = 142.0;
 const COUNT_SIZE: f32 = 10.0;
@@ -127,6 +136,14 @@ pub fn inventory_origin(width: f32, height: f32) -> (f32, f32) {
 
 pub fn inventory_slot_rect(origin: (f32, f32), menu: usize) -> Option<(f32, f32)> {
     match menu {
+        MENU_RESULT => Some((origin.0 + INV_RESULT_X, origin.1 + INV_RESULT_Y)),
+        MENU_GRID_FIRST..MENU_GRID_END => {
+            let cell = menu - MENU_GRID_FIRST;
+            Some((
+                origin.0 + INV_GRID_X + (cell % 2) as f32 * INV_CELL,
+                origin.1 + INV_GRID_Y + (cell / 2) as f32 * INV_CELL,
+            ))
+        }
         MENU_MAIN_FIRST..MENU_HOTBAR_FIRST => {
             let cell = menu - MENU_MAIN_FIRST;
             Some((
@@ -143,6 +160,21 @@ pub fn inventory_slot_rect(origin: (f32, f32), menu: usize) -> Option<(f32, f32)
 }
 
 pub fn inventory_slot_at(point: (f32, f32), width: f32, height: f32) -> Option<i16> {
+    let origin = inventory_origin(width, height);
+    (MENU_RESULT..MENU_GRID_END)
+        .find(|&menu| {
+            inventory_slot_rect(origin, menu).is_some_and(|(x, y)| cell_contains(x, y, point))
+        })
+        .map(|menu| menu as i16)
+        .or_else(|| storage_slot_at(point, width, height))
+}
+
+pub fn cell_contains(x: f32, y: f32, point: (f32, f32)) -> bool {
+    (x..x + INV_CELL).contains(&point.0) && (y..y + INV_CELL).contains(&point.1)
+}
+
+/// The main grid and hotbar slot under `point`, as a player menu index.
+pub fn storage_slot_at(point: (f32, f32), width: f32, height: f32) -> Option<i16> {
     let origin = inventory_origin(width, height);
     let lx = point.0 - origin.0 - INV_CELLS_X;
     let ly = point.1 - origin.1;
@@ -186,14 +218,7 @@ pub fn draw_stack(ui: &mut Ui, x: f32, y: f32, icon: SlotIcon) {
     }
 }
 
-pub fn draw_inventory(
-    ui: &mut Ui,
-    icons: &[SlotIcon; PLAYER_MENU_SLOTS],
-    cursor: SlotIcon,
-    mouse: (f32, f32),
-) {
-    let (width, height) = ui.size();
-    let origin = inventory_origin(width, height);
+pub fn draw_panel(ui: &mut Ui, origin: (f32, f32)) {
     ui.rect(
         origin.0,
         origin.1,
@@ -211,23 +236,27 @@ pub fn draw_inventory(
         2.0,
         1.0,
     );
-    let hovered = inventory_slot_at(mouse, width, height);
-    for (menu, icon) in icons
-        .iter()
-        .enumerate()
-        .skip(MENU_MAIN_FIRST)
-        .take(MENU_HOTBAR_END - MENU_MAIN_FIRST)
-    {
-        let Some((x, y)) = inventory_slot_rect(origin, menu) else {
-            continue;
-        };
-        ui.rect(x, y, INV_CELL, INV_CELL, rgba(0x1e1e1e, 0.92), 0.0);
-        ui.stroke(x, y, INV_CELL, INV_CELL, rgba(0x3a3a3a, 0.9), 0.0, 1.0);
-        draw_stack(ui, x + 1.0, y + 1.0, *icon);
-        if hovered == Some(menu as i16) {
-            ui.rect(x, y, INV_CELL, INV_CELL, rgba(0xffffff, 0.35), 0.0);
-        }
+}
+
+pub fn draw_cell(ui: &mut Ui, x: f32, y: f32, icon: SlotIcon, hovered: bool) {
+    ui.rect(x, y, INV_CELL, INV_CELL, rgba(0x1e1e1e, 0.92), 0.0);
+    ui.stroke(x, y, INV_CELL, INV_CELL, rgba(0x3a3a3a, 0.9), 0.0, 1.0);
+    draw_stack(ui, x + 1.0, y + 1.0, icon);
+    if hovered {
+        ui.rect(x, y, INV_CELL, INV_CELL, rgba(0xffffff, 0.35), 0.0);
     }
+}
+
+/// The crafting arrow: a bar with a stepped head, 16 wide and 15 high.
+pub fn draw_arrow(ui: &mut Ui, x: f32, y: f32) {
+    let color = rgba(0x8b8b8b, 0.9);
+    ui.rect(x, y + 5.0, 10.0, 5.0, color, 0.0);
+    ui.rect(x + 10.0, y + 1.0, 2.0, 13.0, color, 0.0);
+    ui.rect(x + 12.0, y + 3.0, 2.0, 9.0, color, 0.0);
+    ui.rect(x + 14.0, y + 5.0, 2.0, 5.0, color, 0.0);
+}
+
+pub fn draw_carried(ui: &mut Ui, mouse: (f32, f32), cursor: SlotIcon) {
     if !cursor.is_empty() {
         draw_stack(
             ui,
@@ -236,6 +265,26 @@ pub fn draw_inventory(
             cursor,
         );
     }
+}
+
+pub fn draw_inventory(
+    ui: &mut Ui,
+    icons: &[SlotIcon; PLAYER_MENU_SLOTS],
+    cursor: SlotIcon,
+    mouse: (f32, f32),
+) {
+    let (width, height) = ui.size();
+    let origin = inventory_origin(width, height);
+    draw_panel(ui, origin);
+    draw_arrow(ui, origin.0 + INV_ARROW_X, origin.1 + INV_ARROW_Y);
+    let hovered = inventory_slot_at(mouse, width, height);
+    for (menu, icon) in icons.iter().enumerate().take(MENU_HOTBAR_END) {
+        let Some((x, y)) = inventory_slot_rect(origin, menu) else {
+            continue;
+        };
+        draw_cell(ui, x, y, *icon, hovered == Some(menu as i16));
+    }
+    draw_carried(ui, mouse, cursor);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1205,9 +1254,34 @@ mod tests {
         assert_eq!(inventory_slot_rect(origin, 35), Some((276.0, 157.0)));
         assert_eq!(inventory_slot_rect(origin, 36), Some((132.0, 179.0)));
         assert_eq!(inventory_slot_rect(origin, 44), Some((276.0, 179.0)));
-        assert_eq!(inventory_slot_rect(origin, 0), None);
+        assert_eq!(inventory_slot_rect(origin, 0), Some((278.0, 64.0)));
+        assert_eq!(inventory_slot_rect(origin, 1), Some((222.0, 54.0)));
+        assert_eq!(inventory_slot_rect(origin, 2), Some((240.0, 54.0)));
+        assert_eq!(inventory_slot_rect(origin, 3), Some((222.0, 72.0)));
+        assert_eq!(inventory_slot_rect(origin, 4), Some((240.0, 72.0)));
+        assert_eq!(inventory_slot_rect(origin, 5), None);
         assert_eq!(inventory_slot_rect(origin, 8), None);
         assert_eq!(inventory_slot_rect(origin, 45), None);
+    }
+
+    #[test]
+    fn the_crafting_grid_and_result_are_hit_in_the_player_inventory() {
+        let origin = inventory_origin(WIDTH, HEIGHT);
+        for menu in MENU_RESULT..MENU_GRID_END {
+            let Some((x, y)) = inventory_slot_rect(origin, menu) else {
+                panic!("menu {menu} has no rectangle");
+            };
+            assert_eq!(
+                inventory_slot_at((x + 1.0, y + 1.0), WIDTH, HEIGHT),
+                Some(menu as i16)
+            );
+            assert_eq!(
+                inventory_slot_at((x + INV_CELL - 1.0, y + INV_CELL - 1.0), WIDTH, HEIGHT),
+                Some(menu as i16)
+            );
+        }
+        let arrow = (origin.0 + INV_ARROW_X + 6.0, origin.1 + INV_ARROW_Y + 7.0);
+        assert_eq!(inventory_slot_at(arrow, WIDTH, HEIGHT), None);
     }
 
     #[test]
@@ -1283,19 +1357,23 @@ mod tests {
         };
         draw_inventory(&mut ui, &icons, cursor, (hx + 4.0, hy + 4.0));
         let quads = ui.vertex_count() / 4;
-        let cells = (MENU_HOTBAR_END - MENU_MAIN_FIRST) * 2;
+        let cells = (MENU_GRID_END + MENU_HOTBAR_END - MENU_MAIN_FIRST) * 2;
+        let arrow = 4;
         let panel = 2;
         let hover = 1;
         let counted = 1 + 4;
         let single = 1;
         let carried = 1 + 2;
-        assert_eq!(quads, panel + cells + hover + counted + single + carried);
+        assert_eq!(
+            quads,
+            panel + cells + arrow + hover + counted + single + carried
+        );
         let mut empty_cursor = Ui::new();
         empty_cursor.begin(1280, 720, 3.0);
         draw_inventory(&mut empty_cursor, &icons, SlotIcon::EMPTY, (0.0, 0.0));
         assert_eq!(
             empty_cursor.vertex_count() / 4,
-            panel + cells + counted + single,
+            panel + cells + arrow + counted + single,
             "an empty cursor and a miss hover draw nothing extra"
         );
     }

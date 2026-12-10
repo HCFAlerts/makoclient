@@ -8,7 +8,8 @@ use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
 use mako_physics_v774::{Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
-use mako_protocol::v774::entities::serverbound::{ContainerClick, HashedSlot, PlayerAction};
+use mako_protocol::v774::entities::clientbound::CloseContainer as ClosedContainer;
+use mako_protocol::v774::entities::serverbound::{CloseContainer, HashedSlot, PlayerAction};
 use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::SyncPosition;
 use mako_protocol::v774::play::serverbound::PickItemFromBlock;
@@ -35,6 +36,7 @@ use crate::keybinds::{Action, Bind};
 use crate::net::{Target, parse_uuid};
 use crate::v774_chat::ChatOverlay;
 use crate::v774_controls::Controls;
+use crate::v774_crafting::{draw_table, menu_click, table_icons, table_open, table_slot_at};
 use crate::v774_creative::Creative;
 use crate::v774_death::Death;
 use crate::v774_debug::{self, DebugScreen};
@@ -355,7 +357,7 @@ fn spawn_network(
 
 // The server does not compare component hashes: it is authoritative for the
 // player inventory and resends any slot the click changed.
-fn hashed(slot: &Slot) -> Option<HashedSlot> {
+pub(crate) fn hashed(slot: &Slot) -> Option<HashedSlot> {
     if slot.is_empty() {
         return None;
     }
@@ -476,22 +478,41 @@ impl Game {
         let scale = crate::hud::gui_scale(width, height);
         let logical = (self.cursor.0 / scale, self.cursor.1 / scale);
         let size = (width as f32 / scale, height as f32 / scale);
-        let Some(menu) = inventory_slot_at(logical, size.0, size.1) else {
+        let menu = if table_open(&self.world.inventory) {
+            table_slot_at(logical, size.0, size.1)
+        } else {
+            inventory_slot_at(logical, size.0, size.1)
+        };
+        let Some(menu) = menu else {
             return;
         };
-        let state_id = self.world.inventory.player_state_id;
-        self.world.inventory.click(menu, button, &self.assets.items);
-        let slot = &self.world.inventory.player_slots[menu as usize];
-        let packet = ContainerClick {
-            container_id: 0,
-            state_id,
-            slot: menu,
+        let packet = menu_click(
+            &mut self.world.inventory,
+            &self.assets.items,
+            menu,
             button,
-            mode: 0,
-            changed_slots: vec![(menu, hashed(slot))],
-            cursor: hashed(&self.world.inventory.cursor),
-        };
+            self.shift,
+        );
         self.send(&packet, "a container click");
+    }
+
+    /// Leaves the inventory or crafting screen; the server hands the crafting
+    /// grid back to the inventory.
+    fn close_inventory(&mut self) {
+        if !self.inventory_open {
+            return;
+        }
+        let container_id = self
+            .world
+            .inventory
+            .open_container
+            .as_ref()
+            .map_or(0, |open| open.id);
+        self.send(&CloseContainer { container_id }, "a container close");
+        self.world
+            .inventory
+            .close_container(&ClosedContainer { container_id });
+        self.inventory_open = false;
     }
 
     fn creative_click(&mut self, button: MouseButton, pressed: bool) {
@@ -681,9 +702,19 @@ impl Game {
             PlayEvent::SetPlayerInventory(slot) => {
                 self.world.inventory.apply_player_inventory(&slot);
             }
-            PlayEvent::OpenScreen(screen) => self.world.inventory.open_screen(&screen),
+            PlayEvent::OpenScreen(screen) => {
+                self.world.inventory.open_screen(&screen);
+                if table_open(&self.world.inventory) {
+                    self.inventory_open = true;
+                    self.creative = None;
+                    self.set_grab(false);
+                }
+            }
             PlayEvent::CloseContainer(container) => {
-                self.world.inventory.close_container(&container);
+                if self.world.inventory.close_container(&container) && self.inventory_open {
+                    self.inventory_open = false;
+                    self.set_grab(true);
+                }
             }
             PlayEvent::DisguisedChat(chat) => self.chat.disguised(chat.as_ref(), Instant::now()),
             PlayEvent::ActionBar(bar) => self.chat.set_action_bar(&bar.text, Instant::now()),
@@ -1095,6 +1126,14 @@ impl Game {
                 }
                 _ => (SlotIcon::EMPTY, Vec::new()),
             };
+            let table = (self.inventory_open && table_open(&self.world.inventory)).then(|| {
+                table_icons(
+                    &self.world.inventory,
+                    &self.world.registries,
+                    &self.assets.items,
+                    &mut resolve,
+                )
+            });
             self.hud.advance(dt, &input);
             self.death.advance(dt);
             let (width, height) = gfx.renderer.size();
@@ -1126,7 +1165,10 @@ impl Game {
                         &icons[MENU_HOTBAR_FIRST..MENU_HOTBAR_END],
                         carried,
                     ),
-                    None => draw_inventory(ui, &icons, carried, mouse),
+                    None => match &table {
+                        Some(table) => draw_table(ui, table, carried, mouse),
+                        None => draw_inventory(ui, &icons, carried, mouse),
+                    },
                 }
             }
             self.chat.draw(ui, now);
@@ -1280,7 +1322,7 @@ impl Game {
         }
         drop(net);
         self.pause.close();
-        self.inventory_open = false;
+        self.close_inventory();
         self.death = Death::default();
         self.local = LocalPlayer::new();
         self.outgoing.clear();
@@ -1306,7 +1348,7 @@ impl Game {
     }
 
     fn open_pause(&mut self) {
-        self.inventory_open = false;
+        self.close_inventory();
         self.pause.open();
         self.set_grab(false);
     }
@@ -1613,7 +1655,7 @@ impl ApplicationHandler for Game {
                         self.pause_action(action, event_loop);
                     } else if self.inventory_open {
                         if !self.creative.as_mut().is_some_and(Creative::stop_typing) {
-                            self.inventory_open = false;
+                            self.close_inventory();
                             self.set_grab(true);
                         }
                     } else if !self.death.screen_open() || self.local.hardcore() {
@@ -1642,7 +1684,7 @@ impl ApplicationHandler for Game {
                         && !event.repeat
                         && self.options.keys.get(Action::Inventory) == Bind::Key(code)
                     {
-                        self.inventory_open = false;
+                        self.close_inventory();
                         self.set_grab(true);
                     }
                     return;
