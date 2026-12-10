@@ -327,8 +327,7 @@ pub fn gradient(ui: &mut Ui, top: u32, bottom: u32) {
 
 pub fn dim(ui: &mut Ui) {
     let (w, h) = ui.size();
-    ui.rect(0.0, 0.0, w, h / 2.0, rgba(0x101010, 0.75), 0.0);
-    ui.rect(0.0, h / 2.0, w, h / 2.0, rgba(0x101010, 0.82), 0.0);
+    ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
