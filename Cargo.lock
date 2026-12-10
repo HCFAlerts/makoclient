@@ -4648,6 +4648,7 @@ dependencies = [
 name = "mako-physics-v774"
 version = "0.1.0"
 dependencies = [
+ "log",
  "mako-protocol",
  "mako-world-v774",
  "rustc-hash 2.1.3",

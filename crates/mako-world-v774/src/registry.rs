@@ -10,6 +10,7 @@ use mako_protocol::v774::configuration::{
     MAX_REGISTRIES, MAX_REGISTRY_ENTRIES, MAX_TAG_ENTRIES, Registry, RegistryTags,
 };
 
+use crate::tool::Tool;
 use crate::{AIR, BlockState};
 
 pub const MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
@@ -60,6 +61,8 @@ pub enum RegistryError {
     TooManyEntries(usize),
     #[error("too many tags: {0}")]
     TooManyTags(usize),
+    #[error("registry entry id {0} out of range")]
+    ProtocolIdOutOfRange(u32),
 }
 
 fn read_report_bytes(path: &Path) -> Result<Vec<u8>, RegistryError> {
@@ -111,6 +114,7 @@ pub struct BlockRegistry {
     states: Vec<Option<BlockStateInfo>>,
     by_name: FxHashMap<String, u16>,
     by_state_name: FxHashMap<String, BlockState>,
+    protocol_ids: Vec<i32>,
 }
 
 #[derive(Deserialize)]
@@ -213,11 +217,31 @@ impl BlockRegistry {
             }
         }
 
+        // Block state ids are handed out in block registry order, so a
+        // block's network id is its rank by lowest state id.
+        let mut first_state: Vec<(u32, usize)> = vec![(u32::MAX, 0); blocks.len()];
+        for (index, entry) in first_state.iter_mut().enumerate() {
+            entry.1 = index;
+        }
+        for (state, info) in states.iter().enumerate() {
+            if let Some(info) = info
+                && let Some(entry) = first_state.get_mut(usize::from(info.block))
+            {
+                entry.0 = entry.0.min(state as u32);
+            }
+        }
+        first_state.sort_unstable();
+        let mut protocol_ids = vec![0; blocks.len()];
+        for (rank, (_, index)) in first_state.into_iter().enumerate() {
+            protocol_ids[index] = rank as i32;
+        }
+
         Ok(Self {
             blocks,
             states,
             by_name,
             by_state_name,
+            protocol_ids,
         })
     }
 
@@ -228,6 +252,11 @@ impl BlockRegistry {
     pub fn block(&self, id: BlockState) -> Option<&BlockEntry> {
         let info = self.state(id)?;
         self.blocks.get(usize::from(info.block))
+    }
+
+    pub fn block_protocol_id(&self, id: BlockState) -> Option<i32> {
+        let block = self.state(id)?.block;
+        self.protocol_ids.get(usize::from(block)).copied()
     }
 
     pub fn block_name(&self, id: BlockState) -> Option<&str> {
@@ -435,6 +464,7 @@ pub struct ItemEntry {
     pub is_food: bool,
     pub is_equippable: bool,
     pub is_damageable: bool,
+    pub tool: Option<Tool>,
     pub components: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -477,8 +507,38 @@ impl ItemRegistry {
         Self::default()
     }
 
+    /// Reads `items.json` and, when `registries.json` sits next to it, puts
+    /// the items in network id order. Without it the order is alphabetical.
     pub fn from_file(path: &Path) -> Result<Self, RegistryError> {
-        Self::from_items_report(&read_report_bytes(path)?)
+        let items = Self::from_items_report(&read_report_bytes(path)?)?;
+        let registries = path.with_file_name("registries.json");
+        if !registries.is_file() {
+            return Ok(items);
+        }
+        let names = ReportNames::from_file(&registries, &[REGISTRY_ITEM])?;
+        Ok(match names.first() {
+            Some(order) if !order.is_empty() => items.in_network_order(order),
+            _ => items,
+        })
+    }
+
+    pub fn in_network_order(self, order: &ReportNames) -> Self {
+        let mut slots: Vec<Option<ItemEntry>> = self.items.into_iter().map(Some).collect();
+        let mut items = Vec::with_capacity(slots.len());
+        for name in order.names.iter().flatten() {
+            if let Some(slot) = self.by_name.get(name.as_ref())
+                && let Some(entry) = slots[usize::from(*slot)].take()
+            {
+                items.push(entry);
+            }
+        }
+        items.extend(slots.into_iter().flatten());
+        let by_name = items
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.name.clone(), index as u16))
+            .collect();
+        Self { items, by_name }
     }
 
     pub fn from_items_report(bytes: &[u8]) -> Result<Self, RegistryError> {
@@ -510,6 +570,7 @@ impl ItemRegistry {
                     || components.contains_key("minecraft:food"),
                 is_equippable: components.contains_key("minecraft:equippable"),
                 is_damageable: components.contains_key("minecraft:max_damage"),
+                tool: components.get("minecraft:tool").map(Tool::from_component),
                 components,
             });
         }
@@ -742,6 +803,72 @@ impl SoundEventRegistry {
 
     pub fn sound_event_count(&self) -> usize {
         self.names.len()
+    }
+}
+
+/// Names by network id of built-in registries the server never sends, read
+/// from the player's own `registries.json`.
+#[derive(Debug, Clone, Default)]
+pub struct ReportNames {
+    names: Vec<Option<Box<str>>>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawNamesSection {
+    #[serde(default)]
+    entries: BTreeMap<String, RawSoundEvent>,
+}
+
+impl ReportNames {
+    pub fn from_file(path: &Path, registries: &[&str]) -> Result<Vec<Self>, RegistryError> {
+        Self::from_registries_report(&read_report_bytes(path)?, registries)
+    }
+
+    pub fn from_registries_report(
+        bytes: &[u8],
+        registries: &[&str],
+    ) -> Result<Vec<Self>, RegistryError> {
+        if bytes.len() > MAX_REPORT_BYTES {
+            return Err(RegistryError::FileTooLarge(bytes.len() as u64));
+        }
+        let mut raw: BTreeMap<String, RawNamesSection> = serde_json::from_slice(bytes)?;
+        registries
+            .iter()
+            .map(|registry| {
+                let entries = raw.remove(*registry).unwrap_or_default().entries;
+                if entries.len() > MAX_REGISTRY_ENTRIES {
+                    return Err(RegistryError::TooManyEntries(entries.len()));
+                }
+                let mut names = vec![None; entries.len()];
+                for (name, entry) in entries {
+                    let slot = usize::try_from(entry.protocol_id)
+                        .ok()
+                        .and_then(|id| names.get_mut(id))
+                        .ok_or(RegistryError::ProtocolIdOutOfRange(entry.protocol_id))?;
+                    *slot = Some(name.into_boxed_str());
+                }
+                Ok(Self { names })
+            })
+            .collect()
+    }
+
+    pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            names: names.into_iter().map(|name| Some(name.into())).collect(),
+        }
+    }
+
+    pub fn name(&self, id: i32) -> Option<&str> {
+        let index = usize::try_from(id).ok()?;
+        self.names.get(index)?.as_deref()
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
     }
 }
 
@@ -1024,6 +1151,81 @@ mod tests {
             BlockRegistry::from_blocks_report(b"not json"),
             Err(RegistryError::Json(_))
         ));
+    }
+
+    #[test]
+    fn block_network_ids_follow_the_lowest_state_id() {
+        let reg = BlockRegistry::from_blocks_report(SAMPLE_REPORT).unwrap();
+        assert_eq!(reg.block_protocol_id(0), Some(0));
+        assert_eq!(reg.block_protocol_id(1), Some(1));
+        assert_eq!(reg.block_protocol_id(10), Some(2));
+        assert_eq!(reg.block_protocol_id(11), Some(2));
+        assert_eq!(reg.block_protocol_id(20), Some(3));
+        assert_eq!(reg.block_protocol_id(22), Some(5));
+        assert_eq!(reg.block_protocol_id(5), None);
+    }
+
+    const ITEM_ORDER_REPORT: &[u8] = br#"{
+        "minecraft:item": {"entries": {
+            "minecraft:air": {"protocol_id": 0},
+            "minecraft:stick": {"protocol_id": 2},
+            "minecraft:diamond_pickaxe": {"protocol_id": 1}
+        }},
+        "minecraft:attribute": {"entries": {
+            "minecraft:block_break_speed": {"protocol_id": 0}
+        }}
+    }"#;
+
+    #[test]
+    fn report_names_index_by_network_id() {
+        let [items, attributes, missing] = &ReportNames::from_registries_report(
+            ITEM_ORDER_REPORT,
+            &[REGISTRY_ITEM, "minecraft:attribute", "minecraft:mob_effect"],
+        )
+        .unwrap()[..] else {
+            panic!("expected three registries");
+        };
+        assert_eq!(items.name(1), Some("minecraft:diamond_pickaxe"));
+        assert_eq!(items.name(3), None);
+        assert_eq!(items.name(-1), None);
+        assert_eq!(attributes.name(0), Some("minecraft:block_break_speed"));
+        assert!(missing.is_empty());
+
+        let gap = br#"{"minecraft:item": {"entries": {"minecraft:air": {"protocol_id": 4}}}}"#;
+        assert!(matches!(
+            ReportNames::from_registries_report(gap, &[REGISTRY_ITEM]),
+            Err(RegistryError::ProtocolIdOutOfRange(4))
+        ));
+    }
+
+    #[test]
+    fn items_move_to_network_order_and_keep_unlisted_ones_last() {
+        let reg = ItemRegistry::from_items_report(ITEMS_REPORT).unwrap();
+        let order =
+            ReportNames::from_names(["minecraft:air", "minecraft:stick", "minecraft:apple"]);
+        let reg = reg.in_network_order(&order);
+        assert_eq!(reg.item_count(), 5);
+        assert_eq!(reg.name(0), Some("minecraft:air"));
+        assert_eq!(reg.name(1), Some("minecraft:stick"));
+        assert_eq!(reg.name(2), Some("minecraft:apple"));
+        assert_eq!(reg.index("diamond_pickaxe"), Some(3));
+        assert_eq!(reg.index("minecraft:iron_chestplate"), Some(4));
+    }
+
+    #[test]
+    fn items_read_from_disk_use_the_registries_report_beside_them() {
+        let dir = std::env::temp_dir().join(format!("mako-items-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("items.json"), ITEMS_REPORT).unwrap();
+        let alphabetical = ItemRegistry::from_file(&dir.join("items.json")).unwrap();
+        assert_eq!(alphabetical.name(0), Some("minecraft:air"));
+        assert_eq!(alphabetical.name(1), Some("minecraft:apple"));
+        std::fs::write(dir.join("registries.json"), ITEM_ORDER_REPORT).unwrap();
+        let ordered = ItemRegistry::from_file(&dir.join("items.json")).unwrap();
+        assert_eq!(ordered.name(1), Some("minecraft:diamond_pickaxe"));
+        assert_eq!(ordered.name(2), Some("minecraft:stick"));
+        assert!(ordered.by_name("diamond_pickaxe").unwrap().tool.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const ITEMS_REPORT: &[u8] = br#"{

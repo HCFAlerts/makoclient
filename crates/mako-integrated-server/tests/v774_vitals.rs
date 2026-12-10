@@ -301,12 +301,17 @@ fn edits_vitals_and_position_survive_a_restart() {
     {
         let server = open_server(&saves, &folder);
         let mut client = Client::connect(&server, "Builder");
-        client.send(&PlayerAction {
-            status: 0,
+        client.move_to(0.5, -60.0, 0.5, true);
+        let dig = |status, sequence| PlayerAction {
+            status,
             location: BlockPos { x: 1, y: -61, z: 1 },
             face: 1,
-            sequence: 5,
-        });
+            sequence,
+        };
+        client.send(&dig(0, 5));
+        // Survival grass needs most of its 18 ticks between START and STOP.
+        std::thread::sleep(Duration::from_millis(1500));
+        client.send(&dig(2, 6));
         client.fall(-50.0, -60.0, 1.0);
         let health = client.pump_until_health();
         assert_eq!(health.health, 13.0);

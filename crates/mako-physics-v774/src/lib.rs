@@ -2,6 +2,7 @@ pub mod aabb;
 pub mod attributes;
 pub mod collision;
 pub mod combat;
+pub mod dig;
 pub mod interact;
 pub mod math;
 pub mod player;
@@ -18,6 +19,7 @@ pub use combat::{
     AttackCooldown, AttackInput, AttackOutcome, WeaponKind, axe_disables_shield, can_reach_entity,
     entity_reach_distance, evaluate_attack, mace_smash_bonus, shield_blocks, spear_kinetic_bonus,
 };
+pub use dig::{DigBlock, DigState, destroy_progress};
 pub use interact::{InteractionPacket, Interactor};
 pub use math::view_vector;
 pub use player::{Input, MovePacket, Player, SentState, TickOutput, movement_flags};

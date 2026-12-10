@@ -1,16 +1,28 @@
+use std::sync::Arc;
+
 use glam::DVec3;
+use mako_physics_v774::dig::{self, DigBlock, DigState};
 use mako_physics_v774::{
-    BlockHit, CollisionWorld, Input, InteractionPacket, Interactor, MovePacket, Player,
-    movement_flags, raycast_block, view_vector,
+    BlockHit, BlockKind, CollisionWorld, Input, InteractionPacket, Interactor, MovePacket, Player,
+    WorldCollider, movement_flags, raycast_block, view_vector,
 };
 use mako_protocol::v774::PlaySender;
+use mako_protocol::v774::entities::clientbound::{
+    RemoveMobEffect, UpdateAttributes, UpdateMobEffect,
+};
 use mako_protocol::v774::entities::serverbound::PlayerCommand;
 use mako_protocol::v774::hud::clientbound::PlayerRotation;
+use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::{SetExperience, SetHealth, SyncPosition};
 use mako_protocol::v774::play::serverbound::{
     ClientCommand, ClientTickEnd, MovePlayerPosRot, PlayerAbilities, PlayerInput,
 };
 use mako_protocol::v774::session::PlayEvent;
+use mako_world_v774::{
+    AttributeInstance, ItemRegistry, RegistryLookups, ReportNames, Tool,
+    player_inventory_slot_to_menu_index,
+};
+use rustc_hash::FxHashMap;
 
 const TICK_SECONDS: f32 = 0.05;
 const MAX_TICKS_PER_FRAME: u32 = 5;
@@ -56,6 +68,108 @@ impl Outgoing {
     }
 }
 
+/// Item tools and the names of the attribute and effect registries, which
+/// vanilla servers never send, read once from the player's own reports.
+#[derive(Debug, Default)]
+struct DigData {
+    item_names: Vec<Box<str>>,
+    tools: FxHashMap<Box<str>, Tool>,
+    attributes: ReportNames,
+    effects: ReportNames,
+}
+
+impl DigData {
+    #[cfg(not(test))]
+    fn shared() -> Arc<Self> {
+        static SHARED: std::sync::OnceLock<Arc<DigData>> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| Arc::new(Self::load())).clone()
+    }
+
+    #[cfg(test)]
+    fn shared() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    #[cfg(not(test))]
+    fn load() -> Self {
+        use crate::v774_game::VERSION_ID;
+        let dir = match mako_assets::MinecraftDir::locate() {
+            Ok(dir) => dir,
+            Err(error) => {
+                log::warn!("dig speeds use bare hands: {error:#}");
+                return Self::default();
+            }
+        };
+        let items = match dir
+            .items_report_path(VERSION_ID)
+            .map(|path| ItemRegistry::from_file(&path))
+        {
+            Some(Ok(items)) => items,
+            Some(Err(error)) => {
+                log::warn!("dig speeds use bare hands: {error}");
+                ItemRegistry::empty()
+            }
+            None => {
+                log::warn!("dig speeds use bare hands: no items report for {VERSION_ID}");
+                ItemRegistry::empty()
+            }
+        };
+        let names = dir.registries_report_path(VERSION_ID).map(|path| {
+            ReportNames::from_file(&path, &["minecraft:attribute", "minecraft:mob_effect"])
+        });
+        let (attributes, effects) = match names {
+            Some(Ok(mut names)) if names.len() == 2 => {
+                let effects = names.pop().unwrap_or_default();
+                (names.pop().unwrap_or_default(), effects)
+            }
+            Some(Err(error)) => {
+                log::warn!("dig attributes and effects are off: {error}");
+                Default::default()
+            }
+            _ => Default::default(),
+        };
+        Self::new(&items, attributes, effects)
+    }
+
+    fn new(items: &ItemRegistry, attributes: ReportNames, effects: ReportNames) -> Self {
+        let mut item_names = Vec::with_capacity(items.item_count());
+        let mut tools = FxHashMap::default();
+        for index in 0..items.item_count() {
+            let Some(item) = u16::try_from(index)
+                .ok()
+                .and_then(|index| items.item(index))
+            else {
+                break;
+            };
+            item_names.push(item.name.as_str().into());
+            if let Some(tool) = &item.tool {
+                tools.insert(item.name.as_str().into(), tool.clone());
+            }
+        }
+        Self {
+            item_names,
+            tools,
+            attributes,
+            effects,
+        }
+    }
+
+    fn tool(&self, item_id: i32, lookups: &RegistryLookups) -> Option<&Tool> {
+        let name = lookups.item_name(item_id).or_else(|| {
+            let index = usize::try_from(item_id).ok()?;
+            self.item_names.get(index).map(|name| name.as_ref())
+        })?;
+        self.tools.get(name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DigEffects {
+    haste: u8,
+    conduit_power: u8,
+    mining_fatigue: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct VitalSigns {
     pub health: f32,
@@ -80,6 +194,9 @@ pub struct LocalPlayer {
     game_mode: i8,
     hardcore: bool,
     sent_sprinting: bool,
+    dig_data: Arc<DigData>,
+    dig_state: DigState,
+    dig_effects: DigEffects,
 }
 
 impl LocalPlayer {
@@ -101,11 +218,16 @@ impl LocalPlayer {
             game_mode: 0,
             hardcore: false,
             sent_sprinting: false,
+            dig_data: DigData::shared(),
+            dig_state: DigState::default(),
+            dig_effects: DigEffects::default(),
         }
     }
 
     pub fn join(&mut self, entity_id: i32, game_mode: i8, hardcore: bool) {
+        let dig_data = self.dig_data.clone();
         *self = Self::new();
+        self.dig_data = dig_data;
         self.entity_id = entity_id;
         self.game_mode = game_mode;
         self.hardcore = hardcore;
@@ -271,9 +393,128 @@ impl LocalPlayer {
             PlayEvent::Health(health) => self.apply_health(health),
             PlayEvent::Experience(experience) => self.apply_experience(experience),
             PlayEvent::HeldSlot(slot) => self.apply_held_slot(*slot),
+            PlayEvent::Attributes(packet) if packet.entity_id == self.entity_id => {
+                self.apply_attributes(packet)
+            }
+            PlayEvent::MobEffect(packet) if packet.entity_id == self.entity_id => {
+                self.apply_effect(packet)
+            }
+            PlayEvent::RemoveMobEffect(packet) if packet.entity_id == self.entity_id => {
+                self.remove_effect(packet)
+            }
             _ => return false,
         }
         true
+    }
+
+    fn apply_attributes(&mut self, packet: &UpdateAttributes) {
+        for attribute in &packet.attributes {
+            let Some(name) = self.dig_data.attributes.name(attribute.id) else {
+                continue;
+            };
+            let value = AttributeInstance {
+                base: attribute.base,
+                modifiers: attribute
+                    .modifiers
+                    .iter()
+                    .map(|m| (m.id.clone(), (m.amount, m.operation)))
+                    .collect(),
+            }
+            .value() as f32;
+            match name {
+                "minecraft:block_break_speed" => self.dig_state.block_break_speed = value,
+                "minecraft:mining_efficiency" => self.dig_state.mining_efficiency = value,
+                "minecraft:submerged_mining_speed" => {
+                    self.dig_state.submerged_mining_speed = value;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn effect_slot(&mut self, effect_id: i32) -> Option<&mut u8> {
+        match self.dig_data.effects.name(effect_id)? {
+            "minecraft:haste" => Some(&mut self.dig_effects.haste),
+            "minecraft:conduit_power" => Some(&mut self.dig_effects.conduit_power),
+            "minecraft:mining_fatigue" => Some(&mut self.dig_effects.mining_fatigue),
+            _ => None,
+        }
+    }
+
+    fn apply_effect(&mut self, packet: &UpdateMobEffect) {
+        let level = packet
+            .amplifier
+            .saturating_add(1)
+            .clamp(0, i32::from(u8::MAX)) as u8;
+        if let Some(slot) = self.effect_slot(packet.effect_id) {
+            *slot = level;
+        }
+    }
+
+    fn remove_effect(&mut self, packet: &RemoveMobEffect) {
+        if let Some(slot) = self.effect_slot(packet.effect_id) {
+            *slot = 0;
+        }
+    }
+
+    /// The block being dug in survival and its break progress (0 to 1).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the crack overlay in the renderer reads it next")
+    )]
+    pub fn dig_progress(&self) -> Option<(BlockPos, f32)> {
+        self.interactor.dig_progress()
+    }
+
+    fn eye_in_water(&self, world: &impl CollisionWorld) -> bool {
+        let [x, y, z] = self.player.position;
+        let eye = y + f64::from(self.player.eye_height());
+        let kind = world
+            .block_physics(x.floor() as i32, eye.floor() as i32, z.floor() as i32)
+            .kind;
+        matches!(
+            kind,
+            BlockKind::Water | BlockKind::BubbleColumnUp | BlockKind::BubbleColumnDown
+        )
+    }
+
+    fn held_tool<'a>(&'a self, view: &WorldCollider<'a>) -> Option<&'a Tool> {
+        let menu = player_inventory_slot_to_menu_index(i32::from(self.selected_slot()))?;
+        let held = view.world.inventory.player_slots.get(menu)?;
+        if held.is_empty() {
+            return None;
+        }
+        self.dig_data.tool(held.item_id, &view.world.registries)
+    }
+
+    fn dig_speed(&self, world: &impl CollisionWorld, hit: Option<&BlockHit>) -> f32 {
+        let Some(hit) = hit else {
+            return 0.0;
+        };
+        let effects = self.dig_effects;
+        let state = DigState {
+            haste: effects.haste.max(effects.conduit_power),
+            mining_fatigue: effects.mining_fatigue,
+            eye_in_water: self.eye_in_water(world),
+            on_ground: self.player.on_ground,
+            ..self.dig_state
+        };
+        let unknown = DigBlock {
+            name: "",
+            protocol_id: None,
+            hardness: dig::UNKNOWN,
+        };
+        let Some(view) = world.dig_world() else {
+            return dig::destroy_progress(None, &unknown, None, &state);
+        };
+        let [x, y, z] = hit.pos;
+        let block = view
+            .world
+            .block(x, y, z)
+            .and_then(|block| view.dig_block(block))
+            .unwrap_or(unknown);
+        let tool = self.held_tool(&view);
+        dig::destroy_progress(tool, &block, Some(&view.world.registries), &state)
     }
 
     pub fn crosshair_hit(&self, world: &impl CollisionWorld) -> Option<BlockHit> {
@@ -307,9 +548,10 @@ impl LocalPlayer {
             return;
         }
         let hit = self.crosshair_hit(world);
-        let packets = self
-            .interactor
-            .press_attack(hit.as_ref(), self.player.abilities.instabuild);
+        let speed = self.dig_speed(world, hit.as_ref());
+        let packets =
+            self.interactor
+                .press_attack(hit.as_ref(), self.player.abilities.instabuild, speed);
         self.interact(packets, out);
     }
 
@@ -394,9 +636,12 @@ impl LocalPlayer {
         out.push(Outgoing::TickEnd(tick.client_tick_end));
         if self.attack_held {
             let hit = self.crosshair_hit(world);
-            let packets = self
-                .interactor
-                .continue_attack(hit.as_ref(), self.player.abilities.instabuild);
+            let speed = self.dig_speed(world, hit.as_ref());
+            let packets = self.interactor.continue_attack(
+                hit.as_ref(),
+                self.player.abilities.instabuild,
+                speed,
+            );
             self.interact(packets, out);
         }
     }
@@ -745,7 +990,9 @@ mod tests {
         assert!(matches!(packets[1], InteractionPacket::Action(_)));
         out.clear();
         local.advance(0.05, Input::default(), &world(), &mut out);
-        assert!(interactions(&out).is_empty());
+        let packets = interactions(&out);
+        assert!(matches!(packets[..], [InteractionPacket::Swing(_)]));
+        out.clear();
         local.release_attack(&mut out);
         let packets = interactions(&out);
         let [InteractionPacket::Action(cancel)] = packets[..] else {
@@ -753,6 +1000,138 @@ mod tests {
         };
         assert_eq!(cancel.status, 1);
         assert_eq!(cancel.location, BlockPos { x: 0, y: 63, z: 0 });
+    }
+
+    fn ticks_for(per_tick: f32) -> u32 {
+        let mut total = 0.0f32;
+        let mut ticks = 0;
+        while total < 1.0 {
+            total += per_tick;
+            ticks += 1;
+        }
+        ticks
+    }
+
+    fn settled() -> LocalPlayer {
+        let mut local = looking_down();
+        for _ in 0..2 {
+            local.tick(Input::default(), &world(), &mut Vec::new());
+        }
+        assert!(local.player().on_ground);
+        local
+    }
+
+    fn dig_until_stop(local: &mut LocalPlayer) -> u32 {
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        for tick in 1..1000 {
+            out.clear();
+            local.tick(Input::default(), &world(), &mut out);
+            let stopped = interactions(&out).iter().any(
+                |packet| matches!(packet, InteractionPacket::Action(action) if action.status == 2),
+            );
+            if stopped {
+                return tick;
+            }
+        }
+        panic!("the block never broke");
+    }
+
+    #[test]
+    fn survival_digging_finishes_with_stop_and_reports_progress() {
+        let mut local = settled();
+        let mut out = Vec::new();
+        local.press_attack(&world(), &mut out);
+        assert_eq!(
+            local.dig_progress(),
+            Some((BlockPos { x: 0, y: 63, z: 0 }, 0.0))
+        );
+        for _ in 0..10 {
+            local.tick(Input::default(), &world(), &mut out);
+        }
+        let (pos, progress) = local.dig_progress().unwrap();
+        assert_eq!(pos, BlockPos { x: 0, y: 63, z: 0 });
+        assert!((progress - 10.0 / 60.0).abs() < 1e-4, "{progress}");
+
+        let mut local = settled();
+        assert_eq!(dig_until_stop(&mut local), ticks_for(1.0 / 2.0 / 30.0));
+        assert_eq!(local.dig_progress(), None);
+    }
+
+    fn dig_data() -> Arc<DigData> {
+        let items = ItemRegistry::from_items_report(
+            br##"{
+                "minecraft:air": {},
+                "minecraft:wooden_pickaxe": {"components": {"minecraft:tool": {"rules": [
+                    {"blocks": "#minecraft:mineable/pickaxe", "correct_for_drops": true, "speed": 2.0}
+                ]}}}
+            }"##,
+        )
+        .unwrap();
+        let attributes = ReportNames::from_names(["minecraft:block_break_speed"]);
+        let effects = ReportNames::from_names([
+            "minecraft:speed",
+            "minecraft:haste",
+            "minecraft:mining_fatigue",
+        ]);
+        Arc::new(DigData::new(&items, attributes, effects))
+    }
+
+    #[test]
+    fn held_items_resolve_their_tool_by_network_id() {
+        let data = dig_data();
+        let lookups = RegistryLookups::empty();
+        assert!(data.tool(0, &lookups).is_none());
+        let tool = data.tool(1, &lookups).unwrap();
+        assert_eq!(tool.rules[0].speed, Some(2.0));
+        assert!(data.tool(2, &lookups).is_none());
+        assert!(data.tool(-1, &lookups).is_none());
+    }
+
+    #[test]
+    fn own_haste_and_break_speed_attribute_change_the_dig_time() {
+        use mako_protocol::v774::entities::clientbound::{AttributeModifier, EntityAttribute};
+        let mut local = settled();
+        local.dig_data = dig_data();
+        let mut out = Vec::new();
+        let haste = UpdateMobEffect {
+            entity_id: 5,
+            effect_id: 1,
+            amplifier: 4,
+            duration: 600,
+            flags: 0,
+        };
+        assert!(local.apply_event(&PlayEvent::MobEffect(haste), &mut out));
+        assert_eq!(dig_until_stop(&mut local), ticks_for(2.0 / 2.0 / 30.0));
+        assert!(local.apply_event(
+            &PlayEvent::RemoveMobEffect(RemoveMobEffect {
+                entity_id: 5,
+                effect_id: 1,
+            }),
+            &mut out
+        ));
+        let other = UpdateMobEffect {
+            entity_id: 6,
+            ..haste
+        };
+        assert!(!local.apply_event(&PlayEvent::MobEffect(other), &mut out));
+
+        let mut local = settled();
+        local.dig_data = dig_data();
+        let slow = UpdateAttributes {
+            entity_id: 5,
+            attributes: vec![EntityAttribute {
+                id: 0,
+                base: 1.0,
+                modifiers: vec![AttributeModifier {
+                    id: "test:half".into(),
+                    amount: -0.5,
+                    operation: 1,
+                }],
+            }],
+        };
+        assert!(local.apply_event(&PlayEvent::Attributes(slow), &mut out));
+        assert_eq!(dig_until_stop(&mut local), ticks_for(0.5 / 2.0 / 30.0));
     }
 
     #[test]

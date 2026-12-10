@@ -8,11 +8,12 @@ use mako_integrated_server::v774::{
 };
 use mako_integrated_server::{GameMode, now_ms};
 use mako_physics_v774::{
-    Direction, InteractionPacket, Interactor, PlayerAttributes, WorldCollider, raycast_block,
-    view_vector,
+    DigBlock, DigState, Direction, InteractionPacket, Interactor, PlayerAttributes, WorldCollider,
+    destroy_progress, raycast_block, view_vector,
 };
 use mako_protocol::v774::entities::serverbound::ContainerClick;
 use mako_protocol::v774::play::clientbound as play_cb;
+use mako_protocol::v774::play::serverbound as play_sb;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::slot::clientbound::ContainerSetSlot;
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
@@ -223,10 +224,22 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
         63
     );
 
-    for packet in interactor.press_attack(Some(&hit), false) {
+    let [x, y, z] = client.spawn.position;
+    sender
+        .send(&play_sb::MovePlayerPos { x, y, z, flags: 1 })
+        .unwrap();
+    let grass = DigBlock::new("minecraft:grass_block", None);
+    let per_tick = destroy_progress(None, &grass, None, &DigState::default());
+    for packet in interactor.press_attack(Some(&hit), false, per_tick) {
         interact(&sender, packet);
     }
-    let slots = client.pump_until_ack(&mut play, &options, 2);
+    while interactor.digging().is_some() {
+        std::thread::sleep(Duration::from_millis(50));
+        for packet in interactor.continue_attack(Some(&hit), false, per_tick) {
+            interact(&sender, packet);
+        }
+    }
+    let slots = client.pump_until_ack(&mut play, &options, 3);
     assert_eq!(
         client.world.block(0, -61, 0),
         Some(AIR),
