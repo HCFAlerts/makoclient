@@ -6,8 +6,8 @@ use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
     Aabb, Abilities, Attribute, Boat, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue,
     DigStatus, EntityAction, Input, Modifier, MovePacket, Pick, Player, SentState, Target, TickEnd,
-    TickOutput, TickStart, Walker, adventure_outline, break_cue, dismount_target, entity_box,
-    fall_damage, hit_cue, landing_multiplier, mounted_offset, pick,
+    TickOutput, TickStart, Walker, adventure_outline, break_cue, entity_box, fall_damage, hit_cue,
+    landing_multiplier, mounted_offset, pick,
 };
 use mako_protocol::Packet;
 use mako_protocol::nbt::{Nbt, write_root};
