@@ -226,12 +226,12 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
 }
 
 fn connect(target: &Target) -> Result<Net> {
-    let options = ConnectOptions::default();
+    let (options, signing) = v774_join::connect_options(target);
     log::info!("connecting to {}:{}", target.host, target.port);
     let play = v774_join::connect(target, &options)?;
     let sender = play.sender();
     let (tx, rx) = mpsc::channel();
-    spawn_network(play, options, tx)?;
+    spawn_network(play, options, signing, tx)?;
     Ok(Net { rx, sender })
 }
 
@@ -321,12 +321,14 @@ fn load_language(
 fn spawn_network(
     mut play: PlaySession,
     options: ConnectOptions,
+    mut signing: Option<v774_join::ChatSigning>,
     tx: Sender<NetMessage>,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("v774-net".into())
         .spawn(move || {
             let reason = loop {
+                v774_join::apply_refresh(&mut play, signing.as_mut());
                 let event = match play.next_event(&options) {
                     Ok(event) => event,
                     Err(error) => break error.to_string(),
