@@ -9,7 +9,7 @@ use mako_protocol::packet::Packet;
 use mako_protocol::v774::entities::LpVec3;
 use mako_protocol::v774::entities::clientbound as ent_cb;
 use mako_protocol::v774::play::BlockPos;
-use mako_protocol::v774::play::clientbound::{BlockUpdate, KeepAlive};
+use mako_protocol::v774::play::clientbound::{self as play_cb, BlockUpdate, KeepAlive};
 use mako_world_v774::{BlockState, menu_index_to_player_inventory_slot};
 
 use super::registries::{self, item_blocks};
@@ -25,6 +25,9 @@ use crate::save::{GameMode, PlayerState, SaveError, now_ms};
 const TICK: Duration = Duration::from_millis(50);
 const KEEP_ALIVE_TICKS: u64 = 300;
 const AUTOSAVE_TICKS: u64 = 900;
+const TIME_SYNC_TICKS: u64 = 20;
+// New worlds start at sunrise + 1000 ticks, like vanilla's first morning.
+const START_TIME_OF_DAY: i64 = 1000;
 const POSITION_QUANTUM: f64 = 4096.0;
 const MAX_QUANTIZED_DELTA: i64 = 32_767;
 
@@ -299,6 +302,8 @@ struct State {
     save: Option<SaveTarget>,
     save_error: Option<SaveError>,
     tick: u64,
+    world_age: i64,
+    time_of_day: i64,
 }
 
 impl State {
@@ -528,6 +533,7 @@ impl State {
         if dirty {
             target.write_chunks()?;
         }
+        target.meta.time_of_day = self.time_of_day;
         target.write_meta_now(now_ms())?;
         let game_mode = self.config.game_mode;
         for peer in self.peers.values() {
@@ -571,6 +577,32 @@ impl State {
 
     fn tick(&mut self) {
         self.tick += 1;
+        self.world_age += 1;
+        self.time_of_day += 1;
+        for peer in self.peers.values_mut() {
+            peer.session.set_time(self.world_age, self.time_of_day);
+        }
+        // Vanilla sends the time to every player once a second.
+        if self.tick.is_multiple_of(TIME_SYNC_TICKS)
+            && let Ok(payload) = (play_cb::UpdateTime {
+                world_age: self.world_age,
+                time_of_day: self.time_of_day,
+                tick_day_time: true,
+            })
+            .encode()
+        {
+            let playing: Vec<u64> = self
+                .peers
+                .iter()
+                .filter(|(_, peer)| peer.session.phase() == Phase::Play)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in playing {
+                if let Some(peer) = self.peers.get(&id) {
+                    let _ = peer.tx.send(payload.clone());
+                }
+            }
+        }
         self.tick_entities();
         if self.tick.is_multiple_of(KEEP_ALIVE_TICKS)
             && let Ok(payload) = (KeepAlive {
@@ -611,6 +643,7 @@ impl State {
             Inbound::Open(id, tx) => {
                 let mut session = Session::new(self.config.clone());
                 session.set_entity_id(id as i32);
+                session.set_time(self.world_age, self.time_of_day);
                 self.peers.insert(
                     id,
                     Peer {
@@ -654,7 +687,13 @@ fn thread_main(
         save,
         save_error: None,
         tick: 0,
+        world_age: 0,
+        time_of_day: 0,
     };
+    state.time_of_day = state
+        .save
+        .as_ref()
+        .map_or(START_TIME_OF_DAY, |save| save.meta.time_of_day);
     let mut next = Instant::now() + TICK;
     loop {
         let now = Instant::now();

@@ -15,7 +15,7 @@ use mako_protocol::v774::play::serverbound::PickItemFromBlock;
 use mako_protocol::v774::slot::Slot;
 use mako_protocol::v774::{ConnectOptions, PlayEvent, PlaySender, PlaySession};
 use mako_render::v774::{MesherV774, ModelSetV774};
-use mako_render::{Camera, Renderer, TerrainSettings};
+use mako_render::{Camera, DayClock, Renderer, SkyState, TerrainSettings};
 use mako_world::SectionPos;
 use mako_world_v774::{
     BlockRegistry, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
@@ -114,6 +114,7 @@ struct Game {
     hud_hidden: bool,
     fov_scale: f32,
     screenshot_pending: bool,
+    day: DayClock,
     grabbed: bool,
     last_frame: Instant,
     gfx: Option<Gfx>,
@@ -172,6 +173,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         hud_hidden: false,
         fov_scale: 1.0,
         screenshot_pending: false,
+        day: DayClock::default(),
         grabbed: false,
         last_frame: Instant::now(),
         gfx: None,
@@ -555,6 +557,13 @@ impl Game {
                     .join(login.entity_id, login.spawn.game_mode, login.hardcore);
             }
             PlayEvent::ViewDistance(chunks) => self.set_render_distance(chunks),
+            PlayEvent::Time(time) => {
+                if time.tick_day_time {
+                    self.day.set(time.time_of_day);
+                } else {
+                    self.day = DayClock::fixed(time.time_of_day);
+                }
+            }
             PlayEvent::Chunk(chunk) => match self.world.load_chunk(&chunk) {
                 Ok(()) => self.mark_column(chunk.x, chunk.z),
                 Err(error) => log::warn!("bad chunk {} {}: {error}", chunk.x, chunk.z),
@@ -915,7 +924,13 @@ impl Game {
         self.sounds
             .set_listener(eye, 180.0 - self.camera.yaw.to_degrees());
         self.mesh_dirty();
+        self.day.advance(dt);
         if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_sky_state(SkyState {
+                time: self.day.time(),
+                eye_y: eye.y as f32,
+                ..SkyState::default()
+            });
             for (slot, image) in self.entities.drain_uploads() {
                 gfx.renderer.write_entity_v774_texture(
                     slot,

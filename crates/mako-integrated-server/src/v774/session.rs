@@ -190,6 +190,8 @@ pub struct Session {
     vitals: Vitals,
     last_move: Option<[f64; 3]>,
     online: usize,
+    world_age: i64,
+    time_of_day: i64,
     ticks: u64,
     digging: Option<(BlockPos, u64)>,
 }
@@ -216,6 +218,8 @@ impl Session {
             vitals: Vitals::new(),
             last_move: None,
             online: 0,
+            world_age: 0,
+            time_of_day: 1000,
             ticks: 0,
             digging: None,
         }
@@ -250,6 +254,11 @@ impl Session {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    pub fn set_time(&mut self, world_age: i64, time_of_day: i64) {
+        self.world_age = world_age;
+        self.time_of_day = time_of_day;
     }
 
     pub fn set_entity_id(&mut self, entity_id: i32) {
@@ -596,9 +605,9 @@ impl Session {
             pitch: 0.0,
         })?;
         out.send(&play_cb::UpdateTime {
-            world_age: 0,
-            time_of_day: 6000,
-            tick_day_time: false,
+            world_age: self.world_age,
+            time_of_day: self.time_of_day,
+            tick_day_time: true,
         })?;
         self.send_position(out)?;
         out.send(&play_cb::GameEvent {
