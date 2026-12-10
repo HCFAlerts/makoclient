@@ -8478,6 +8478,13 @@ impl App {
                     hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
+                self.containers.set_center_inventory(
+                    self.mods.active(mako_mods::POTION_STATUS)
+                        && self
+                            .mods
+                            .config
+                            .flag(mako_mods::POTION_STATUS, "center_inventory"),
+                );
                 preview = self.containers.draw(
                     ui,
                     &self.font,
@@ -8485,11 +8492,6 @@ impl App {
                     &self.item_icons,
                     &self.lang,
                     &self.world.effects,
-                    self.mods.active(mako_mods::POTION_STATUS)
-                        && self
-                            .mods
-                            .config
-                            .flag(mako_mods::POTION_STATUS, "center_inventory"),
                 );
                 self.screenshot_panel.draw(
                     ui,

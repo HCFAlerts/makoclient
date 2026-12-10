@@ -92,6 +92,7 @@ pub struct ContainerUi {
     search_view: FieldView,
     tooltip_scroll: TooltipScroll,
     clicked: bool,
+    center_inventory: bool,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -130,6 +131,7 @@ impl ContainerUi {
             search_view: FieldView::default(),
             tooltip_scroll: TooltipScroll::default(),
             clicked: false,
+            center_inventory: false,
         }
     }
 
@@ -593,6 +595,11 @@ impl ContainerUi {
         self.tooltip_scroll.configure(lines_per_notch);
     }
 
+    /// Keeps the inventory centred instead of shifting it right for the potion effects.
+    pub fn set_center_inventory(&mut self, center: bool) {
+        self.center_inventory = center;
+    }
+
     pub fn wants_text(&self) -> bool {
         (self.creative.is_open() && self.creative.tab() == creative::SEARCH_TAB)
             || self.anvil_open()
@@ -621,10 +628,9 @@ impl ContainerUi {
         icons: &ItemIcons,
         lang: &Translations,
         effects: &Effects,
-        center_inventory: bool,
     ) -> Option<PlayerPreview> {
         self.tooltip_scroll.begin_frame();
-        let preview = self.draw_screen(ui, font, inv, icons, lang, effects, center_inventory);
+        let preview = self.draw_screen(ui, font, inv, icons, lang, effects);
         self.tooltip_scroll.end_frame();
         preview
     }
@@ -637,7 +643,6 @@ impl ContainerUi {
         icons: &ItemIcons,
         lang: &Translations,
         effects: &Effects,
-        center_inventory: bool,
     ) -> Option<PlayerPreview> {
         let (w, h) = ui.size();
         self.screen = (w as i32, h as i32);
@@ -649,7 +654,7 @@ impl ContainerUi {
         }
         let mut preview = None;
         self.session
-            .set_effects_shown(!effects.is_empty() && !center_inventory);
+            .set_effects_shown(!effects.is_empty() && !self.center_inventory);
         self.session.set_screen_size(w as i32, h as i32);
         ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
         let window = self.session.window();

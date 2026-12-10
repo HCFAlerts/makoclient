@@ -430,6 +430,7 @@ impl Ui {
         self.rounded_sprite(x, y, w, h, src, tint, 0.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn rounded_sprite(
         &mut self,
         x: f32,
