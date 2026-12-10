@@ -320,9 +320,9 @@ impl Menu<'_> {
         changes
     }
 
-    /// Hands the grid and the cursor stack back to the inventory. What does
-    /// not fit is lost: the server has no dropped items yet.
-    fn give_back(&mut self, items: &ItemRegistry) {
+    /// Hands the grid and the cursor stack back to the inventory and returns
+    /// what did not fit.
+    fn give_back(&mut self, items: &ItemRegistry) -> Vec<Slot> {
         let order = self.inventory_order();
         let mut ignored = Vec::new();
         let mut stacks: Vec<Slot> = self.grid().map(|slot| self.get(slot).clone()).collect();
@@ -330,9 +330,12 @@ impl Menu<'_> {
         for slot in self.grid().chain([RESULT]) {
             *self.get_mut(slot) = Slot::empty();
         }
-        for stack in stacks.into_iter().filter(|stack| !stack.is_empty()) {
-            self.insert(&order, stack, items, &mut ignored);
-        }
+        stacks
+            .into_iter()
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| self.insert(&order, stack, items, &mut ignored))
+            .filter(|rest| !rest.is_empty())
+            .collect()
     }
 }
 
@@ -434,9 +437,10 @@ impl Crafting {
     }
 
     /// Closes the open menu: the grid and the cursor stack go back to the
-    /// inventory.
-    pub fn close(&mut self, inventory: &mut InventoryState, items: &ItemRegistry) {
-        self.menu(inventory).give_back(items);
+    /// inventory. Returns the stacks that did not fit.
+    pub fn close(&mut self, inventory: &mut InventoryState, items: &ItemRegistry) -> Vec<Slot> {
+        let rest = self.menu(inventory).give_back(items);
         self.table = None;
+        rest
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use mako_physics_v774::dig::{self, DigBlock, DigState};
 
 use super::drops;
+use super::items::{BLOCK_PICKUP_DELAY, ItemDrop, Rng, THROWN_PICKUP_DELAY};
 use mako_protocol::Error as ProtocolError;
 use mako_protocol::codec::{read_string, write_string};
 use mako_protocol::packet::{
@@ -64,10 +65,20 @@ const ACTION_STOP_DESTROY: i32 = 2;
 /// Like vanilla, a STOP is accepted once most of the break time has passed,
 /// which leaves room for network jitter.
 const MIN_DIG_FRACTION: f32 = 0.7;
+const ACTION_DROP_STACK: i32 = 3;
+const ACTION_DROP_ITEM: i32 = 4;
 const ACTION_PERFORM_RESPAWN: i32 = 0;
 const HOTBAR_MENU_FIRST: usize = 36;
 const MAIN_HAND: i32 = 0;
 const EYE_HEIGHT: f64 = 1.62;
+const ITEM_HALF_HEIGHT: f64 = 0.125;
+const THROW_SPEED: f64 = 0.3;
+const THROW_SPREAD: f64 = 0.02;
+const THROW_DROP: f64 = 0.3;
+const DEATH_SCATTER: f64 = 0.5;
+/// Menu slots 0 to 4 are the crafting result and grid, 5 to 45 hold armor,
+/// the inventory, the hotbar and the off hand.
+const FIRST_DROPPED_MENU_SLOT: usize = 5;
 const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
 const STARTING_LOADOUT_SLOTS: usize = 4;
 const CREATIVE_LOADOUT_SLOTS: usize = 9;
@@ -163,6 +174,8 @@ impl Phase {
 pub struct Output {
     pub own: Vec<Vec<u8>>,
     pub broadcast: Vec<Vec<u8>>,
+    /// Items the player's actions put into the world.
+    pub drops: Vec<ItemDrop>,
 }
 
 impl Output {
@@ -203,6 +216,7 @@ pub struct Session {
     time_of_day: i64,
     ticks: u64,
     digging: Option<(BlockPos, u64)>,
+    rng: Rng,
 }
 
 impl Session {
@@ -232,6 +246,7 @@ impl Session {
             time_of_day: 1000,
             ticks: 0,
             digging: None,
+            rng: Rng::new(0),
         }
     }
 
@@ -388,6 +403,7 @@ impl Session {
             properties: Vec::new(),
         })?;
         self.uuid = start.uuid;
+        self.rng = Rng::new(start.uuid as u64 ^ (start.uuid >> 64) as u64);
         self.name = start.name;
         self.phase = Phase::AwaitLoginAcknowledged;
         Ok(())
@@ -521,11 +537,12 @@ impl Session {
             GameMode::Survival => STARTING_LOADOUT_SLOTS,
             GameMode::Creative => CREATIVE_LOADOUT_SLOTS,
         };
-        if self
-            .inventory
-            .player_slots
-            .iter()
-            .any(|slot| !slot.is_empty())
+        if self.vitals.dead
+            || self
+                .inventory
+                .player_slots
+                .iter()
+                .any(|slot| !slot.is_empty())
         {
             return;
         }
@@ -684,6 +701,9 @@ impl Session {
         }
         if change.vitals_changed {
             self.send_health(out)?;
+        }
+        if change.died {
+            self.drop_inventory(out)?;
         }
         Ok(())
     }
@@ -973,7 +993,8 @@ impl Session {
         if close.container_id != self.crafting.container_id() {
             return Ok(());
         }
-        self.crafting.close(&mut self.inventory, &self.config.items);
+        let rest = self.crafting.close(&mut self.inventory, &self.config.items);
+        self.throw_all(rest, out);
         self.send_inventory(out)
     }
 
@@ -982,7 +1003,8 @@ impl Session {
     }
 
     fn open_crafting_table(&mut self, out: &mut Output) -> Result<(), SessionError> {
-        self.crafting.close(&mut self.inventory, &self.config.items);
+        let rest = self.crafting.close(&mut self.inventory, &self.config.items);
+        self.throw_all(rest, out);
         let container_id = self.crafting.open_table();
         out.send(&OpenScreen {
             container_id,
@@ -1050,7 +1072,7 @@ impl Session {
                 if self.config.game_mode == GameMode::Survival {
                     self.vitals.broke_block();
                     if self.harvests(state) {
-                        self.pick_up(state, out)?;
+                        self.drop_block_items(state, pos, out);
                     }
                 }
             }
@@ -1100,6 +1122,8 @@ impl Session {
                 }
                 out.send(&ack)
             }
+            (_, ACTION_DROP_STACK) => self.drop_held(true, out),
+            (_, ACTION_DROP_ITEM) => self.drop_held(false, out),
             _ => Ok(()),
         }
     }
@@ -1163,20 +1187,128 @@ impl Session {
         dig::tool_is_correct(tool, &block, None)
     }
 
-    fn pick_up(&mut self, state: u32, out: &mut Output) -> Result<(), SessionError> {
+    /// A broken block's items pop out of its centre with a little random
+    /// speed and a short pickup delay.
+    fn drop_block_items(&mut self, state: u32, pos: BlockPos, out: &mut Output) {
         let Some(short) = self.config.blocks.short_name(state) else {
-            return Ok(());
+            return;
         };
         let Some((name, count)) = drops::harvest_drop(short) else {
-            return Ok(());
+            return;
         };
         let Some(item) = self.config.items.index(&name) else {
-            return Ok(());
+            return;
         };
-        let changed = self
+        let position = [
+            f64::from(pos.x) + 0.5 + self.rng.spread(0.25),
+            f64::from(pos.y) + 0.5 - ITEM_HALF_HEIGHT + self.rng.spread(0.25),
+            f64::from(pos.z) + 0.5 + self.rng.spread(0.25),
+        ];
+        let velocity = [self.rng.spread(0.1), 0.2, self.rng.spread(0.1)];
+        out.drops.push(ItemDrop {
+            stack: Slot {
+                count,
+                item_id: i32::from(item),
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
+            position,
+            velocity,
+            pickup_delay: BLOCK_PICKUP_DELAY,
+        });
+    }
+
+    /// Puts a stack into the world in front of the player, thrown along the
+    /// look direction.
+    fn throw(&mut self, stack: Slot, out: &mut Output) {
+        let (yaw, pitch) = (self.yaw.to_radians(), self.pitch.to_radians());
+        let (sin_yaw, cos_yaw) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
+        let (sin_pitch, cos_pitch) = (f64::from(pitch.sin()), f64::from(pitch.cos()));
+        let velocity = [
+            -sin_yaw * cos_pitch * THROW_SPEED + self.rng.spread(THROW_SPREAD),
+            -sin_pitch * THROW_SPEED + 0.1 + self.rng.spread(THROW_SPREAD),
+            cos_yaw * cos_pitch * THROW_SPEED + self.rng.spread(THROW_SPREAD),
+        ];
+        out.drops.push(ItemDrop {
+            stack,
+            position: [
+                self.position[0],
+                self.position[1] + EYE_HEIGHT - THROW_DROP,
+                self.position[2],
+            ],
+            velocity,
+            pickup_delay: THROWN_PICKUP_DELAY,
+        });
+    }
+
+    fn throw_all(&mut self, stacks: Vec<Slot>, out: &mut Output) {
+        for stack in stacks {
+            self.throw(stack, out);
+        }
+    }
+
+    /// Q throws one item of the held stack, Ctrl+Q the whole stack.
+    fn drop_held(&mut self, whole: bool, out: &mut Output) -> Result<(), SessionError> {
+        let menu = HOTBAR_MENU_FIRST + usize::from(self.inventory.held_slot.min(8));
+        let slot = &mut self.inventory.player_slots[menu];
+        if slot.is_empty() {
+            return Ok(());
+        }
+        let thrown = if whole || slot.count == 1 {
+            std::mem::replace(slot, Slot::empty())
+        } else {
+            slot.count -= 1;
+            Slot {
+                count: 1,
+                ..slot.clone()
+            }
+        };
+        self.throw(thrown, out);
+        self.send_slot_updates(&[menu], out)
+    }
+
+    /// Death in survival scatters everything the player carries.
+    fn drop_inventory(&mut self, out: &mut Output) -> Result<(), SessionError> {
+        let mut stacks = self.crafting.close(&mut self.inventory, &self.config.items);
+        for slot in &mut self.inventory.player_slots[FIRST_DROPPED_MENU_SLOT..] {
+            if !slot.is_empty() {
+                stacks.push(std::mem::replace(slot, Slot::empty()));
+            }
+        }
+        for stack in stacks {
+            let angle = self.rng.unit() * std::f64::consts::TAU;
+            let speed = self.rng.unit() * DEATH_SCATTER;
+            out.drops.push(ItemDrop {
+                stack,
+                position: [
+                    self.position[0],
+                    self.position[1] + EYE_HEIGHT - THROW_DROP,
+                    self.position[2],
+                ],
+                velocity: [-angle.sin() * speed, 0.2, angle.cos() * speed],
+                pickup_delay: THROWN_PICKUP_DELAY,
+            });
+        }
+        self.inventory.bump_state_id();
+        self.send_inventory(out)
+    }
+
+    /// Whether the player can pick up items from the ground.
+    pub fn can_collect(&self) -> bool {
+        self.phase == Phase::Play && !self.vitals.dead
+    }
+
+    /// Picks up as much of `stack` as fits and reports the changed slots.
+    /// Returns how many items were taken.
+    pub fn collect(&mut self, stack: &Slot, out: &mut Output) -> Result<i32, SessionError> {
+        if !self.can_collect() {
+            return Ok(0);
+        }
+        let (changed, rest) = self
             .inventory
-            .fill(i32::from(item), count, &self.config.items);
-        self.send_slot_updates(&changed, out)
+            .insert_stack(stack.clone(), &self.config.items);
+        self.send_slot_updates(&changed, out)?;
+        Ok(stack.count - rest.count.max(0))
     }
 
     fn held_state(&self, hand: i32) -> Option<u32> {
@@ -2313,7 +2445,8 @@ mod tests {
         );
         assert_eq!(world.block(1, -61, 0), Some(AIR));
         assert_eq!(out.broadcast.len(), 3, "block, light and break effect");
-        assert_eq!(slot_updates(&out).len(), 1, "the grass is picked up");
+        assert!(slot_updates(&out).is_empty());
+        assert_eq!(out.drops.len(), 1, "the grass drops a dirt item");
     }
 
     #[test]
@@ -2364,19 +2497,43 @@ mod tests {
         assert_eq!(world.block(1, -61, 0), Some(85));
     }
 
+    fn pick_up(session: &mut Session, drop: &ItemDrop) -> (i32, Output) {
+        let mut out = Output::default();
+        let taken = session.collect(&drop.stack, &mut out).unwrap();
+        (taken, out)
+    }
+
     #[test]
-    fn breaking_pickups_fill_the_inventory_and_report_it() {
+    fn breaking_drops_an_item_that_a_pickup_puts_in_the_inventory() {
         let (mut session, mut world, _) = survival_with_items();
         let out = mine(&mut session, &mut world, pos(1, -61, 0), 7);
         assert_eq!(world.block(1, -61, 0), Some(AIR));
-        let updates = slot_updates(&out);
+        assert!(
+            slot_updates(&out).is_empty(),
+            "nothing goes straight into the inventory"
+        );
+        assert_eq!(out.drops.len(), 1);
+        let drop = &out.drops[0];
+        assert_eq!(drop.stack.item_id, 0, "grass blocks drop dirt");
+        assert_eq!(drop.stack.count, 1);
+        assert_eq!(drop.pickup_delay, 10);
+        assert!((drop.position[0] - 1.5).abs() <= 0.25);
+        assert!((drop.position[2] - 0.5).abs() <= 0.25);
+        assert!((drop.position[1] - (-61.0 + 0.5 - 0.125)).abs() <= 0.25);
+        assert_eq!(drop.velocity[1], 0.2);
+        assert!(drop.velocity[0].abs() <= 0.1 && drop.velocity[2].abs() <= 0.1);
+
+        let (taken, picked) = pick_up(&mut session, drop);
+        assert_eq!(taken, 1);
+        let updates = slot_updates(&picked);
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].slot, 39, "the first free hotbar slot");
-        assert_eq!(updates[0].item.item_id, 0, "grass blocks drop dirt");
+        assert_eq!(updates[0].item.item_id, 0);
         assert_eq!(updates[0].item.count, 1);
 
         let out = mine(&mut session, &mut world, pos(2, -61, 0), 8);
-        assert_eq!(slot_updates(&out)[0].item.count, 2);
+        let (_, picked) = pick_up(&mut session, &out.drops[0]);
+        assert_eq!(slot_updates(&picked)[0].item.count, 2);
 
         session.inventory.player_slots[39] = Slot {
             count: 64,
@@ -2384,13 +2541,147 @@ mod tests {
             ..Default::default()
         };
         let out = mine(&mut session, &mut world, pos(3, -61, 0), 9);
-        let updates = slot_updates(&out);
+        let (_, picked) = pick_up(&mut session, &out.drops[0]);
+        let updates = slot_updates(&picked);
         assert_eq!(updates.len(), 1);
         assert_eq!(
             updates[0].slot, 40,
             "full stacks overflow into the next free slot"
         );
         assert_eq!(updates[0].item.count, 1);
+    }
+
+    #[test]
+    fn a_full_inventory_takes_nothing_and_a_partial_one_takes_what_fits() {
+        let (mut session, _, _) = survival_with_items();
+        for slot in &mut session.inventory.player_slots[9..45] {
+            *slot = stack(1, 64);
+        }
+        session.inventory.player_slots[10] = stack(0, 62);
+        let drop = ItemDrop {
+            stack: stack(0, 5),
+            position: [0.5, -60.0, 0.5],
+            velocity: [0.0; 3],
+            pickup_delay: 0,
+        };
+        let (taken, out) = pick_up(&mut session, &drop);
+        assert_eq!(taken, 2, "only two fit onto the dirt stack");
+        assert_eq!(slot_updates(&out).len(), 1);
+        let (taken, out) = pick_up(&mut session, &drop);
+        assert_eq!(taken, 0);
+        assert!(out.own.is_empty());
+    }
+
+    #[test]
+    fn q_throws_one_item_and_ctrl_q_the_whole_stack() {
+        let (mut session, mut world, _) = survival_with_items();
+        session.yaw = 90.0;
+        let held = session.inventory.player_slots[36].clone();
+        assert_eq!(held.count, 64);
+        let out = action(&mut session, &mut world, ACTION_DROP_ITEM, pos(0, 0, 0), 0);
+        assert_eq!(out.drops.len(), 1);
+        let drop = &out.drops[0];
+        assert_eq!(drop.stack.count, 1);
+        assert_eq!(drop.stack.item_id, held.item_id);
+        assert_eq!(drop.pickup_delay, 40);
+        assert!(
+            (drop.velocity[0] + 0.3).abs() <= 0.02,
+            "{:?}",
+            drop.velocity
+        );
+        assert!(drop.velocity[2].abs() <= 0.02);
+        assert!((drop.velocity[1] - 0.1).abs() <= 0.02);
+        let [x, y, z] = session.position();
+        assert_eq!(drop.position, [x, y + 1.62 - 0.3, z]);
+        assert_eq!(session.inventory.player_slots[36].count, 63);
+        let updates = slot_updates(&out);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].slot, 36);
+        assert_eq!(updates[0].item.count, 63);
+
+        let out = action(&mut session, &mut world, ACTION_DROP_STACK, pos(0, 0, 0), 0);
+        assert_eq!(out.drops[0].stack.count, 63);
+        assert!(session.inventory.player_slots[36].is_empty());
+        assert!(slot_updates(&out)[0].item.is_empty());
+
+        let out = action(&mut session, &mut world, ACTION_DROP_ITEM, pos(0, 0, 0), 0);
+        assert!(out.drops.is_empty(), "an empty hand drops nothing");
+        assert!(out.own.is_empty());
+    }
+
+    #[test]
+    fn a_creative_player_can_throw_items_too() {
+        let mut session = Session::new(ServerConfig::default());
+        let mut world = world();
+        join(&mut session, &mut world);
+        session.inventory.player_slots[36] = stack(1, 3);
+        let out = action(&mut session, &mut world, ACTION_DROP_STACK, pos(0, 0, 0), 0);
+        assert_eq!(out.drops.len(), 1);
+    }
+
+    #[test]
+    fn closing_a_menu_with_no_room_throws_the_rest() {
+        let (mut session, mut world) = crafting_session();
+        let log = item(&session, "minecraft:oak_log");
+        let planks = item(&session, "minecraft:oak_planks");
+        for slot in &mut session.inventory.player_slots[9..45] {
+            *slot = stack(planks, 64);
+        }
+        session.inventory.player_slots[2] = stack(log, 5);
+        let out = feed(
+            &mut session,
+            &mut world,
+            &CloseContainer { container_id: 0 },
+        );
+        assert_eq!(out.drops.len(), 1);
+        assert_eq!(out.drops[0].stack, stack(log, 5));
+        assert_eq!(out.drops[0].pickup_delay, 40);
+        assert!(session.inventory().player_slots[2].is_empty());
+        assert_eq!(total(&session, log), 0);
+    }
+
+    #[test]
+    fn dying_drops_the_whole_inventory_and_empties_it() {
+        let (mut session, mut world, _) = survival();
+        session.inventory.player_slots[36] = stack(1, 10);
+        session.inventory.player_slots[20] = stack(2, 3);
+        session.inventory.player_slots[3] = stack(4, 2);
+        session.inventory.player_slots[45] = stack(5, 1);
+        session.inventory.cursor = stack(6, 7);
+        let mut drops = Vec::new();
+        let mut content = None;
+        move_to(&mut session, &mut world, 0.5, -30.0, 0.5, 0);
+        for step in 1..=21 {
+            let y = if step == 21 {
+                -60.0
+            } else {
+                -30.0 - f64::from(step) * 1.5
+            };
+            let flags = u8::from(step == 21);
+            let out = move_to(&mut session, &mut world, 0.5, y, 0.5, flags);
+            if out
+                .own
+                .iter()
+                .any(|p| packet_id(p).unwrap() == ContainerSetContent::ID)
+            {
+                content = Some(inventory_content(&out));
+            }
+            drops.extend(out.drops);
+        }
+        assert!(session.vitals().dead);
+        let content = content.expect("the client is told the inventory is empty");
+        let mut thrown: Vec<(i32, i32)> = drops
+            .iter()
+            .map(|drop| (drop.stack.item_id, drop.stack.count))
+            .collect();
+        thrown.sort_unstable();
+        assert_eq!(thrown, vec![(1, 10), (2, 3), (4, 2), (5, 1), (6, 7)]);
+        assert!(drops.iter().all(|drop| drop.pickup_delay == 40));
+        assert!(drops.iter().all(|drop| drop.velocity[1] == 0.2));
+        assert!(session.inventory.player_slots.iter().all(Slot::is_empty));
+        assert!(session.inventory.cursor.is_empty());
+        assert!(content.items.iter().all(Slot::is_empty));
+        assert!(content.carried_item.is_empty());
     }
 
     #[test]

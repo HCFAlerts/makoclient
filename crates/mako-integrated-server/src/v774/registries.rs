@@ -10,6 +10,8 @@ pub const REGISTRY_BIOME: &str = "minecraft:worldgen/biome";
 pub const REGISTRY_ENTITY_TYPE: &str = "minecraft:entity_type";
 pub const PLAYER: &str = "minecraft:player";
 pub const PLAYER_KIND: i32 = 0;
+pub const ITEM: &str = "minecraft:item";
+pub const ITEM_KIND: i32 = 1;
 
 fn flag(value: bool) -> Nbt {
     Nbt::Byte(i8::from(value))
@@ -58,10 +60,16 @@ pub fn registries(dimension: Dimension) -> Vec<Registry> {
         },
         Registry {
             id: REGISTRY_ENTITY_TYPE.into(),
-            entries: vec![RegistryEntry {
-                id: PLAYER.into(),
-                data: None,
-            }],
+            entries: vec![
+                RegistryEntry {
+                    id: PLAYER.into(),
+                    data: None,
+                },
+                RegistryEntry {
+                    id: ITEM.into(),
+                    data: None,
+                },
+            ],
         },
     ]
 }

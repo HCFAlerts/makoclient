@@ -166,6 +166,26 @@ impl Client {
     }
 }
 
+impl Client {
+    fn pump_until_slot(
+        &mut self,
+        play: &mut mako_protocol::v774::PlaySession,
+        options: &ConnectOptions,
+    ) -> ContainerSetSlot {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the picked up item"
+            );
+            if let PlayEvent::ContainerSetSlot(packet) = play.next_event(options).unwrap() {
+                self.world.inventory.apply_slot(&packet);
+                return *packet;
+            }
+        }
+    }
+}
+
 fn straight_down_hit(client: &Client) -> mako_physics_v774::BlockHit {
     let registry = BlockRegistry::empty();
     let eye = [
@@ -250,13 +270,23 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
         Some(AIR),
         "the grass is dug out"
     );
-    assert_eq!(slots.len(), 1);
+    assert!(slots.is_empty(), "the drop is an item entity, not a slot");
+    // The player steps into the hole and picks the dirt up from the ground.
+    sender
+        .send(&play_sb::MovePlayerPos {
+            x,
+            y: y - 1.0,
+            z,
+            flags: 1,
+        })
+        .unwrap();
+    let slot = client.pump_until_slot(&mut play, &options);
     assert_eq!(
-        slots[0].slot as usize, MENU_HOTBAR_FIRST,
+        slot.slot as usize, MENU_HOTBAR_FIRST,
         "the dirt goes back onto the dirt stack"
     );
-    assert_eq!(slots[0].item.item_id, 0, "grass blocks drop dirt");
-    assert_eq!(slots[0].item.count, 64);
+    assert_eq!(slot.item.item_id, 0, "grass blocks drop dirt");
+    assert_eq!(slot.item.count, 64);
     assert_eq!(
         client.world.inventory.player_slots[MENU_HOTBAR_FIRST].count,
         64

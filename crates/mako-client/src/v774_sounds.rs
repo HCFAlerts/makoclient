@@ -16,6 +16,8 @@ const BREAK_VOLUME: f32 = 1.0;
 const BREAK_PITCH: f32 = 0.8;
 const EXPLOSION_VOLUME: f32 = 4.0;
 const LEVEL_EVENT_BLOCK_BREAK: i32 = 2001;
+const PICKUP_EVENT: &str = "entity.item.pickup";
+const PICKUP_VOLUME: f32 = 0.2;
 
 pub struct Sounds {
     audio: Audio,
@@ -162,6 +164,20 @@ impl Sounds {
         });
     }
 
+    /// The soft pop of an item flying into a player's inventory.
+    pub fn on_item_pickup(&mut self, at: [f64; 3]) {
+        let pitch = pickup_pitch(self.roll(), self.roll());
+        self.play(PlayRequest {
+            event: PICKUP_EVENT.to_string(),
+            at: Some(at),
+            volume: PICKUP_VOLUME,
+            pitch,
+            category: Some(Category::Player),
+            seed: None,
+            range: None,
+        });
+    }
+
     pub fn on_level_event(&self, packet: &LevelEvent, registry: &BlockRegistry) {
         if packet.event != LEVEL_EVENT_BLOCK_BREAK {
             return;
@@ -217,6 +233,11 @@ fn valid_resource_location(name: &str) -> bool {
         && namespace.bytes().all(small)
         && !path.is_empty()
         && path.bytes().all(|b| small(b) || b == b'/')
+}
+
+/// Between 0.6 and 3.4, most often near 2.
+fn pickup_pitch(a: f32, b: f32) -> f32 {
+    ((a - b) * 0.7 + 1.0) * 2.0
 }
 
 fn break_event(registry: &BlockRegistry, state: u32) -> Option<String> {
@@ -489,6 +510,12 @@ mod tests {
         assert_eq!(category(-1), Category::Master);
         assert_eq!(category(11), Category::Master);
         assert_eq!(category(i32::MAX), Category::Master);
+    }
+
+    #[test]
+    fn the_pickup_pitch_centres_on_two() {
+        assert_eq!(pickup_pitch(0.5, 0.5), 2.0);
+        assert!(pickup_pitch(0.0, 1.0) > 0.59 && pickup_pitch(1.0, 0.0) < 3.41);
     }
 
     #[test]

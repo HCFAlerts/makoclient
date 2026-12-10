@@ -8,10 +8,12 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use mako_protocol::packet::Packet;
 use mako_protocol::v774::entities::LpVec3;
 use mako_protocol::v774::entities::clientbound as ent_cb;
+use mako_protocol::v774::hud::clientbound::TakeItemEntity;
 use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::{self as play_cb, BlockUpdate, KeepAlive};
 use mako_world_v774::{BlockState, menu_index_to_player_inventory_slot};
 
+use super::items::{ItemDrop, ItemEntities};
 use super::registries::{self, item_blocks};
 use super::save::{ItemPatch, PlayerDataV774, SaveTarget, SavedItemV774, SavedSlotV774};
 use super::save::{SavedChunkV774, WorldTypeV774, write_player};
@@ -29,14 +31,14 @@ const TIME_SYNC_TICKS: u64 = 20;
 // New worlds start at sunrise + 1000 ticks, like vanilla's first morning.
 const START_TIME_OF_DAY: i64 = 1000;
 const POSITION_QUANTUM: f64 = 4096.0;
-const MAX_QUANTIZED_DELTA: i64 = 32_767;
+pub(super) const MAX_QUANTIZED_DELTA: i64 = 32_767;
 
 fn angle_byte(degrees: f32) -> i8 {
     // Wrap first: a float-to-int cast saturates, so 200 degrees would stick at 127.
     (degrees.rem_euclid(360.0) * (256.0 / 360.0)) as u8 as i8
 }
 
-fn quantized(position: [f64; 3]) -> [i64; 3] {
+pub(super) fn quantized(position: [f64; 3]) -> [i64; 3] {
     position.map(|v| (v * POSITION_QUANTUM).floor() as i64)
 }
 
@@ -307,6 +309,7 @@ struct State {
     tick: u64,
     world_age: i64,
     time_of_day: i64,
+    items: ItemEntities,
 }
 
 impl State {
@@ -334,6 +337,7 @@ impl State {
             own.extend(info_payload(&peer.session));
             own.extend(spawn_payload(&peer.session));
         }
+        own.extend(self.items.announce());
         let mut about: Vec<Vec<u8>> = Vec::new();
         if let Some(joiner) = self.peers.get_mut(&id) {
             about.extend(info_payload(&joiner.session));
@@ -444,6 +448,88 @@ impl State {
         }
     }
 
+    fn spawn_drops(&mut self, drops: Vec<ItemDrop>) {
+        let mut payloads = Vec::new();
+        for drop in drops {
+            payloads.extend(self.items.spawn(drop));
+        }
+        if !payloads.is_empty() {
+            self.broadcast(&payloads);
+        }
+    }
+
+    fn tick_items(&mut self) {
+        let reach = f64::from(self.config.view_distance.max(2) + 1) * 16.0;
+        let centres: Vec<[f64; 3]> = self
+            .peers
+            .values()
+            .filter(|peer| peer.session.phase() == Phase::Play)
+            .map(|peer| peer.session.position())
+            .collect();
+        let active = |position: [f64; 3]| {
+            centres.iter().any(|centre| {
+                (centre[0] - position[0]).abs() <= reach && (centre[2] - position[2]).abs() <= reach
+            })
+        };
+        let payloads = self.items.tick(
+            &mut self.world,
+            &self.config.blocks,
+            &self.config.items,
+            &active,
+        );
+        if !payloads.is_empty() {
+            self.broadcast(&payloads);
+        }
+        self.pick_up_items();
+    }
+
+    /// Players next to an item with no pickup delay take as much of it as
+    /// fits; the rest stays on the ground.
+    fn pick_up_items(&mut self) {
+        let mut sends: Vec<(u64, Vec<Vec<u8>>)> = Vec::new();
+        let mut broadcasts: Vec<Vec<u8>> = Vec::new();
+        for (id, peer) in &mut self.peers {
+            if !peer.session.can_collect() {
+                continue;
+            }
+            let mut own = Vec::new();
+            for item_id in self.items.reachable(peer.session.position()) {
+                let Some(stack) = self.items.get(item_id).map(|item| item.stack.clone()) else {
+                    continue;
+                };
+                let mut out = Output::default();
+                let Ok(taken) = peer.session.collect(&stack, &mut out) else {
+                    continue;
+                };
+                if taken <= 0 {
+                    continue;
+                }
+                own.extend(out.own);
+                broadcasts.extend(
+                    (TakeItemEntity {
+                        item_entity_id: item_id,
+                        collector_id: peer.session.entity_id(),
+                        amount: taken,
+                    })
+                    .encode()
+                    .ok(),
+                );
+                broadcasts.extend(self.items.take(item_id, taken));
+            }
+            if !own.is_empty() {
+                sends.push((*id, own));
+            }
+        }
+        for (id, payloads) in sends {
+            if let Some(peer) = self.peers.get(&id) {
+                for payload in payloads {
+                    let _ = peer.tx.send(payload);
+                }
+            }
+        }
+        self.broadcast(&broadcasts);
+    }
+
     fn packet(&mut self, id: u64, payload: &[u8]) {
         let online = self
             .peers
@@ -467,6 +553,7 @@ impl State {
                         .get(&id)
                         .is_some_and(|p| p.session.phase() == Phase::Play);
                 self.broadcast(&out.broadcast);
+                self.spawn_drops(std::mem::take(&mut out.drops));
                 if let Some(peer) = self.peers.get(&id) {
                     for payload in out.own {
                         if peer.tx.send(payload).is_err() {
@@ -537,6 +624,9 @@ impl State {
         // file does not cost the players or the world metadata.
         let mut first_error = None;
         if dirty && let Err(error) = target.write_chunks() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = target.write_item_entities(&self.items.to_saved(&self.config.items)) {
             first_error.get_or_insert(error);
         }
         target.meta.time_of_day = self.time_of_day;
@@ -614,6 +704,7 @@ impl State {
             }
         }
         self.tick_entities();
+        self.tick_items();
         if self.tick.is_multiple_of(KEEP_ALIVE_TICKS)
             && let Ok(payload) = (KeepAlive {
                 id: self.tick as i64,
@@ -624,6 +715,7 @@ impl State {
         }
         let mut sends: Vec<(u64, Vec<Vec<u8>>)> = Vec::new();
         let mut broadcasts = Vec::new();
+        let mut drops = Vec::new();
         for (id, peer) in &mut self.peers {
             let mut out = Output::default();
             if peer.session.tick(&mut out).is_err() {
@@ -633,6 +725,7 @@ impl State {
                 sends.push((*id, out.own));
             }
             broadcasts.extend(out.broadcast);
+            drops.extend(out.drops);
         }
         for (id, payloads) in sends {
             if let Some(peer) = self.peers.get(&id) {
@@ -642,6 +735,7 @@ impl State {
             }
         }
         self.broadcast(&broadcasts);
+        self.spawn_drops(drops);
         if self.tick.is_multiple_of(AUTOSAVE_TICKS) && self.save.is_some() {
             let result = self.save_world();
             self.record_save_result(result);
@@ -690,10 +784,14 @@ fn thread_main(
     world: ServerWorld,
     save: Option<SaveTarget>,
 ) -> Option<SaveError> {
+    let items = save.as_ref().map_or_else(ItemEntities::new, |target| {
+        ItemEntities::restore(&target.item_entities, &config.items)
+    });
     let mut state = State {
         config,
         world,
         peers: HashMap::new(),
+        items,
         save,
         save_error: None,
         tick: 0,
