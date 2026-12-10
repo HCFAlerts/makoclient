@@ -16,8 +16,9 @@ pub use collision::{
     collide_swept, has_collision,
 };
 pub use combat::{
-    AttackCooldown, AttackInput, AttackOutcome, WeaponKind, axe_disables_shield, can_reach_entity,
-    entity_reach_distance, evaluate_attack, mace_smash_bonus, shield_blocks, spear_kinetic_bonus,
+    AttackCooldown, AttackInput, AttackOutcome, EntityHit, PickTarget, WeaponKind,
+    axe_disables_shield, can_reach_entity, entity_reach_distance, evaluate_attack,
+    mace_smash_bonus, pick_entity, shield_blocks, spear_kinetic_bonus,
 };
 pub use dig::{DigBlock, DigState, destroy_progress};
 pub use interact::{InteractionPacket, Interactor};
