@@ -459,7 +459,10 @@ impl PackMenu {
         };
         let x = rect.x + ICON + 2.0;
         let max = (rect.w - ICON - 2.0).max(1.0);
-        font.draw(ui, x, rect.y + 1.0, fitted(font, name, max), rgb(WHITE));
+        let name = chat::legacy(name, rgb(WHITE));
+        if let Some(line) = wrap_spans(font, &name, max).first() {
+            draw_spans(font, ui, (x, rect.y + 1.0), line, 1.0, true);
+        }
         let fallback;
         let description = if let Some(description) = description {
             fallback = chat::legacy(limit_text(description), rgb(GRAY));

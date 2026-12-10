@@ -427,11 +427,28 @@ impl Ui {
     }
 
     pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4], tint: Color) {
+        self.rounded_sprite(x, y, w, h, src, tint, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_sprite(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        src: [f32; 4],
+        tint: Color,
+        radius: f32,
+    ) {
         if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
             return;
         }
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let center = (x + half[0], y + half[1]);
         let gw = GUI_WIDTH as f32;
         let gh = GUI_HEIGHT as f32;
         let (u0, v0, u1, v1) = (
@@ -451,9 +468,9 @@ impl Ui {
                 pos: [px, py],
                 uv: [u, v],
                 color: tint,
-                local: [0.0, 0.0],
-                half: [0.0, 0.0],
-                shape: [0.0, 2.0],
+                local: [px - center.0, py - center.1],
+                half: if radius > 0.0 { half } else { [0.0, 0.0] },
+                shape: [radius, 2.0],
                 clip: self.clip,
             });
         }
