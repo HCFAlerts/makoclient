@@ -376,8 +376,14 @@ impl EntitiesV774Client {
     }
 
     /// Starts loading a skin that is only shown as a face (the tab list).
-    pub fn request_skin(&mut self, properties: &[ProfileProperty]) {
-        let _ = self.textures.skin_slot(properties);
+    pub fn request_skin(&mut self, uuid: u128, properties: &[ProfileProperty]) {
+        if let Some(url) = self
+            .skins
+            .get(uuid, properties)
+            .and_then(|parsed| parsed.url.as_deref())
+        {
+            let _ = self.textures.skin_slot(url);
+        }
     }
 
     /// Gives the dropped items near `center` a texture cell; `bake` loads an

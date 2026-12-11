@@ -519,7 +519,7 @@ impl TabList {
         ui: &mut Ui,
         source: &TabSource<'_>,
         style: TabStyle,
-        request: &mut dyn FnMut(&[ProfileProperty]),
+        request: &mut dyn FnMut(u128, &[ProfileProperty]),
     ) {
         let world = source.world;
         let (w, _) = ui.size();
@@ -544,7 +544,7 @@ impl TabList {
         ui: &mut Ui,
         source: &TabSource<'_>,
         style: TabStyle,
-        request: &mut dyn FnMut(&[ProfileProperty]),
+        request: &mut dyn FnMut(u128, &[ProfileProperty]),
     ) {
         let (world, lang) = (source.world, source.lang);
         let board = &world.ui.scoreboard;
@@ -577,7 +577,7 @@ impl TabList {
             }
             let (missing, head) = source.heads.head(info);
             if missing.is_some() {
-                request(&info.properties);
+                request(info.uuid, &info.properties);
             }
             self.entries.push(TabEntry {
                 name,
@@ -1675,7 +1675,7 @@ mod tests {
             heads: &heads,
         };
         let style = crate::ui_style::UiStyle::default().tab;
-        tab.sync(&mut ui, &source, style, &mut |_| requested += 1);
+        tab.sync(&mut ui, &source, style, &mut |_, _| requested += 1);
         assert_eq!((tab.cols, tab.rows), (2, 15));
         assert_eq!(tab.entries.len(), 30);
         assert_eq!(tab.header.len(), 2);
@@ -1683,7 +1683,7 @@ mod tests {
         assert_eq!(tab.hearts, Some(false));
         assert!(tab.max_score > 0.0);
         let key = tab.key;
-        tab.sync(&mut ui, &source, style, &mut |_| unreachable!());
+        tab.sync(&mut ui, &source, style, &mut |_, _| unreachable!());
         assert_eq!(tab.key, key);
         tab.draw(&mut ui, style);
         assert!(TabList::shows(&world, true));

@@ -1355,8 +1355,8 @@ impl Game {
                 let style = self.ui_style.tab;
                 self.server_hud
                     .tab
-                    .sync(ui, &source, style, &mut |properties| {
-                        entities.request_skin(properties);
+                    .sync(ui, &source, style, &mut |uuid, properties| {
+                        entities.request_skin(uuid, properties);
                     });
                 self.server_hud.tab.draw(ui, style);
             }
