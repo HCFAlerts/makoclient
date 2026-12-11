@@ -96,7 +96,7 @@ Update the score when a row changes.
 | Skins and capes | 🟡 | | |
 | Name tags (players, custom-named mobs, armour stands; team colour and visibility; below-name line; no crosshair-only mob names, ASCII glyphs only) | 🟡 | | |
 | Player list (add, remove, update, display name, listed) | 🟡 | | |
-| Held items and armour on players (equipment packet): main and off hand items on players and mobs with the arm raised (vanilla `ArmPose.ITEM`); armour not yet, a left-handed main arm not read | 🟡 | unit test (hand position) | |
+| Held items and armour on players (equipment packet): main and off hand items on players and mobs with the arm raised (vanilla `ArmPose.ITEM`); helmet, chestplate, leggings and boots of every material (leather dyed by `dyed_color` with its overlay, turtle helmet, copper) on players and humanoid mobs, from `textures/entity/equipment/humanoid*/`; not yet: armour trims, enchantment glint, custom `equippable` textures, a left-handed main arm | 🟡 | unit tests (hand position, armour boxes, materials) | |
 | First person hand and held item | ✅ | | |
 | Fire on burning entities and the fire overlay | ⬜ | | |
 | View bobbing, equip dip, eat and block poses | ⬜ | | |

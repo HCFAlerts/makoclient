@@ -1,4 +1,4 @@
-//! v774 entity pass: mob and player models drawn from a 1024x1024 sheet of
+//! v774 entity pass: mob and player models drawn from a 2048x2048 sheet of
 //! 128x128 texture cells. Vertex colors carry directional shading, brightness
 //! and the hurt tint, so the shader stays a plain textured-quad pass.
 
@@ -14,7 +14,7 @@ use crate::queue_gate::GatedQueue;
 
 use super::mob_models::MobQuad;
 
-pub const SHEET_SIZE: u32 = 1024;
+pub const SHEET_SIZE: u32 = 2048;
 pub const CELL_SIZE: u32 = 128;
 pub const SHEET_SLOTS: u16 = (SHEET_SIZE / CELL_SIZE) as u16 * (SHEET_SIZE / CELL_SIZE) as u16;
 
@@ -42,14 +42,15 @@ pub fn sheet_uv(slot: u16, tex_size: [u32; 2], uv: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-fn vertex_color(normal: Vec3, brightness: f32, hurt: bool) -> [f32; 4] {
+fn vertex_color(normal: Vec3, brightness: f32, hurt: bool, tint: [f32; 3]) -> [f32; 4] {
     let shade = entity_shade(normal) * brightness;
-    let rgb = if hurt {
-        [shade, shade * HURT_TINT_GB, shade * HURT_TINT_GB]
-    } else {
-        [shade, shade, shade]
-    };
-    [rgb[0], rgb[1], rgb[2], 1.0]
+    let gb = if hurt { HURT_TINT_GB } else { 1.0 };
+    [
+        shade * tint[0],
+        shade * gb * tint[1],
+        shade * gb * tint[2],
+        1.0,
+    ]
 }
 
 const HURT_TINT_GB: f32 = 0.7;
@@ -83,11 +84,26 @@ impl EntityMeshV774 {
         brightness: f32,
         hurt: bool,
     ) {
+        self.push_tinted(quads, overlay, slot, tex_size, brightness, hurt, [1.0; 3]);
+    }
+
+    /// Like [`Self::push`], with the texture multiplied by `tint` (dyed leather).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_tinted(
+        &mut self,
+        quads: &[MobQuad],
+        overlay: bool,
+        slot: u16,
+        tex_size: [u32; 2],
+        brightness: f32,
+        hurt: bool,
+        tint: [f32; 3],
+    ) {
         for quad in quads {
             if quad.overlay != overlay || !quad.corners.iter().all(|c| c.is_finite()) {
                 continue;
             }
-            let color = vertex_color(quad.normal, brightness, hurt);
+            let color = vertex_color(quad.normal, brightness, hurt, tint);
             let base = self.vertices.len() as u32;
             for (corner, uv) in quad.corners.iter().zip(quad.uvs) {
                 self.vertices.push(EntityVertex {
@@ -477,24 +493,33 @@ mod tests {
     #[test]
     fn sheet_uv_maps_cells_and_texel_ranges() {
         assert_eq!(sheet_uv(0, [64, 64], [0.0, 0.0]), [0.0, 0.0]);
+        let size = SHEET_SIZE as f32;
+        let columns = (SHEET_SIZE / CELL_SIZE) as u16;
         assert_eq!(
             sheet_uv(0, [64, 64], [1.0, 1.0]),
-            [64.0 / 1024.0, 64.0 / 1024.0]
+            [64.0 / size, 64.0 / size]
         );
-        let top_right = sheet_uv(7, [128, 128], [1.0, 0.0]);
-        assert_eq!(top_right, [(7.0 * 128.0 + 128.0) / 1024.0, 0.0]);
-        let second_row = sheet_uv(8, [64, 64], [0.0, 1.0]);
-        assert_eq!(second_row, [0.0, (128.0 + 64.0) / 1024.0]);
+        let top_right = sheet_uv(columns - 1, [128, 128], [1.0, 0.0]);
+        assert_eq!(top_right, [1.0, 0.0]);
+        let second_row = sheet_uv(columns, [64, 64], [0.0, 1.0]);
+        assert_eq!(second_row, [0.0, (128.0 + 64.0) / size]);
     }
 
     #[test]
     fn hurt_tint_keeps_red_and_dims_green_blue() {
         let normal = Vec3::Y;
-        let plain = vertex_color(normal, 1.0, false);
-        let hurt = vertex_color(normal, 1.0, true);
+        let plain = vertex_color(normal, 1.0, false, [1.0; 3]);
+        let hurt = vertex_color(normal, 1.0, true, [1.0; 3]);
         assert_eq!(plain[0], plain[1]);
         assert_eq!(hurt[0], plain[0]);
         assert!(hurt[1] < plain[1] && hurt[2] < plain[2]);
+    }
+
+    #[test]
+    fn a_tint_multiplies_each_channel() {
+        let plain = vertex_color(Vec3::Y, 1.0, false, [1.0; 3]);
+        let dyed = vertex_color(Vec3::Y, 1.0, false, [0.5, 0.25, 1.0]);
+        assert_eq!(dyed, [plain[0] * 0.5, plain[1] * 0.25, plain[2], 1.0]);
     }
 
     #[test]

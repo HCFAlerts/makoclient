@@ -526,6 +526,120 @@ pub const MOB_MODELS: [MobModel; 14] = [
     ),
 ];
 
+fn push_cube(
+    out: &mut Vec<MobQuad>,
+    m: Mat4,
+    cube: &Cube,
+    [u_inv, v_inv]: [f32; 2],
+    name: &'static str,
+    overlay: bool,
+) {
+    if cube.size == [0.0; 3] {
+        return;
+    }
+    for face in box_faces(&cube_box(cube)) {
+        let corners = face
+            .corners
+            .map(|corner| m.transform_point3(corner * PIXEL));
+        let [u0, v0, u1, v1] = face.uv;
+        out.push(MobQuad {
+            corners,
+            uvs: [
+                [u0 * u_inv, v0 * v_inv],
+                [u1 * u_inv, v0 * v_inv],
+                [u1 * u_inv, v1 * v_inv],
+                [u0 * u_inv, v1 * v_inv],
+            ],
+            normal: m.transform_vector3(face.normal).normalize_or_zero(),
+            part: name,
+            overlay,
+        });
+    }
+}
+
+/// The four armour slots of Set Equipment, in slot order 2 to 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmourPiece {
+    Feet,
+    Legs,
+    Chest,
+    Head,
+}
+
+impl ArmourPiece {
+    pub const ALL: [Self; 4] = [Self::Feet, Self::Legs, Self::Chest, Self::Head];
+
+    /// Leggings use the second texture (`humanoid_leggings`), the rest the first.
+    pub const fn leggings_layer(self) -> bool {
+        matches!(self, Self::Legs)
+    }
+}
+
+/// Size of the armour textures (`textures/entity/equipment/humanoid*/`).
+pub const ARMOUR_TEX_SIZE: [u32; 2] = [64, 32];
+/// Inflation of helmet, chestplate and boots, and of leggings (same numbers
+/// as the 1.8.9 armour in `player_model`, which match the real client).
+const ARMOUR_OUTER: f32 = 1.0;
+const ARMOUR_LEGGINGS: f32 = 0.5;
+
+static HELMET_CUBES: [(&str, Cube); 1] = [(
+    "head",
+    c([0.0, 0.0], [-4.0, -8.0, -4.0], [8.0, 8.0, 8.0]).grow(ARMOUR_OUTER),
+)];
+static CHEST_CUBES: [(&str, Cube); 3] = [
+    (
+        "body",
+        c([16.0, 16.0], [-4.0, 0.0, -2.0], [8.0, 12.0, 4.0]).grow(ARMOUR_OUTER),
+    ),
+    (
+        "right_arm",
+        c([40.0, 16.0], [-3.0, -2.0, -2.0], [4.0, 12.0, 4.0]).grow(ARMOUR_OUTER),
+    ),
+    (
+        "left_arm",
+        c([40.0, 16.0], [-1.0, -2.0, -2.0], [4.0, 12.0, 4.0])
+            .grow(ARMOUR_OUTER)
+            .flip(),
+    ),
+];
+static LEGS_CUBES: [(&str, Cube); 3] = [
+    (
+        "body",
+        c([16.0, 16.0], [-4.0, 0.0, -2.0], [8.0, 12.0, 4.0]).grow(ARMOUR_LEGGINGS),
+    ),
+    (
+        "right_leg",
+        c([0.0, 16.0], [-2.0, 0.0, -2.0], [4.0, 12.0, 4.0]).grow(ARMOUR_LEGGINGS),
+    ),
+    (
+        "left_leg",
+        c([0.0, 16.0], [-2.0, 0.0, -2.0], [4.0, 12.0, 4.0])
+            .grow(ARMOUR_LEGGINGS)
+            .flip(),
+    ),
+];
+static FEET_CUBES: [(&str, Cube); 2] = [
+    (
+        "right_leg",
+        c([0.0, 16.0], [-2.0, 0.0, -2.0], [4.0, 12.0, 4.0]).grow(ARMOUR_OUTER),
+    ),
+    (
+        "left_leg",
+        c([0.0, 16.0], [-2.0, 0.0, -2.0], [4.0, 12.0, 4.0])
+            .grow(ARMOUR_OUTER)
+            .flip(),
+    ),
+];
+
+fn armour_cubes(piece: ArmourPiece) -> &'static [(&'static str, Cube)] {
+    match piece {
+        ArmourPiece::Feet => &FEET_CUBES,
+        ArmourPiece::Legs => &LEGS_CUBES,
+        ArmourPiece::Chest => &CHEST_CUBES,
+        ArmourPiece::Head => &HELMET_CUBES,
+    }
+}
+
 pub fn mob_model(name: &str) -> Option<&'static MobModel> {
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
     MOB_MODELS
@@ -732,29 +846,44 @@ impl MobModel {
             let m = group * joints[i].matrix();
             mats[i] = m;
             for cube in part.cubes {
-                if cube.size == [0.0; 3] {
-                    continue;
-                }
-                for face in box_faces(&cube_box(cube)) {
-                    let corners = face
-                        .corners
-                        .map(|corner| m.transform_point3(corner * PIXEL));
-                    let [u0, v0, u1, v1] = face.uv;
-                    out.push(MobQuad {
-                        corners,
-                        uvs: [
-                            [u0 * u_inv, v0 * v_inv],
-                            [u1 * u_inv, v0 * v_inv],
-                            [u1 * u_inv, v1 * v_inv],
-                            [u0 * u_inv, v1 * v_inv],
-                        ],
-                        normal: m.transform_vector3(face.normal).normalize_or_zero(),
-                        part: part.name,
-                        overlay: part.overlay,
-                    });
-                }
+                push_cube(out, m, cube, [u_inv, v_inv], part.name, part.overlay);
             }
         }
+    }
+
+    /// Armour on a humanoid (player, zombie, skeleton...): the cubes of one
+    /// piece on the part matrices from [`Self::quads_and_parts`], with UVs on
+    /// a 64 x 32 armour texture. `grow` adds to the inflation (a dye overlay
+    /// sits a hair above its base layer). Returns false when the model lacks
+    /// one of the parts, so it cannot wear the piece.
+    pub fn armour_quads(
+        &self,
+        mats: &[Mat4; MAX_PARTS],
+        piece: ArmourPiece,
+        grow: f32,
+        out: &mut Vec<MobQuad>,
+    ) -> bool {
+        out.clear();
+        let cubes = armour_cubes(piece);
+        if cubes
+            .iter()
+            .any(|(name, _)| self.part_index(name).is_none())
+        {
+            return false;
+        }
+        let inv = [
+            1.0 / ARMOUR_TEX_SIZE[0] as f32,
+            1.0 / ARMOUR_TEX_SIZE[1] as f32,
+        ];
+        for (name, cube) in cubes {
+            let Some(index) = self.part_index(name) else {
+                continue;
+            };
+            let mut cube = *cube;
+            cube.inflate += grow;
+            push_cube(out, mats[index], &cube, inv, name, false);
+        }
+        true
     }
 
     pub fn quad_count(&self) -> usize {
@@ -818,6 +947,50 @@ mod tests {
         assert!(mob_model("ender_dragon").is_none());
         assert!(mob_model("notamod:zombie").is_none());
         assert!(mob_model("").is_none());
+    }
+
+    #[test]
+    fn armour_hangs_on_humanoid_parts_and_sits_outside_the_body() {
+        let player = mob_model("minecraft:player").unwrap();
+        let pose = MobPose::default();
+        let mut body = Vec::new();
+        let mut mats = [Mat4::IDENTITY; MAX_PARTS];
+        player.quads_and_parts(&pose, &mut body, &mut mats);
+        let mut armour = Vec::new();
+        for (piece, cubes) in [
+            (ArmourPiece::Feet, 2),
+            (ArmourPiece::Legs, 3),
+            (ArmourPiece::Chest, 3),
+            (ArmourPiece::Head, 1),
+        ] {
+            assert!(player.armour_quads(&mats, piece, 0.0, &mut armour));
+            assert_eq!(armour.len(), cubes * 6, "{piece:?}");
+        }
+        // The helmet is the 8 pixel head inflated by one pixel on each side
+        // (and so half a pixel outside the player's 0.5 hat layer).
+        let width = |quads: &[MobQuad]| {
+            let xs = quads.iter().flat_map(|q| q.corners.map(|c| c.x));
+            let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            hi - lo
+        };
+        player.armour_quads(&mats, ArmourPiece::Head, 0.0, &mut armour);
+        let helmet = width(&armour);
+        assert!(
+            (helmet - 10.0 * PIXEL * player.scale).abs() < 1e-4,
+            "{helmet}"
+        );
+        let head: Vec<MobQuad> = body.iter().filter(|q| q.part == "head").copied().collect();
+        assert!(helmet > width(&head));
+        // A creeper has no arms, so it wears no chestplate.
+        let creeper = mob_model("minecraft:creeper").unwrap();
+        creeper.quads_and_parts(&pose, &mut body, &mut mats);
+        assert!(!creeper.armour_quads(&mats, ArmourPiece::Chest, 0.0, &mut armour));
+        assert!(mob_model("minecraft:zombie").unwrap().armour_quads(
+            &mats,
+            ArmourPiece::Head,
+            0.0,
+            &mut armour
+        ));
     }
 
     #[test]
