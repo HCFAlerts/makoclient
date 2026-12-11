@@ -3105,7 +3105,7 @@ fn own_nametag_scene(renderer: &mut Renderer, font: &BitmapFont, textured: bool)
         },
     ]));
     let mut tags = crate::server_ui::NameTags::default();
-    tags.sync(&world, "Mako", None);
+    tags.sync(&world, "Mako", None, font);
     let Some(tag) = tags.get(0) else {
         return;
     };

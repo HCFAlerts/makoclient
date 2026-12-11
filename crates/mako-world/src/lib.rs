@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -100,8 +100,11 @@ impl Section {
     }
 
     pub fn empty_lit(sky_light: u8) -> Self {
+        static EMPTY_BLOCKS: OnceLock<Arc<[BlockState; SECTION_VOLUME]>> = OnceLock::new();
+        let blocks =
+            Arc::clone(EMPTY_BLOCKS.get_or_init(|| Arc::new([BlockState::AIR; SECTION_VOLUME])));
         Self {
-            blocks: Arc::new([BlockState::AIR; SECTION_VOLUME]),
+            blocks,
             non_air: 0,
             block_light: LightData::Uniform(0),
             sky_light: LightData::Uniform(sky_light),
@@ -309,13 +312,12 @@ impl World {
         })?;
         let section =
             column.sections[(y >> 4) as usize].get_or_insert_with(|| Section::empty_lit(sky));
-        section.set(
-            (x & 15) as usize,
-            (y & 15) as usize,
-            (z & 15) as usize,
-            state,
-        );
-        self.tiles.set_block([x, y, z], state);
+        let (lx, ly, lz) = ((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
+        let old = section.get(lx, ly, lz);
+        section.set(lx, ly, lz, state);
+        if tiles::kind_of(old.id()).is_some() || tiles::kind_of(state.id()).is_some() {
+            self.tiles.set_block([x, y, z], state);
+        }
         if let Some(changes) = &mut self.changes {
             changes.push([x, y, z]);
         }

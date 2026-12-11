@@ -1412,7 +1412,10 @@ impl WorldRenderer {
             self.view_turns += 1;
         }
         self.visible.clear();
-        let reached = if self.occlusion_enabled && !self.eye_in_solid {
+        let reached = if self.occlusion_enabled
+            && !self.eye_in_solid
+            && (!self.culling_now || !self.translucent.is_empty())
+        {
             self.occlusion.flood(eye)
         } else {
             None

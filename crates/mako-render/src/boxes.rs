@@ -5,11 +5,13 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, VIEW_UNIFORM_SIZE};
+use crate::quad_indices::{QUAD_WINDING, QuadIndices};
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 const EDGE: f32 = 0.03;
 const FACE_SHADE: [f32; 6] = [0.6, 1.0, 0.8, 0.8, 0.7, 0.7];
+const INITIAL_BOX_QUADS: u32 = 2048;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -21,17 +23,23 @@ struct BoxVertex {
 #[derive(Debug, Default)]
 pub struct Boxes {
     vertices: Vec<BoxVertex>,
-    indices: Vec<u32>,
 }
 
 impl Boxes {
     pub fn clear(&mut self) {
         self.vertices.clear();
-        self.indices.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.indices.is_empty()
+        self.vertices.is_empty()
+    }
+
+    pub fn quad_count(&self) -> usize {
+        self.vertices.len() / 4
+    }
+
+    pub fn index_count(&self) -> usize {
+        self.quad_count() * 6
     }
 
     pub fn push(&mut self, min: Vec3, max: Vec3, color: Color) {
@@ -114,15 +122,12 @@ impl Boxes {
         for (face, shade) in faces.iter().zip(FACE_SHADE) {
             let s = if shaded { shade } else { 1.0 };
             let col = [color[0] * s, color[1] * s, color[2] * s, color[3]];
-            let base = self.vertices.len() as u32;
             for p in face {
                 self.vertices.push(BoxVertex {
                     pos: p.to_array(),
                     color: col,
                 });
             }
-            self.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
 }
@@ -156,7 +161,7 @@ pub struct BoxRenderer {
     bind_group: wgpu::BindGroup,
     fog: wgpu::Buffer,
     vertices: Option<ArenaSlice>,
-    indices: Option<ArenaSlice>,
+    quad_indices: QuadIndices,
     index_count: u32,
 }
 
@@ -244,12 +249,14 @@ impl BoxRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let quad_indices =
+            QuadIndices::new(device, "box quad indices", INITIAL_BOX_QUADS, QUAD_WINDING);
         Self {
             pipeline,
             bind_group,
             fog,
             vertices: None,
-            indices: None,
+            quad_indices,
             index_count: 0,
         }
     }
@@ -260,13 +267,13 @@ impl BoxRenderer {
 
     pub fn prepare(
         &mut self,
+        device: &wgpu::Device,
         uniforms: &mut FrameUniforms,
         arena: &mut FrameArena,
         view_proj: &Mat4,
         boxes: &Boxes,
     ) {
         self.vertices = None;
-        self.indices = None;
         self.index_count = 0;
         if boxes.is_empty() {
             return;
@@ -274,25 +281,27 @@ impl BoxRenderer {
         let origin = uniforms.origin();
         uniforms.set_view(Slot::Boxes, view_proj, origin);
         let vertices = arena.upload(bytemuck::cast_slice(&boxes.vertices));
-        let indices = arena.upload(bytemuck::cast_slice(&boxes.indices));
-        if vertices.is_some() && indices.is_some() {
-            self.index_count = boxes.indices.len() as u32;
+        if vertices.is_some() {
+            self.quad_indices.ensure(device, boxes.quad_count() as u32);
+            self.index_count = boxes.index_count() as u32;
         }
         self.vertices = vertices;
-        self.indices = indices;
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.index_count == 0 {
             return;
         }
-        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+        let Some(vertices) = &self.vertices else {
             return;
         };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, vertices.slice());
-        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(
+            self.quad_indices.buffer().slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
         pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 }
@@ -306,7 +315,7 @@ mod tests {
         let mut boxes = Boxes::default();
         boxes.push(Vec3::ZERO, Vec3::new(0.6, 1.8, 0.6), [0.0, 0.4, 1.0, 1.0]);
         assert_eq!(boxes.vertices.len(), 13 * 24);
-        assert_eq!(boxes.indices.len(), 13 * 36);
+        assert_eq!(boxes.index_count(), 13 * 36);
         boxes.push(Vec3::ONE, Vec3::ZERO, [1.0; 4]);
         boxes.push(Vec3::ZERO, Vec3::splat(f32::NAN), [1.0; 4]);
         assert_eq!(boxes.vertices.len(), 13 * 24);

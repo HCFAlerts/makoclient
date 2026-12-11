@@ -1,5 +1,25 @@
+use std::cell::Cell;
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn cached_hms() -> (u8, u8, u8) {
+    type HmsCache = Cell<Option<(Instant, (u8, u8, u8))>>;
+    thread_local! {
+        static CACHE: HmsCache = const { Cell::new(None) };
+    }
+    CACHE.with(|cell| {
+        let now = Instant::now();
+        if let Some((at, hms)) = cell.get()
+            && now.duration_since(at) < Duration::from_millis(250)
+        {
+            return hms;
+        }
+        let time = jiff::Zoned::now().time();
+        let hms = (time.hour() as u8, time.minute() as u8, time.second() as u8);
+        cell.set(Some((now, hms)));
+        hms
+    })
+}
 
 use mako_assets::GUI_INVENTORY;
 use mako_mods::{
@@ -655,11 +675,10 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             }
         }
         mako_mods::CLOCK => {
-            let now = jiff::Zoned::now().time();
             let mut buffer = [0; 16];
             let time = clock_text(
                 &mut buffer,
-                (now.hour() as u8, now.minute() as u8, now.second() as u8),
+                cached_hms(),
                 config.choice(id, "format") == 1,
                 config.flag(id, "seconds"),
             )?;
@@ -709,8 +728,9 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 _ => 5,
             };
             let server = frame.server_pack.filter(|_| config.flag(id, "server_pack"));
-            let sample = [String::from("My PvP pack")];
+            let sample;
             let packs = if frame.sample && frame.packs.is_empty() {
+                sample = [String::from("My PvP pack")];
                 &sample[..]
             } else {
                 frame.packs
@@ -1104,7 +1124,11 @@ fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> 
     let icons = config.flag(mako_mods::POTION_STATUS, "icons");
     let mut y = 0.0;
     for line in list {
-        let Some(kind) = POTIONS.iter().find(|k| k.id == line.id) else {
+        let Some(kind) = usize::from(line.id)
+            .checked_sub(1)
+            .and_then(|idx| POTIONS.get(idx))
+            .filter(|k| k.id == line.id)
+        else {
             continue;
         };
         let x = if icons { 21.0 } else { 0.0 };
@@ -1339,6 +1363,18 @@ pub fn draw_scaled(
     let Some(size) = element_size(id, config, frame) else {
         return;
     };
+    draw_scaled_sized(ui, id, config, frame, rect, scale, size);
+}
+
+fn draw_scaled_sized(
+    ui: &mut Ui,
+    id: &str,
+    config: &ModConfig,
+    frame: &HudFrame,
+    rect: Rect,
+    scale: f32,
+    size: (f32, f32),
+) {
     let base = ui.scale();
     ui.set_scale(base * scale);
     paint(
@@ -1561,8 +1597,9 @@ pub fn draw_all(
 ) {
     layout(config, active, frame, (ui.size(), ui.scale()), scratch);
     for &(id, rect, scale) in scratch.iter() {
-        if !is_server_widget(id) {
-            draw_scaled(ui, id, config, frame, rect, scale);
+        if !is_server_widget(id) && scale > 0.0 {
+            let size = ((rect.w / scale).round(), (rect.h / scale).round());
+            draw_scaled_sized(ui, id, config, frame, rect, scale, size);
         }
     }
 }

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
 
 use reqwest::header::CONTENT_TYPE;
 use serde::Serialize;
@@ -48,6 +50,45 @@ pub struct Gpu {
 static CONSENT: OnceLock<Consent> = OnceLock::new();
 static GPU: OnceLock<Gpu> = OnceLock::new();
 static RUN: std::sync::Mutex<Option<Run>> = std::sync::Mutex::new(None);
+static HAS_RUN: AtomicBool = AtomicBool::new(false);
+static HEARTBEAT_STATE: AtomicU8 = AtomicU8::new(2);
+static HEARTBEAT_LAST_SECS: AtomicU64 = AtomicU64::new(0);
+static START_INSTANT: OnceLock<Instant> = OnceLock::new();
+static MARKER_WRITER: OnceLock<Sender<MarkerWrite>> = OnceLock::new();
+
+enum MarkerWrite {
+    Write(PathBuf, String),
+    Remove(PathBuf),
+}
+
+fn monotonic_secs() -> u64 {
+    START_INSTANT.get_or_init(Instant::now).elapsed().as_secs()
+}
+
+fn marker_writer() -> Option<&'static Sender<MarkerWrite>> {
+    if MARKER_WRITER.get().is_none() {
+        let (tx, rx) = mpsc::channel::<MarkerWrite>();
+        if std::thread::Builder::new()
+            .name("mako-telemetry-marker".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        MarkerWrite::Write(path, text) => {
+                            let _ = std::fs::write(path, text);
+                        }
+                        MarkerWrite::Remove(path) => {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                }
+            })
+            .is_ok()
+        {
+            let _ = MARKER_WRITER.set(tx);
+        }
+    }
+    MARKER_WRITER.get()
+}
 
 /// What the running marker says about this run, so a report after a hard crash can say how far the game got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -129,6 +170,18 @@ pub fn set_gpu(info: &wgpu::AdapterInfo) {
 
 /// Called every frame. Rewrites the running marker when the player enters or leaves a world, and every 30 seconds.
 pub fn heartbeat(in_game: bool) {
+    if !HAS_RUN.load(Ordering::Relaxed) {
+        return;
+    }
+    let state = u8::from(in_game);
+    let now_secs = monotonic_secs();
+    let prev = HEARTBEAT_STATE.load(Ordering::Relaxed);
+    let last = HEARTBEAT_LAST_SECS.load(Ordering::Relaxed);
+    if prev == state && now_secs.saturating_sub(last) < NOTE_EVERY.as_secs() {
+        return;
+    }
+    HEARTBEAT_STATE.store(state, Ordering::Relaxed);
+    HEARTBEAT_LAST_SECS.store(now_secs, Ordering::Relaxed);
     update_note(|note| note.in_game = in_game, false);
 }
 
@@ -139,14 +192,26 @@ fn update_note(change: impl FnOnce(&mut Note), force: bool) {
     let Some(run) = run.as_mut() else {
         return;
     };
-    let before = run.note.clone();
-    change(&mut run.note);
-    if !force && run.note == before && run.written.elapsed() < NOTE_EVERY {
+    let was_in_game = run.note.in_game;
+    let changed = if force {
+        change(&mut run.note);
+        true
+    } else {
+        change(&mut run.note);
+        run.note.in_game != was_in_game
+    };
+    if !force && !changed && run.written.elapsed() < NOTE_EVERY {
         return;
     }
     run.note.alive = unix_now();
     run.written = std::time::Instant::now();
-    let _ = std::fs::write(&run.marker, run.note.text());
+    let path = run.marker.clone();
+    let text = run.note.text();
+    if let Some(writer) = marker_writer() {
+        let _ = writer.send(MarkerWrite::Write(path, text));
+    } else {
+        let _ = std::fs::write(&path, text);
+    }
 }
 
 pub fn gpu() -> Gpu {
@@ -265,6 +330,9 @@ fn prepare(dir: &Path, consent: Consent) {
                     note,
                     written: std::time::Instant::now(),
                 });
+                HEARTBEAT_STATE.store(0, Ordering::Relaxed);
+                HEARTBEAT_LAST_SECS.store(monotonic_secs(), Ordering::Relaxed);
+                HAS_RUN.store(true, Ordering::Release);
             }
         } else {
             // No marker for a run without crash reports, so nothing about it is sent if reports are turned on
@@ -296,7 +364,11 @@ pub fn clean_exit(stats: &SessionStats, view: SessionView) {
         return;
     }
     end_run();
-    let _ = std::fs::remove_file(dir.join(MARKER));
+    let marker = dir.join(MARKER);
+    if let Some(writer) = MARKER_WRITER.get() {
+        let _ = writer.send(MarkerWrite::Remove(marker.clone()));
+    }
+    let _ = std::fs::remove_file(marker);
     if CONSENT.get().is_some_and(|consent| consent.daily_count) {
         add_played(&dir, &utc_day(unix_now()), stats.in_game as u64);
     }
@@ -320,11 +392,16 @@ pub fn record_panic(message: &str, location: &str, thread: &str, backtrace: &str
         &CrashBody::panic(message, location, thread, backtrace),
     );
     end_run();
-    let _ = std::fs::remove_file(dir.join(MARKER));
+    let marker = dir.join(MARKER);
+    if let Some(writer) = MARKER_WRITER.get() {
+        let _ = writer.send(MarkerWrite::Remove(marker.clone()));
+    }
+    let _ = std::fs::remove_file(marker);
 }
 
 /// Stops heartbeats from writing the marker again after it was removed.
 fn end_run() {
+    HAS_RUN.store(false, Ordering::Release);
     if let Ok(mut run) = RUN.lock() {
         *run = None;
     }

@@ -156,6 +156,7 @@ pub struct GpuCull {
     last_eye: Vec3,
     sort_now: bool,
     sorted_at: Instant,
+    sort_entries: Vec<[u32; 4]>,
     info: Vec<[u32; 8]>,
     hiz: Option<Hiz>,
     bind_group: Option<wgpu::BindGroup>,
@@ -396,6 +397,7 @@ impl GpuCull {
             last_eye: Vec3::NAN,
             sort_now: true,
             sorted_at: Instant::now(),
+            sort_entries: Vec::new(),
             info: Vec::new(),
             hiz: None,
             bind_group: None,
@@ -593,7 +595,6 @@ impl GpuCull {
                     (distance_key(mins[slot as usize], key_eye), slot)
                 });
             });
-        let mut entries: Vec<[u32; 4]> = Vec::new();
         for page in 0..self.lists.len() {
             if !std::mem::replace(&mut self.unsorted[page], false) {
                 continue;
@@ -606,12 +607,13 @@ impl GpuCull {
             if room == 0 {
                 continue;
             }
-            entries.clear();
-            entries.extend(list.iter().map(|&slot| [slot, 0, 0, 0]));
+            self.sort_entries.clear();
+            self.sort_entries
+                .extend(list.iter().map(|&slot| [slot, 0, 0, 0]));
             queue.write_buffer(
                 &self.entries,
                 u64::from(start) * ENTRY_BYTES,
-                bytemuck::cast_slice(&entries),
+                bytemuck::cast_slice(&self.sort_entries),
             );
         }
     }
@@ -841,7 +843,9 @@ impl GpuCull {
             }));
         }
         let chunk = |v: f32| (v / 16.0).floor() as i32;
-        let params = Params {
+        let want_stats = (self.frame + 1).is_multiple_of(STATS_EVERY);
+        let base_flags = u32::from(occlusion);
+        let mut params = Params {
             view_proj: view_proj.to_cols_array_2d(),
             planes,
             eye: [eye.x, eye.y, eye.z, 0.0],
@@ -851,7 +855,12 @@ impl GpuCull {
                 render_distance.map_or(-1, |d| i32::try_from(d).unwrap_or(i32::MAX)),
                 0,
             ],
-            hiz: [hiz.size.0, hiz.size.1, hiz.levels, u32::from(occlusion)],
+            hiz: [
+                hiz.size.0,
+                hiz.size.1,
+                hiz.levels,
+                base_flags | (u32::from(want_stats) << 1),
+            ],
             pages: [
                 pages,
                 self.page_cap,
@@ -861,6 +870,7 @@ impl GpuCull {
             levels: pack_level_sizes(&hiz.sizes),
         };
         uniforms.set(Slot::Cull, bytemuck::bytes_of(&params));
+        params.hiz[3] = base_flags;
         let key = (params, self.changes.load(Ordering::Relaxed));
         self.run = self.culled.is_none_or(|(p, c)| {
             c != key.1 || bytemuck::bytes_of(&p) != bytemuck::bytes_of(&params)

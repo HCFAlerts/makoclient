@@ -12,6 +12,7 @@ use crate::hud::HudInfo;
 
 pub const VERSION: &str = "Minecraft 1.8.9 (Mako Client)";
 pub const MEGABYTE: u64 = 1024 * 1024;
+#[cfg(target_os = "linux")]
 const PAGE_BYTES: u64 = 4096;
 const PLAYER_BOX: (f32, f32) = (0.6, 1.8);
 const SMALL_BOX: (f32, f32) = (0.5, 0.5);
@@ -206,11 +207,32 @@ fn total_ram() -> Option<u64> {
 }
 
 pub fn process_memory() -> Option<u64> {
-    let Ok(text) = std::fs::read_to_string("/proc/self/statm") else {
-        return mako_sysmem::process_memory();
-    };
-    let resident: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
-    Some(resident * PAGE_BYTES)
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static CACHE: Cell<Option<(Instant, Option<u64>)>> = const { Cell::new(None) };
+    }
+    CACHE.with(|cell| {
+        let now = Instant::now();
+        if let Some((at, value)) = cell.get()
+            && now.duration_since(at) < Duration::from_millis(250)
+        {
+            return value;
+        }
+        let value = read_process_memory();
+        cell.set(Some((now, value)));
+        value
+    })
+}
+
+fn read_process_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    if let Ok(text) = std::fs::read_to_string("/proc/self/statm") {
+        let resident: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
+        return Some(resident * PAGE_BYTES);
+    }
+    mako_sysmem::process_memory()
 }
 
 pub fn facing_name(yaw: f32) -> &'static str {

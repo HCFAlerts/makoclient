@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::quad_indices::{QUAD_WINDING, QuadIndices};
 use crate::queue_gate::GatedQueue;
 
 const ATLAS_SIZE: u32 = 1024;
@@ -22,6 +23,7 @@ const GLYPH_PADDING: u32 = 1;
 const GLYPH_COLUMNS: u32 = GUI_WIDTH / mako_assets::GLYPH_CELL;
 const GLYPH_SLOTS: u32 = GLYPH_COLUMNS * mako_assets::GUI_GLYPH_ROWS;
 const MAX_TEXT_PX: f32 = 256.0;
+const INITIAL_UI_QUADS: u32 = 4096;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
 const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
 const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
@@ -99,7 +101,6 @@ pub struct Ui {
     shelf_h: u32,
     dirty: Option<Dirty>,
     vertices: Vec<UiVertex>,
-    indices: Vec<u32>,
     model_split: Option<u32>,
     invert: std::ops::Range<u32>,
     scale: f32,
@@ -132,7 +133,6 @@ impl Ui {
             shelf_h: 0,
             dirty: None,
             vertices: Vec::new(),
-            indices: Vec::new(),
             model_split: None,
             invert: 0..0,
             scale: 1.0,
@@ -162,7 +162,6 @@ impl Ui {
 
     pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
         self.vertices.clear();
-        self.indices.clear();
         self.blurs = false;
         self.model_split = None;
         self.invert = 0..0;
@@ -223,7 +222,6 @@ impl Ui {
         let half = [length / 2.0 + radius, radius];
         let pad = 1.0;
         let center = ((ax + bx) / 2.0, (ay + by) / 2.0);
-        let base = self.vertices.len() as u32;
         for (lx, ly) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let local = [lx * (half[0] + pad), ly * (half[1] + pad)];
             self.vertices.push(UiVertex {
@@ -239,20 +237,27 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
+    }
+
+    pub fn quad_count(&self) -> usize {
+        self.vertices.len() / 4
+    }
+
+    pub fn index_count(&self) -> u32 {
+        (self.quad_count() * 6) as u32
     }
 
     pub fn begin_invert(&mut self) {
-        let at = self.indices.len() as u32;
+        let at = self.index_count();
         self.invert = at..at;
     }
 
     pub fn end_invert(&mut self) {
-        self.invert.end = self.indices.len() as u32;
+        self.invert.end = self.index_count();
     }
 
     pub fn split_for_models(&mut self) {
-        self.model_split = Some(self.indices.len() as u32);
+        self.model_split = Some(self.index_count());
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -335,7 +340,6 @@ impl Ui {
             (x - pad, y + h + pad),
         ];
         let center = (x + half[0], y + half[1]);
-        let base = self.vertices.len() as u32;
         for ((px, py), color) in corners.into_iter().zip(colors) {
             self.vertices.push(UiVertex {
                 pos: [px, py],
@@ -347,7 +351,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn blur_rect(&mut self, x: f32, y: f32, w: f32, h: f32, tint: Color, radius: f32) {
@@ -361,7 +364,6 @@ impl Ui {
         let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
         let pad = 1.0;
         let center = (x + half[0], y + half[1]);
-        let base = self.vertices.len() as u32;
         for (px, py) in [
             (x - pad, y - pad),
             (x + w + pad, y - pad),
@@ -378,7 +380,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, aspect: f32, tint: Color) {
@@ -406,7 +407,6 @@ impl Ui {
         let half = [w / 2.0, h / 2.0];
         let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
         let center = (x + half[0], y + half[1]);
-        let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
             (x + w, y, u1, v0),
@@ -423,7 +423,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4], tint: Color) {
@@ -457,7 +456,6 @@ impl Ui {
             (src[0] + src[2]) / gw,
             (src[1] + src[3]) / gh,
         );
-        let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
             (x + w, y, u1, v0),
@@ -474,7 +472,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn glyph_cell(
@@ -516,7 +513,6 @@ impl Ui {
             (slot / ICON_COLS * ICON_SIZE) as f32 / sh,
         );
         let (u1, v1) = (u0 + ICON_SIZE as f32 / sw, v0 + ICON_SIZE as f32 / sh);
-        let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
             (x + w, y, u1, v0),
@@ -533,7 +529,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -562,7 +557,6 @@ impl Ui {
             (slot / ICON_COLS * ICON_SIZE) as f32 / sh,
         );
         let (u1, v1) = (u0 + ICON_SIZE as f32 / sw, v0 + ICON_SIZE as f32 / sh);
-        let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
             (x + w, y, u1, v0),
@@ -579,7 +573,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn cape_face(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
@@ -593,7 +586,6 @@ impl Ui {
         let (u0, u1) = (0.5 / face_w, 1.0 - 0.5 / face_w);
         let top = f32::from(slot) * face_h;
         let (v0, v1) = ((top + 0.5) / sheet_h, (top + face_h - 0.5) / sheet_h);
-        let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
             (x + w, y, u1, v0),
@@ -610,7 +602,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4], tint: Color) {
@@ -620,7 +611,6 @@ impl Ui {
         let s = self.scale;
         let gw = GUI_WIDTH as f32;
         let gh = GUI_HEIGHT as f32;
-        let base = self.vertices.len() as u32;
         for (p, t) in pos.iter().zip(uv) {
             self.vertices.push(UiVertex {
                 pos: [(x + p[0]) * s, (y + p[1]) * s],
@@ -632,7 +622,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn glint_sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4]) {
@@ -648,7 +637,6 @@ impl Ui {
             (src[0] + src[2]) / gw,
             (src[1] + src[3]) / gh,
         );
-        let base = self.vertices.len() as u32;
         for (lx, ly, u, v) in [
             (0.0, 0.0, u0, v0),
             (w, 0.0, u1, v0),
@@ -665,14 +653,12 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn glint_quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4]) {
         let s = self.scale;
         let gw = GUI_WIDTH as f32;
         let gh = GUI_HEIGHT as f32;
-        let base = self.vertices.len() as u32;
         for (p, t) in pos.iter().zip(uv) {
             self.vertices.push(UiVertex {
                 pos: [(x + p[0]) * s, (y + p[1]) * s],
@@ -684,7 +670,6 @@ impl Ui {
                 clip: self.clip,
             });
         }
-        self.push_quad(base);
     }
 
     pub fn line_height(&self, size: f32) -> f32 {
@@ -744,7 +729,6 @@ impl Ui {
             if glyph.width > 0.0 {
                 let left = pen + glyph.xmin;
                 let top = baseline - glyph.height - glyph.ymin;
-                let base = self.vertices.len() as u32;
                 let [u0, v0, u1, v1] = glyph.uv;
                 for (px, py, u, v) in [
                     (left, top, u0, v0),
@@ -762,7 +746,6 @@ impl Ui {
                         clip: self.clip,
                     });
                 }
-                self.push_quad(base);
             }
             pen += glyph.advance;
         }
@@ -771,11 +754,6 @@ impl Ui {
 
     fn pixel_size(&self, size: f32) -> u16 {
         (size * self.scale).round().clamp(1.0, MAX_TEXT_PX) as u16
-    }
-
-    fn push_quad(&mut self, base: u32) {
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     fn glyph(&mut self, weight: Weight, px: u16, ch: char) -> Option<Glyph> {
@@ -854,10 +832,6 @@ impl Ui {
         self.shelf_h = 0;
         self.vertices
             .retain(|v| v.shape[1] < 0.5 || v.shape[1] > 1.5);
-        self.indices.clear();
-        for quad in 0..(self.vertices.len() / 4) as u32 {
-            self.push_quad(quad * 4);
-        }
         self.mark_dirty(0, ATLAS_SIZE);
     }
 
@@ -897,7 +871,7 @@ pub struct UiRenderer {
     atlas_view: wgpu::TextureView,
     gui: wgpu::Texture,
     vertices: Option<ArenaSlice>,
-    indices: Option<ArenaSlice>,
+    quad_indices: QuadIndices,
     gui_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     linear: wgpu::Sampler,
@@ -1192,6 +1166,8 @@ impl UiRenderer {
         let pipeline_in_depth_pass = make_pipeline(Some(depth_state()), premultiplied);
         let invert_pipeline = make_pipeline(None, invert);
         let invert_pipeline_in_depth_pass = make_pipeline(Some(depth_state()), invert);
+        let quad_indices =
+            QuadIndices::new(device, "ui quad indices", INITIAL_UI_QUADS, QUAD_WINDING);
         Self {
             pipeline,
             pipeline_in_depth_pass,
@@ -1204,7 +1180,7 @@ impl UiRenderer {
             atlas_view: view,
             gui,
             vertices: None,
-            indices: None,
+            quad_indices,
             gui_view,
             sampler,
             linear,
@@ -1537,6 +1513,7 @@ impl UiRenderer {
 
     pub fn prepare(
         &mut self,
+        device: &wgpu::Device,
         queue: &GatedQueue,
         uniforms: &mut FrameUniforms,
         arena: &mut FrameArena,
@@ -1600,13 +1577,14 @@ impl UiRenderer {
             );
         }
         self.vertices = None;
-        self.indices = None;
         if !ui.vertices.is_empty() {
             self.vertices = arena.upload(bytemuck::cast_slice(&ui.vertices));
-            self.indices = arena.upload(bytemuck::cast_slice(&ui.indices));
+            if self.vertices.is_some() {
+                self.quad_indices.ensure(device, ui.quad_count() as u32);
+            }
         }
-        self.index_count = if self.vertices.is_some() && self.indices.is_some() {
-            ui.indices.len() as u32
+        self.index_count = if self.vertices.is_some() {
+            ui.index_count()
         } else {
             0
         };
@@ -1677,11 +1655,14 @@ impl UiRenderer {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+        let Some(vertices) = &self.vertices else {
             return;
         };
         pass.set_vertex_buffer(0, vertices.slice());
-        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(
+            self.quad_indices.buffer().slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
         pass.draw_indexed(range, 0, 0..1);
     }
 }
@@ -1707,7 +1688,7 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(100, 100, 2.0);
         ui.glint_sprite(3.0, 4.0, 16.0, 16.0, [0.0, 0.0, 16.0, 16.0]);
-        assert_eq!(ui.indices.len(), 6);
+        assert_eq!(ui.index_count(), 6);
         assert!(ui.vertices.iter().all(|v| v.shape == [0.0, 6.0]));
         assert_eq!(ui.vertices[2].local, [16.0, 16.0]);
         assert_eq!(ui.vertices[2].pos, [38.0, 40.0]);
@@ -1796,7 +1777,7 @@ mod tests {
         assert_eq!(ui.size(), (1280.0, 720.0));
         let drawn = ui.text(10.0, 10.0, "Resume", 16.0, Weight::SemiBold, rgb(0xffffff));
         assert!((drawn - two).abs() < 1.0);
-        assert_eq!(ui.indices.len(), 6 * 6);
+        assert_eq!(ui.index_count(), 6 * 6);
     }
 
     #[test]
