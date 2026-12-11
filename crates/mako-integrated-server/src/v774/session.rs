@@ -3487,7 +3487,10 @@ mod tests {
 
     #[test]
     fn breaking_a_chest_drops_what_it_holds() {
-        let config = chest_config();
+        let config = ServerConfig {
+            game_mode: GameMode::Creative,
+            ..chest_config()
+        };
         let mut world = world();
         assert!(world.set_block(2, -61, 0, CHEST_BLOCK));
         let mut session = chest_session(&config, &mut world);
@@ -3496,7 +3499,8 @@ mod tests {
         rows[0] = stack(planks, 5);
         rows[26] = stack(planks, 7);
         config.chests.lock().unwrap().set((2, -61, 0), &rows);
-        let out = mine(&mut session, &mut world, pos(2, -61, 0), 1);
+        let out = dig(&mut session, &mut world, pos(2, -61, 0), 1);
+        assert_eq!(world.block(2, -61, 0), Some(AIR));
         let dropped: Vec<i32> = out.drops.iter().map(|drop| drop.stack.count).collect();
         assert!(dropped.contains(&5) && dropped.contains(&7), "{dropped:?}");
         assert!(config.chests.lock().unwrap().is_empty());
