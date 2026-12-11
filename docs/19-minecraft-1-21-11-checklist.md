@@ -18,11 +18,11 @@ First filled in on 2026-12-10 from main at #229.
 | 4. Entities | 97 % | 43 % |
 | 5. Inventory and items | 82 % | 45 % |
 | 6. HUD | 85 % | 50 % |
-| 7. Screens and menus | 63 % | 32 % |
+| 7. Screens and menus | 63 % | 55 % |
 | 8. Sound | 93 % | 43 % |
 | 9. Network and protocol | 88 % | 50 % |
 | 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **43 %** |
+| **All** | **83 %** | **46 %** |
 
 Update the score when a row changes.
 
@@ -154,13 +154,13 @@ Update the score when a row changes.
 | Direct connect | 🟡 | | |
 | Connecting, disconnected and kicked screens | 🟡 | | |
 | Death screen | ✅ | | |
-| Options: FOV, sensitivity, invert mouse, fullscreen | 🟡 | | |
-| Options: video settings list | ⬜ | | |
-| Options: skin customization | ⬜ | | |
-| Options: chat settings | ⬜ | | |
-| Options: language | ⬜ | | |
-| Options: controls (rebinding) | ⬜ | | |
-| Options: sound volumes | ⬜ | | |
+| Options: FOV, sensitivity, invert mouse, fullscreen | ✅ | | |
+| Options: video settings list (render distance, VSync, max framerate, brightness, GUI scale, smooth lighting, mipmaps, see-through leaves and particles take effect; the other entries are saved only) | 🟡 | | |
+| Options: skin customization (parts and main hand sent in Client Information) | ✅ | | |
+| Options: chat settings (visibility, opacity, background, width, heights, line spacing take effect; text size and delay are saved only) | 🟡 | | |
+| Options: language (menus, chat and Client Information follow it; item and creative tab names stay English) | 🟡 | | |
+| Options: controls (rebinding, toggle sneak and sprint, sprint window, invert X; debug binds are listed but F3 keys are fixed) | 🟡 | | |
+| Options: sound volumes | ✅ | | |
 | Resource packs | ⬜ | | |
 | Settings saved to `options.txt` | ✅ | | |
 
