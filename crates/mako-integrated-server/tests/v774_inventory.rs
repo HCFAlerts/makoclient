@@ -60,6 +60,7 @@ fn serve(saves: &SavesV774, folder: &str) -> TcpHost {
 
 fn interact(sender: &PlaySender, packet: InteractionPacket) {
     match packet {
+        InteractionPacket::Attack(packet) => sender.send(&packet).unwrap(),
         InteractionPacket::Swing(packet) => sender.send(&packet).unwrap(),
         InteractionPacket::Action(packet) => sender.send(&packet).unwrap(),
         InteractionPacket::UseItemOn(packet) => sender.send(&packet).unwrap(),
@@ -255,7 +256,7 @@ fn the_survival_inventory_loop_works_over_a_real_tcp_session() {
         .unwrap();
     let grass = DigBlock::new("minecraft:grass_block", None);
     let per_tick = destroy_progress(None, &grass, None, &DigState::default());
-    for packet in interactor.press_attack(Some(&hit), false, per_tick) {
+    for packet in interactor.press_attack(None, Some(&hit), false, false, per_tick) {
         interact(&sender, packet);
     }
     while interactor.digging().is_some() {

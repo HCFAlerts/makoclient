@@ -28,6 +28,7 @@ const CULL_BELOW: f32 = 1.0;
 const CULL_ABOVE: f32 = 3.0;
 const DISTANCE_MARGIN: f32 = 16.0;
 const MAX_LOADED_SKINS: usize = 256;
+const MAX_PARSED_SKINS: usize = 1024;
 
 pub const ALEX_TEXTURE: &str = "assets/minecraft/textures/entity/player/slim/alex.png";
 
@@ -236,12 +237,7 @@ impl EntityTextures {
         skin_ring_start() + index as u16
     }
 
-    pub fn skin_slot(&mut self, properties: &[ProfileProperty]) -> Option<u16> {
-        let textures = properties
-            .iter()
-            .find(|p| p.name == "textures")
-            .and_then(|p| parse_textures(&p.value))?;
-        let url = textures.skin_url.as_deref()?;
+    pub fn skin_slot(&mut self, url: &str) -> Option<u16> {
         let hash = texture_hash(url)?;
         self.frame = self.frame.wrapping_add(1);
         match self.states.get(hash) {
@@ -302,10 +298,51 @@ impl EntityTextures {
     }
 }
 
+/// A player's `textures` property, decoded once.
+struct ParsedSkin {
+    /// The property value this was decoded from.
+    value: String,
+    url: Option<String>,
+    model: SkinModel,
+}
+
+/// The decoded `textures` property of each player, so the base64 JSON is
+/// only parsed again when a Player Info update brings a different value.
+#[derive(Default)]
+struct SkinProperties {
+    parsed: FxHashMap<u128, ParsedSkin>,
+}
+
+impl SkinProperties {
+    fn get(&mut self, uuid: u128, properties: &[ProfileProperty]) -> Option<&ParsedSkin> {
+        let value = &properties.iter().find(|p| p.name == "textures")?.value;
+        let fresh = self
+            .parsed
+            .get(&uuid)
+            .is_some_and(|parsed| parsed.value == *value);
+        if !fresh {
+            if self.parsed.len() >= MAX_PARSED_SKINS {
+                self.parsed.clear();
+            }
+            let textures = parse_textures(value);
+            self.parsed.insert(
+                uuid,
+                ParsedSkin {
+                    value: value.clone(),
+                    model: textures.as_ref().map_or(SkinModel::Classic, |t| t.model),
+                    url: textures.and_then(|t| t.skin_url),
+                },
+            );
+        }
+        self.parsed.get(&uuid)
+    }
+}
+
 #[derive(Default)]
 pub struct EntitiesV774Client {
     pub motions: Motions,
     textures: EntityTextures,
+    skins: SkinProperties,
     dropped: DroppedItems,
     quads: Vec<mako_render::v774::MobQuad>,
 }
@@ -362,16 +399,14 @@ impl EntitiesV774Client {
     /// The texture cell and arm model of the local player's skin: the
     /// downloaded skin once it is ready, the default Steve or Alex until then.
     pub fn own_skin(&mut self, world: &World, uuid: u128) -> (u16, SkinModel) {
-        let properties = world
+        let parsed = world
             .players
             .get(uuid)
-            .map(|info| info.properties.as_slice());
-        let model = properties
-            .and_then(|props| props.iter().find(|p| p.name == "textures"))
-            .and_then(|p| parse_textures(&p.value))
-            .map(|textures| textures.model);
-        match properties.and_then(|props| self.textures.skin_slot(props)) {
-            Some(slot) => (slot, model.unwrap_or(SkinModel::Classic)),
+            .and_then(|info| self.skins.get(uuid, &info.properties));
+        let model = parsed.map_or(SkinModel::Classic, |p| p.model);
+        let url = parsed.and_then(|p| p.url.as_deref());
+        match url.and_then(|url| self.textures.skin_slot(url)) {
+            Some(slot) => (slot, model),
             None if default_slot(uuid) == alex_slot() => (alex_slot(), SkinModel::Slim),
             None => (steve_slot(), SkinModel::Classic),
         }
@@ -459,7 +494,9 @@ impl EntitiesV774Client {
                 let slot = world
                     .players
                     .get(entity.uuid)
-                    .and_then(|info| self.textures.skin_slot(&info.properties))
+                    .and_then(|info| self.skins.get(entity.uuid, &info.properties))
+                    .and_then(|parsed| parsed.url.as_deref())
+                    .and_then(|url| self.textures.skin_slot(url))
                     .unwrap_or_else(|| default_slot(entity.uuid));
                 (slot, [64, 64])
             } else {
@@ -784,5 +821,51 @@ mod tests {
         let world = World::new(mako_world_v774::Dimension::OVERWORLD);
         let bright = EntitiesV774Client::brightness(&world, Vec3::new(0.0, 64.0, 0.0));
         assert_eq!(bright, 1.0);
+    }
+
+    fn textures_property(json: &str) -> Vec<ProfileProperty> {
+        use base64::Engine;
+        vec![ProfileProperty {
+            name: "textures".into(),
+            value: base64::engine::general_purpose::STANDARD.encode(json),
+            signature: None,
+        }]
+    }
+
+    #[test]
+    fn skin_properties_are_decoded_once_and_again_when_they_change() {
+        let mut skins = SkinProperties::default();
+        let classic = textures_property(
+            r#"{"textures":{"SKIN":{"url":"http://textures.minecraft.net/texture/aa11"}}}"#,
+        );
+        let parsed = skins.get(5, &classic).expect("decoded");
+        assert_eq!(
+            parsed.url.as_deref(),
+            Some("http://textures.minecraft.net/texture/aa11")
+        );
+        assert_eq!(parsed.model, SkinModel::Classic);
+        // A stale entry would keep the old url: the cache must follow the value.
+        let slim = textures_property(
+            r#"{"textures":{"SKIN":{"url":"http://textures.minecraft.net/texture/bb22","metadata":{"model":"slim"}}}}"#,
+        );
+        let parsed = skins.get(5, &slim).expect("decoded");
+        assert_eq!(
+            parsed.url.as_deref(),
+            Some("http://textures.minecraft.net/texture/bb22")
+        );
+        assert_eq!(parsed.model, SkinModel::Slim);
+        assert_eq!(skins.parsed.len(), 1);
+        let again = skins.get(5, &slim).expect("cached");
+        assert_eq!(again.model, SkinModel::Slim);
+        assert!(skins.get(6, &[]).is_none(), "no textures property");
+        let broken = vec![ProfileProperty {
+            name: "textures".into(),
+            value: "not base64".into(),
+            signature: None,
+        }];
+        let parsed = skins
+            .get(7, &broken)
+            .expect("kept so it is not parsed again");
+        assert_eq!(parsed.url, None);
     }
 }

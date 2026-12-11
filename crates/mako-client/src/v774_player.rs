@@ -4,8 +4,9 @@ use std::sync::Arc;
 use glam::DVec3;
 use mako_physics_v774::dig::{self, DigBlock, DigState};
 use mako_physics_v774::{
-    BlockHit, BlockKind, CollisionWorld, Input, InteractionPacket, Interactor, MovePacket, Player,
-    WorldCollider, movement_flags, raycast_block, view_vector,
+    BlockHit, BlockKind, CollisionWorld, EntityHit, Input, InteractionPacket, Interactor,
+    MovePacket, PickTarget, Player, WorldCollider, attack_knocks_back, movement_flags, pick_entity,
+    raycast_block, view_vector,
 };
 use mako_protocol::v774::PlaySender;
 use mako_protocol::v774::entities::clientbound::{
@@ -21,6 +22,7 @@ use mako_protocol::v774::play::serverbound::{
     ClientCommand, ClientTickEnd, MovePlayerPosRot, PlayerAbilities, PlayerInput,
 };
 use mako_protocol::v774::session::PlayEvent;
+use mako_protocol::v774::slot::Slot;
 use mako_world_v774::{
     AttributeInstance, ItemRegistry, RegistryLookups, ReportNames, Tool,
     player_inventory_slot_to_menu_index,
@@ -80,6 +82,7 @@ impl Outgoing {
             Self::Move(MovePacket::StatusOnly(packet)) => sender.send(packet),
             Self::Abilities(packet) => sender.send(packet),
             Self::TickEnd(packet) => sender.send(packet),
+            Self::Interact(InteractionPacket::Attack(packet)) => sender.send(packet),
             Self::Interact(InteractionPacket::Swing(packet)) => sender.send(packet),
             Self::Interact(InteractionPacket::Action(packet)) => sender.send(packet),
             Self::Interact(InteractionPacket::UseItemOn(packet)) => sender.send(packet),
@@ -210,6 +213,8 @@ pub struct LocalPlayer {
     jump_was_down: bool,
     interactor: Interactor,
     attack_held: bool,
+    /// The main-hand stack at the end of the last tick. A change restarts the attack charge.
+    held: Slot,
     vitals: VitalSigns,
     xp_progress: f32,
     xp_level: i32,
@@ -241,6 +246,7 @@ impl LocalPlayer {
             jump_was_down: false,
             interactor: Interactor::new(),
             attack_held: false,
+            held: Slot::empty(),
             vitals: VitalSigns::default(),
             xp_progress: 0.0,
             xp_level: 0,
@@ -603,6 +609,22 @@ impl LocalPlayer {
         )
     }
 
+    /// Restarts the attack charge when the main-hand stack changed since the last tick, as
+    /// vanilla does after its charge counter goes up. Clones only on a change.
+    fn track_held_item(&mut self, world: &impl CollisionWorld) {
+        let Some(view) = world.dig_world() else {
+            return;
+        };
+        let current = player_inventory_slot_to_menu_index(i32::from(self.selected_slot()))
+            .and_then(|menu| view.world.inventory.player_slots.get(menu));
+        let empty = Slot::empty();
+        let current = current.unwrap_or(&empty);
+        if *current != self.held {
+            self.held = current.clone();
+            self.interactor.reset_attack();
+        }
+    }
+
     fn held_tool<'a>(&'a self, view: &WorldCollider<'a>) -> Option<&'a Tool> {
         let menu = player_inventory_slot_to_menu_index(i32::from(self.selected_slot()))?;
         let held = view.world.inventory.player_slots.get(menu)?;
@@ -664,7 +686,13 @@ impl LocalPlayer {
         out.extend(packets.into_iter().map(Outgoing::Interact));
     }
 
-    pub fn press_attack(&mut self, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
+    /// A click of the attack key. `targets` are the entities the crosshair may pick.
+    pub fn press_attack(
+        &mut self,
+        world: &impl CollisionWorld,
+        targets: impl IntoIterator<Item = PickTarget>,
+        out: &mut Vec<Outgoing>,
+    ) {
         if self.dead {
             return;
         }
@@ -673,11 +701,62 @@ impl LocalPlayer {
             return;
         }
         let hit = self.crosshair_hit(world);
-        let speed = self.dig_speed(world, hit.as_ref());
-        let packets =
-            self.interactor
-                .press_attack(hit.as_ref(), self.player.abilities.instabuild, speed);
+        let entity = self.crosshair_entity(hit.as_ref(), targets);
+        let speed = if entity.is_some() {
+            0.0
+        } else {
+            self.dig_speed(world, hit.as_ref())
+        };
+        let strength = self.interactor.attack_strength(0.5);
+        let packets = self.interactor.press_attack(
+            entity,
+            hit.as_ref(),
+            self.player.crouching,
+            self.player.abilities.instabuild,
+            speed,
+        );
+        if entity.is_some()
+            && attack_knocks_back(
+                self.player.attributes.attack_knockback,
+                self.player.sprinting,
+                strength,
+            )
+        {
+            self.player.slow_after_hit();
+        }
         self.interact(packets, out);
+    }
+
+    fn eye_array(&self) -> [f64; 3] {
+        [
+            self.player.position[0],
+            self.player.position[1] + f64::from(self.player.eye_height()),
+            self.player.position[2],
+        ]
+    }
+
+    /// The entity under the crosshair: nearer than the block under it and within the
+    /// entity interaction range. The own player is never a target.
+    fn crosshair_entity(
+        &self,
+        block: Option<&BlockHit>,
+        targets: impl IntoIterator<Item = PickTarget>,
+    ) -> Option<EntityHit> {
+        let eye = self.eye_array();
+        let block_distance = block.map(|hit| {
+            let dx = hit.hit[0] - eye[0];
+            let dy = hit.hit[1] - eye[1];
+            let dz = hit.hit[2] - eye[2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        });
+        let own = self.entity_id;
+        pick_entity(
+            eye,
+            view_vector(self.player.yaw, self.player.pitch),
+            self.player.attributes.entity_interaction_range,
+            block_distance,
+            targets.into_iter().filter(|target| target.id != own),
+        )
     }
 
     pub fn release_attack(&mut self, out: &mut Vec<Outgoing>) {
@@ -740,6 +819,10 @@ impl LocalPlayer {
         self.previous = self.player.position;
         self.update_flight(input, out);
         let tick = self.player.tick(input, world);
+        self.interactor.tick_attack();
+        self.track_held_item(world);
+        self.interactor
+            .set_attack_speed(self.player.attributes.attack_speed);
         if let Some(packet) = tick.input_packet {
             out.push(Outgoing::Input(packet));
         }
@@ -1088,7 +1171,7 @@ mod tests {
         let mut local = looking_down();
         local.apply_abilities(ABILITY_INSTABUILD, 0.05, 0.1);
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         let packets = interactions(&out);
         assert_eq!(packets.len(), 3);
         assert!(matches!(packets[0], InteractionPacket::Swing(_)));
@@ -1110,7 +1193,7 @@ mod tests {
     fn survival_digs_while_held_and_cancels_on_release() {
         let mut local = looking_down();
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         let packets = interactions(&out);
         assert_eq!(packets.len(), 2);
         assert!(matches!(packets[0], InteractionPacket::Swing(_)));
@@ -1150,7 +1233,7 @@ mod tests {
 
     fn dig_until_stop(local: &mut LocalPlayer) -> u32 {
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         for tick in 1..1000 {
             out.clear();
             local.tick(Input::default(), &world(), &mut out);
@@ -1168,7 +1251,7 @@ mod tests {
     fn survival_digging_finishes_with_stop_and_reports_progress() {
         let mut local = settled();
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         assert_eq!(
             local.dig_progress(),
             Some((BlockPos { x: 0, y: 63, z: 0 }, 0.0))
@@ -1605,7 +1688,7 @@ mod tests {
     fn death_interrupts_digging_without_a_cancel_packet() {
         let mut local = looking_down();
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         assert_eq!(interactions(&out).len(), 2);
         out.clear();
         assert!(!local.is_dead());
@@ -1624,7 +1707,7 @@ mod tests {
         let mut local = looking_down();
         dead(&mut local);
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         local.press_use(&world(), &mut out);
         local.select_slot(3, &mut out);
         assert!(out.is_empty());
@@ -1660,7 +1743,7 @@ mod tests {
         });
         assert!(!local.is_dead());
         let mut out = Vec::new();
-        local.press_attack(&world(), &mut out);
+        local.press_attack(&world(), std::iter::empty(), &mut out);
         assert_eq!(interactions(&out).len(), 2);
     }
 }
