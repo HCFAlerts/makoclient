@@ -12,7 +12,7 @@ First filled in on 2026-12-10 from main at #229.
 
 | Area | 1.8.9 | 1.21.11 |
 | --- | --- | --- |
-| 1. Movement and physics | 96 % | 38 % |
+| 1. Movement and physics | 96 % | 44 % |
 | 2. Combat | 86 % | 44 % |
 | 3. World and blocks | 65 % | 58 % |
 | 4. Entities | 97 % | 46 % |
@@ -22,7 +22,7 @@ First filled in on 2026-12-10 from main at #229.
 | 8. Sound | 93 % | 43 % |
 | 9. Network and protocol | 88 % | 50 % |
 | 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **49 %** |
+| **All** | **83 %** | **50 %** |
 
 Update the score when a row changes.
 
@@ -35,11 +35,11 @@ Update the score when a row changes.
 | Stairs, slabs, snow, fences (step-up, collision) | 🟡 | | |
 | Knockback received (standing, sprinting, sneaking); explosions not yet | 🟡 | trace (`knockback_*`) | |
 | Movement and Player Command packets (sprint action ids not checked) | 🟡 | | |
-| Potion effects on movement (speed, slowness, jump boost, levitation, slow falling) | ⬜ | | |
+| Potion effects on movement (speed, slowness, jump boost, levitation, slow falling, blindness); effect and attribute arrival delays | ✅ | trace (`1.21.11-effects`, 14 scenarios) | |
 | Using an item while moving (eat, drink, bow, crossbow, shield, spyglass, trident): `use_effects` slowdown, no sprint start while using (a running sprint goes on) | ✅ | trace (`1.21.11-use`, 16 scenarios) | |
 | Sprint-hit slowdown and sprint reset | ✅ | trace (`sprint_hit*`, `walk_hit`) | |
 | Creative flying | 🟡 | | |
-| Attributes (movement speed, step height, gravity, scale) from Update Attributes | 🟡 | | |
+| Attributes from Update Attributes reach the physics (movement speed without the server's sprint modifier, gravity, jump strength, step height, attack speed, ranges, safe fall); `scale` does not resize the hitbox yet | 🟡 | trace (`speed_added_while_walking`) | |
 | Fall distance and damage hand-off | 🟡 | | |
 | Riding (boats, minecarts, horses) | ⬜ | | |
 | Entity pushing (walking into players and mobs) | ⬜ | | |
