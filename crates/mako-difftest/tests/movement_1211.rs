@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 use mako_physics_v774::{
     Aabb, BlockKind, BlockPhysics, CollisionWorld, Input, InteractionPacket, Interactor, ItemUser,
-    MovePacket, PickTarget, Player, Pose, SentState, TickOutput, UseAction, UseContext,
-    UseEffects, UseKey, attack_knocks_back,
-    movement_flags, pick_entity, raycast_block, view_vector,
+    MovePacket, PickTarget, Player, Pose, SentState, TickOutput, UseAction, UseContext, UseEffects,
+    UseKey, attack_knocks_back, movement_flags, pick_entity, raycast_block, view_vector,
 };
 use serde_json::Value;
 

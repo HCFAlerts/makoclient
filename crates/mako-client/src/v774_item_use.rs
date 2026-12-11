@@ -176,7 +176,9 @@ mod tests {
     fn reads_the_items_report_components() {
         let beef = default_use(
             "minecraft:cooked_beef",
-            &components(json!({"minecraft:consumable": {}, "minecraft:food": {"nutrition": 8}, "minecraft:use_effects": {}})),
+            &components(
+                json!({"minecraft:consumable": {}, "minecraft:food": {"nutrition": 8}, "minecraft:use_effects": {}}),
+            ),
         );
         assert_eq!(
             beef.action,
@@ -188,7 +190,9 @@ mod tests {
         assert_eq!(beef.effects, UseEffects::DEFAULT);
         let apple = default_use(
             "minecraft:golden_apple",
-            &components(json!({"minecraft:consumable": {}, "minecraft:food": {"can_always_eat": true}})),
+            &components(
+                json!({"minecraft:consumable": {}, "minecraft:food": {"can_always_eat": true}}),
+            ),
         );
         assert_eq!(
             apple.action,
@@ -199,7 +203,9 @@ mod tests {
         );
         let spear = default_use(
             "minecraft:iron_spear",
-            &components(json!({"minecraft:kinetic_weapon": {}, "minecraft:use_effects": {"can_sprint": true, "speed_multiplier": 1.0}})),
+            &components(
+                json!({"minecraft:kinetic_weapon": {}, "minecraft:use_effects": {"can_sprint": true, "speed_multiplier": 1.0}}),
+            ),
         );
         assert_eq!(spear.action, UseAction::Hold);
         assert!(spear.effects.can_sprint);

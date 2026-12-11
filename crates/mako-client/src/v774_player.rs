@@ -4,8 +4,8 @@ use std::sync::Arc;
 use glam::DVec3;
 use mako_physics_v774::dig::{self, DigBlock, DigState};
 use mako_physics_v774::{
-    BlockHit, BlockKind, CollisionWorld, EntityHit, Input, InteractionPacket, Interactor,
-    ItemUser, MovePacket, PickTarget, Player, UseAction, UseContext, UseKey, WorldCollider,
+    BlockHit, BlockKind, CollisionWorld, EntityHit, Input, InteractionPacket, Interactor, ItemUser,
+    MovePacket, PickTarget, Player, UseAction, UseContext, UseKey, WorldCollider,
     attack_knocks_back, movement_flags, pick_entity, raycast_block, view_vector,
 };
 use mako_protocol::v774::PlaySender;
