@@ -111,19 +111,32 @@ pub fn draw(ui: &mut Ui, x: f32, y: f32, model: SkinModel, slot: Option<u16>) {
 }
 
 pub fn draw_sized(ui: &mut Ui, x: f32, y: f32, size: f32, model: SkinModel, slot: Option<u16>) {
+    draw_sized_rounded(ui, x, y, size, model, slot, 0.0);
+}
+
+pub fn draw_sized_rounded(
+    ui: &mut Ui,
+    x: f32,
+    y: f32,
+    size: f32,
+    model: SkinModel,
+    slot: Option<u16>,
+    radius: f32,
+) {
     let (u, v) = slot
         .and_then(slot_origin)
         .unwrap_or(cell_origin(match model {
             SkinModel::Classic => STEVE_CELL,
             SkinModel::Slim => ALEX_CELL,
         }));
-    ui.sprite(
+    ui.rounded_sprite(
         x,
         y,
         size,
         size,
         [u as f32, v as f32, HEAD_SIZE as f32, HEAD_SIZE as f32],
         rgb(0xffffff),
+        radius,
     );
 }
 

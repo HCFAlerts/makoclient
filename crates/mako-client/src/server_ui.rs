@@ -188,6 +188,7 @@ impl ServerUi {
     }
 
     pub fn set_style(&mut self, style: UiStyle) {
+        self.tab.heads = style.tab.heads;
         self.style = style;
     }
 
