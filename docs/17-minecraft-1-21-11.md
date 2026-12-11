@@ -4,6 +4,8 @@ Status: 2026-11-20. Slices 1–5, 7a (`mako-assets` version/report/JSON language
 
 ## Status on main (2026-12-10)
 
+Item-by-item status and a score next to 1.8.9: [19-minecraft-1-21-11-checklist.md](19-minecraft-1-21-11-checklist.md).
+
 1.8.9 is released, so 1.21.11 work resumes. The windowed 1.21.11 game runs singleplayer and joins servers; it is only offered in Dev builds of the launcher.
 
 | Area | On main | Missing |

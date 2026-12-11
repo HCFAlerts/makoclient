@@ -4,8 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mako_physics_v774::{
-    BlockKind, BlockPhysics, CollisionWorld, Input, MovePacket, Player, Pose, SentState,
-    TickOutput, movement_flags,
+    Aabb, BlockKind, BlockPhysics, CollisionWorld, Input, InteractionPacket, Interactor,
+    MovePacket, PickTarget, Player, Pose, SentState, TickOutput, attack_knocks_back,
+    movement_flags, pick_entity, raycast_block, view_vector,
 };
 use serde_json::Value;
 
@@ -13,10 +14,11 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const TRACE_HINT: &str = "record it with tools/oracle-1211 (see docs/17-minecraft-1-21-11.md)";
 
-fn dir(kind: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(kind)
-        .join("1.21.11")
+/// Scenario sets replayed here: movement, and combat (attack clicks, slot changes, knockback).
+const SETS: [&str; 2] = ["1.21.11", "1.21.11-combat"];
+
+fn dir(kind: &str, set: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(kind).join(set)
 }
 
 fn int(v: &Value) -> Result<i32> {
@@ -132,6 +134,10 @@ struct Step {
     input: Input,
     yaw: Option<f32>,
     pitch: Option<f32>,
+    /// An attack click on the first tick of the step (`L` held or `C`).
+    click: bool,
+    slot: Option<i16>,
+    velocity: Option<[f64; 3]>,
 }
 
 fn steps(scenario: &Value) -> Result<Vec<Step>> {
@@ -155,6 +161,12 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
                 },
                 yaw: s.get("yaw").map(num).transpose()?.map(|v| v as f32),
                 pitch: s.get("pitch").map(num).transpose()?.map(|v| v as f32),
+                click: keys.contains('L') || keys.contains('C'),
+                slot: s.get("slot").map(int).transpose()?.map(|v| v as i16),
+                velocity: match s.get("velocity").and_then(Value::as_array) {
+                    Some(v) => Some([num(&v[0])?, num(&v[1])?, num(&v[2])?]),
+                    None => None,
+                },
             })
         })
         .collect()
@@ -243,6 +255,12 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
                 flags()?
             )),
             "ground" => list.push(format!("ground {}", flags()?)),
+            "use_entity" => list.push(format!(
+                "use_entity {}",
+                p["sneak"].as_bool().ok_or("sneak")?
+            )),
+            "swing" => list.push("swing".to_string()),
+            "held_item" => list.push("held_item".to_string()),
             _ => {}
         }
     }
@@ -253,6 +271,7 @@ fn compare_tick(
     player: &Player,
     out: &TickOutput,
     input: Input,
+    combat: &Combat,
     expected: &Value,
 ) -> Result<Vec<String>> {
     let mut diffs = Vec::new();
@@ -320,7 +339,18 @@ fn compare_tick(
             ));
         }
     }
-    let (ours, theirs) = (rust_packets(out), java_packets(expected)?);
+    let strength = combat.interactor.attack_strength(0.5).to_bits();
+    let theirs_strength = hex32(&expected["attack_progress"])?;
+    if strength != theirs_strength {
+        diffs.push(format!(
+            "attack_progress: ours {} vs vanilla {}",
+            f32::from_bits(strength),
+            f32::from_bits(theirs_strength)
+        ));
+    }
+    let mut ours = combat.sent.clone();
+    ours.extend(rust_packets(out));
+    let theirs = java_packets(expected)?;
     if ours != theirs {
         diffs.push(format!("packets: ours {ours:?} vs vanilla {theirs:?}"));
     }
@@ -361,10 +391,173 @@ fn build_player(initial: &Value) -> Result<Player> {
     Ok(player)
 }
 
-fn replay(path: &Path) -> Result<Vec<String>> {
+/// Ticks between a held item change and the server's attack speed update reaching the
+/// client in the oracle's integrated server (`cd_sword_swap`).
+const ATTACK_SPEED_DELAY: usize = 3;
+
+/// Attack speed of the held item for the items the scenarios use: the player's base 4.0 plus
+/// the item's modifier (Minecraft Wiki values). The modifier is a float widened to a double,
+/// so a sword is 4.0 + (-2.4f) = 1.5999999046, not 1.6; the traces pin those bits.
+fn item_attack_speed(item: Option<&str>) -> f64 {
+    let modifier: f32 = match item.map(|i| i.strip_prefix("minecraft:").unwrap_or(i)) {
+        Some(name) if name.ends_with("_sword") => -2.4,
+        Some("iron_axe") => -3.1,
+        _ => 0.0,
+    };
+    4.0 + f64::from(modifier)
+}
+
+/// Attack state a scenario drives next to the movement physics.
+struct Combat {
+    interactor: Interactor,
+    targets: Vec<PickTarget>,
+    hotbar: HashMap<i16, String>,
+    held: Option<String>,
+    /// Attack speeds waiting for the server round trip: (tick it applies, speed).
+    pending_speed: Vec<(usize, f64)>,
+    /// Interaction packets sent this tick, in order.
+    sent: Vec<String>,
+}
+
+impl Combat {
+    fn from_scenario(scenario: &Value) -> Result<Self> {
+        let mut targets = Vec::new();
+        for (i, e) in scenario["entities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let name = match e["type"].as_str().ok_or("entity type")? {
+                "player" => "minecraft:player",
+                _ => e["name"].as_str().ok_or("entity name")?,
+            };
+            let size = mako_world_v774::sizes::entity_size(name)
+                .ok_or_else(|| format!("no size for {name}"))?;
+            targets.push(PickTarget {
+                id: 1000 + i as i32,
+                bounds: Aabb::from_feet(
+                    num(&e["x"])?,
+                    num(&e["y"])?,
+                    num(&e["z"])?,
+                    size.width,
+                    size.height,
+                ),
+            });
+        }
+        let mut hotbar = HashMap::new();
+        for stack in scenario["hotbar"].as_array().into_iter().flatten() {
+            hotbar.insert(
+                int(&stack["slot"])? as i16,
+                stack["item"].as_str().ok_or("item")?.to_string(),
+            );
+        }
+        let selected = scenario.get("selected").map(int).transpose()?.unwrap_or(0) as i16;
+        let mut interactor = Interactor::new();
+        let _ = interactor.select_slot(selected);
+        let held = hotbar.get(&selected).cloned();
+        interactor.set_attack_speed(item_attack_speed(held.as_deref()));
+        Ok(Self {
+            interactor,
+            targets,
+            hotbar,
+            held,
+            pending_speed: Vec::new(),
+            sent: Vec::new(),
+        })
+    }
+
+    /// Key handling at the start of a tick, before the player moves (vanilla order).
+    fn before_tick(&mut self, step: &Step, first: bool, player: &mut Player, world: &GridWorld) {
+        self.sent.clear();
+        if !first {
+            return;
+        }
+        if let Some(slot) = step.slot
+            && self.interactor.select_slot(slot).is_some()
+        {
+            self.sent.push("held_item".to_string());
+        }
+        if !step.click {
+            return;
+        }
+        let eye = [
+            player.position[0],
+            player.position[1] + f64::from(player.eye_height()),
+            player.position[2],
+        ];
+        let look = view_vector(player.yaw, player.pitch);
+        let block = raycast_block(world, eye, look, player.attributes.block_interaction_range);
+        let block_distance = block.as_ref().map(|hit| {
+            let d = [
+                hit.hit[0] - eye[0],
+                hit.hit[1] - eye[1],
+                hit.hit[2] - eye[2],
+            ];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        });
+        let entity = pick_entity(
+            eye,
+            look,
+            player.attributes.entity_interaction_range,
+            block_distance,
+            self.targets.iter().copied(),
+        );
+        let strength = self.interactor.attack_strength(0.5);
+        let packets = self.interactor.press_attack(
+            entity,
+            block.as_ref(),
+            step.input.shift,
+            player.abilities.instabuild,
+            0.0,
+        );
+        for packet in packets {
+            match packet {
+                InteractionPacket::Attack(p) => {
+                    self.sent.push(format!("use_entity {}", p.sneaking))
+                }
+                InteractionPacket::Swing(_) => self.sent.push("swing".to_string()),
+                _ => {}
+            }
+        }
+        if entity.is_some()
+            && attack_knocks_back(
+                player.attributes.attack_knockback,
+                player.sprinting,
+                strength,
+            )
+        {
+            player.slow_after_hit();
+        }
+    }
+
+    /// The charge counter after the player tick, the held item check and the delayed
+    /// attack speed from the server.
+    fn after_tick(&mut self, tick: usize) {
+        self.interactor.tick_attack();
+        let held = self.hotbar.get(&self.interactor.selected_slot()).cloned();
+        if held != self.held {
+            self.held = held;
+            self.interactor.reset_attack();
+            self.pending_speed.push((
+                tick + ATTACK_SPEED_DELAY,
+                item_attack_speed(self.held.as_deref()),
+            ));
+        }
+        while let Some(&(at, speed)) = self.pending_speed.first() {
+            if at > tick {
+                break;
+            }
+            self.interactor.set_attack_speed(speed);
+            self.pending_speed.remove(0);
+        }
+    }
+}
+
+fn replay(path: &Path, set: &str) -> Result<Vec<String>> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
     let name = scenario["name"].as_str().ok_or("name")?;
-    let trace_path = dir("traces").join(format!("{name}.json"));
+    let trace_path = dir("traces", set).join(format!("{name}.json"));
     let trace: Value = serde_json::from_str(
         &fs::read_to_string(&trace_path)
             .map_err(|e| format!("missing trace {} ({e}); {TRACE_HINT}", trace_path.display()))?,
@@ -373,21 +566,35 @@ fn replay(path: &Path) -> Result<Vec<String>> {
     let (initial, recorded) = ticks.split_first().ok_or("empty trace")?;
     let world = GridWorld::from_scenario(&scenario)?;
     let mut player = build_player(initial)?;
+    if scenario["creative"].as_bool().unwrap_or(false) {
+        // The server's creative mode attribute modifiers: +0.5 block and +2 entity range.
+        player.abilities.instabuild = true;
+        player.attributes.block_interaction_range = 5.0;
+        player.attributes.entity_interaction_range = 5.0;
+    }
+    let mut combat = Combat::from_scenario(&scenario)?;
     let mut expected = recorded.iter();
     let mut tick = 0usize;
     for step in steps(&scenario)? {
-        for _ in 0..step.ticks {
+        for n in 0..step.ticks {
             if let Some(yaw) = step.yaw {
                 player.yaw = yaw;
             }
             if let Some(pitch) = step.pitch {
                 player.pitch = pitch;
             }
+            if n == 0
+                && let Some(v) = step.velocity
+            {
+                player.velocity = v;
+            }
+            combat.before_tick(&step, n == 0, &mut player, &world);
             let out = player.tick(step.input, &world);
+            combat.after_tick(tick);
             let want = expected
                 .next()
                 .ok_or_else(|| format!("{name}: trace has fewer ticks than the scenario"))?;
-            let diffs = compare_tick(&player, &out, step.input, want)?;
+            let diffs = compare_tick(&player, &out, step.input, &combat, want)?;
             if let Some(first) = diffs.first() {
                 return Ok(vec![format!("{name} tick {tick}: {first}")]);
             }
@@ -400,8 +607,8 @@ fn replay(path: &Path) -> Result<Vec<String>> {
     Ok(Vec::new())
 }
 
-fn scenario_paths() -> Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir("scenarios"))?
+fn scenario_paths(set: &str) -> Result<Vec<PathBuf>> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir("scenarios", set))?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
     paths.retain(|p| p.extension().is_some_and(|e| e == "json"));
@@ -411,35 +618,37 @@ fn scenario_paths() -> Result<Vec<PathBuf>> {
 
 #[test]
 fn scenarios_are_well_formed_and_run_on_the_rust_player() -> Result {
-    let paths = scenario_paths()?;
-    assert!(!paths.is_empty());
-    for path in paths {
-        let scenario: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
-        let name = scenario["name"].as_str().ok_or("name")?;
-        let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("stem")?;
-        assert!(stem.ends_with(name), "{stem} must end with its name {name}");
-        let world = GridWorld::from_scenario(&scenario)?;
-        let start = &scenario["start"];
-        let mut player = Player::new(
-            num(&start["x"])?,
-            num(&start["y"])?,
-            num(&start["z"])?,
-            num(&start["yaw"])? as f32,
-            num(&start["pitch"])? as f32,
-        );
-        for step in steps(&scenario)? {
-            for _ in 0..step.ticks {
-                if let Some(yaw) = step.yaw {
-                    player.yaw = yaw;
+    for set in SETS {
+        let paths = scenario_paths(set)?;
+        assert!(!paths.is_empty());
+        for path in paths {
+            let scenario: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+            let name = scenario["name"].as_str().ok_or("name")?;
+            let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("stem")?;
+            assert!(stem.ends_with(name), "{stem} must end with its name {name}");
+            let world = GridWorld::from_scenario(&scenario)?;
+            let start = &scenario["start"];
+            let mut player = Player::new(
+                num(&start["x"])?,
+                num(&start["y"])?,
+                num(&start["z"])?,
+                num(&start["yaw"])? as f32,
+                num(&start["pitch"])? as f32,
+            );
+            for step in steps(&scenario)? {
+                for _ in 0..step.ticks {
+                    if let Some(yaw) = step.yaw {
+                        player.yaw = yaw;
+                    }
+                    if let Some(pitch) = step.pitch {
+                        player.pitch = pitch;
+                    }
+                    player.tick(step.input, &world);
+                    assert!(
+                        player.position.iter().all(|v| v.is_finite()),
+                        "{name}: position left the finite range"
+                    );
                 }
-                if let Some(pitch) = step.pitch {
-                    player.pitch = pitch;
-                }
-                player.tick(step.input, &world);
-                assert!(
-                    player.position.iter().all(|v| v.is_finite()),
-                    "{name}: position left the finite range"
-                );
             }
         }
     }
@@ -449,11 +658,13 @@ fn scenarios_are_well_formed_and_run_on_the_rust_player() -> Result {
 #[test]
 fn movement_matches_vanilla_1_21_11_tick_for_tick() -> Result {
     let mut failures = Vec::new();
-    for path in scenario_paths()? {
-        if path.file_stem().is_some_and(|s| s == "00_warmup") {
-            continue;
+    for set in SETS {
+        for path in scenario_paths(set)? {
+            if path.file_stem().is_some_and(|s| s == "00_warmup") {
+                continue;
+            }
+            failures.extend(replay(&path, set).map_err(|e| format!("{}: {e}", path.display()))?);
         }
-        failures.extend(replay(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     assert!(
         failures.is_empty(),

@@ -12,12 +12,13 @@ pub mod raycast;
 pub use aabb::Aabb;
 pub use attributes::{Abilities, PlayerAttributes, PlayerEffects};
 pub use collision::{
-    BlockKind, BlockPhysics, CollisionResult, CollisionWorld, WorldCollider, classify_block,
-    collide_swept, has_collision,
+    BlockKind, BlockPhysics, BlockPhysicsTable, CollisionResult, CollisionWorld, WorldCollider,
+    classify_block, collide_swept, has_collision,
 };
 pub use combat::{
-    AttackCooldown, AttackInput, AttackOutcome, WeaponKind, axe_disables_shield, can_reach_entity,
-    entity_reach_distance, evaluate_attack, mace_smash_bonus, shield_blocks, spear_kinetic_bonus,
+    AttackCooldown, AttackInput, AttackOutcome, EntityHit, PickTarget, WeaponKind,
+    attack_knocks_back, axe_disables_shield, can_reach_entity, entity_reach_distance,
+    evaluate_attack, mace_smash_bonus, pick_entity, shield_blocks, spear_kinetic_bonus,
 };
 pub use dig::{DigBlock, DigState, destroy_progress};
 pub use interact::{InteractionPacket, Interactor};

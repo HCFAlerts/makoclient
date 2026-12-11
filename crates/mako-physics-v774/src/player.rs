@@ -191,6 +191,15 @@ impl Player {
         }
     }
 
+    /// After a hit that knocks the target back: horizontal motion times 0.6 and the sprint
+    /// ends. The next tick starts sprinting again if the sprint key is still held, so no
+    /// sprint packets go out (pinned by the `sprint_hit` trace).
+    pub fn slow_after_hit(&mut self) {
+        self.velocity[0] *= 0.6;
+        self.velocity[2] *= 0.6;
+        self.sprinting = false;
+    }
+
     pub fn aabb(&self) -> Aabb {
         self.pose
             .aabb_at(self.position[0], self.position[1], self.position[2])
