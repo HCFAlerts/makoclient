@@ -2,6 +2,7 @@
 //! for the shared entity pass, with vanilla-style motion smoothing, texture
 //! cell management and skin loading the way the 1.8.9 path loads skins.
 
+mod armour;
 mod dropped;
 
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ use mako_auth::{Auth, Endpoints, texture_hash};
 use mako_protocol::play::players::parse_textures;
 use mako_protocol::v774::login::ProfileProperty;
 use mako_render::v774::{
-    EntityMeshV774, MAX_PARTS, MOB_MODELS, MobModel, MobPose, SHEET_SLOTS, mob_model,
+    ARMOUR_TEX_SIZE, ArmourPiece, EntityMeshV774, MAX_PARTS, MOB_MODELS, MobModel, MobPose,
+    SHEET_SLOTS, mob_model,
 };
 use mako_render::{Camera, Frustum};
 use mako_world::SkinModel;
@@ -22,6 +24,7 @@ use rustc_hash::FxHashMap;
 
 use crate::skins::cache_dir;
 
+pub use armour::armour_textures;
 use dropped::{DroppedItems, ITEM_ENTITY, ItemLook, MAIN_HAND, OFF_HAND, stack_of};
 
 pub const SKIN_RING_SLOTS: usize = 32;
@@ -347,8 +350,12 @@ pub struct EntitiesV774Client {
     skins: SkinProperties,
     dropped: DroppedItems,
     quads: Vec<mako_render::v774::MobQuad>,
+    armour_quads: Vec<mako_render::v774::MobQuad>,
     part_mats: PartMats,
 }
+
+/// A dye overlay sits this far above its base layer, so the two never z-fight.
+const ARMOUR_OVERLAY_GROW: f32 = 0.01;
 
 /// The part matrices of the last model drawn, to hang held items on its arms.
 struct PartMats([Mat4; MAX_PARTS]);
@@ -544,6 +551,47 @@ impl EntitiesV774Client {
             mesh.push(&self.quads, false, slot, tex_size, brightness, pose.hurt);
             if let Some(overlay) = mob_overlay_slot(index) {
                 mesh.push(&self.quads, true, overlay, tex_size, brightness, pose.hurt);
+            }
+            for piece in ArmourPiece::ALL {
+                let Some(stack) = entity
+                    .equipment
+                    .get(&armour::equipment_slot(piece))
+                    .filter(|stack| !stack.is_empty())
+                else {
+                    continue;
+                };
+                let Some(worn) = world
+                    .item_name(stack.item_id)
+                    .and_then(|item| armour::worn(item, stack, piece))
+                else {
+                    continue;
+                };
+                let mats = &self.part_mats.0;
+                if !model.armour_quads(mats, piece, 0.0, &mut self.armour_quads) {
+                    break;
+                }
+                let quads = &self.armour_quads;
+                mesh.push_tinted(
+                    quads,
+                    false,
+                    worn.cell,
+                    ARMOUR_TEX_SIZE,
+                    brightness,
+                    pose.hurt,
+                    worn.tint,
+                );
+                if let Some(overlay) = worn.overlay {
+                    model.armour_quads(mats, piece, ARMOUR_OVERLAY_GROW, &mut self.armour_quads);
+                    let quads = &self.armour_quads;
+                    mesh.push(
+                        quads,
+                        false,
+                        overlay,
+                        ARMOUR_TEX_SIZE,
+                        brightness,
+                        pose.hurt,
+                    );
+                }
             }
             // The main hand is the right arm (a left-handed main arm in the
             // player's Client Information is not read yet).

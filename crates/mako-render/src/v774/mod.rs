@@ -9,6 +9,7 @@ pub use entities::{
 };
 pub use mesher::{MesherV774, mesh_column, tint_rgb};
 pub use mob_models::{
-    MAX_PARTS, MOB_MODELS, MobModel, MobPart, MobPose, MobQuad, PartAnim, build_quads, mob_model,
+    ARMOUR_TEX_SIZE, ArmourPiece, MAX_PARTS, MOB_MODELS, MobModel, MobPart, MobPose, MobQuad,
+    PartAnim, build_quads, mob_model,
 };
 pub use models::{MAX_V774_TILES, ModelSetV774, TintKind, V774Model, V774Quad};

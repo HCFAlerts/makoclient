@@ -353,6 +353,14 @@ fn load_assets() -> Result<Assets> {
             log::warn!("missing entity texture {path}");
         }
     }
+    for (slot, path) in entities::armour_textures() {
+        let [w, h] = mako_render::v774::ARMOUR_TEX_SIZE;
+        if let Some(image) = jar.entity_texture(&path, w, h) {
+            entity_textures.push((slot, [w, h], image.rgba));
+        } else {
+            log::warn!("missing armour texture {path}");
+        }
+    }
     let effects = dir
         .registries_report_path(VERSION_ID)
         .and_then(|path| {
