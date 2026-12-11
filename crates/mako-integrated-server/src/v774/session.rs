@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mako_physics_v774::dig::{self, DigBlock, DigState};
 
@@ -32,14 +32,15 @@ use mako_protocol::v774::slot::clientbound::{
     ContainerSetContent, ContainerSetSlot, SetCursorItem,
 };
 use mako_protocol::v774::slot::serverbound::SetCreativeModeSlot;
-use mako_world_v774::inventory::{MENU_CRAFTING, PLAYER_MENU_SLOTS};
+use mako_world_v774::inventory::{MENU_CRAFTING, OpenContainer, PLAYER_MENU_SLOTS};
 use mako_world_v774::{
     AIR, BlockRegistry, Dimension, InventoryState, ItemRegistry,
     player_inventory_slot_to_menu_index,
 };
 use thiserror::Error;
 
-use super::crafting::Crafting;
+use super::chests::{BlockKey, CHEST_SLOTS, ChestStore, MENU_CHEST, storage_title};
+use super::crafting::{Crafting, MODE_PICKUP, MODE_QUICK_MOVE};
 use super::recipes::RecipeBook;
 use super::registries;
 use super::save::SaveTarget;
@@ -79,6 +80,9 @@ const DEATH_SCATTER: f64 = 0.5;
 /// Menu slots 0 to 4 are the crafting result and grid, 5 to 45 hold armor,
 /// the inventory, the hotbar and the off hand.
 const FIRST_DROPPED_MENU_SLOT: usize = 5;
+const OUTSIDE_SLOT: i16 = -999;
+const CHEST_STORAGE_FIRST: usize = 9;
+const CHEST_STORAGE_END: usize = 45;
 const MAX_EDIT_DISTANCE_SQ: f64 = 8.0 * 8.0;
 const STARTING_LOADOUT_SLOTS: usize = 4;
 const CREATIVE_LOADOUT_SLOTS: usize = 9;
@@ -124,6 +128,8 @@ pub struct ServerConfig {
     pub items: Arc<ItemRegistry>,
     pub blocks: Arc<BlockRegistry>,
     pub recipes: Arc<RecipeBook>,
+    /// Chest and barrel contents, shared by every session of the server.
+    pub chests: Arc<Mutex<ChestStore>>,
 }
 
 impl Default for ServerConfig {
@@ -141,6 +147,7 @@ impl Default for ServerConfig {
             items: Arc::new(ItemRegistry::empty()),
             blocks: Arc::new(BlockRegistry::empty()),
             recipes: Arc::new(RecipeBook::empty()),
+            chests: Arc::new(Mutex::new(ChestStore::new())),
         }
     }
 }
@@ -209,6 +216,8 @@ pub struct Session {
     next_teleport: i32,
     inventory: InventoryState,
     crafting: Crafting,
+    chest: Option<(i32, BlockKey)>,
+    last_chest_id: i32,
     vitals: Vitals,
     last_move: Option<[f64; 3]>,
     online: usize,
@@ -239,6 +248,8 @@ impl Session {
             next_teleport: 1,
             inventory: InventoryState::default(),
             crafting: Crafting::default(),
+            chest: None,
+            last_chest_id: 0,
             vitals: Vitals::new(),
             last_move: None,
             online: 0,
@@ -945,6 +956,11 @@ impl Session {
         click: &ContainerClick,
         out: &mut Output,
     ) -> Result<(), SessionError> {
+        if let Some((id, key)) = self.chest
+            && click.container_id == id
+        {
+            return self.click_chest(click, key, out);
+        }
         if click.container_id != self.crafting.container_id() {
             return Ok(());
         }
@@ -990,12 +1006,133 @@ impl Session {
         close: &CloseContainer,
         out: &mut Output,
     ) -> Result<(), SessionError> {
+        if self.chest.is_some_and(|(id, _)| id == close.container_id) {
+            self.close_chest(out);
+            return self.send_inventory(out);
+        }
         if close.container_id != self.crafting.container_id() {
             return Ok(());
         }
         let rest = self.crafting.close(&mut self.inventory, &self.config.items);
         self.throw_all(rest, out);
         self.send_inventory(out)
+    }
+
+    fn chests(&self) -> std::sync::MutexGuard<'_, ChestStore> {
+        self.config
+            .chests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Opens the chest at `key` as a 9x3 menu whose lower rows mirror the
+    /// player's storage.
+    fn open_chest(
+        &mut self,
+        key: BlockKey,
+        title: &str,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let rest = self.crafting.close(&mut self.inventory, &self.config.items);
+        self.throw_all(rest, out);
+        self.close_chest(out);
+        self.last_chest_id = self.last_chest_id % 100 + 1;
+        let id = self.last_chest_id;
+        self.chest = Some((id, key));
+        self.inventory.open_container = Some(OpenContainer {
+            id,
+            kind: MENU_CHEST,
+            title: Nbt::String(title.into()),
+            state_id: 0,
+            slots: Vec::new(),
+            properties: Default::default(),
+        });
+        out.send(&OpenScreen {
+            container_id: id,
+            kind: MENU_CHEST,
+            title: Nbt::String(title.into()),
+        })?;
+        self.send_chest(key, out)
+    }
+
+    /// Reloads the chest rows (another player may have changed them) and
+    /// sends the whole menu.
+    fn send_chest(&mut self, key: BlockKey, out: &mut Output) -> Result<(), SessionError> {
+        let stored = self.chests().slots(key);
+        let Some(open) = &mut self.inventory.open_container else {
+            return Ok(());
+        };
+        open.slots = stored;
+        open.slots.extend_from_slice(
+            &self.inventory.player_slots[CHEST_STORAGE_FIRST..CHEST_STORAGE_END],
+        );
+        out.send(&ContainerSetContent {
+            container_id: open.id,
+            state_id: open.state_id,
+            items: open.slots.clone(),
+            carried_item: self.inventory.cursor.clone(),
+        })
+    }
+
+    fn click_chest(
+        &mut self,
+        click: &ContainerClick,
+        key: BlockKey,
+        out: &mut Output,
+    ) -> Result<(), SessionError> {
+        let stored = self.chests().slots(key);
+        let Some(open) = &mut self.inventory.open_container else {
+            return Ok(());
+        };
+        let stale = click.state_id != open.state_id;
+        open.slots = stored;
+        open.slots.extend_from_slice(
+            &self.inventory.player_slots[CHEST_STORAGE_FIRST..CHEST_STORAGE_END],
+        );
+        open.state_id = open.state_id.wrapping_add(1);
+        if !stale {
+            let held = self.inventory.cursor.clone();
+            let done = match click.mode {
+                MODE_PICKUP => {
+                    self.inventory
+                        .container_click(click.slot, click.button, &self.config.items)
+                }
+                MODE_QUICK_MOVE => self
+                    .inventory
+                    .container_quick_move(click.slot, &self.config.items),
+                _ => None,
+            };
+            if done.is_some() && click.slot == OUTSIDE_SLOT {
+                let thrown = held.count - self.inventory.cursor.count.max(0);
+                if thrown > 0 {
+                    self.throw(
+                        Slot {
+                            count: thrown,
+                            ..held
+                        },
+                        out,
+                    );
+                }
+            }
+            if let Some(open) = &self.inventory.open_container {
+                let rows = open.slots[..CHEST_SLOTS].to_vec();
+                self.chests().set(key, &rows);
+            }
+        }
+        self.send_chest(key, out)
+    }
+
+    /// Leaves the chest menu; the carried stack goes back to the inventory.
+    fn close_chest(&mut self, out: &mut Output) {
+        if self.chest.take().is_none() {
+            return;
+        }
+        self.inventory.open_container = None;
+        let cursor = std::mem::replace(&mut self.inventory.cursor, Slot::empty());
+        let (_, rest) = self.inventory.insert_stack(cursor, &self.config.items);
+        if !rest.is_empty() {
+            self.throw(rest, out);
+        }
     }
 
     fn is_crafting_table(&self, state: u32) -> bool {
@@ -1069,6 +1206,10 @@ impl Session {
                     data: state as i32,
                     global: false,
                 })?;
+                let stored = self.chests().take((pos.x, pos.y, pos.z));
+                for stack in stored {
+                    self.drop_at(stack, pos, out);
+                }
                 if self.config.game_mode == GameMode::Survival {
                     self.vitals.broke_block();
                     if self.harvests(state) {
@@ -1218,6 +1359,22 @@ impl Session {
         });
     }
 
+    /// A stack popping out of the block at `pos`, like a broken chest's.
+    fn drop_at(&mut self, stack: Slot, pos: BlockPos, out: &mut Output) {
+        let position = [
+            f64::from(pos.x) + 0.5 + self.rng.spread(0.25),
+            f64::from(pos.y) + 0.5 - ITEM_HALF_HEIGHT + self.rng.spread(0.25),
+            f64::from(pos.z) + 0.5 + self.rng.spread(0.25),
+        ];
+        let velocity = [self.rng.spread(0.1), 0.2, self.rng.spread(0.1)];
+        out.drops.push(ItemDrop {
+            stack,
+            position,
+            velocity,
+            pickup_delay: BLOCK_PICKUP_DELAY,
+        });
+    }
+
     /// Puts a stack into the world in front of the player, thrown along the
     /// look direction.
     fn throw(&mut self, stack: Slot, out: &mut Output) {
@@ -1335,9 +1492,22 @@ impl Session {
         out: &mut Output,
     ) -> Result<(), SessionError> {
         let clicked = world.block(action.location.x, action.location.y, action.location.z);
+        let storage = clicked
+            .and_then(|state| self.config.blocks.short_name(state))
+            .and_then(storage_title);
+        if let Some(title) = storage
+            && self.within_reach(action.location)
+        {
+            let pos = action.location;
+            self.open_chest((pos.x, pos.y, pos.z), title, out)?;
+            return out.send(&AcknowledgeBlockChange {
+                sequence: action.sequence,
+            });
+        }
         if clicked.is_some_and(|state| self.is_crafting_table(state))
             && self.within_reach(action.location)
         {
+            self.close_chest(out);
             self.open_crafting_table(out)?;
             return out.send(&AcknowledgeBlockChange {
                 sequence: action.sequence,
@@ -1413,7 +1583,6 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::crafting::{MODE_PICKUP, MODE_QUICK_MOVE};
     use super::*;
     use mako_protocol::v774::chunk::ChunkData;
     use mako_world_v774::World;
@@ -3209,5 +3378,127 @@ mod tests {
                 .iter()
                 .any(|p| packet_id(p).unwrap() == OpenScreen::ID)
         );
+    }
+
+    const CHEST_BLOCKS: &[u8] = br#"{
+        "minecraft:air": {"states": [{"id": 0, "default": true}]},
+        "minecraft:stone": {"states": [{"id": 1, "default": true}]},
+        "minecraft:chest": {"states": [{"id": 300, "default": true}]}
+    }"#;
+    const CHEST_BLOCK: u32 = 300;
+
+    fn chest_config() -> ServerConfig {
+        ServerConfig {
+            game_mode: GameMode::Survival,
+            items: Arc::new(ItemRegistry::from_items_report(CRAFT_ITEMS).unwrap()),
+            blocks: Arc::new(BlockRegistry::from_blocks_report(CHEST_BLOCKS).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    fn chest_session(config: &ServerConfig, world: &mut ServerWorld) -> Session {
+        let mut session = Session::new(config.clone());
+        join(&mut session, world);
+        session.inventory.player_slots = vec![Slot::empty(); PLAYER_MENU_SLOTS];
+        session
+    }
+
+    fn chest_click(session: &mut Session, world: &mut ServerWorld, slot: i16, mode: i32) -> Output {
+        let open = session.inventory.open_container.as_ref().unwrap();
+        let click = ContainerClick {
+            container_id: open.id,
+            state_id: open.state_id,
+            slot,
+            button: CLICK_LEFT,
+            mode,
+            changed_slots: Vec::new(),
+            cursor: None,
+        };
+        feed(session, world, &click)
+    }
+
+    #[test]
+    fn a_chest_opens_stores_items_and_shares_them_between_players() {
+        let config = chest_config();
+        let mut world = world();
+        assert!(world.set_block(2, -61, 0, CHEST_BLOCK));
+        let mut first = chest_session(&config, &mut world);
+        let planks = item(&first, "minecraft:oak_planks");
+        first.inventory.player_slots[36] = stack(planks, 20);
+
+        let out = place(&mut first, &mut world, pos(2, -61, 0), 1, 1);
+        let screen = out
+            .own
+            .iter()
+            .find(|p| packet_id(p).unwrap() == OpenScreen::ID)
+            .map(|p| OpenScreen::decode(p).unwrap())
+            .unwrap();
+        assert_eq!(screen.kind, MENU_CHEST);
+        let content = inventory_content(&out);
+        assert_eq!(content.items.len(), 63);
+        assert_eq!(
+            content.items[54],
+            stack(planks, 20),
+            "the hotbar follows the rows"
+        );
+        assert_eq!(world.block(2, -60, 0), Some(AIR), "nothing is placed");
+
+        chest_click(&mut first, &mut world, 54, MODE_PICKUP);
+        let out = chest_click(&mut first, &mut world, 4, MODE_PICKUP);
+        let content = inventory_content(&out);
+        assert_eq!(content.items[4], stack(planks, 20));
+        assert!(first.inventory.player_slots[36].is_empty());
+        assert!(first.inventory.cursor.is_empty());
+
+        let stale = ContainerClick {
+            container_id: screen.container_id,
+            state_id: -5,
+            slot: 4,
+            button: CLICK_LEFT,
+            mode: MODE_PICKUP,
+            changed_slots: Vec::new(),
+            cursor: None,
+        };
+        let out = feed(&mut first, &mut world, &stale);
+        assert_eq!(
+            inventory_content(&out).items[4],
+            stack(planks, 20),
+            "stale clicks only resync"
+        );
+
+        feed(
+            &mut first,
+            &mut world,
+            &CloseContainer {
+                container_id: screen.container_id,
+            },
+        );
+        assert!(first.inventory.open_container.is_none());
+
+        let mut second = chest_session(&config, &mut world);
+        let out = place(&mut second, &mut world, pos(2, -61, 0), 1, 1);
+        assert_eq!(inventory_content(&out).items[4], stack(planks, 20));
+        let out = chest_click(&mut second, &mut world, 4, MODE_QUICK_MOVE);
+        let content = inventory_content(&out);
+        assert!(content.items[4].is_empty());
+        assert_eq!(second.inventory.player_slots[44], stack(planks, 20));
+        assert!(config.chests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn breaking_a_chest_drops_what_it_holds() {
+        let config = chest_config();
+        let mut world = world();
+        assert!(world.set_block(2, -61, 0, CHEST_BLOCK));
+        let mut session = chest_session(&config, &mut world);
+        let planks = item(&session, "minecraft:oak_planks");
+        let mut rows = vec![Slot::empty(); 27];
+        rows[0] = stack(planks, 5);
+        rows[26] = stack(planks, 7);
+        config.chests.lock().unwrap().set((2, -61, 0), &rows);
+        let out = mine(&mut session, &mut world, pos(2, -61, 0), 1);
+        let dropped: Vec<i32> = out.drops.iter().map(|drop| drop.stack.count).collect();
+        assert!(dropped.contains(&5) && dropped.contains(&7), "{dropped:?}");
+        assert!(config.chests.lock().unwrap().is_empty());
     }
 }

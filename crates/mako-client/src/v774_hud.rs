@@ -673,7 +673,7 @@ fn heart_src(kind: HeartKind, hardcore: bool, filled: Fill, blinking: bool) -> O
     Some([x as f32, y as f32, ICON_SIZE, ICON_SIZE])
 }
 
-fn effect_src(icon: u16) -> [f32; 4] {
+pub(crate) fn effect_src(icon: u16) -> [f32; 4] {
     [
         (u32::from(icon) * EFFECT_ICON_SIZE as u32) as f32,
         EFFECT_ICON_ROW as f32,

@@ -546,7 +546,7 @@ pub struct TrimPatternData {
 }
 
 impl TrimPatternData {
-    fn read(r: &mut &[u8]) -> Result<Self> {
+    pub(crate) fn read(r: &mut &[u8]) -> Result<Self> {
         Ok(Self {
             asset_id: read_string(r, MAX_STRING_CHARS)?,
             description: read_network_nbt(r)?,
@@ -554,7 +554,7 @@ impl TrimPatternData {
         })
     }
 
-    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         write_string(out, &self.asset_id, MAX_STRING_CHARS)?;
         write_network_nbt(out, &self.description)?;
         write_bool(out, self.decal);

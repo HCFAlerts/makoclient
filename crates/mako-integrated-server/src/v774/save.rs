@@ -22,6 +22,9 @@ const CHUNK_FILE: &str = "chunks.bin";
 const PLAYER_DIR: &str = "players";
 const LOCK_FILE: &str = "session.lock";
 const ENTITY_FILE: &str = "entities.json";
+const CONTAINER_FILE: &str = "containers.json";
+pub const CONTAINER_FORMAT: u32 = 1;
+const MAX_SAVED_CONTAINERS: usize = 65_536;
 const MAX_ENTITY_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SAVED_ITEM_ENTITIES: usize = 4096;
 const MAGIC: &[u8; 4] = b"M774";
@@ -220,6 +223,27 @@ impl SavedItemEntityV774 {
             && self.stack.is_valid()
             && self.stack.patch.version == ENTITY_FORMAT
     }
+}
+
+/// The stored items of one chest or barrel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedContainerV774 {
+    pub position: [i32; 3],
+    pub items: Vec<SavedSlotV774>,
+}
+
+impl SavedContainerV774 {
+    fn is_valid(&self) -> bool {
+        self.position.iter().all(|v| v.abs() < 30_000_000)
+            && self.items.len() <= MAX_INVENTORY_SLOTS
+            && self.items.iter().all(|slot| slot.stack.is_valid())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ContainerFileV774 {
+    format: u32,
+    containers: Vec<SavedContainerV774>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -546,6 +570,7 @@ pub struct SaveTarget {
     pub meta: WorldMetaV774,
     pub chunks: ChunkStoreV774,
     pub item_entities: Vec<SavedItemEntityV774>,
+    pub containers: Vec<SavedContainerV774>,
     pub blocks: Arc<BlockRegistry>,
     pub items: Arc<ItemRegistry>,
     _lock: SaveLock,
@@ -593,6 +618,28 @@ impl SaveTarget {
     pub fn write_item_entities(&self, items: &[SavedItemEntityV774]) -> Result<(), SaveError> {
         write_item_entities(&self.dir, items)
     }
+
+    pub fn write_containers(&self, containers: &[SavedContainerV774]) -> Result<(), SaveError> {
+        write_containers(&self.dir, containers)
+    }
+}
+
+/// A damaged container file is kept as `containers.json.damaged` and the
+/// world opens with empty chests.
+fn load_containers(dir: &Path) -> Vec<SavedContainerV774> {
+    read_containers(dir).unwrap_or_else(|error| {
+        let path = dir.join(CONTAINER_FILE);
+        let aside = path.with_extension("json.damaged");
+        log::error!(
+            "container file {} is damaged ({error}); keeping it as {}",
+            path.display(),
+            aside.display()
+        );
+        if let Err(error) = fs::rename(&path, &aside) {
+            log::error!("cannot move the damaged container file aside: {error}");
+        }
+        Vec::new()
+    })
 }
 
 /// A damaged entity file is kept as `entities.json.damaged` and the world
@@ -730,11 +777,13 @@ impl SavesV774 {
         let chunks = read_chunks(&dir, &blocks)?;
         let lock = SaveLock::acquire(&dir)?;
         let item_entities = load_item_entities(&dir);
+        let containers = load_containers(&dir);
         Ok(SaveTarget {
             dir,
             meta,
             chunks,
             item_entities,
+            containers,
             blocks,
             items,
             _lock: lock,
@@ -902,6 +951,60 @@ pub fn write_item_entities(dir: &Path, items: &[SavedItemEntityV774]) -> Result<
     })
     .map_err(|_| SaveError::damaged("entity file", "it cannot be written"))?;
     write_atomic(&path, &bytes, "entity file")
+}
+
+pub fn read_containers(dir: &Path) -> Result<Vec<SavedContainerV774>, SaveError> {
+    const WHAT: &str = "container file";
+    let file = match fs::File::open(dir.join(CONTAINER_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(SaveError::io(WHAT)(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_ENTITY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(SaveError::io(WHAT))?;
+    if bytes.len() as u64 > MAX_ENTITY_BYTES {
+        return Err(SaveError::damaged(WHAT, "it is too large"));
+    }
+    let file: ContainerFileV774 = serde_json::from_slice(&bytes)
+        .map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if file.format > CONTAINER_FORMAT {
+        return Err(SaveError::Newer {
+            what: WHAT,
+            found: file.format,
+        });
+    }
+    if file.format != CONTAINER_FORMAT {
+        return Err(SaveError::Unknown {
+            what: WHAT,
+            found: file.format,
+        });
+    }
+    if file.containers.len() > MAX_SAVED_CONTAINERS {
+        return Err(SaveError::damaged(WHAT, "too many containers"));
+    }
+    let mut containers = file.containers;
+    containers.retain(SavedContainerV774::is_valid);
+    Ok(containers)
+}
+
+pub fn write_containers(dir: &Path, containers: &[SavedContainerV774]) -> Result<(), SaveError> {
+    let path = dir.join(CONTAINER_FILE);
+    if containers.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(SaveError::io("container file")(error))
+            }
+            _ => Ok(()),
+        };
+    }
+    let bytes = serde_json::to_vec(&ContainerFileV774 {
+        format: CONTAINER_FORMAT,
+        containers: containers.to_vec(),
+    })
+    .map_err(|_| SaveError::damaged("container file", "it cannot be written"))?;
+    write_atomic(&path, &bytes, "container file")
 }
 
 pub fn read_chunks(dir: &Path, registry: &BlockRegistry) -> Result<ChunkStoreV774, SaveError> {
@@ -1449,6 +1552,43 @@ mod tests {
         write_item_entities(&dir, &[]).unwrap();
         assert!(!dir.join(ENTITY_FILE).exists());
         write_item_entities(&dir, &[]).unwrap();
+    }
+
+    #[test]
+    fn containers_round_trip_and_bad_ones_are_dropped() {
+        let (_temp, saves) = saves();
+        let dir = saves.dir("w").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_containers(&dir).unwrap(), Vec::new());
+        let chest = SavedContainerV774 {
+            position: [1, -60, 2],
+            items: vec![SavedSlotV774 {
+                slot: 3,
+                stack: SavedItemV774 {
+                    item: "minecraft:stone".into(),
+                    count: 5,
+                    patch: ItemPatch::default(),
+                },
+            }],
+        };
+        let mut bad = chest.clone();
+        bad.items[0].stack.count = 500;
+        write_containers(&dir, &[chest.clone(), bad]).unwrap();
+        assert_eq!(read_containers(&dir).unwrap(), vec![chest]);
+        fs::write(
+            dir.join(CONTAINER_FILE),
+            br#"{"format": 9, "containers": []}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            read_containers(&dir),
+            Err(SaveError::Newer { .. })
+        ));
+        fs::write(dir.join(CONTAINER_FILE), b"{ not json").unwrap();
+        assert!(load_containers(&dir).is_empty());
+        assert!(dir.join("containers.json.damaged").exists());
+        write_containers(&dir, &[]).unwrap();
+        assert!(!dir.join(CONTAINER_FILE).exists());
     }
 
     #[test]

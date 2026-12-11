@@ -12,6 +12,7 @@ use super::configuration::serverbound::{self, ClientInformation};
 use super::configuration::{
     KnownPack, MAX_REGISTRIES, RESOURCE_PACK_DECLINED, Registry, RegistryTags,
 };
+use super::containers::clientbound as containers_cb;
 use super::entities::clientbound as entity_cb;
 use super::hud::clientbound as hud_cb;
 use super::hud::serverbound as hud_sb;
@@ -366,6 +367,7 @@ pub enum PlayEvent {
     ChangeDifficulty(hud_cb::ChangeDifficulty),
     ClearTitles(hud_cb::ClearTitles),
     DamageEvent(Box<hud_cb::DamageEvent>),
+    DeclareRecipes(Box<containers_cb::DeclareRecipes>),
     DeleteChat(hud_cb::DeleteChat),
     DisguisedChat(Box<hud_cb::DisguisedChat>),
     InitializeBorder(Box<hud_cb::InitializeBorder>),
@@ -664,6 +666,7 @@ impl PlaySession {
             PlayPacket::ChangeDifficulty(d) => PlayEvent::ChangeDifficulty(d),
             PlayPacket::ClearTitles(c) => PlayEvent::ClearTitles(c),
             PlayPacket::DamageEvent(d) => PlayEvent::DamageEvent(d),
+            PlayPacket::DeclareRecipes(r) => PlayEvent::DeclareRecipes(r),
             PlayPacket::DeleteChat(mut d) => {
                 if let Some(sig) = self.chat.lock().signatures.resolve(&d.signature) {
                     d.signature = PackedSignature::Full(Box::new(sig));

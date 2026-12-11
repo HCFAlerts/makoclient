@@ -1,5 +1,6 @@
 pub mod entities;
 pub mod inventory;
+pub mod menus;
 pub mod motion;
 pub mod registry;
 pub mod tool;
@@ -21,6 +22,7 @@ pub use inventory::{
     CLICK_LEFT, CLICK_RIGHT, DEFAULT_MAX_STACK, InventoryState, OpenContainer, PLAYER_MENU_SLOTS,
     max_stack_size, menu_index_to_player_inventory_slot, player_inventory_slot_to_menu_index,
 };
+pub use menus::{MenuKind, PLAYER_STORAGE_SLOTS};
 pub use motion::{EntityPose, Motion, MotionEvent, Motions, TICK_SECONDS, wrap_degrees};
 pub use registry::{
     BlockEntry, BlockRegistry, BlockRenderClass, BlockStateInfo, EntityTypeEntry,
