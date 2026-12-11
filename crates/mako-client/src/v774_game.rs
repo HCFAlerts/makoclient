@@ -36,6 +36,7 @@ use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::net::{Target, parse_uuid};
 use crate::v774_chat::{ChatFormat, ChatOverlay, chat_formats};
+use crate::v774_containers::{ContainerPacket, ContainerScreen, ContainerTextures, PlayerView};
 use crate::v774_controls::Controls;
 use crate::v774_crafting::{draw_table, menu_click, table_icons, table_open, table_slot_at};
 use crate::v774_creative::Creative;
@@ -98,6 +99,7 @@ struct Assets {
     tiles: Vec<[f32; 4]>,
     sprites: SpriteSheet,
     icons: ItemIcons,
+    containers: ContainerTextures,
     language: std::collections::HashMap<String, String>,
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
     label_font: Option<mako_assets::Image>,
@@ -158,6 +160,7 @@ struct Game {
     entities: EntitiesV774Client,
     inventory_open: bool,
     creative: Option<Creative>,
+    containers: ContainerScreen,
     sounds: Sounds,
     debug: DebugScreen,
     hand: Hand,
@@ -256,6 +259,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         entities: EntitiesV774Client::default(),
         inventory_open: false,
         creative: None,
+        containers: ContainerScreen::new(),
         sounds: Sounds::start(),
         debug: DebugScreen::default(),
         hand: Hand::default(),
@@ -349,6 +353,13 @@ fn load_assets() -> Result<Assets> {
             log::warn!("missing entity texture {path}");
         }
     }
+    let effects = dir
+        .registries_report_path(VERSION_ID)
+        .and_then(|path| {
+            mako_world_v774::ReportNames::from_file(&path, &["minecraft:mob_effect"]).ok()
+        })
+        .and_then(|mut names| names.pop());
+    let containers = ContainerTextures::load(&mut jar, effects.as_ref());
     let label_font = match jar.read(LABEL_FONT).and_then(|bytes| decode_png(&bytes)) {
         Ok(image) => Some(image),
         Err(error) => {
@@ -366,6 +377,7 @@ fn load_assets() -> Result<Assets> {
         tiles,
         sprites,
         icons,
+        containers,
         language,
         entity_textures,
         label_font,
@@ -539,6 +551,7 @@ impl Game {
         renderer.set_render_distance(Some(self.render_distance));
         renderer.set_brightness(self.options.gamma);
         self.assets.sprites.upload(&renderer);
+        self.assets.containers.upload(&renderer);
         for (slot, tex_size, rgba) in &self.assets.entity_textures {
             if !renderer.write_entity_v774_texture(*slot, *tex_size, rgba) {
                 log::warn!("entity texture cell {slot} rejected");
@@ -607,6 +620,21 @@ impl Game {
         let scale = crate::hud::scale_for(width, height, self.options.gui_scale);
         let logical = (self.cursor.0 / scale, self.cursor.1 / scale);
         let size = (width as f32 / scale, height as f32 / scale);
+        if self.containers.is_open(&self.world.inventory) {
+            let player = self.container_player();
+            let packets = self.containers.press(
+                &mut self.world.inventory,
+                &self.assets.items,
+                &self.assets.containers,
+                logical,
+                size,
+                button,
+                self.shift,
+                player,
+            );
+            self.container_packets(packets);
+            return;
+        }
         let menu = if table_open(&self.world.inventory) {
             table_slot_at(logical, size.0, size.1)
         } else {
@@ -641,7 +669,40 @@ impl Game {
         self.world
             .inventory
             .close_container(&ClosedContainer { container_id });
+        self.containers.close();
         self.inventory_open = false;
+    }
+
+    fn container_player(&self) -> PlayerView {
+        PlayerView {
+            xp_level: self.local.xp_level(),
+            creative: self.local.game_mode() == GAME_MODE_CREATIVE,
+        }
+    }
+
+    /// Sends what a container screen asked for; `Close` leaves the screen.
+    fn container_packets(&mut self, packets: Vec<ContainerPacket>) {
+        for packet in packets {
+            if let ContainerPacket::Close(_) = packet {
+                self.close_inventory();
+                self.set_grab(true);
+            } else if let Some(net) = &self.net
+                && let Err(error) = packet.send(&net.sender)
+            {
+                log::warn!("cannot send a container packet: {error}");
+            }
+        }
+    }
+
+    fn container_changed(&mut self) {
+        if let Some(packet) = self.containers.sync(
+            &self.world.inventory,
+            &self.world.registries,
+            &self.assets.items,
+            &self.assets.language,
+        ) {
+            self.container_packets(vec![packet]);
+        }
     }
 
     fn creative_click(&mut self, button: MouseButton, pressed: bool) {
@@ -838,10 +899,13 @@ impl Game {
             }
             PlayEvent::ContainerSetContent(content) => {
                 self.world.inventory.apply_content(&content);
+                self.container_changed();
             }
             PlayEvent::ContainerSetSlot(slot) => {
                 self.world.inventory.apply_slot(&slot);
+                self.container_changed();
             }
+            PlayEvent::DeclareRecipes(recipes) => self.containers.set_recipes(&recipes),
             PlayEvent::ContainerSetData(data) => {
                 self.world.inventory.apply_data(&data);
             }
@@ -851,7 +915,10 @@ impl Game {
             }
             PlayEvent::OpenScreen(screen) => {
                 self.world.inventory.open_screen(&screen);
-                if table_open(&self.world.inventory) {
+                let handled = self
+                    .containers
+                    .open(&self.world.inventory, &self.assets.language);
+                if handled || table_open(&self.world.inventory) {
                     self.inventory_open = true;
                     self.creative = None;
                     self.set_grab(false);
@@ -859,6 +926,7 @@ impl Game {
             }
             PlayEvent::CloseContainer(container) => {
                 if self.world.inventory.close_container(&container) && self.inventory_open {
+                    self.containers.close();
                     self.inventory_open = false;
                     self.set_grab(true);
                 }
@@ -1345,6 +1413,19 @@ impl Game {
                 }
                 _ => (SlotIcon::EMPTY, Vec::new()),
             };
+            let container = self.inventory_open && self.containers.is_open(&self.world.inventory);
+            if container {
+                self.containers.prepare(
+                    &self.world.inventory,
+                    &self.world.registries,
+                    &self.assets.items,
+                    &mut resolve,
+                );
+            }
+            let player = PlayerView {
+                xp_level: self.local.xp_level(),
+                creative: self.local.game_mode() == GAME_MODE_CREATIVE,
+            };
             let table = (self.inventory_open && table_open(&self.world.inventory)).then(|| {
                 table_icons(
                     &self.world.inventory,
@@ -1390,6 +1471,14 @@ impl Game {
                         &grid,
                         &icons[MENU_HOTBAR_FIRST..MENU_HOTBAR_END],
                         carried,
+                    ),
+                    None if container => self.containers.draw(
+                        ui,
+                        &self.world.inventory,
+                        &self.assets.containers,
+                        mouse,
+                        carried,
+                        player,
                     ),
                     None => match &table {
                         Some(table) => draw_table(ui, table, carried, mouse),
@@ -1927,6 +2016,7 @@ impl ApplicationHandler for Game {
                     if let Some(creative) = &mut self.creative {
                         creative.drag(cursor, size);
                     }
+                    self.containers.drag(cursor, size);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1943,6 +2033,7 @@ impl ApplicationHandler for Game {
                     if let Some(creative) = &mut self.creative {
                         creative.scroll(notches);
                     }
+                    self.containers.scroll(notches);
                 } else if self.playing() {
                     self.scroll_hotbar(notches);
                 }
@@ -1973,7 +2064,9 @@ impl ApplicationHandler for Game {
                 if self.inventory_open {
                     if self.creative.is_some() {
                         self.creative_click(button, pressed);
-                    } else if pressed {
+                    } else if !pressed {
+                        self.containers.release();
+                    } else {
                         self.inventory_click(button);
                     }
                     return;
@@ -2068,6 +2161,19 @@ impl ApplicationHandler for Game {
                             creative.key(code, event.text.as_deref());
                         }
                         return;
+                    }
+                    if pressed && self.containers.is_open(&self.world.inventory) {
+                        let packets = self.containers.key(
+                            &mut self.world.inventory,
+                            &self.assets.items,
+                            code,
+                            event.text.as_deref(),
+                            self.ctrl,
+                        );
+                        if let Some(packets) = packets {
+                            self.container_packets(packets);
+                            return;
+                        }
                     }
                     if pressed
                         && !event.repeat

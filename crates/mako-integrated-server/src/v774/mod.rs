@@ -1,4 +1,5 @@
 mod announce;
+mod chests;
 mod crafting;
 mod drops;
 mod items;
@@ -13,13 +14,15 @@ mod vitals;
 mod world;
 
 pub use announce::{LAN_GROUP, LAN_PORT, LanAnnouncement};
+pub use chests::{CHEST_SLOTS, ChestStore};
 pub use recipes::{Crafted, RecipeBook};
 pub use registries::{OVERWORLD, item_blocks, overworld_dimension_type};
 pub use save::{
     ChunkStoreV774, FORMAT_VERSION as SAVE_FORMAT_VERSION, ItemPatch, PlayerDataV774, SaveLock,
-    SaveTarget, SavedChunkV774, SavedItemEntityV774, SavedItemV774, SavedSlotV774, SavedVitalsV774,
-    SavesV774, WorldEntryV774, WorldMetaV774, WorldTypeV774, read_chunks, read_item_entities,
-    read_meta, read_player, write_chunks, write_item_entities, write_meta, write_player,
+    SaveTarget, SavedChunkV774, SavedContainerV774, SavedItemEntityV774, SavedItemV774,
+    SavedSlotV774, SavedVitalsV774, SavesV774, WorldEntryV774, WorldMetaV774, WorldTypeV774,
+    read_chunks, read_containers, read_item_entities, read_meta, read_player, write_chunks,
+    write_containers, write_item_entities, write_meta, write_player,
 };
 pub use server::{LocalConnection, LocalServer};
 pub use session::{Output, Phase, ServerConfig, Session, SessionError};

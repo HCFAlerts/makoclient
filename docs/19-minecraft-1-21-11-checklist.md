@@ -16,7 +16,7 @@ First filled in on 2026-12-10 from main at #229.
 | 2. Combat | 86 % | 41 % |
 | 3. World and blocks | 65 % | 58 % |
 | 4. Entities | 97 % | 46 % |
-| 5. Inventory and items | 82 % | 45 % |
+| 5. Inventory and items | 82 % | 50 % |
 | 6. HUD | 85 % | 60 % |
 | 7. Screens and menus | 63 % | 55 % |
 | 8. Sound | 93 % | 43 % |
@@ -113,7 +113,7 @@ Update the score when a row changes.
 | Hotbar selection and held item packet | ✅ | | |
 | Item rendering in GUI (special models such as chests and beds are coloured squares) | 🟡 | | |
 | Player inventory screen (armour, off hand, 2x2 crafting) | 🟡 | | |
-| Containers: chest, ender chest, hopper, furnace, anvil, enchanting, brewing, smithing | ⬜ | | |
+| Containers: chest, ender chest, hopper, furnace, anvil, enchanting, brewing, smithing (all 1.21.11 menu layouts drawn from the player's jar; loom patterns, map previews, lectern and trading missing; singleplayer chests and barrels) | 🟡 | | |
 | Click modes (pick up, place, shift-click, number keys, drag, double click) | 🟡 | | |
 | Crafting (2x2 and table, recipe results) | 🟡 | | |
 | Recipe book | ⬜ | | |

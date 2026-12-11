@@ -679,7 +679,7 @@ pub(crate) fn heart_sprites() -> [[f32; 4]; 3] {
     [HEART_CONTAINER.src(), HEART_FULL.src(), HEART_HALF.src()]
 }
 
-fn effect_src(icon: u16) -> [f32; 4] {
+pub(crate) fn effect_src(icon: u16) -> [f32; 4] {
     [
         (u32::from(icon) * EFFECT_ICON_SIZE as u32) as f32,
         EFFECT_ICON_ROW as f32,
