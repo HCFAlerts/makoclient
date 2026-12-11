@@ -15,8 +15,14 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const TRACE_HINT: &str = "record it with tools/oracle-1211 (see docs/17-minecraft-1-21-11.md)";
 
 /// Scenario sets replayed here: movement, combat (attack clicks, slot changes, knockback) and
-/// item use while moving (eat, drink, bow, crossbow, shield, spyglass, trident).
-const SETS: [&str; 3] = ["1.21.11", "1.21.11-combat", "1.21.11-use"];
+/// item use while moving (eat, drink, bow, crossbow, shield, spyglass, trident), and effects
+/// (speed, slowness, jump boost, levitation, slow falling, blindness).
+const SETS: [&str; 4] = [
+    "1.21.11",
+    "1.21.11-combat",
+    "1.21.11-use",
+    "1.21.11-effects",
+];
 
 fn dir(kind: &str, set: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(kind).join(set)
@@ -376,6 +382,70 @@ fn compare_tick(
     Ok(diffs)
 }
 
+/// An effect level (amplifier + 1, 0 = none) on the physics player, as the client keeps it.
+fn set_effect(player: &mut Player, id: &str, level: u8) {
+    let effects = &mut player.effects;
+    match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "speed" => effects.speed = level,
+        "slowness" => effects.slowness = level,
+        "jump_boost" => effects.jump_boost = level,
+        "levitation" => effects.levitation = level,
+        "slow_falling" => effects.slow_falling = level,
+        "dolphins_grace" => effects.dolphins_grace = level,
+        "blindness" => effects.blindness = level,
+        "darkness" => effects.darkness = level,
+        _ => {}
+    }
+}
+
+/// Ticks between an effect change on the oracle's integrated server and the client applying
+/// Update or Remove Mob Effect (`levitation_removed`); the attribute update for speed and
+/// slowness lands one tick later (`speed_added_while_walking`).
+const EFFECT_EVENT_DELAY: usize = 1;
+const ATTRIBUTE_EVENT_DELAY: usize = 2;
+
+/// `movement_speed` modifier per level of speed and slowness, float amounts widened to double.
+const SPEED_PER_LEVEL: f32 = 0.2;
+const SLOWNESS_PER_LEVEL: f32 = -0.15;
+
+/// Scenario events that add or remove an effect, applied when the client would see them.
+fn apply_effect_events(scenario: &Value, tick: usize, player: &mut Player) -> Result {
+    for event in scenario["events"].as_array().into_iter().flatten() {
+        let at = usize::try_from(int(&event["tick"])?)?;
+        if at + ATTRIBUTE_EVENT_DELAY == tick {
+            player.attributes.movement_speed = movement_speed(player);
+        }
+        if at + EFFECT_EVENT_DELAY != tick {
+            continue;
+        }
+        if let Some(effect) = event.get("effect") {
+            let id = effect["effect"].as_str().ok_or("effect")?;
+            let level =
+                u8::try_from(effect.get("amplifier").map(int).transpose()?.unwrap_or(0) + 1)?;
+            set_effect(player, id, level);
+        }
+        if let Some(id) = event.get("remove_effect").and_then(Value::as_str) {
+            set_effect(player, id, 0);
+        }
+    }
+    Ok(())
+}
+
+/// The base walking speed with the speed and slowness modifiers (ADD_MULTIPLIED_TOTAL, speed
+/// first like the attribute map's insertion order in `speed_and_slowness`).
+fn movement_speed(player: &Player) -> f64 {
+    let mut value = f64::from(0.1f32);
+    for (level, per_level) in [
+        (player.effects.speed, SPEED_PER_LEVEL),
+        (player.effects.slowness, SLOWNESS_PER_LEVEL),
+    ] {
+        if level > 0 {
+            value *= 1.0 + f64::from(per_level * f32::from(level));
+        }
+    }
+    value
+}
+
 fn build_player(initial: &Value) -> Result<Player> {
     let mut player = Player::new(
         f64::from_bits(hex64(&initial["x"])?),
@@ -390,6 +460,14 @@ fn build_player(initial: &Value) -> Result<Player> {
         f64::from_bits(hex64(&initial["motion_z"])?),
     ];
     player.on_ground = initial["on_ground"].as_bool().ok_or("on_ground")?;
+    if let Some(speed) = initial.pointer("/attributes/movement_speed/value") {
+        player.attributes.movement_speed = f64::from_bits(hex64(speed)?);
+    }
+    for effect in initial["effects"].as_array().into_iter().flatten() {
+        let id = effect["id"].as_str().ok_or("effect id")?;
+        let level = u8::try_from(int(&effect["amplifier"])? + 1)?;
+        set_effect(&mut player, id, level);
+    }
     let last = &initial["last_sent"];
     if last.is_null() {
         return Err("trace has no last_sent state; record it again".into());
@@ -730,6 +808,7 @@ fn replay(path: &Path, set: &str) -> Result<Vec<String>> {
             {
                 player.velocity = v;
             }
+            apply_effect_events(&scenario, tick, &mut player)?;
             combat.before_tick(tick, &step, n == 0, &mut player, &world);
             let mut input = step.input;
             input.using_item = combat.user.is_using();

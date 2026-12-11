@@ -48,6 +48,8 @@ const METADATA_FROZEN_TICKS: u8 = 7;
 const METADATA_ADDITIONAL_HEARTS: u8 = 17;
 /// Living entity flags; bit 0 is "hand active" (an item in use).
 const METADATA_LIVING_FLAGS: u8 = 8;
+/// Id of the movement speed modifier vanilla adds while sprinting.
+const SPRINTING_MODIFIER: &str = "minecraft:sprinting";
 const LIVING_FLAG_HAND_ACTIVE: u8 = 0x01;
 pub const MAX_AIR_SUPPLY: i32 = 300;
 const DEFAULT_MAX_HEALTH: f32 = 20.0;
@@ -540,16 +542,43 @@ impl LocalPlayer {
             let Some(name) = self.dig_data.attributes.name(attribute.id) else {
                 continue;
             };
-            let value = AttributeInstance {
+            let instance = AttributeInstance {
                 base: attribute.base,
                 modifiers: attribute
                     .modifiers
                     .iter()
+                    // The physics adds the sprint bonus itself from its own
+                    // sprint state; the server's copy may lag behind it.
+                    .filter(|m| m.id != SPRINTING_MODIFIER)
                     .map(|m| (m.id.clone(), (m.amount, m.operation)))
                     .collect(),
-            }
-            .value() as f32;
+            };
+            let exact = instance.value();
+            let value = exact as f32;
+            let attributes = &mut self.player.attributes;
             match name {
+                "minecraft:movement_speed" => attributes.movement_speed = exact,
+                "minecraft:gravity" => attributes.gravity = exact,
+                "minecraft:jump_strength" => attributes.jump_strength = exact,
+                "minecraft:step_height" => attributes.step_height = exact,
+                "minecraft:sneaking_speed" => attributes.sneaking_speed = exact,
+                "minecraft:water_movement_efficiency" => {
+                    attributes.water_movement_efficiency = exact;
+                }
+                "minecraft:movement_efficiency" => attributes.movement_efficiency = exact,
+                "minecraft:attack_damage" => attributes.attack_damage = exact,
+                "minecraft:attack_speed" => attributes.attack_speed = exact,
+                "minecraft:attack_knockback" => attributes.attack_knockback = exact,
+                "minecraft:sweeping_damage_ratio" => attributes.sweeping_damage_ratio = exact,
+                "minecraft:entity_interaction_range" => {
+                    attributes.entity_interaction_range = exact;
+                }
+                "minecraft:block_interaction_range" => {
+                    attributes.block_interaction_range = exact;
+                }
+                "minecraft:safe_fall_distance" => attributes.safe_fall_distance = exact,
+                "minecraft:fall_damage_multiplier" => attributes.fall_damage_multiplier = exact,
+                "minecraft:scale" => attributes.scale = exact,
                 "minecraft:armor" => self.armor = value,
                 "minecraft:max_health" => self.max_health = value,
                 "minecraft:block_break_speed" => self.dig_state.block_break_speed = value,
@@ -586,6 +615,14 @@ impl LocalPlayer {
             "minecraft:haste" => Some(&mut self.dig_effects.haste),
             "minecraft:conduit_power" => Some(&mut self.dig_effects.conduit_power),
             "minecraft:mining_fatigue" => Some(&mut self.dig_effects.mining_fatigue),
+            // Speed and slowness need no slot: they reach movement as
+            // `movement_speed` modifiers in Update Attributes.
+            "minecraft:jump_boost" => Some(&mut self.player.effects.jump_boost),
+            "minecraft:levitation" => Some(&mut self.player.effects.levitation),
+            "minecraft:slow_falling" => Some(&mut self.player.effects.slow_falling),
+            "minecraft:dolphins_grace" => Some(&mut self.player.effects.dolphins_grace),
+            "minecraft:blindness" => Some(&mut self.player.effects.blindness),
+            "minecraft:darkness" => Some(&mut self.player.effects.darkness),
             _ => None,
         }
     }
@@ -1402,6 +1439,8 @@ mod tests {
             "minecraft:block_break_speed",
             "minecraft:armor",
             "minecraft:max_health",
+            "minecraft:movement_speed",
+            "minecraft:attack_speed",
         ]);
         let effects = ReportNames::from_names([
             "minecraft:speed",
@@ -1410,6 +1449,7 @@ mod tests {
             "minecraft:poison",
             "minecraft:wither",
             "minecraft:hunger",
+            "minecraft:levitation",
         ]);
         Arc::new(DigData::new(&items, attributes, effects))
     }
@@ -1485,6 +1525,58 @@ mod tests {
         let mut local = settled();
         local.dig_data = dig_data();
         local
+    }
+
+    #[test]
+    fn movement_attributes_and_effects_reach_the_physics() {
+        use mako_protocol::v774::entities::clientbound::{AttributeModifier, EntityAttribute};
+        let mut local = hud_state();
+        let mut out = Vec::new();
+        let modifier = |id: &str, amount: f64, operation| AttributeModifier {
+            id: id.into(),
+            amount,
+            operation,
+        };
+        let packet = UpdateAttributes {
+            entity_id: 5,
+            attributes: vec![
+                EntityAttribute {
+                    id: 3,
+                    base: f64::from(0.1f32),
+                    modifiers: vec![
+                        modifier("minecraft:effect.speed", f64::from(0.4f32), 2),
+                        // The physics applies sprinting itself.
+                        modifier("minecraft:sprinting", f64::from(0.3f32), 2),
+                    ],
+                },
+                EntityAttribute {
+                    id: 4,
+                    base: 4.0,
+                    modifiers: vec![modifier("minecraft:base_attack_speed", -2.4, 0)],
+                },
+            ],
+        };
+        assert!(local.apply_event(&PlayEvent::Attributes(packet), &mut out));
+        let attributes = local.player().attributes;
+        assert_eq!(
+            attributes.movement_speed,
+            f64::from(0.1f32) * (1.0 + f64::from(0.4f32))
+        );
+        assert_eq!(attributes.attack_speed, 4.0 - 2.4);
+
+        let levitation = UpdateMobEffect {
+            effect_id: 6,
+            amplifier: 2,
+            ..effect_packet(6, 200, 0)
+        };
+        assert!(local.apply_event(&PlayEvent::MobEffect(levitation), &mut out));
+        assert_eq!(local.player().effects.levitation, 3);
+        let removed = RemoveMobEffect {
+            entity_id: 5,
+            effect_id: 6,
+        };
+        assert!(local.apply_event(&PlayEvent::RemoveMobEffect(removed), &mut out));
+        assert_eq!(local.player().effects.levitation, 0);
     }
 
     #[test]
