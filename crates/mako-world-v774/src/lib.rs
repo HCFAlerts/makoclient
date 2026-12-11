@@ -427,6 +427,11 @@ impl World {
         self.columns.len()
     }
 
+    /// The chunk positions of every loaded column.
+    pub fn column_positions(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.columns.keys().copied()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }

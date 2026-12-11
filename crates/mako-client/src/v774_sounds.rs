@@ -16,6 +16,8 @@ const BREAK_VOLUME: f32 = 1.0;
 const BREAK_PITCH: f32 = 0.8;
 const EXPLOSION_VOLUME: f32 = 4.0;
 const LEVEL_EVENT_BLOCK_BREAK: i32 = 2001;
+const SOURCE_VOICE: i32 = 9;
+const SOURCE_UI: i32 = 10;
 const PICKUP_EVENT: &str = "entity.item.pickup";
 const PICKUP_VOLUME: f32 = 0.2;
 
@@ -23,6 +25,11 @@ pub struct Sounds {
     audio: Audio,
     events: SoundEventRegistry,
     rng: u64,
+    volumes: Arc<Volumes>,
+    // Narrator/Voice and UI have no mixer category; their sliders scale the
+    // request volume instead.
+    voice: f32,
+    ui: f32,
 }
 
 impl Sounds {
@@ -61,6 +68,29 @@ impl Sounds {
             audio,
             events,
             rng: 0x9E37_79B9_7F4A_7C15,
+            volumes,
+            voice: 1.0,
+            ui: 1.0,
+        }
+    }
+
+    /// Applies the Music & Sounds sliders.
+    pub fn set_volumes(&mut self, options: &crate::game_options::GameOptions) {
+        use crate::v774_settings::{Setting, VOLUMES};
+        for (setting, category) in VOLUMES {
+            if let Some(category) = category {
+                self.volumes.set(category, options.modern.get(setting));
+            }
+        }
+        self.voice = options.modern.get(Setting::VolumeVoice);
+        self.ui = options.modern.get(Setting::VolumeUi);
+    }
+
+    fn source_scale(&self, source: i32) -> f32 {
+        match source {
+            SOURCE_VOICE => self.voice,
+            SOURCE_UI => self.ui,
+            _ => 1.0,
         }
     }
 
@@ -118,7 +148,7 @@ impl Sounds {
             name,
             packet.source,
             at,
-            packet.volume,
+            packet.volume * self.source_scale(packet.source),
             packet.pitch,
             packet.seed,
             range,
@@ -136,7 +166,7 @@ impl Sounds {
             name,
             packet.source,
             at,
-            packet.volume,
+            packet.volume * self.source_scale(packet.source),
             packet.pitch,
             packet.seed,
             range,
