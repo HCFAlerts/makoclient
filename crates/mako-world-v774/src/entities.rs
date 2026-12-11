@@ -378,6 +378,7 @@ impl PlayerInfo {
 #[derive(Debug, Clone, Default)]
 pub struct PlayerList {
     players: FxHashMap<u128, PlayerInfo>,
+    generation: u64,
 }
 
 impl PlayerList {
@@ -385,7 +386,14 @@ impl PlayerList {
         Self::default()
     }
 
+    /// Changes with every add, update or remove, so the tab list can keep its
+    /// layout until the list really changes.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn apply_update(&mut self, p: &PlayerInfoUpdate) {
+        self.generation = self.generation.wrapping_add(1);
         for entry in &p.entries {
             let info = if p.actions & ACTION_ADD_PLAYER != 0 {
                 self.players
@@ -437,6 +445,7 @@ impl PlayerList {
     }
 
     pub fn apply_remove(&mut self, p: &PlayerInfoRemove) -> usize {
+        self.generation = self.generation.wrapping_add(1);
         let mut removed = 0;
         for uuid in &p.players {
             if self.players.remove(uuid).is_some() {
@@ -463,6 +472,7 @@ impl PlayerList {
     }
 
     pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.players.clear();
     }
 }
@@ -693,6 +703,8 @@ mod tests {
             ],
         });
         assert_eq!(world.players.len(), 1);
+        let before_remove = world.players.generation();
+        assert_ne!(before_remove, 0);
         let steve = world.players.get(100).unwrap();
         assert_eq!(steve.name, "Steve");
         assert!(steve.listed);
@@ -711,5 +723,6 @@ mod tests {
             1
         );
         assert!(world.players.is_empty());
+        assert_ne!(world.players.generation(), before_remove);
     }
 }

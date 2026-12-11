@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
-use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
+use mako_assets::{
+    AssetStore, BlockAtlas, MinecraftDir, VersionJar, decode_png, read_language_json,
+};
 use mako_physics_v774::{BlockHit, BlockPhysicsTable, Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::clientbound::CloseContainer as ClosedContainer;
@@ -51,6 +53,7 @@ use crate::v774_overlay;
 use crate::v774_particles::{self, BlockParticles, Texture};
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
+use crate::v774_server_hud::{ServerHud, TabList, TabSource, TagScene};
 use crate::v774_settings::{self, ModernBind, Setting};
 use crate::v774_sounds::Sounds;
 use crate::v774_worlds::{WorldAction, WorldScreen};
@@ -59,6 +62,7 @@ mod dirty;
 mod entities;
 use dirty::DirtyQueue;
 use entities::EntitiesV774Client;
+pub(crate) use entities::default_skin_model;
 
 pub(crate) const VERSION_ID: &str = "1.21.11";
 // Player Action statuses (minecraft-data pc/1.21.11).
@@ -76,6 +80,7 @@ const GAME_MODE_CREATIVE: i8 = 1;
 const PARTICLE_TICK: f32 = 0.05;
 const MAX_PARTICLE_TICKS: u32 = 3;
 const LEVEL_EVENT_BLOCK_BREAK: i32 = 2001;
+const LABEL_FONT: &str = "assets/minecraft/textures/font/ascii.png";
 
 enum NetMessage {
     Event(Box<PlayEvent>),
@@ -97,6 +102,7 @@ struct Assets {
     containers: ContainerTextures,
     language: std::collections::HashMap<String, String>,
     entity_textures: Vec<(u16, [u32; 2], Vec<u8>)>,
+    label_font: Option<mako_assets::Image>,
 }
 
 struct Net {
@@ -160,6 +166,9 @@ struct Game {
     hand: Hand,
     particles: BlockParticles,
     particle_clock: f32,
+    server_hud: ServerHud,
+    ui_style: crate::ui_style::UiStyle,
+    tag_style: mako_render::LabelStyle,
     /// The view distance the server sent; the renderer draws the smaller of
     /// it and the Render Distance option.
     server_distance: u32,
@@ -188,6 +197,14 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         ),
     };
     let singleplayer = worlds.is_some();
+    // The Tab List, Scoreboard, Boss Bar and Nametag mods restyle the server
+    // HUD only when the player turned them on; the defaults are vanilla.
+    let mods = crate::mods::Mods::load(crate::mods::mods_path(
+        player.session.as_ref().map(|session| session.uuid.as_str()),
+        &player.name,
+    ));
+    let ui_style = mods.ui;
+    let tag_style = mods.nametag.map(|tag| tag.style).unwrap_or_default();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut assets = assets;
@@ -248,6 +265,9 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         hand: Hand::default(),
         particles: BlockParticles::new(particle_seed()),
         particle_clock: 0.0,
+        server_hud: ServerHud::default(),
+        ui_style,
+        tag_style,
         server_distance: DEFAULT_RENDER_DISTANCE,
         sent_information,
         terrain,
@@ -340,6 +360,13 @@ fn load_assets() -> Result<Assets> {
         })
         .and_then(|mut names| names.pop());
     let containers = ContainerTextures::load(&mut jar, effects.as_ref());
+    let label_font = match jar.read(LABEL_FONT).and_then(|bytes| decode_png(&bytes)) {
+        Ok(image) => Some(image),
+        Err(error) => {
+            log::warn!("cannot read {LABEL_FONT}; name tags stay hidden: {error}");
+            None
+        }
+    };
     let icons = ItemIcons::new(move |path| jar.read(path).ok());
     Ok(Assets {
         physics: BlockPhysicsTable::new(&registry),
@@ -353,6 +380,7 @@ fn load_assets() -> Result<Assets> {
         containers,
         language,
         entity_textures,
+        label_font,
     })
 }
 
@@ -529,6 +557,30 @@ impl Game {
                 log::warn!("entity texture cell {slot} rejected");
             }
         }
+        let default_skin = |slot: u16| {
+            self.assets
+                .entity_textures
+                .iter()
+                .find(|(cell, _, _)| *cell == slot)
+                .map(|(_, [width, height], rgba)| mako_assets::Image {
+                    width: *width,
+                    height: *height,
+                    rgba: rgba.clone(),
+                })
+        };
+        if let (Some(steve), Some(alex)) = (
+            default_skin(entities::steve_slot()),
+            default_skin(entities::alex_slot()),
+        ) {
+            self.server_hud.heads.set_defaults(&steve, &alex);
+        }
+        if let Some(font) = &self.assets.label_font {
+            if renderer.set_label_font(font) {
+                self.server_hud.tags.set_font(font);
+            } else {
+                log::warn!("{LABEL_FONT} is not a 128x128 glyph sheet; name tags stay hidden");
+            }
+        }
         Ok(Gfx { window, renderer })
     }
 
@@ -549,6 +601,7 @@ impl Game {
             let _ = gfx.window.set_cursor_grab(CursorGrabMode::None);
             gfx.window.set_cursor_visible(true);
             self.grabbed = false;
+            self.server_hud.tab_held = false;
             self.controls.clear();
             self.local.release_attack(&mut self.outgoing);
         }
@@ -927,6 +980,15 @@ impl Game {
                 self.world.entities.apply_equipment(&p);
             }
             PlayEvent::PlayerInfoUpdate(p) => self.world.players.apply_update(&p),
+            PlayEvent::BossEvent(p) => self.world.ui.apply_boss_event(&p),
+            PlayEvent::Objective(p) => self.world.ui.scoreboard.apply_objective(&p),
+            PlayEvent::DisplayObjective(p) => self.world.ui.scoreboard.apply_display(&p),
+            PlayEvent::Score(p) => {
+                self.world.ui.scoreboard.apply_score(&p);
+            }
+            PlayEvent::ResetScore(p) => self.world.ui.scoreboard.reset_score(&p),
+            PlayEvent::Team(p) => self.world.ui.scoreboard.apply_team(&p),
+            PlayEvent::TabList(p) => self.world.ui.apply_tab_list(&p),
             PlayEvent::PlayerInfoRemove(p) => {
                 self.world.players.apply_remove(&p);
             }
@@ -1289,6 +1351,30 @@ impl Game {
                     &image.rgba,
                 );
             }
+            for (hash, face, hat) in self.entities.drain_faces() {
+                self.server_hud.heads.accept(hash, face, hat);
+            }
+            for ((x, y), image) in self.server_hud.heads.drain_uploads() {
+                if !gfx.renderer.set_gui_region(x, y, &image) {
+                    log::warn!("cannot upload a tab list face at {x},{y}");
+                }
+            }
+            if self.hud_hidden || self.worlds.is_some() {
+                gfx.renderer.entities_mut().clear();
+            } else {
+                let tags = TagScene {
+                    world: &self.world,
+                    motions: &self.entities.motions,
+                    camera: &self.camera,
+                    local_id: self.local.entity_id(),
+                    local_name: &self.player.name,
+                    lang: self.chat.lang(),
+                    style: self.tag_style,
+                };
+                self.server_hud
+                    .tags
+                    .fill(&tags, gfx.renderer.entities_mut());
+            }
             let mut input = HudInput::from_player(&self.local, self.grabbed, self.freecam);
             self.assets.icons.begin_frame();
             let renderer = &gfx.renderer;
@@ -1365,6 +1451,13 @@ impl Game {
             }
             if !self.death.screen_open() && !self.hud_hidden {
                 self.hud.draw(ui, &input);
+                let lang = self.chat.lang();
+                let hud = &mut self.server_hud;
+                hud.bosses.sync(ui, &self.world.ui, lang, now);
+                hud.bosses.draw(ui, now, self.ui_style.boss);
+                hud.sidebar
+                    .sync(ui, &self.world.ui.scoreboard, &self.player.name, lang);
+                hud.sidebar.draw(ui, self.ui_style.board);
                 if let Some(snapshot) = &debug_snapshot {
                     self.debug.draw(ui, snapshot);
                 }
@@ -1394,6 +1487,25 @@ impl Game {
                 }
             }
             self.chat.draw(ui, now);
+            if self.server_hud.tab_held
+                && !self.hud_hidden
+                && !self.death.screen_open()
+                && TabList::shows(&self.world, self.singleplayer)
+            {
+                let source = TabSource {
+                    world: &self.world,
+                    lang: self.chat.lang(),
+                    heads: &self.server_hud.heads,
+                };
+                let entities = &mut self.entities;
+                let style = self.ui_style.tab;
+                self.server_hud
+                    .tab
+                    .sync(ui, &source, style, &mut |uuid, properties| {
+                        entities.request_skin(uuid, properties);
+                    });
+                self.server_hud.tab.draw(ui, style);
+            }
             let cursor = (
                 self.cursor.0 / scale.max(1.0),
                 self.cursor.1 / scale.max(1.0),
@@ -1741,6 +1853,9 @@ impl Game {
 
     /// Runs a bound action the player triggered while in the world.
     fn action(&mut self, action: Action, pressed: bool) {
+        if action == Action::PlayerList {
+            self.server_hud.tab_held = pressed;
+        }
         if !pressed {
             if action == Action::Attack && !self.freecam {
                 self.local.release_attack(&mut self.outgoing);

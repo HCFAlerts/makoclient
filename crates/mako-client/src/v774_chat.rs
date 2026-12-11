@@ -96,7 +96,7 @@ fn style_of_span(span: &FlatSpan) -> Style {
     }
 }
 
-fn named(name: &str) -> Option<u32> {
+pub(crate) fn named(name: &str) -> Option<u32> {
     if let Some(hex) = name.strip_prefix('#') {
         return u32::from_str_radix(hex, 16).ok().filter(|v| *v <= WHITE);
     }
@@ -282,8 +282,15 @@ fn walk(
 }
 
 pub fn flatten(tag: &Nbt, lang: &HashMap<String, String>) -> Vec<FlatSpan> {
+    flatten_in(tag, lang, WHITE)
+}
+
+/// Like `flatten`, with parts that set no colour taking `color`, as a
+/// component nested in a coloured parent does.
+pub(crate) fn flatten_in(tag: &Nbt, lang: &HashMap<String, String>, color: u32) -> Vec<FlatSpan> {
     let mut out = Vec::new();
-    walk(tag, BASE, lang, 0, &mut out);
+    let base = Style { color, bold: false };
+    walk(tag, base, lang, 0, &mut out);
     out.retain(|span| !span.text.is_empty());
     out
 }
@@ -688,6 +695,11 @@ impl ChatOverlay {
 
     pub fn is_open(&self) -> bool {
         self.input.is_some()
+    }
+
+    /// The language table chat components are translated with.
+    pub fn lang(&self) -> &HashMap<String, String> {
+        &self.lang
     }
 
     pub fn set_look(&mut self, look: ChatLook) {
@@ -1096,7 +1108,7 @@ fn weight_of(bold: bool) -> Weight {
     }
 }
 
-fn spans_width(ui: &mut Ui, spans: &[FlatSpan]) -> f32 {
+pub(crate) fn spans_width(ui: &mut Ui, spans: &[FlatSpan]) -> f32 {
     spans
         .iter()
         .map(|piece| ui.text_width(&piece.text, TEXT_SIZE, weight_of(piece.bold)))
@@ -1113,7 +1125,8 @@ fn push_wrapped(piece: &mut String, span: &FlatSpan, lines: &mut [Vec<FlatSpan>]
     piece.clear();
 }
 
-fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan], wrap_width: f32) -> Vec<Vec<FlatSpan>> {
+/// Splits `spans` at newlines and wraps them at word boundaries.
+pub(crate) fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan], wrap_width: f32) -> Vec<Vec<FlatSpan>> {
     let mut lines: Vec<Vec<FlatSpan>> = vec![Vec::new()];
     let mut width = 0.0f32;
     let mut at_line_start = true;

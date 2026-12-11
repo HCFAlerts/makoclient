@@ -673,6 +673,12 @@ fn heart_src(kind: HeartKind, hardcore: bool, filled: Fill, blinking: bool) -> O
     Some([x as f32, y as f32, ICON_SIZE, ICON_SIZE])
 }
 
+/// The heart container, full and half heart sprites, for the tab list's
+/// hearts objective.
+pub(crate) fn heart_sprites() -> [[f32; 4]; 3] {
+    [HEART_CONTAINER.src(), HEART_FULL.src(), HEART_HALF.src()]
+}
+
 pub(crate) fn effect_src(icon: u16) -> [f32; 4] {
     [
         (u32::from(icon) * EFFECT_ICON_SIZE as u32) as f32,
@@ -730,6 +736,9 @@ fn placements() -> Vec<Placement> {
                 }
             }
         }
+    }
+    for (path, x, y, w, h) in crate::v774_server_hud::atlas_sprites() {
+        all.push(Placement { path, x, y, w, h });
     }
     for (slot, (name, _)) in EFFECTS.iter().enumerate() {
         all.push(Placement {
@@ -1637,7 +1646,10 @@ mod tests {
     #[test]
     fn the_atlas_cells_never_overlap() {
         let all = placements();
-        assert_eq!(all.len(), SPRITES.len() + 32 + EFFECTS.len());
+        assert_eq!(
+            all.len(),
+            SPRITES.len() + 32 + EFFECTS.len() + crate::v774_server_hud::atlas_sprites().count()
+        );
         for (i, a) in all.iter().enumerate() {
             assert!(a.x + a.w <= mako_assets::GUI_ATLAS_SIZE);
             assert!(a.y + a.h <= mako_assets::GUI_ICONS_TOP);
