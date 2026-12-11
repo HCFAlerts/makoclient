@@ -12,7 +12,9 @@ use mako_assets::{HeldSprite, Image, MAX_TEXTURE_BYTES, player_skin};
 use mako_auth::{Auth, Endpoints, texture_hash};
 use mako_protocol::play::players::parse_textures;
 use mako_protocol::v774::login::ProfileProperty;
-use mako_render::v774::{EntityMeshV774, MOB_MODELS, MobModel, MobPose, SHEET_SLOTS, mob_model};
+use mako_render::v774::{
+    EntityMeshV774, MAX_PARTS, MOB_MODELS, MobModel, MobPose, SHEET_SLOTS, mob_model,
+};
 use mako_render::{Camera, Frustum};
 use mako_world::SkinModel;
 use mako_world_v774::{MotionEvent, Motions, World};
@@ -20,7 +22,7 @@ use rustc_hash::FxHashMap;
 
 use crate::skins::cache_dir;
 
-use dropped::{DroppedItems, ITEM_ENTITY, ItemLook, stack_of};
+use dropped::{DroppedItems, ITEM_ENTITY, ItemLook, MAIN_HAND, OFF_HAND, stack_of};
 
 pub const SKIN_RING_SLOTS: usize = 32;
 const CULL_HALF: f32 = 1.5;
@@ -345,6 +347,16 @@ pub struct EntitiesV774Client {
     skins: SkinProperties,
     dropped: DroppedItems,
     quads: Vec<mako_render::v774::MobQuad>,
+    part_mats: PartMats,
+}
+
+/// The part matrices of the last model drawn, to hang held items on its arms.
+struct PartMats([Mat4; MAX_PARTS]);
+
+impl Default for PartMats {
+    fn default() -> Self {
+        Self([Mat4::IDENTITY; MAX_PARTS])
+    }
 }
 
 pub struct EntityScene<'a> {
@@ -508,7 +520,16 @@ impl EntitiesV774Client {
             } else {
                 (mob_base_slot(index), model.tex_size)
             };
+            let held = |hand| {
+                entity
+                    .equipment
+                    .get(&hand)
+                    .filter(|stack| !stack.is_empty())
+                    .and_then(|stack| world.item_name(stack.item_id))
+            };
+            let hands = [held(MAIN_HAND), held(OFF_HAND)];
             let mob_pose = MobPose {
+                holding: hands.map(|item| item.is_some()),
                 position,
                 body_yaw: pose.body_yaw,
                 head_yaw: pose.head_yaw,
@@ -519,10 +540,19 @@ impl EntitiesV774Client {
                 swing: pose.swing,
                 on_ground: entity.on_ground,
             };
-            model.quads_into(&mob_pose, &mut self.quads);
+            model.quads_and_parts(&mob_pose, &mut self.quads, &mut self.part_mats.0);
             mesh.push(&self.quads, false, slot, tex_size, brightness, pose.hurt);
             if let Some(overlay) = mob_overlay_slot(index) {
                 mesh.push(&self.quads, true, overlay, tex_size, brightness, pose.hurt);
+            }
+            // The main hand is the right arm (a left-handed main arm in the
+            // player's Client Information is not read yet).
+            for (item, arm, left) in [(hands[0], "right_arm", false), (hands[1], "left_arm", true)]
+            {
+                if let (Some(item), Some(part)) = (item, model.part_index(arm)) {
+                    let matrix = self.part_mats.0[part];
+                    self.dropped.draw_held(item, matrix, left, brightness, mesh);
+                }
             }
         }
     }

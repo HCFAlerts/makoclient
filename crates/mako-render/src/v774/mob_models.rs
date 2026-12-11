@@ -3,7 +3,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_8, PI};
 use glam::{Mat4, Vec3};
 use mako_assets::{Image, VersionJar};
 
-use crate::mob_parts::{Cube, MAX_PARTS, NO_PARENT, c};
+pub use crate::mob_parts::MAX_PARTS;
+use crate::mob_parts::{Cube, NO_PARENT, c};
 use crate::player_model::{Joint, MODEL_LIFT, PIXEL, PartKind, SkinBox, box_faces};
 
 const HALF_PI: f32 = FRAC_PI_2;
@@ -543,6 +544,9 @@ pub struct MobPose {
     pub age: f32,
     pub swing: f32,
     pub on_ground: bool,
+    /// An item in the right and left hand: the arm is raised a little
+    /// (vanilla `ArmPose.ITEM`).
+    pub holding: [bool; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -620,6 +624,14 @@ fn animate(joints: &mut [Joint], parts: &[MobPart], pose: &MobPose) {
             }
             PartAnim::Arm { phase } => {
                 a.x = (stride + phase).cos() * amount;
+                let side = match part.name {
+                    "right_arm" => Some(0),
+                    "left_arm" => Some(1),
+                    _ => None,
+                };
+                if side.is_some_and(|side| pose.holding[side]) {
+                    a.x = a.x * 0.5 - PI / 10.0;
+                }
             }
             PartAnim::RaisedArm { side } => {
                 if side > 0.0 {
@@ -679,6 +691,22 @@ impl MobModel {
     }
 
     pub fn quads_into(&self, pose: &MobPose, out: &mut Vec<MobQuad>) {
+        self.quads_and_parts(pose, out, &mut [Mat4::IDENTITY; MAX_PARTS]);
+    }
+
+    /// The index of the part called `name`, for [`Self::quads_and_parts`].
+    pub fn part_index(&self, name: &str) -> Option<usize> {
+        self.parts.iter().position(|part| part.name == name)
+    }
+
+    /// Like [`Self::quads_into`], also writing each part's model matrix
+    /// (block units, entity-relative like the quads) into `mats`.
+    pub fn quads_and_parts(
+        &self,
+        pose: &MobPose,
+        out: &mut Vec<MobQuad>,
+        mats: &mut [Mat4; MAX_PARTS],
+    ) {
         out.clear();
         let mut joints = [Joint {
             pivot: Vec3::ZERO,
@@ -695,7 +723,6 @@ impl MobModel {
             * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0));
         let u_inv = 1.0 / self.tex_size[0] as f32;
         let v_inv = 1.0 / self.tex_size[1] as f32;
-        let mut mats = [Mat4::IDENTITY; MAX_PARTS];
         for (i, part) in self.parts.iter().enumerate().take(MAX_PARTS) {
             let group = if part.parent == NO_PARENT {
                 root
@@ -759,6 +786,7 @@ mod tests {
             age: 0.0,
             swing: 0.0,
             on_ground: true,
+            holding: [false; 2],
         }
     }
 
