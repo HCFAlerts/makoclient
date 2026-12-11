@@ -96,7 +96,7 @@ fn style_of_span(span: &FlatSpan) -> Style {
     }
 }
 
-fn named(name: &str) -> Option<u32> {
+pub(crate) fn named(name: &str) -> Option<u32> {
     if let Some(hex) = name.strip_prefix('#') {
         return u32::from_str_radix(hex, 16).ok().filter(|v| *v <= WHITE);
     }
@@ -282,8 +282,15 @@ fn walk(
 }
 
 pub fn flatten(tag: &Nbt, lang: &HashMap<String, String>) -> Vec<FlatSpan> {
+    flatten_in(tag, lang, WHITE)
+}
+
+/// Like `flatten`, with parts that set no colour taking `color`, as a
+/// component nested in a coloured parent does.
+pub(crate) fn flatten_in(tag: &Nbt, lang: &HashMap<String, String>, color: u32) -> Vec<FlatSpan> {
     let mut out = Vec::new();
-    walk(tag, BASE, lang, 0, &mut out);
+    let base = Style { color, bold: false };
+    walk(tag, base, lang, 0, &mut out);
     out.retain(|span| !span.text.is_empty());
     out
 }
@@ -641,6 +648,11 @@ impl ChatOverlay {
 
     pub fn is_open(&self) -> bool {
         self.input.is_some()
+    }
+
+    /// The language table chat components are translated with.
+    pub fn lang(&self) -> &HashMap<String, String> {
+        &self.lang
     }
 
     pub fn set_chat_formats(&mut self, formats: Vec<ChatFormat>) {
@@ -1033,7 +1045,7 @@ fn weight_of(bold: bool) -> Weight {
     }
 }
 
-fn spans_width(ui: &mut Ui, spans: &[FlatSpan]) -> f32 {
+pub(crate) fn spans_width(ui: &mut Ui, spans: &[FlatSpan]) -> f32 {
     spans
         .iter()
         .map(|piece| ui.text_width(&piece.text, TEXT_SIZE, weight_of(piece.bold)))
@@ -1051,6 +1063,11 @@ fn push_wrapped(piece: &mut String, span: &FlatSpan, lines: &mut [Vec<FlatSpan>]
 }
 
 fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan]) -> Vec<Vec<FlatSpan>> {
+    wrap_spans_to(ui, spans, WRAP_WIDTH)
+}
+
+/// Splits `spans` at newlines and wraps them at word boundaries to `limit`.
+pub(crate) fn wrap_spans_to(ui: &mut Ui, spans: &[FlatSpan], limit: f32) -> Vec<Vec<FlatSpan>> {
     let mut lines: Vec<Vec<FlatSpan>> = vec![Vec::new()];
     let mut width = 0.0f32;
     let mut at_line_start = true;
@@ -1068,7 +1085,7 @@ fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan]) -> Vec<Vec<FlatSpan>> {
             if word.is_empty() {
                 return;
             }
-            if *width + *word_width > WRAP_WIDTH && !*at_line_start {
+            if *width + *word_width > limit && !*at_line_start {
                 push_wrapped(piece, span, lines);
                 lines.push(Vec::new());
                 *width = 0.0;
@@ -1114,10 +1131,10 @@ fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan]) -> Vec<Vec<FlatSpan>> {
             }
             word.push(c);
             word_width += advance;
-            if word_width > WRAP_WIDTH {
+            if word_width > limit {
                 for wc in word.drain(..) {
                     let advance = ui.text_width(wc.to_string().as_str(), TEXT_SIZE, weight);
-                    if width + advance > WRAP_WIDTH && !at_line_start {
+                    if width + advance > limit && !at_line_start {
                         push_wrapped(&mut piece, span, &mut lines);
                         lines.push(Vec::new());
                         width = 0.0;
