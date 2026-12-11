@@ -8,9 +8,13 @@ publish.workspace = true
 
 [dependencies]
 crossbeam-channel = "0.5"
+log.workspace = true
 lz4_flex = "0.11"
 mako-physics.workspace = true
+mako-physics-v774.workspace = true
+mako-protocol.workspace = true
 mako-world.workspace = true
+mako-world-v774.workspace = true
 rkyv = { version = "0.8", features = ["bytecheck"] }
 serde.workspace = true
 serde_json.workspace = true

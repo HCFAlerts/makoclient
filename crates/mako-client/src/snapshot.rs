@@ -7,7 +7,7 @@ use glam::Vec3;
 use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
 use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
-use mako_render::player_model::first_person_display_matrix;
+use mako_render::player_model::display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, FrameContent,
     HandArm, LabelStyle, Lighting, MAP_PIXELS, MapCard, MobInstance, MobKind, MobLook,
@@ -446,11 +446,11 @@ fn scene_ping(
     let json = serde_json::json!({ "text": motd }).to_string();
     crate::menu::Ping::Online {
         motd: crate::chat::parse(&json, lang),
-        online,
-        max,
-        millis,
-        version: "1.8.9".into(),
-        protocol: mako_protocol::PROTOCOL_VERSION,
+        online: Some(online),
+        max: Some(max),
+        millis: Some(millis),
+        version: Some("1.8.9".into()),
+        protocol: Some(mako_protocol::PROTOCOL_VERSION),
         favicon: None,
     }
 }
@@ -499,8 +499,8 @@ fn servers_scene(
                     online,
                     max,
                     millis,
-                    version: version.into(),
-                    protocol,
+                    version: Some(version.into()),
+                    protocol: Some(protocol),
                     favicon,
                 },
                 other => other,
@@ -978,8 +978,8 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
         "peakstone-catalog" => Some(ModPage::Peakstone),
-        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-server"
-        | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-menu-icons" | "mods-mixed" | "mods-hover"
+        | "mods-server" | "mods-sakura" | "mods-sidebar" | "mods-profiles" => Some(ModPage::Mods),
         section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" | "crosshair-settings" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -1802,7 +1802,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     };
     if let Some(held) = held {
         mesh.hand_item(
-            pose.item() * first_person_display_matrix(&held.model.first_person),
+            pose.item() * display_matrix(&held.model.first_person),
             &held,
             light,
         );
@@ -1839,7 +1839,11 @@ fn banner_showcase() -> [Worn; 4] {
 }
 
 fn warm_banners(icons: &ItemIcons, atlas: &mako_assets::BlockAtlas, renderer: &Renderer) {
-    for worn in banner_showcase() {
+    let plain = [1, 4, 11, 15].map(|damage| Worn {
+        damage,
+        ..Worn::plain(425)
+    });
+    for worn in banner_showcase().into_iter().chain(plain) {
         icons.held(&worn);
     }
     let view = crate::tile_view::TileView::load(atlas, renderer);
@@ -1855,6 +1859,40 @@ fn banner_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bo
         let mut player = snapshot_player(
             Vec3::new(x + dx, y, z + 3.2),
             165.0 + 10.0 * index as f32,
+            SkinModel::Classic,
+            (None, None),
+            textured,
+        );
+        player.pose.arm = gear::arm_pose(Some(&worn), false);
+        let held = icons.held(&worn);
+        mesh.player_held(&player, held.as_ref());
+    }
+}
+
+fn chest_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool, old: bool) {
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    mesh.set_old_look(old, true);
+    let items = [
+        Worn::plain(54),
+        Worn::plain(146),
+        Worn::plain(130),
+        Worn {
+            damage: 3,
+            ..Worn::plain(397)
+        },
+        Worn {
+            damage: 1,
+            ..Worn::plain(425)
+        },
+        Worn::plain(276),
+    ];
+    for (index, worn) in items.into_iter().enumerate() {
+        let dx = 0.95 * (index as f32 - 2.5);
+        let mut player = snapshot_player(
+            Vec3::new(x + dx, y, z + 3.4),
+            165.0 + 6.0 * index as f32,
             SkinModel::Classic,
             (None, None),
             textured,
@@ -2426,7 +2464,8 @@ fn trees_world(second: bool) -> SceneStart {
     (world, (0.5, 62.0, -10.0, 0.0, 5.0))
 }
 
-const OBJECT_SCENES: [&str; 12] = [
+const OBJECT_SCENES: [&str; 13] = [
+    "objects-banners",
     "objects-skulls",
     "objects-maps",
     "objects-projectiles",
@@ -2844,6 +2883,29 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 toward,
                 day,
             );
+        }
+        "objects-banners" => {
+            for (i, worn) in banner_showcase().into_iter().enumerate() {
+                let Some(item) = icons.held(&worn) else {
+                    continue;
+                };
+                let dx = x - 2.5 + i as f32 * 1.6;
+                mesh.item_frame(
+                    Vec3::new(dx, lift + 1.2, z + 5.0),
+                    2,
+                    FrameContent::Item(&item),
+                    0,
+                    day,
+                );
+                mesh.item_entity(
+                    Vec3::new(dx, lift - 0.4, z + 4.0),
+                    0.4 * i as f32,
+                    0.1,
+                    1,
+                    &item,
+                    day,
+                );
+            }
         }
         "objects-skulls" => {
             let skull = |damage: i16| {
@@ -3684,6 +3746,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(name @ ("singleplayer-mobs" | "singleplayer-mobs-night")) = scene.name {
         local_mobs_scene(&mut renderer, &mut world, spawn, name.ends_with("night"));
     }
+    if matches!(
+        scene.name,
+        Some(
+            "players-banner"
+                | "players-chests"
+                | "players-chests-old"
+                | "hand-banner"
+                | "hand-banner-pattern"
+                | "objects-banners"
+                | "tile-items"
+        )
+    ) {
+        warm_banners(&icons, &atlas, &renderer);
+    }
     if let Some(name) = mob_scene {
         if OBJECT_SCENES.contains(&name) {
             objects_scene(&mut renderer, &icons, name, textured);
@@ -3744,11 +3820,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }
-    if matches!(scene.name, Some("players-banner" | "hand-banner-pattern")) {
-        warm_banners(&icons, &atlas, &renderer);
-    }
     if scene.name == Some("players-banner") {
         banner_players_scene(&mut renderer, &icons, textured);
+    }
+    if let Some(name @ ("players-chests" | "players-chests-old")) = scene.name {
+        chest_players_scene(&mut renderer, &icons, textured, name.ends_with("old"));
     }
     if let Some(
         name @ ("hand-empty"
@@ -3845,6 +3921,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         ender_pearl: None,
         golden_apple: None,
         server: Some("play.example.net:25565"),
+        server_icon: None,
         memory: Some(412 << 20),
         cps: (9, 3),
         keys: Keys {
@@ -3941,6 +4018,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
         if let Some((x, y)) = scene.cursor {
             menu.cursor(x * scale, y * scale, view, mods, &frame);
+        } else if scene.name == Some("mods-hover") {
+            menu.cursor(width as f32 * 0.5, height as f32 * 0.5, view, mods, &frame);
         }
         if scene.name == Some("hud-editor-sakura") {
             let editing = HudFrame {
@@ -4062,6 +4141,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let mut health_preview = None;
     let mut locker_preview = None;
+    let mut sky_preview = None;
     let mut floating_capes = Vec::new();
     let mut floating_hats = Vec::new();
     let mut preview_hat: Option<String> = None;
@@ -4078,6 +4158,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some(menu) = menu {
             health_preview = menu.draw(ui, view, mods, &frame);
             locker_preview = menu.locker_preview();
+            sky_preview = menu.sky_preview();
             floating_capes = menu.floating_capes().to_vec();
             floating_hats = menu.floating_hats().to_vec();
             preview_hat = menu.preview_hat().map(str::to_owned);
@@ -4201,6 +4282,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         title.pump_icons(&renderer);
     }
+    renderer.set_sky_preview(sky_preview);
     if let Some((preview, (mods, _))) = health_preview.zip(mod_scene.as_ref()) {
         preview.draw(
             renderer.gui_entities_mut(),

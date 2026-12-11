@@ -9,6 +9,7 @@ use mako_mods::{
     KeyBind, KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS,
     SettingKind, SettingValue, Wallpaper, codes_to_ampersand,
 };
+use mako_render::custom_sky::SkyPreview;
 use mako_render::{Color, Renderer, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
@@ -1111,6 +1112,7 @@ pub struct ModMenu {
     locker_pick: CapeChoice,
     locker_tab: usize,
     locker_preview: Option<LockerPreview>,
+    sky_preview: Option<SkyPreview>,
     float_capes: Vec<FloatCape>,
     float_hats: Vec<FloatHat>,
     locker_hat: Option<Arc<str>>,
@@ -2289,6 +2291,7 @@ impl ModMenu {
             locker_pick: CapeChoice::NONE,
             locker_tab: 0,
             locker_preview: None,
+            sky_preview: None,
             float_capes: Vec::new(),
             float_hats: Vec::new(),
             locker_hat: None,
@@ -2401,6 +2404,10 @@ impl ModMenu {
         self.locker_preview
     }
 
+    pub fn sky_preview(&self) -> Option<SkyPreview> {
+        self.sky_preview
+    }
+
     pub fn take_cursor_request(&mut self, view: Viewport) -> Option<(f32, f32)> {
         if !std::mem::take(&mut self.center_cursor) || !self.open {
             return None;
@@ -2429,7 +2436,7 @@ impl ModMenu {
 
     fn search_editor(&mut self) -> Option<&mut TextEdit> {
         match self.page {
-            Page::Mods => Some(&mut self.search),
+            Page::Mods | Page::Peakstone => Some(&mut self.search),
             Page::Settings if !self.themes_only => Some(&mut self.settings_search.edit),
             _ => None,
         }
@@ -3727,8 +3734,10 @@ impl ModMenu {
         select: bool,
         clipboard: &mut dyn Clipboard,
     ) -> bool {
-        if !matches!(self.page, Page::Mods | Page::Store | Page::Settings)
-            || self.nick_edit.is_some()
+        if !matches!(
+            self.page,
+            Page::Mods | Page::Peakstone | Page::Store | Page::Settings
+        ) || self.nick_edit.is_some()
             || self.profiles.editing()
             || self.capture.is_some()
         {
@@ -4162,6 +4171,7 @@ impl ModMenu {
         frame: &HudFrame,
     ) -> Option<HealthPreview> {
         self.locker_preview = None;
+        self.sky_preview = None;
         self.float_capes.clear();
         self.float_hats.clear();
         self.preview_hat = None;
@@ -5068,10 +5078,12 @@ impl ModMenu {
         });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
         let Rect { x, y, w, h } = card;
-        ui.rect(x, y, w, h, locker::glass(hovered), CARD_RADIUS);
-        ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
-        if hovered || enabled {
-            shop::corner_accents(ui, card, self.palette.accent);
+        if hovered {
+            ui.rect(x, y, w, h, locker::glass(true), CARD_RADIUS);
+            ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+        } else {
+            ui.rect(x, y, w, h, alpha(locker::glass(false), 0.22), CARD_RADIUS);
+            shop::faint_corner_edge(ui, card, self.palette.card_edge, CARD_RADIUS);
         }
         self.push(card, Hit::Card(index));
 
@@ -5782,7 +5794,7 @@ impl ModMenu {
                 let right = Self::import_right(ui, rect, &buttons);
                 let text = (
                     "No other client found on this computer",
-                    "Lunar Client, Feather Client and Dawn are found by themselves",
+                    "Lunar Client, Dawn and Minecraft are found by themselves",
                 );
                 self.import_text(ui, rect, right, text, white);
                 self.import_buttons(ui, rect, &buttons);
@@ -6309,6 +6321,22 @@ impl ModMenu {
             zoom_controls(ui, well, mods, self.palette);
             return None;
         }
+        if info.id == mako_mods::CUSTOM_SKY {
+            ui.split_for_models();
+            self.sky_preview = Some(SkyPreview {
+                rect: sky_rect(ui.scale(), well),
+                look: crate::visual::custom_sky(&mods.config),
+            });
+            ui.text(
+                well.x + 7.0,
+                well.y + 4.0,
+                "Preview",
+                4.6,
+                Weight::Regular,
+                self.palette.muted,
+            );
+            return None;
+        }
         let health = if info.id == mako_mods::HEALTH_INDICATOR {
             ui.split_for_models();
             Some(fitted(ui, well, HealthPreview::SIZE, 4.0, |ui, origin| {
@@ -6759,6 +6787,18 @@ fn zoom_controls(ui: &mut Ui, well: Rect, mods: &Mods, palette: Palette) {
     }
 }
 
+fn sky_rect(scale: f32, well: Rect) -> [u32; 4] {
+    let px = |v: f32| (v * scale).round().max(0.0) as u32;
+    let (left, top) = (px(well.x + 5.0), px(well.y + 14.0));
+    let (right, bottom) = (px(well.x + well.w - 5.0), px(well.y + well.h - 5.0));
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
+}
+
 fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFrame, muted: Color) {
     let sample = HudFrame {
         sample: true,
@@ -6889,6 +6929,7 @@ mod tests {
                 ender_pearl: None,
                 golden_apple: None,
                 server: None,
+                server_icon: None,
                 memory: None,
                 cps: (0, 0),
                 keys: Keys::default(),

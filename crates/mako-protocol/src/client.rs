@@ -35,11 +35,11 @@ use crate::play::players::{
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings};
 use crate::play::{ClientPacket, ClientboundPacket};
-use crate::recording::{Recorder, RecordingError};
+use crate::recording::{RecordSink, Recorder, RecordingError};
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LOGIN_PACKETS: usize = 16;
@@ -343,6 +343,8 @@ struct Shared {
     settings: Mutex<ClientSettingsConfig>,
     record_pending: AtomicBool,
     record_swap: Mutex<Option<Recorder>>,
+    sink_generation: AtomicU64,
+    sink: Mutex<Option<RecordSink>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,11 +427,21 @@ impl Shared {
     }
 
     fn hand_recorder(&self, recorder: Option<Recorder>) {
+        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) =
+            recorder.as_ref().map(Recorder::sink);
+        self.sink_generation.fetch_add(1, Ordering::Release);
         *self
             .record_swap
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = recorder;
         self.record_pending.store(true, Ordering::Release);
+    }
+
+    fn current_sink(&self) -> Option<RecordSink> {
+        self.sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn take_recorder(&self) -> Option<Option<Recorder>> {
@@ -712,6 +724,8 @@ fn connect(
         }),
         record_pending: AtomicBool::new(false),
         record_swap: Mutex::new(None),
+        sink_generation: AtomicU64::new(0),
+        sink: Mutex::new(recorder.as_ref().map(Recorder::sink)),
     });
     let (event_tx, event_rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
@@ -720,7 +734,8 @@ fn connect(
         .name("mako-net-write".into())
         .spawn({
             let stream = login_stream;
-            move || write_loop(stream, codec, out_rx)
+            let shared = Arc::clone(&shared);
+            move || write_loop(stream, codec, out_rx, shared)
         })?;
 
     let reader_thread = std::thread::Builder::new()
@@ -774,9 +789,16 @@ fn error_reason(error: &Error) -> String {
 
 const WRITE_BATCH_BYTES: usize = 16 * 1024;
 
-fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
+fn write_loop(
+    mut stream: Writer,
+    mut codec: FrameCodec,
+    rx: Receiver<Outgoing>,
+    shared: Arc<Shared>,
+) {
     let mut buf = Vec::with_capacity(4096);
     let mut scratch = FrameScratch::new();
+    let mut sink = None;
+    let mut seen = None;
     while let Ok(first) = rx.recv() {
         buf.clear();
         let mut stop = false;
@@ -784,7 +806,18 @@ fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>)
         while let Some(message) = next.take() {
             match message {
                 Outgoing::Packet(payload) => {
-                    let _ = codec.encode_with(&payload, &mut buf, &mut scratch);
+                    let generation = shared.sink_generation.load(Ordering::Acquire);
+                    if seen != Some(generation) {
+                        seen = Some(generation);
+                        sink = shared.current_sink();
+                    }
+                    if let Some(sink) = &sink {
+                        sink.record_outgoing(&payload);
+                    }
+                    let start = buf.len();
+                    if codec.encode_with(&payload, &mut buf, &mut scratch).is_err() {
+                        buf.truncate(start);
+                    }
                     if buf.len() < WRITE_BATCH_BYTES {
                         next = rx.try_recv().ok();
                     }

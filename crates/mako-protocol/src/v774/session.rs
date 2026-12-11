@@ -1,15 +1,18 @@
-use std::io::BufReader;
+use std::io::{self, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::PROTOCOL;
 use super::chat_sign::{ChatKeys, ChatSigner, LastSeenTracker, SignatureCache};
 use super::chunk::{ChunkBiomes, ChunkData, UnloadChunk};
+use super::command_sign::signable_arguments;
 use super::configuration::clientbound::{self, ConfigPacket};
 use super::configuration::serverbound::{self, ClientInformation};
 use super::configuration::{
     KnownPack, MAX_REGISTRIES, RESOURCE_PACK_DECLINED, Registry, RegistryTags,
 };
+use super::containers::clientbound as containers_cb;
 use super::entities::clientbound as entity_cb;
 use super::hud::clientbound as hud_cb;
 use super::hud::serverbound as hud_sb;
@@ -19,6 +22,7 @@ use super::login::{
     LoginPluginResponse, LoginStart, LoginSuccess, ProfileProperty,
 };
 use super::metadata::clientbound as meta_cb;
+use super::nbt::Nbt;
 use super::play::MAX_CHAT_COMMAND_CHARS;
 use super::play::clientbound::{self as play_cb, Login, PlayPacket, SyncPosition};
 use super::play::serverbound as play_sb;
@@ -68,9 +72,163 @@ pub struct GameProfile {
     pub properties: Vec<ProfileProperty>,
 }
 
+#[derive(Clone)]
+pub struct SharedWriter(Arc<Mutex<Writer>>);
+
+impl SharedWriter {
+    fn new(writer: Writer) -> Self {
+        Self(Arc::new(Mutex::new(writer)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Writer> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.lock().write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.lock().write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.lock().flush()
+    }
+}
+
+#[derive(Clone)]
+pub struct PlaySender {
+    writer: SharedWriter,
+    codec: FrameCodec,
+    chat: SharedChat,
+}
+
+impl PlaySender {
+    pub fn send<P: Packet>(&self, packet: &P) -> Result<()> {
+        status::send(&mut self.writer.clone(), &self.codec, packet)
+    }
+
+    pub fn has_chat_signing(&self) -> bool {
+        self.chat.lock().signer.is_some()
+    }
+
+    pub fn send_chat(&self, message: &str) -> Result<()> {
+        let mut chat = self.chat.lock();
+        write_chat(&mut self.writer.clone(), &self.codec, &mut chat, message)
+    }
+
+    pub fn send_command(&self, command: &str) -> Result<()> {
+        let mut chat = self.chat.lock();
+        write_command(&mut self.writer.clone(), &self.codec, &mut chat, command)
+    }
+}
+
+fn write_chat(
+    writer: &mut SharedWriter,
+    codec: &FrameCodec,
+    chat: &mut ChatState,
+    message: &str,
+) -> Result<()> {
+    let len = message.chars().count();
+    if len > MAX_CHAT_MESSAGE_CHARS {
+        return Err(Error::StringTooLong {
+            len,
+            max: MAX_CHAT_MESSAGE_CHARS,
+        });
+    }
+    let timestamp = now_ms()?;
+    let salt = ChatSigner::random_salt()?;
+    let packet = match chat.signer.as_mut() {
+        Some(signer) if !signer.is_expired_at(timestamp) => {
+            signer.sign_message(message, timestamp, salt, &mut chat.last_seen)?
+        }
+        _ => {
+            let (last_seen, _) = chat.last_seen.build_update();
+            hud_sb::ChatMessage {
+                message: message.into(),
+                timestamp,
+                salt,
+                signature: None,
+                last_seen,
+            }
+        }
+    };
+    status::send(writer, codec, &packet)
+}
+
+fn write_command(
+    writer: &mut SharedWriter,
+    codec: &FrameCodec,
+    chat: &mut ChatState,
+    command: &str,
+) -> Result<()> {
+    let signed: Vec<(String, String)> = chat
+        .commands
+        .as_deref()
+        .map(|tree| signable_arguments(tree, command))
+        .unwrap_or_default();
+    let borrowed: Vec<(&str, &str)> = signed
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    write_command_signed(writer, codec, chat, command, &borrowed)
+}
+
+fn write_command_signed(
+    writer: &mut SharedWriter,
+    codec: &FrameCodec,
+    chat: &mut ChatState,
+    command: &str,
+    signed_args: &[(&str, &str)],
+) -> Result<()> {
+    let len = command.chars().count();
+    if len > MAX_CHAT_COMMAND_CHARS {
+        return Err(Error::StringTooLong {
+            len,
+            max: MAX_CHAT_COMMAND_CHARS,
+        });
+    }
+    if signed_args.len() > MAX_ARGUMENT_SIGNATURES {
+        return Err(Error::TooManyEntries {
+            len: signed_args.len(),
+            max: MAX_ARGUMENT_SIGNATURES,
+        });
+    }
+    if signed_args.is_empty() {
+        return status::send(
+            writer,
+            codec,
+            &play_sb::ChatCommand {
+                command: command.into(),
+            },
+        );
+    }
+    let timestamp = now_ms()?;
+    let salt = ChatSigner::random_salt()?;
+    let packet = match chat.signer.as_mut() {
+        Some(signer) if !signer.is_expired_at(timestamp) => {
+            signer.sign_command(command, signed_args, timestamp, salt, &mut chat.last_seen)?
+        }
+        _ => {
+            let (last_seen, _) = chat.last_seen.build_update();
+            hud_sb::ChatCommandSigned {
+                command: command.into(),
+                timestamp,
+                salt,
+                argument_signatures: Vec::new(),
+                last_seen,
+            }
+        }
+    };
+    status::send(writer, codec, &packet)
+}
+
 pub struct SessionIo {
     pub reader: Reader,
-    pub writer: Writer,
+    pub writer: SharedWriter,
     pub codec: FrameCodec,
     pub stream: TcpStream,
 }
@@ -138,11 +296,12 @@ impl ConfiguredSession {
             session: self,
             positioned: false,
             loaded: false,
-            chat: ChatState {
+            chat: SharedChat::new(ChatState {
                 signer,
                 last_seen: LastSeenTracker::new(),
                 signatures: SignatureCache::new(),
-            },
+                commands: None,
+            }),
         })
     }
 }
@@ -151,7 +310,11 @@ impl ConfiguredSession {
 pub enum PlayEvent {
     Joined(Box<Login>),
     Position(SyncPosition),
-    Chat { text: String, action_bar: bool },
+    Chat {
+        text: String,
+        content: Nbt,
+        action_bar: bool,
+    },
     ChunkBatch(i32),
     Chunk(Box<ChunkData>),
     Unload(UnloadChunk),
@@ -160,7 +323,10 @@ pub enum PlayEvent {
     LightUpdate(Box<play_cb::UpdateLight>),
     BlockEntity(Box<play_cb::BlockEntityData>),
     Respawn(Box<play_cb::Respawn>),
-    ChunkCenter { x: i32, z: i32 },
+    ChunkCenter {
+        x: i32,
+        z: i32,
+    },
     ViewDistance(i32),
     SimulationDistance(i32),
     SpawnPosition(Box<play_cb::SetDefaultSpawnPosition>),
@@ -188,8 +354,12 @@ pub enum PlayEvent {
     PlayerInfoUpdate(entity_cb::PlayerInfoUpdate),
     PlayerInfoRemove(entity_cb::PlayerInfoRemove),
     OpenScreen(entity_cb::OpenScreen),
+    OpenHorseScreen(entity_cb::OpenHorseScreen),
     CloseContainer(entity_cb::CloseContainer),
     AcknowledgeBlockChange(i32),
+    AttachEntity(entity_cb::AttachEntity),
+    VehicleMove(entity_cb::VehicleMove),
+    MoveMinecart(entity_cb::MoveMinecart),
     Animate(hud_cb::Animate),
     BlockDestruction(hud_cb::BlockDestruction),
     BlockEvent(hud_cb::BlockEvent),
@@ -197,6 +367,7 @@ pub enum PlayEvent {
     ChangeDifficulty(hud_cb::ChangeDifficulty),
     ClearTitles(hud_cb::ClearTitles),
     DamageEvent(Box<hud_cb::DamageEvent>),
+    DeclareRecipes(Box<containers_cb::DeclareRecipes>),
     DeleteChat(hud_cb::DeleteChat),
     DisguisedChat(Box<hud_cb::DisguisedChat>),
     InitializeBorder(Box<hud_cb::InitializeBorder>),
@@ -224,6 +395,9 @@ pub enum PlayEvent {
     Sound(Box<hud_cb::Sound>),
     SoundEntity(Box<hud_cb::SoundEntity>),
     StopSound(hud_cb::StopSound),
+    Statistics(hud_cb::Statistics),
+    CommandCompletions(hud_cb::CommandCompletions),
+    ChatSuggestions(hud_cb::ChatSuggestions),
     TabList(Box<hud_cb::TabList>),
     TakeItemEntity(hud_cb::TakeItemEntity),
     TickingState(hud_cb::TickingState),
@@ -238,6 +412,7 @@ pub enum PlayEvent {
     SetPlayerInventory(Box<slot_cb::SetPlayerInventory>),
     Commands(Box<play_cb::Commands>),
     ChunkBiomes(Box<ChunkBiomes>),
+    UpdateTags(Vec<RegistryTags>),
     PluginMessage(play_cb::PluginMessage),
     CookieRequest(String),
     StoreCookie(play_cb::StoreCookie),
@@ -259,6 +434,20 @@ struct ChatState {
     signer: Option<ChatSigner>,
     last_seen: LastSeenTracker,
     signatures: SignatureCache,
+    commands: Option<Arc<play_cb::Commands>>,
+}
+
+#[derive(Clone)]
+struct SharedChat(Arc<Mutex<ChatState>>);
+
+impl SharedChat {
+    fn new(state: ChatState) -> Self {
+        Self(Arc::new(Mutex::new(state)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ChatState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl ChatState {
@@ -276,7 +465,7 @@ pub struct PlaySession {
     session: ConfiguredSession,
     positioned: bool,
     loaded: bool,
-    chat: ChatState,
+    chat: SharedChat,
 }
 
 fn now_ms() -> Result<i64> {
@@ -296,12 +485,20 @@ impl PlaySession {
         self.session.close();
     }
 
+    pub fn sender(&self) -> PlaySender {
+        PlaySender {
+            writer: self.session.io.writer.clone(),
+            codec: self.session.io.codec,
+            chat: self.chat.clone(),
+        }
+    }
+
     pub fn send<P: Packet>(&mut self, packet: &P) -> Result<()> {
         status::send(&mut self.session.io.writer, &self.session.io.codec, packet)
     }
 
     pub fn has_chat_signing(&self) -> bool {
-        self.chat.signer.is_some()
+        self.chat.lock().signer.is_some()
     }
 
     pub fn needs_certificate_refresh(&self, now_ms: i64) -> bool {
@@ -316,6 +513,7 @@ impl PlaySession {
     /// `mako_auth::Auth::fetch_certificates`; convert them with
     /// `PlayerCertificates::to_chat_keys`.
     pub fn update_chat_keys(&mut self, keys: &ChatKeys) -> Result<()> {
+        let mut chat = self.chat.lock();
         let signer = if keys.is_expired_at(now_ms()?) {
             None
         } else {
@@ -324,38 +522,22 @@ impl PlaySession {
             status::send(&mut io.writer, &io.codec, &signer.session_update_packet())?;
             Some(signer)
         };
-        self.chat.signer = signer;
+        chat.signer = signer;
+        drop(chat);
         self.session.chat_keys = Some(keys.clone());
         Ok(())
     }
 
     pub fn send_chat(&mut self, message: &str) -> Result<()> {
-        let len = message.chars().count();
-        if len > MAX_CHAT_MESSAGE_CHARS {
-            return Err(Error::StringTooLong {
-                len,
-                max: MAX_CHAT_MESSAGE_CHARS,
-            });
-        }
-        let timestamp = now_ms()?;
-        let salt = ChatSigner::random_salt()?;
-        let packet = match self.chat.signer.as_mut() {
-            Some(signer) if !signer.is_expired_at(timestamp) => {
-                signer.sign_message(message, timestamp, salt, &mut self.chat.last_seen)?
-            }
-            _ => {
-                let (last_seen, _) = self.chat.last_seen.build_update();
-                hud_sb::ChatMessage {
-                    message: message.into(),
-                    timestamp,
-                    salt,
-                    signature: None,
-                    last_seen,
-                }
-            }
-        };
+        let mut chat = self.chat.lock();
         let io = &mut self.session.io;
-        status::send(&mut io.writer, &io.codec, &packet)
+        write_chat(&mut io.writer, &io.codec, &mut chat, message)
+    }
+
+    pub fn send_command(&mut self, command: &str) -> Result<()> {
+        let mut chat = self.chat.lock();
+        let io = &mut self.session.io;
+        write_command(&mut io.writer, &io.codec, &mut chat, command)
     }
 
     pub fn send_command_signed(
@@ -363,44 +545,9 @@ impl PlaySession {
         command: &str,
         signed_args: &[(&str, &str)],
     ) -> Result<()> {
-        let len = command.chars().count();
-        if len > MAX_CHAT_COMMAND_CHARS {
-            return Err(Error::StringTooLong {
-                len,
-                max: MAX_CHAT_COMMAND_CHARS,
-            });
-        }
-        if signed_args.len() > MAX_ARGUMENT_SIGNATURES {
-            return Err(Error::TooManyEntries {
-                len: signed_args.len(),
-                max: MAX_ARGUMENT_SIGNATURES,
-            });
-        }
-        let timestamp = now_ms()?;
-        match self.chat.signer.as_mut() {
-            Some(signer) if !signed_args.is_empty() && !signer.is_expired_at(timestamp) => {
-                let salt = ChatSigner::random_salt()?;
-                let packet = signer.sign_command(
-                    command,
-                    signed_args,
-                    timestamp,
-                    salt,
-                    &mut self.chat.last_seen,
-                )?;
-                let io = &mut self.session.io;
-                status::send(&mut io.writer, &io.codec, &packet)
-            }
-            _ => {
-                let io = &mut self.session.io;
-                status::send(
-                    &mut io.writer,
-                    &io.codec,
-                    &play_sb::ChatCommand {
-                        command: command.into(),
-                    },
-                )
-            }
-        }
+        let mut chat = self.chat.lock();
+        let io = &mut self.session.io;
+        write_command_signed(&mut io.writer, &io.codec, &mut chat, command, signed_args)
     }
 
     pub fn next_event(&mut self, options: &ConnectOptions) -> Result<PlayEvent> {
@@ -408,9 +555,10 @@ impl PlaySession {
         let payload = io.codec.read_frame(&mut io.reader)?;
         Ok(match play_cb::decode(&payload)? {
             PlayPacket::Login(login) => {
-                self.chat.last_seen.reset();
-                self.chat.signatures.clear();
-                if let Some(signer) = &self.chat.signer
+                let mut chat = self.chat.lock();
+                chat.last_seen.reset();
+                chat.signatures.clear();
+                if let Some(signer) = &chat.signer
                     && !signer.is_expired_at(now_ms()?)
                 {
                     status::send(&mut io.writer, &io.codec, &signer.session_update_packet())?;
@@ -439,6 +587,7 @@ impl PlaySession {
             PlayPacket::Disconnect(d) => return Err(Error::Kicked(d.reason.plain_text())),
             PlayPacket::SystemChat(chat) => PlayEvent::Chat {
                 text: chat.content.plain_text(),
+                content: chat.content,
                 action_bar: chat.action_bar,
             },
             PlayPacket::ChunkBatchFinished(batch) => {
@@ -504,8 +653,12 @@ impl PlaySession {
             PlayPacket::PlayerInfoUpdate(p) => PlayEvent::PlayerInfoUpdate(p),
             PlayPacket::PlayerInfoRemove(p) => PlayEvent::PlayerInfoRemove(p),
             PlayPacket::OpenScreen(s) => PlayEvent::OpenScreen(s),
+            PlayPacket::OpenHorseScreen(s) => PlayEvent::OpenHorseScreen(s),
             PlayPacket::CloseContainer(c) => PlayEvent::CloseContainer(c),
             PlayPacket::AcknowledgeBlockChange(a) => PlayEvent::AcknowledgeBlockChange(a.sequence),
+            PlayPacket::AttachEntity(a) => PlayEvent::AttachEntity(a),
+            PlayPacket::VehicleMove(m) => PlayEvent::VehicleMove(m),
+            PlayPacket::MoveMinecart(m) => PlayEvent::MoveMinecart(m),
             PlayPacket::Animate(a) => PlayEvent::Animate(a),
             PlayPacket::BlockDestruction(b) => PlayEvent::BlockDestruction(b),
             PlayPacket::BlockEvent(b) => PlayEvent::BlockEvent(b),
@@ -513,8 +666,9 @@ impl PlaySession {
             PlayPacket::ChangeDifficulty(d) => PlayEvent::ChangeDifficulty(d),
             PlayPacket::ClearTitles(c) => PlayEvent::ClearTitles(c),
             PlayPacket::DamageEvent(d) => PlayEvent::DamageEvent(d),
+            PlayPacket::DeclareRecipes(r) => PlayEvent::DeclareRecipes(r),
             PlayPacket::DeleteChat(mut d) => {
-                if let Some(sig) = self.chat.signatures.resolve(&d.signature) {
+                if let Some(sig) = self.chat.lock().signatures.resolve(&d.signature) {
                     d.signature = PackedSignature::Full(Box::new(sig));
                 }
                 PlayEvent::DeleteChat(d)
@@ -524,8 +678,9 @@ impl PlaySession {
             PlayPacket::LevelEvent(e) => PlayEvent::LevelEvent(e),
             PlayPacket::PongResponse(p) => PlayEvent::PongResponse(p.payload),
             PlayPacket::PlayerChat(c) => {
-                self.chat.track(&c);
-                if let Some(ack) = self.chat.last_seen.take_ack() {
+                let mut chat = self.chat.lock();
+                chat.track(&c);
+                if let Some(ack) = chat.last_seen.take_ack() {
                     status::send(&mut io.writer, &io.codec, &ack)?;
                 }
                 PlayEvent::PlayerChat(c)
@@ -551,6 +706,9 @@ impl PlaySession {
             PlayPacket::Sound(s) => PlayEvent::Sound(s),
             PlayPacket::SoundEntity(s) => PlayEvent::SoundEntity(s),
             PlayPacket::StopSound(s) => PlayEvent::StopSound(s),
+            PlayPacket::Statistics(s) => PlayEvent::Statistics(s),
+            PlayPacket::CommandCompletions(c) => PlayEvent::CommandCompletions(c),
+            PlayPacket::ChatSuggestions(c) => PlayEvent::ChatSuggestions(c),
             PlayPacket::TabList(t) => PlayEvent::TabList(t),
             PlayPacket::TakeItemEntity(t) => PlayEvent::TakeItemEntity(t),
             PlayPacket::TickingState(t) => PlayEvent::TickingState(t),
@@ -563,8 +721,12 @@ impl PlaySession {
             PlayPacket::SetEntityData(d) => PlayEvent::SetEntityData(d),
             PlayPacket::SetEquipment(e) => PlayEvent::SetEquipment(e),
             PlayPacket::SetPlayerInventory(i) => PlayEvent::SetPlayerInventory(i),
-            PlayPacket::Commands(c) => PlayEvent::Commands(c),
+            PlayPacket::Commands(c) => {
+                self.chat.lock().commands = Some(Arc::new((*c).clone()));
+                PlayEvent::Commands(c)
+            }
             PlayPacket::ChunkBiomes(b) => PlayEvent::ChunkBiomes(b),
+            PlayPacket::UpdateTags(t) => PlayEvent::UpdateTags(t.0.registries),
             PlayPacket::CookieRequest(request) => {
                 status::send(
                     &mut io.writer,
@@ -659,7 +821,7 @@ pub fn connect(
         chat_keys: options.chat_keys.clone(),
         io: SessionIo {
             reader,
-            writer,
+            writer: SharedWriter::new(writer),
             codec,
             stream,
         },
@@ -1110,6 +1272,7 @@ mod tests {
             signer: None,
             last_seen: LastSeenTracker::new(),
             signatures: SignatureCache::new(),
+            commands: None,
         };
         let old_a = [0xa1; SIGNATURE_LEN];
         let old_b = [0xb2; SIGNATURE_LEN];
@@ -1343,6 +1506,7 @@ mod tests {
         assert!(events.contains(&PlayEvent::Reconfigured));
         assert!(events.contains(&PlayEvent::Chat {
             text: "Welcome".into(),
+            content: Nbt::String("Welcome".into()),
             action_bar: false
         }));
         assert_eq!(play.configured().registries.len(), 1);
@@ -1457,6 +1621,33 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, PlayEvent::Health(h) if h.food == 20))
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn play_sender_writes_from_another_thread() {
+        use super::super::play::serverbound as psb;
+
+        let (port, server) = after_login(|s| {
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.finish();
+            for expected in 0..3 {
+                let packet = psb::MovePlayerStatusOnly::decode(&s.read()).unwrap();
+                assert_eq!(packet.flags, expected);
+            }
+        });
+
+        let play = connect_local(port).unwrap().play().unwrap();
+        let sender = play.sender();
+        std::thread::spawn(move || {
+            for flags in 0..3 {
+                sender.send(&psb::MovePlayerStatusOnly { flags }).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
         server.join().unwrap();
     }
 
@@ -1608,6 +1799,194 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn say_tree() -> play_cb::Commands {
+        use super::super::play::{
+            COMMAND_NODE_ARGUMENT, COMMAND_NODE_LITERAL, COMMAND_NODE_ROOT, CommandNode,
+            CommandProperties,
+        };
+        let node = |kind, name: Option<&str>, children: Vec<i32>, parser| CommandNode {
+            kind,
+            executable: kind != COMMAND_NODE_ROOT,
+            restricted: false,
+            children,
+            redirect: None,
+            name: name.map(str::to_owned),
+            parser,
+            properties: CommandProperties::None,
+            suggestion: None,
+        };
+        play_cb::Commands {
+            nodes: vec![
+                node(COMMAND_NODE_ROOT, None, vec![1, 3], None),
+                node(COMMAND_NODE_LITERAL, Some("say"), vec![2], None),
+                node(COMMAND_NODE_ARGUMENT, Some("message"), Vec::new(), Some(20)),
+                node(COMMAND_NODE_LITERAL, Some("help"), Vec::new(), None),
+            ],
+            root: 0,
+        }
+    }
+
+    #[test]
+    fn the_sender_signs_chat_and_commands_with_shared_last_seen_state() {
+        use super::super::chat_sign::verify_chat_signature;
+        use super::super::hud::serverbound as hsb;
+        use super::super::play::clientbound as pcb;
+        use super::super::play::serverbound as psb;
+
+        let (keys, _) = chat_keys();
+        let peer_sig = {
+            let mut sig = [0x55u8; SIGNATURE_LEN];
+            sig[0] = 3;
+            sig
+        };
+        let (port, server) = after_login(move |s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            let update = hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
+            s.send(&say_tree());
+            s.send(&player_chat(0, peer_sig));
+
+            let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(msg.message, "from the sender");
+            assert_eq!(msg.last_seen.offset, 1);
+            assert_eq!(msg.last_seen.acknowledged, [0, 0, 0x08]);
+            assert!(
+                verify_chat_signature(
+                    &update.public_key,
+                    UUID,
+                    update.session_id,
+                    0,
+                    msg.salt,
+                    msg.timestamp,
+                    "from the sender",
+                    &[peer_sig],
+                    msg.signature.as_deref().unwrap(),
+                )
+                .unwrap()
+            );
+
+            let cmd = hsb::ChatCommandSigned::decode(&s.read()).unwrap();
+            assert_eq!(cmd.command, "say hi all");
+            assert_eq!(cmd.argument_signatures.len(), 1);
+            assert_eq!(cmd.argument_signatures[0].name, "message");
+            assert!(
+                verify_chat_signature(
+                    &update.public_key,
+                    UUID,
+                    update.session_id,
+                    1,
+                    cmd.salt,
+                    cmd.timestamp,
+                    "hi all",
+                    &[peer_sig],
+                    &cmd.argument_signatures[0].signature,
+                )
+                .unwrap()
+            );
+
+            let plain = psb::ChatCommand::decode(&s.read()).unwrap();
+            assert_eq!(plain.command, "help");
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+        let options = ConnectOptions {
+            chat_keys: Some(keys),
+            ..ConnectOptions::default()
+        };
+        let mut play = connect("127.0.0.1", port, "Tester", UUID, None, &options)
+            .unwrap()
+            .play()
+            .unwrap();
+        let sender = play.sender();
+        assert!(sender.has_chat_signing());
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Joined(_)
+        ));
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Commands(_)
+        ));
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::PlayerChat(_)
+        ));
+        sender.send_chat("from the sender").unwrap();
+        sender.send_command("say hi all").unwrap();
+        sender.send_command("help").unwrap();
+        assert!(matches!(
+            play.next_event(&options).unwrap_err(),
+            Error::Kicked(ref m) if m == "done"
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_sender_without_keys_sends_unsigned_chat_and_an_empty_signed_command() {
+        use super::super::chat_sign::verify_chat_signature;
+        use super::super::hud::serverbound as hsb;
+        use super::super::play::clientbound as pcb;
+
+        let (keys, public_der) = chat_keys();
+        let (port, server) = after_login(move |s| {
+            s.finish();
+            s.send(&super::super::play::tests::login());
+            s.send(&say_tree());
+
+            let cmd = hsb::ChatCommandSigned::decode(&s.read()).unwrap();
+            assert_eq!(cmd.command, "say hi");
+            assert!(cmd.argument_signatures.is_empty());
+            let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(msg.message, "plain");
+            assert!(msg.signature.is_none());
+
+            let update = hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
+            assert_eq!(update.public_key, public_der);
+            let signed = hsb::ChatMessage::decode(&s.read()).unwrap();
+            assert_eq!(signed.message, "signed later");
+            assert!(
+                verify_chat_signature(
+                    &update.public_key,
+                    UUID,
+                    update.session_id,
+                    0,
+                    signed.salt,
+                    signed.timestamp,
+                    "signed later",
+                    &[],
+                    signed.signature.as_deref().unwrap(),
+                )
+                .unwrap()
+            );
+            s.send(&pcb::Disconnect {
+                reason: Nbt::String("done".into()),
+            });
+        });
+        let options = ConnectOptions::default();
+        let mut play = connect_local(port).unwrap().play().unwrap();
+        let sender = play.sender();
+        assert!(!sender.has_chat_signing());
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Joined(_)
+        ));
+        assert!(matches!(
+            play.next_event(&options).unwrap(),
+            PlayEvent::Commands(_)
+        ));
+        sender.send_command("say hi").unwrap();
+        sender.send_chat("plain").unwrap();
+        play.update_chat_keys(&keys).unwrap();
+        assert!(sender.has_chat_signing());
+        sender.send_chat("signed later").unwrap();
+        assert!(matches!(
+            play.next_event(&options).unwrap_err(),
+            Error::Kicked(ref m) if m == "done"
+        ));
+        server.join().unwrap();
+    }
+
     #[test]
     fn expired_chat_keys_are_never_announced_and_chat_goes_unsigned() {
         use super::super::hud::serverbound as hsb;
@@ -1703,7 +2082,6 @@ mod tests {
         use super::super::chat_sign::verify_chat_signature;
         use super::super::hud::serverbound as hsb;
         use super::super::play::clientbound as pcb;
-        use super::super::play::serverbound as psb;
 
         let (keys, _) = chat_keys();
         let (fresh, fresh_public) = chat_keys();
@@ -1717,8 +2095,9 @@ mod tests {
             let msg = hsb::ChatMessage::decode(&s.read()).unwrap();
             assert_eq!(msg.message, "no longer signed");
             assert!(msg.signature.is_none());
-            let cmd = psb::ChatCommand::decode(&s.read()).unwrap();
+            let cmd = hsb::ChatCommandSigned::decode(&s.read()).unwrap();
             assert_eq!(cmd.command, "say hi");
+            assert!(cmd.argument_signatures.is_empty());
 
             let rotated = hsb::ChatSessionUpdate::decode(&s.read()).unwrap();
             assert_eq!(rotated.public_key, fresh_public);
@@ -1760,7 +2139,7 @@ mod tests {
         // The certificate expiry arrives while the session is up.
         let mut expired = play.session.chat_keys.clone().unwrap();
         expired.expires_at_ms = 1;
-        play.chat.signer = Some(expired.signer(play.session.profile.uuid).unwrap());
+        play.chat.lock().signer = Some(expired.signer(play.session.profile.uuid).unwrap());
         play.session.chat_keys = Some(expired);
         assert!(play.needs_certificate_refresh(10));
         assert!(!play.needs_certificate_refresh(0));

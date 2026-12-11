@@ -30,8 +30,8 @@ pub use block_models::{
 };
 pub use install::{ASSET_INDEX, GAME_VERSION, MISSING_FILES_EXIT_CODE};
 pub use items::{
-    GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
-    frame_key,
+    GuiQuad, HELD_ATLAS, HeldModel, HeldQuad, HeldSprite, ICON, ItemDisplay, ItemModel, ItemModels,
+    Layer, TINT_NONE, frame_key,
 };
 pub use lang::{LanguageInfo, languages, read_language, read_language_json};
 pub use mobs::{
@@ -227,6 +227,14 @@ impl MinecraftDir {
     }
 
     pub fn blocks_report_path(&self, id: &str) -> Option<PathBuf> {
+        self.report_path(id, "blocks.json")
+    }
+
+    pub fn items_report_path(&self, id: &str) -> Option<PathBuf> {
+        self.report_path(id, "items.json")
+    }
+
+    fn report_path(&self, id: &str, name: &str) -> Option<PathBuf> {
         if !valid_id(id) {
             return None;
         }
@@ -234,11 +242,27 @@ impl MinecraftDir {
             .root
             .join("versions")
             .join(id)
-            .join("reports/blocks.json");
+            .join(format!("reports/{name}"));
         if versioned.is_file() {
             return Some(versioned);
         }
-        let shared = self.root.join("reports/blocks.json");
+        let shared = self.root.join(format!("reports/{name}"));
+        shared.is_file().then_some(shared)
+    }
+
+    pub fn registries_report_path(&self, id: &str) -> Option<PathBuf> {
+        if !valid_id(id) {
+            return None;
+        }
+        let versioned = self
+            .root
+            .join("versions")
+            .join(id)
+            .join("reports/registries.json");
+        if versioned.is_file() {
+            return Some(versioned);
+        }
+        let shared = self.root.join("reports/registries.json");
         shared.is_file().then_some(shared)
     }
 
@@ -300,6 +324,18 @@ impl VersionJar {
             pack::append_layer(&mut layers, pack.read(path))?;
         }
         Ok(layers)
+    }
+
+    /// Sorted entry names that start with `prefix` and end with `suffix`.
+    pub fn names_with(&mut self, prefix: &str, suffix: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .entry_names()
+            .iter()
+            .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
+            .cloned()
+            .collect();
+        names.sort_unstable();
+        names
     }
 
     fn entry_names(&mut self) -> &[String] {
@@ -1248,6 +1284,12 @@ mod tests {
         std::fs::create_dir_all(versioned.parent().unwrap()).unwrap();
         std::fs::write(&versioned, b"{}").unwrap();
         assert_eq!(dir.blocks_report_path("1.21.11"), Some(versioned));
+
+        assert_eq!(dir.registries_report_path("1.21.11"), None);
+        assert_eq!(dir.registries_report_path("../1.21.11"), None);
+        let registries = tmp.0.join("versions/1.21.11/reports/registries.json");
+        std::fs::write(&registries, b"{}").unwrap();
+        assert_eq!(dir.registries_report_path("1.21.11"), Some(registries));
     }
 
     #[test]

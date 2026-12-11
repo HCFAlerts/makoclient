@@ -8,30 +8,20 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
-keyring = "4.2"
 mako-assets.workspace = true
 mako-auth.workspace = true
 mako-import.workspace = true
-mako-mods.workspace = true
-mako-peakstone = { workspace = true, features = ["http"] }
-mako-protocol.workspace = true
+mako-launcher-core.workspace = true
+mako-peakstone.workspace = true
 mako-sysmem.workspace = true
-minisign-verify = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
-sha1 = "0.11"
-sha2 = "0.11"
 tauri = "2.12.5"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "zip"] }
-thiserror.workspace = true
 tokio = { version = "1", features = ["time"] }
-url = "2"
-zeroize = "1"
 
-# Ends the launcher window's web process while the game runs (process::close_until_exit); WebKitGTK otherwise keeps
+# Ends the launcher window's web process while the game runs (window::MainWindow::close); WebKitGTK otherwise keeps
 # it after the window closes. Same crate and version as Tauri's own; 2.34 is older than Ubuntu 22.04's WebKitGTK.
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0.2", features = ["v2_34"] }
@@ -40,15 +30,12 @@ webkit2gtk = { version = "2.0.2", features = ["v2_34"] }
 tauri-build = "2.7.4"
 
 [dev-dependencies]
-minisign = "0.10"
 tauri = { version = "2.12.5", features = ["test"] }
-tempfile = "3"
-zip.workspace = true
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-dev = []
+dev = ["mako-launcher-core/dev"]
 
 [lints]
 workspace = true

@@ -26,7 +26,7 @@ use mako_protocol::play::{
 use mako_render::crack::Crack;
 use mako_render::first_person::{Bobbing, HandUse, camera_bob, nausea_warp, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
-use mako_render::player_model::first_person_display_matrix;
+use mako_render::player_model::display_matrix;
 use mako_render::screen_overlay::{FIRE_ALPHA, FireView, OverlayView, PortalView, portal_alpha};
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
@@ -94,6 +94,7 @@ use crate::mods::{Mods, Potions, mods_path};
 use crate::needles::{NeedleView, Needles};
 use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
+use crate::pack_browser::{BrowserAction, PackBrowser};
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
@@ -132,7 +133,6 @@ use crate::widgets::Rect;
 use mako_import::HintState;
 
 const TITLE: &str = "Mako Client";
-const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
@@ -336,7 +336,7 @@ pub struct App {
     launcher: Option<crate::launcher_link::LauncherLink>,
     in_game: bool,
     session_started_at: Instant,
-    connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
+    connecting: Option<Receiver<Result<NetSession>>>,
     waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
@@ -404,6 +404,7 @@ pub struct App {
     particles: Particles,
     options_menu: OptionsMenu,
     pack_menu: Option<PackMenu>,
+    pack_browser: Option<PackBrowser>,
     waypoint_menu: Option<WaypointMenu>,
     waypoints: mako_mods::WaypointStore,
     waypoints_file: Option<std::path::PathBuf>,
@@ -471,7 +472,7 @@ fn settings_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("settings.json"))
 }
 
-fn options_path() -> Option<std::path::PathBuf> {
+pub(crate) fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
@@ -480,7 +481,7 @@ thread_local! {
 }
 
 /// Whole list or hotbar steps for a wheel event; small touchpad deltas add up across events.
-fn wheel_notches(delta: MouseScrollDelta) -> i32 {
+pub(crate) fn wheel_notches(delta: MouseScrollDelta) -> i32 {
     WHEEL.with(|wheel| {
         let mut steps = wheel.get();
         let n = steps.notches(delta, Instant::now());
@@ -1531,6 +1532,7 @@ impl App {
             particles: Particles::new(),
             options_menu: OptionsMenu::new(),
             pack_menu: None,
+            pack_browser: None,
             waypoint_menu: None,
             waypoints,
             waypoints_file,
@@ -1922,11 +1924,15 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
-    fn start_connect(&mut self, mut target: Target) {
+    fn connect_target(&self, mut target: Target) -> Target {
         target.view_distance = Some(self.game_options.render_distance);
         target.client_settings = Some(self.client_settings());
         target.record_packets = self.options.record_packets || self.game_options.record_packets;
-        let target = target.with_session(self.options.session.clone());
+        target.with_session(self.options.session.clone())
+    }
+
+    fn start_connect(&mut self, target: Target) {
+        let target = self.connect_target(target);
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();
@@ -1934,11 +1940,11 @@ impl App {
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
-        self.connecting = Some((Instant::now(), receiver));
+        self.connecting = Some(receiver);
     }
 
     fn poll_connect(&mut self) {
-        let Some((started, receiver)) = &self.connecting else {
+        let Some(receiver) = &self.connecting else {
             return;
         };
         match receiver.try_recv() {
@@ -1976,15 +1982,6 @@ impl App {
                 self.menu.page = Page::Disconnected {
                     kind: DisconnectKind::Failed,
                     reason,
-                };
-            }
-            Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
-                self.connecting = None;
-                log::info!("connection attempt timed out");
-                self.menu.page = Page::Disconnected {
-                    kind: DisconnectKind::Failed,
-                    reason: "The server took too long to answer. Check the address and try again."
-                        .into(),
                 };
             }
             Err(TryRecvError::Empty) => {}
@@ -2404,6 +2401,7 @@ impl App {
         self.pack_download = None;
         self.pack_requests.clear();
         self.pack_menu = None;
+        self.pack_browser = None;
         self.waypoint_menu = None;
         self.pack_inventory.clear();
         self.options_menu = OptionsMenu::new();
@@ -3322,6 +3320,7 @@ impl App {
             && self.pack_prompt.is_none()
             && self.pack_download.is_none()
             && self.pack_menu.is_none()
+            && self.pack_browser.is_none()
             && self.waypoint_menu.is_none()
             && !self.containers.is_open()
     }
@@ -3331,11 +3330,18 @@ impl App {
         self.sim.player.set_fly_boost(self.mods.fly_boost());
         self.leave_bed |=
             self.survival.is_some() && self.sleeping.is_some() && self.input.physics().sneak;
-        let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
-            mako_physics::Input::default()
-        } else {
-            self.input.physics()
-        };
+        let camera_captured = self.peakstone_captures();
+        if camera_captured {
+            self.clicks = 0;
+            self.use_clicks = 0;
+            self.drops = 0;
+        }
+        let mut input =
+            if self.sleeping.is_some() || self.camera_entity.is_some() || camera_captured {
+                mako_physics::Input::default()
+            } else {
+                self.input.physics()
+            };
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         input.sneak = self.sneak_input(input.sneak);
         let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
@@ -3351,7 +3357,7 @@ impl App {
         let clicks = &mut self.clicks;
         let use_clicks = &mut self.use_clicks;
         let blockers = &mut self.blockers;
-        let use_held = self.use_held;
+        let use_held = self.use_held && !camera_captured;
         let drops = &mut self.drops;
         let ctrl = self.ctrl;
         let actions = &mut self.click_actions;
@@ -3371,7 +3377,7 @@ impl App {
         let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
-        let held = self.attack_held;
+        let held = self.attack_held && !camera_captured;
         let vehicle = self.vehicle;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
@@ -3816,7 +3822,7 @@ impl App {
         if peakstone_ticks > 0 {
             let policy = &self.mods.policy;
             self.peakstone
-                .tick(peakstone_ticks, &|id| policy.allows(id));
+                .tick(peakstone_ticks, &mut self.world, &|id| policy.allows(id));
             self.peakstone_messages();
         }
         if std::mem::take(&mut self.book_use) {
@@ -4398,6 +4404,13 @@ impl App {
         self.pack_icons_dirty = true;
     }
 
+    fn open_pack_browser(&mut self) {
+        let dir = MinecraftDir::locate()
+            .ok()
+            .map(|dir| dir.resource_pack_dir());
+        self.pack_browser = Some(PackBrowser::new(mako_assets::GAME_VERSION, dir));
+    }
+
     fn apply_selected_packs(&mut self) {
         let local = selected_packs(&pack_inventory(), &self.game_options.resource_packs);
         match self.reload_packs(pack_stack(&local, self.server_pack.as_ref())) {
@@ -4596,6 +4609,55 @@ impl App {
         if self.pack_download.is_some() {
             return input;
         }
+        if let Some(browser) = &mut self.pack_browser {
+            let mut close = escape;
+            if left_press {
+                match browser.press(size) {
+                    BrowserAction::None => {}
+                    BrowserAction::Click => self.sounds.ui_click(),
+                    BrowserAction::Close => {
+                        self.sounds.ui_click();
+                        close = true;
+                    }
+                }
+            } else {
+                match event {
+                    WindowEvent::CursorMoved { position, .. } => {
+                        browser.set_cursor(
+                            (position.x as f32 / scale, position.y as f32 / scale),
+                            size,
+                        );
+                    }
+                    WindowEvent::MouseWheel { delta, .. } => {
+                        browser.wheel(wheel_notches(*delta), size)
+                    }
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    } => browser.release(),
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.state == ElementState::Pressed && !escape =>
+                    {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            browser.edit(
+                                code,
+                                event.text.as_deref(),
+                                self.ctrl,
+                                self.shift,
+                                &mut self.clipboard,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if close {
+                self.pack_browser = None;
+                self.pack_icons_dirty = true;
+            }
+            return input;
+        }
         let Some(menu) = &mut self.pack_menu else {
             return false;
         };
@@ -4621,6 +4683,7 @@ impl App {
                         menu.set_error("Could not open the resource pack folder.".into());
                     }
                 }
+                PackAction::Download => self.open_pack_browser(),
                 PackAction::Done => self.finish_pack_menu(),
             }
         } else {
@@ -4761,6 +4824,7 @@ impl App {
         if self.in_game
             && self.waiting_for_spawn.is_none()
             && self.hud.screen == Screen::Playing
+            && !self.containers.is_open()
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
             && !self.frame_stats.as_ref().is_some_and(|s| s.benchmark)
@@ -5026,7 +5090,70 @@ impl App {
         }
     }
 
+    fn fill_peakstone_world(&self) {
+        if self.peakstone.is_empty() {
+            return;
+        }
+        let mut shared = self.peakstone.frame_mut();
+        shared.own_entity = self.net.as_ref().and_then(|net| net.own_entity_id());
+        let feet = shared.position;
+        let (under_roof, biome) = feet.map_or((false, 0), |at| {
+            let (x, y, z) = (
+                at.x.floor() as i32,
+                at.y.floor() as i32,
+                at.z.floor() as i32,
+            );
+            (
+                crate::peakstone_world::under_roof(&self.world, x, y, z),
+                self.world.biome_at(x, z),
+            )
+        });
+        shared.world_info = peakstone_host::WorldInfo {
+            dimension: dimension_id(self.dimension),
+            time_of_day: self.gameplay_day_time().rem_euclid(24_000) as u32,
+            under_roof,
+            biome,
+            biome_name: feet
+                .map(|_| crate::debug_screen::biome_name(biome).to_owned())
+                .unwrap_or_default(),
+        };
+        shared.waypoints = self
+            .waypoint_scope()
+            .map(|(server, world)| {
+                self.waypoints
+                    .list(&server, world)
+                    .iter()
+                    .take(256)
+                    .map(|w| peakstone_host::WaypointInfo {
+                        name: w.name.clone(),
+                        x: w.x,
+                        y: w.y,
+                        z: w.z,
+                        color: (w.color << 8) | 0xff,
+                        enabled: w.visible,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn peakstone_camera(&self) -> Option<peakstone_host::CameraOverride> {
+        if !self.in_game {
+            return None;
+        }
+        let policy = &self.mods.policy;
+        self.peakstone.camera_override(&|id| policy.allows(id))
+    }
+
+    fn peakstone_captures(&self) -> bool {
+        self.peakstone_camera()
+            .is_some_and(|camera| camera.capture_input)
+    }
+
     fn view_perspective(&self) -> Perspective {
+        if self.peakstone_camera().is_some() {
+            return Perspective::Back;
+        }
         let snap = self.mods.config.choice(mako_mods::FREELOOK, "mode") == FREELOOK_SNAP;
         let third = snap || self.mods.config.flag(mako_mods::FREELOOK, "third_person");
         let first = snap || self.perspective == Perspective::First;
@@ -5054,6 +5181,12 @@ impl App {
         }
         first.fov_y *= self.view_fov_scale();
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
+        if let Some(detached) = self.peakstone_camera() {
+            first.set_eye(glam::DVec3::new(detached.x, detached.y, detached.z));
+            first.yaw = camera_yaw(detached.yaw);
+            first.pitch = camera_pitch(detached.pitch.clamp(-90.0, 90.0));
+            return first;
+        }
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
@@ -5286,6 +5419,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps: (0, 0),
             keys,
@@ -7357,7 +7491,7 @@ impl App {
             _ => self.item_icons.held(worn),
         };
         if let Some(held) = held {
-            let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
+            let matrix = pose.item() * display_matrix(&held.model.first_person);
             mesh.hand_item(matrix, &held, light);
         }
     }
@@ -7496,6 +7630,10 @@ impl App {
     }
 
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
+        if self.peakstone_captures() {
+            self.peakstone.add_scroll(wheel_notches(delta) as f32);
+            return;
+        }
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
         }
@@ -7855,6 +7993,14 @@ impl App {
     }
 
     fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.game_focused() && self.peakstone_captures() {
+            let (dx, dy) = self.game_options.mouse_delta(delta);
+            let f = self.game_options.sensitivity * 0.6 + 0.2;
+            let scale = f * f * f * 8.0 * 0.15;
+            self.peakstone
+                .add_look(dx as f32 * scale, -(dy as f32) * scale);
+            return;
+        }
         if self.camera_entity.is_some() && self.physics_active() {
             return;
         }
@@ -7994,16 +8140,6 @@ impl App {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
                     reason,
-                });
-            }
-            if self
-                .waiting_for_spawn
-                .is_some_and(|started| started.elapsed() >= JOIN_STAGE_TIMEOUT)
-            {
-                log::info!("server did not send a spawn position");
-                self.leave_game(Page::Disconnected {
-                    kind: DisconnectKind::Lost,
-                    reason: "The server logged you in but did not send a spawn position.".into(),
                 });
             }
         } else {
@@ -8271,6 +8407,25 @@ impl App {
             self.hud
                 .set_chat_settings(ChatSettings::new(&self.game_options, self.chat_style));
         }
+        if self.in_game {
+            let raw = self.input.physics();
+            let axis = |plus: bool, minus: bool| f32::from(i8::from(plus) - i8::from(minus));
+            self.peakstone
+                .set_movement(peakstone_host::CameraMoveInput {
+                    forward: axis(raw.forward, raw.back),
+                    right: axis(raw.right, raw.left),
+                    up: axis(raw.jump, raw.sneak),
+                    sprint: raw.sprint,
+                });
+            self.fill_peakstone_world();
+            let policy = &self.mods.policy;
+            self.peakstone
+                .update_cameras(dt, &mut self.world, &|id| policy.allows(id));
+            if !self.hud.hidden && !self.hud.debug {
+                self.peakstone
+                    .render(&mut self.world, &|id| policy.allows(id));
+            }
+        }
         let render_camera = self.render_camera(dt);
         #[cfg(feature = "frame-log")]
         let camera_read = Instant::now();
@@ -8462,7 +8617,21 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
         self.mods.config.gui_height = mako_mods::GuiHeight((height as f32 / scale).ceil());
-        if self.pack_icons_dirty
+        if let Some(installed) = self.pack_browser.as_mut().and_then(PackBrowser::poll) {
+            self.pack_inventory = pack_inventory();
+            if let Some(menu) = &mut self.pack_menu {
+                menu.refresh(
+                    self.pack_inventory.iter().map(PackEntry::from).collect(),
+                    &installed,
+                );
+            }
+        }
+        if let Some(browser) = &mut self.pack_browser {
+            if browser.take_icons_dirty() {
+                gfx.renderer
+                    .set_gui_region(PACK_ICON_X, PACK_ICON_Y, &browser.icon_sheet());
+            }
+        } else if self.pack_icons_dirty
             && let Some(menu) = &self.pack_menu
         {
             let icons = menu.icon_sheet((width as f32 / scale, height as f32 / scale));
@@ -8541,6 +8710,7 @@ impl App {
                 .mods
                 .cooldown_seconds(mako_mods::Cooldown::GoldenApple, now),
             server: self.server.as_deref(),
+            server_icon: self.menu.connected_icon_slot(),
             memory,
             cps,
             keys,
@@ -8620,14 +8790,8 @@ impl App {
                     );
                 }
                 if !self.hud.hidden && !self.hud.debug {
-                    let policy = &self.mods.policy;
-                    self.peakstone.draw(
-                        ui,
-                        &self.font,
-                        &self.item_icons,
-                        &|id| policy.allows(id),
-                        &self.mods.config,
-                    );
+                    self.peakstone
+                        .paint(ui, &self.font, &self.item_icons, &self.mods.config);
                     self.mod_menu.set_peakstone_areas(self.peakstone.areas());
                 } else {
                     self.mod_menu.set_peakstone_areas(&[]);
@@ -8640,6 +8804,13 @@ impl App {
                     hud_mods::draw_one(ui, mako_mods::ACTION_BAR, &self.mods.config, &frame);
                 }
                 self.containers.set_tooltip_scroll(self.mods.tooltip_scroll);
+                self.containers.set_center_inventory(
+                    self.mods.active(mako_mods::POTION_STATUS)
+                        && self
+                            .mods
+                            .config
+                            .flag(mako_mods::POTION_STATUS, "center_inventory"),
+                );
                 preview = self.containers.draw(
                     ui,
                     &self.font,
@@ -8685,7 +8856,9 @@ impl App {
                 blink,
             );
         }
-        if let Some(menu) = &self.pack_menu {
+        if let Some(browser) = &self.pack_browser {
+            browser.draw(ui, &self.font);
+        } else if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
         }
         if let Some((_, prompt)) = &self.pack_prompt {
@@ -8792,6 +8965,7 @@ impl App {
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
+        gfx.renderer.set_sky_preview(self.mod_menu.sky_preview());
         let skins = &self.skins;
         self.hud
             .server_ui
@@ -9326,8 +9500,10 @@ impl ApplicationHandler for App {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 let text = line.text();
-                                self.chat_history.push(&text);
-                                self.send_typed_chat(&text);
+                                if let Some(text) = outgoing_chat(&text) {
+                                    self.chat_history.push(text);
+                                    self.send_typed_chat(text);
+                                }
                                 self.open_screen(Screen::Playing);
                             }
                             KeyCode::Tab => self.tab_complete_chat(line),
@@ -9974,12 +10150,25 @@ fn resting_floor(pos: Vec3, block: impl Fn(i32, i32, i32) -> BlockState) -> Vec3
     }
 }
 
+fn outgoing_chat(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
+
+    #[test]
+    fn chat_is_trimmed_and_blank_chat_is_not_sent() {
+        assert_eq!(outgoing_chat("  hello there \t"), Some("hello there"));
+        assert_eq!(outgoing_chat("   "), None);
+        assert_eq!(outgoing_chat(""), None);
+        assert_eq!(outgoing_chat("/msg a b"), Some("/msg a b"));
+    }
 
     #[test]
     fn resting_items_sit_on_the_visible_top_of_soul_sand() {
@@ -10187,6 +10376,40 @@ mod tests {
             assert!(app.world_save.is_none(), "{file}");
             assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
         }
+    }
+
+    #[test]
+    fn the_next_join_uses_the_account_picked_in_game() {
+        let mut app = zoom_app();
+        app.in_game = false;
+        app.options.session = Some(mako_auth::GameSession {
+            uuid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            name: "Main".into(),
+            access_token: mako_auth::Secret::new("SECRET-VALUE".into()),
+        });
+        let picked = mako_auth::GameSession {
+            uuid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Alt".into(),
+            access_token: mako_auth::Secret::new("OTHER-SECRET".into()),
+        };
+        app.menu.open_accounts();
+        app.launcher = Some(crate::launcher_link::LauncherLink::with_reply(
+            mako_auth::channel::Reply::Session {
+                id: 1,
+                session: picked.clone(),
+            },
+        ));
+        app.poll_launcher();
+
+        let target = app.connect_target(Target::parse("example.org", "Main").unwrap());
+        assert_eq!(target.name, "Alt");
+        let session = target.session.expect("the join has no session");
+        assert!(
+            session.uuid == picked.uuid
+                && session.name == picked.name
+                && session.access_token.expose() == "OTHER-SECRET",
+            "the join does not use the account picked in game"
+        );
     }
 
     #[test]

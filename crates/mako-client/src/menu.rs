@@ -207,11 +207,11 @@ pub enum Ping {
     Pending,
     Online {
         motd: Vec<Span>,
-        online: i32,
-        max: i32,
-        millis: u128,
-        version: String,
-        protocol: i32,
+        online: Option<i32>,
+        max: Option<i32>,
+        millis: Option<u128>,
+        version: Option<String>,
+        protocol: Option<i32>,
         favicon: Option<String>,
     },
     Failed(String),
@@ -486,16 +486,18 @@ fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
         Ok(t) => t,
         Err(_) => return Ping::Failed("Can't resolve hostname".into()),
     };
-    match mako_protocol::status::ping(&target.host, target.port, PING_TIMEOUT) {
+    let endpoint =
+        mako_protocol::resolve::resolve(&target.host, target.explicit_port.then_some(target.port));
+    match mako_protocol::status::ping(&endpoint.host, endpoint.port, PING_TIMEOUT) {
         Ok(status) => {
             let json = serde_json::to_string(&status.description).unwrap_or_default();
             Ping::Online {
                 motd: chat::parse(&json, lang),
-                online: status.players.online,
-                max: status.players.max,
-                millis: status.latency.as_millis(),
-                version: status.version.name,
-                protocol: status.version.protocol,
+                online: status.players.as_ref().map(|p| p.online),
+                max: status.players.as_ref().map(|p| p.max),
+                millis: status.latency.map(|latency| latency.as_millis()),
+                version: status.version.as_ref().map(|v| v.name.clone()),
+                protocol: status.version.as_ref().map(|v| v.protocol),
                 favicon: status.favicon.filter(|url| favicon::decode(url).is_some()),
             }
         }
@@ -615,6 +617,18 @@ impl Menu {
 
     pub fn reconnect_shown(&self) -> bool {
         self.reconnect_allowed && self.last_server.is_some()
+    }
+
+    pub fn connected_icon_slot(&mut self) -> Option<u16> {
+        let address = self.last_server.as_deref()?;
+        let target = crate::net::Target::parse(address, "").ok()?;
+        let icon = self.servers.iter().find_map(|entry| {
+            let saved = crate::net::Target::parse(&entry.address, "").ok()?;
+            (saved.host.eq_ignore_ascii_case(&target.host) && saved.port == target.port)
+                .then(|| entry.icon.clone())
+                .flatten()
+        })?;
+        self.icons.resolve(&icon)
     }
 
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
@@ -885,14 +899,14 @@ impl Menu {
             bottom: area.y + area.h,
             slot: ROW_H,
             rows: self.slot_count(),
-            bar_x: area.x + area.w + 1.5,
+            bar_x: area.x + area.w + 5.5,
         }
     }
 
     fn rows_area(&self, size: (f32, f32)) -> Rect {
         let area = Self::list_area(size);
         let scroll = self.list(size).clamp(self.scroll).trunc();
-        Rect::new(area.x, area.y - scroll, area.w, area.h)
+        Rect::new(area.x, area.y + 4.0 - scroll, area.w - 4.0, area.h)
     }
 
     fn clamp_scroll(&mut self, size: (f32, f32)) {
@@ -2585,17 +2599,19 @@ impl Menu {
                         true,
                     );
                 }
-                let mismatch = *protocol != mako_protocol::PROTOCOL_VERSION;
+                let mismatch = protocol.is_some_and(|p| p != mako_protocol::PROTOCOL_VERSION);
                 if mismatch {
-                    let width = font.rendered_width(ui, version);
-                    font.draw(
-                        ui,
-                        row.x + row.w - width - COUNT_GAP,
-                        y + 1.0,
-                        version,
-                        rgb(DARK_RED),
-                    );
-                } else {
+                    if let Some(version) = version {
+                        let width = font.rendered_width(ui, version);
+                        font.draw(
+                            ui,
+                            row.x + row.w - width - COUNT_GAP,
+                            y + 1.0,
+                            version,
+                            rgb(DARK_RED),
+                        );
+                    }
+                } else if let (Some(online), Some(max)) = (online, max) {
                     let (online, max) = (online.to_string(), max.to_string());
                     let width = font.rendered_width(ui, &online)
                         + font.rendered_width(ui, "/")
@@ -2609,11 +2625,12 @@ impl Menu {
                     (0, RED)
                 } else {
                     match millis {
-                        m if *m < 150 => (5, 0x55ff55),
-                        m if *m < 300 => (4, 0x55ff55),
-                        m if *m < 600 => (3, 0xffff55),
-                        m if *m < 1000 => (2, 0xffaa00),
-                        _ => (1, RED),
+                        Some(m) if *m < 150 => (5, 0x55ff55),
+                        Some(m) if *m < 300 => (4, 0x55ff55),
+                        Some(m) if *m < 600 => (3, 0xffff55),
+                        Some(m) if *m < 1000 => (2, 0xffaa00),
+                        Some(_) => (1, RED),
+                        None => (0, GRAY),
                     }
                 };
                 self.draw_bars(ui, row, bars, color);
@@ -2777,10 +2794,10 @@ fn ping_hover(ping: &Ping) -> String {
         Ping::Failed(_) => "No connection".into(),
         Ping::Online {
             protocol, millis, ..
-        } => match protocol.cmp(&mako_protocol::PROTOCOL_VERSION) {
-            std::cmp::Ordering::Greater => "Client out of date!".into(),
-            std::cmp::Ordering::Less => "Server out of date!".into(),
-            std::cmp::Ordering::Equal => format!("{millis}ms"),
+        } => match protocol.map(|p| p.cmp(&mako_protocol::PROTOCOL_VERSION)) {
+            Some(std::cmp::Ordering::Greater) => "Client out of date!".into(),
+            Some(std::cmp::Ordering::Less) => "Server out of date!".into(),
+            _ => millis.map_or_else(|| "Latency unknown".into(), |ms| format!("{ms}ms")),
         },
     }
 }
@@ -3914,11 +3931,11 @@ mod tests {
     fn the_ping_icon_tooltip_names_the_out_of_date_side() {
         let online = |protocol| Ping::Online {
             motd: Vec::new(),
-            online: 1,
-            max: 2,
-            millis: 23,
-            version: "x".into(),
-            protocol,
+            online: Some(1),
+            max: Some(2),
+            millis: Some(23),
+            version: Some("x".into()),
+            protocol: Some(protocol),
             favicon: None,
         };
         let ours = mako_protocol::PROTOCOL_VERSION;
@@ -3941,11 +3958,11 @@ mod tests {
                 id,
                 Ping::Online {
                     motd: Vec::new(),
-                    online: 1,
-                    max: 20,
-                    millis: 12,
-                    version: "1.8.9".into(),
-                    protocol: mako_protocol::PROTOCOL_VERSION,
+                    online: Some(1),
+                    max: Some(20),
+                    millis: Some(12),
+                    version: Some("1.8.9".into()),
+                    protocol: Some(mako_protocol::PROTOCOL_VERSION),
                     favicon: Some(url.clone()),
                 },
             ))

@@ -401,7 +401,7 @@ pub(crate) fn flat_look_tinted(look: &FaceLook, tinted: [u8; 3]) -> [f32; 3] {
     }
 }
 
-pub(crate) fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
+pub fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
     let colors = biome_colors::installed();
     match block {
         1 => [125, 125, 125],

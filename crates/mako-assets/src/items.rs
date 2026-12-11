@@ -65,6 +65,7 @@ pub struct HeldQuad {
 pub struct HeldModel {
     pub quads: Vec<HeldQuad>,
     pub block: bool,
+    pub frame_turned: bool,
     pub third_person: ItemDisplay,
     pub first_person: ItemDisplay,
 }
@@ -365,6 +366,7 @@ impl VersionJar {
             let held = HeldModel {
                 quads,
                 block: false,
+                frame_turned: false,
                 third_person,
                 first_person,
             };
@@ -394,6 +396,7 @@ impl VersionJar {
         let held = HeldModel {
             quads: held_quads,
             block: true,
+            frame_turned: false,
             third_person,
             first_person,
         };
@@ -871,6 +874,203 @@ fn extrude_icon(atlas: &[u8], size: u32, icon: [f32; 2], tint: u8, out: &mut Vec
     }
 }
 
+const ITEM_DEFINITIONS: &str = "assets/minecraft/items/";
+const HELD_COLUMNS: u32 = 6;
+/// Edge of the private texture atlas of a held 1.21 item, in pixels.
+pub const HELD_ATLAS: u32 = HELD_COLUMNS * CELL;
+const MAX_DEFINITION_DEPTH: u8 = 8;
+
+/// A 1.21 item baked for first person: its quads and the small texture atlas
+/// they sample (`HELD_ATLAS` pixels square, RGBA).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldSprite {
+    pub model: HeldModel,
+    pub atlas: Image,
+}
+
+fn without_namespace(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+/// The model an item definition (`items/<name>.json`) shows by default:
+/// plain models, the fallback or first case of selects, conditions and range
+/// dispatches, and the first part of composites. Special (entity-drawn)
+/// models have none.
+fn definition_model(value: &Value, depth: u8) -> Option<&str> {
+    if depth > MAX_DEFINITION_DEPTH {
+        return None;
+    }
+    match value.get("model") {
+        Some(Value::String(model)) => return Some(model),
+        Some(nested @ Value::Object(_)) => {
+            if let Some(model) = definition_model(nested, depth + 1) {
+                return Some(model);
+            }
+        }
+        _ => {}
+    }
+    for key in ["fallback", "on_false", "on_true"] {
+        if let Some(model) = value
+            .get(key)
+            .and_then(|nested| definition_model(nested, depth + 1))
+        {
+            return Some(model);
+        }
+    }
+    ["cases", "entries", "models"].iter().find_map(|key| {
+        value
+            .get(key)?
+            .as_array()?
+            .iter()
+            .find_map(|entry| definition_model(entry, depth + 1))
+    })
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'/'))
+        && !name.contains("//")
+}
+
+/// Bakes the first-person model of a 1.21 item through `read`, which returns
+/// the bytes of a jar file by path. Item textures come from the same jar.
+fn bake_held_v774(read: &mut dyn FnMut(&str) -> Option<Vec<u8>>, item: &str) -> Option<HeldSprite> {
+    let item = without_namespace(item);
+    if !safe_name(item) {
+        return None;
+    }
+    let definition: Value =
+        serde_json::from_slice(&read(&format!("{ITEM_DEFINITIONS}{item}.json"))?).ok()?;
+    let model = without_namespace(definition_model(&definition, 0)?).to_string();
+    if !safe_name(&model) {
+        return None;
+    }
+    let mut model_json = |path: &str| -> Option<Arc<Value>> {
+        let bytes = read(&format!("assets/minecraft/models/{path}.json"))?;
+        serde_json::from_slice(&bytes).ok().map(Arc::new)
+    };
+    let mut chain = vec![model_json(&model)?];
+    while chain.len() < MAX_PARENTS {
+        let Some(parent) = chain
+            .last()
+            .and_then(|m| m.get("parent"))
+            .and_then(Value::as_str)
+            .map(|p| without_namespace(p).to_string())
+        else {
+            break;
+        };
+        match parent.as_str() {
+            "builtin/generated" => break,
+            "builtin/entity" => return None,
+            path if safe_name(path) => chain.push(model_json(path)?),
+            _ => return None,
+        }
+    }
+    let mut textures = merged_textures(&chain);
+    for value in textures.values_mut() {
+        if !value.starts_with('#') {
+            *value = without_namespace(value).to_string();
+        }
+    }
+    let elements = chain
+        .iter()
+        .find_map(|m| m.get("elements").and_then(Value::as_array));
+    let layers: Vec<&str> = (0..5)
+        .map_while(|i| resolve(&textures, &format!("layer{i}")))
+        .collect();
+    let mut wanted: Vec<&str> = Vec::new();
+    match elements {
+        Some(elements) => {
+            for face in elements
+                .iter()
+                .filter_map(|e| e.get("faces")?.as_object())
+                .flat_map(|faces| faces.values())
+            {
+                if let Some(texture) = face
+                    .get("texture")
+                    .and_then(Value::as_str)
+                    .and_then(|t| resolve(&textures, t))
+                    && !wanted.contains(&texture)
+                {
+                    wanted.push(texture);
+                }
+            }
+        }
+        None => {
+            for layer in &layers {
+                if !wanted.contains(layer) {
+                    wanted.push(layer);
+                }
+            }
+        }
+    }
+    if wanted.is_empty() || wanted.len() > (HELD_COLUMNS * HELD_COLUMNS) as usize {
+        return None;
+    }
+    let mut rgba = vec![0u8; (HELD_ATLAS * HELD_ATLAS * 4) as usize];
+    let mut icons = HashMap::new();
+    for (index, name) in wanted.iter().enumerate() {
+        let Some(image) = read(&format!("assets/minecraft/textures/{name}.png"))
+            .and_then(|bytes| crate::decode_png(&bytes).ok())
+            .filter(|image| image.width > 0 && image.height >= image.width)
+        else {
+            continue;
+        };
+        let x0 = (index as u32 % HELD_COLUMNS) * CELL;
+        let y0 = (index as u32 / HELD_COLUMNS) * CELL;
+        blit_padded(&mut rgba, HELD_ATLAS, &image, x0, y0);
+        icons.insert((*name).to_string(), [(x0 + 1) as f32, (y0 + 1) as f32]);
+    }
+    let mut quads = Vec::new();
+    match elements {
+        Some(elements) => {
+            for element in elements {
+                bake_held_element(element, &textures, &icons, ICON as f32, &mut quads);
+            }
+        }
+        None => {
+            for (index, layer) in layers.iter().enumerate() {
+                if let Some(icon) = icons.get(*layer) {
+                    extrude_icon(&rgba, HELD_ATLAS, *icon, index as u8, &mut quads);
+                }
+            }
+        }
+    }
+    if quads.is_empty() {
+        return None;
+    }
+    let display = |keys: [&str; 2]| {
+        ItemDisplay::from_json(chain.iter().find_map(|m| {
+            let table = m.get("display")?;
+            keys.iter().find_map(|key| table.get(key))
+        }))
+    };
+    Some(HeldSprite {
+        model: HeldModel {
+            quads,
+            block: elements.is_some(),
+            frame_turned: false,
+            third_person: display(["thirdperson_righthand", "thirdperson"]),
+            first_person: display(["firstperson_righthand", "firstperson"]),
+        },
+        atlas: Image {
+            width: HELD_ATLAS,
+            height: HELD_ATLAS,
+            rgba,
+        },
+    })
+}
+
+impl VersionJar {
+    /// The first-person model of a 1.21 item (`minecraft:apple` or `apple`),
+    /// or `None` for items drawn by special renderers and unknown items.
+    pub fn held_item_v774(&mut self, item: &str) -> Option<HeldSprite> {
+        bake_held_v774(&mut |path| self.read(path).ok(), item)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,5 +1317,136 @@ mod tests {
         assert_eq!(px(0, 0), [9, 8, 7, 6]);
         assert_eq!(px(1, 1), [9, 8, 7, 6]);
         assert_eq!(px(2, 2), [0, 0, 0, 0]);
+    }
+
+    fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(rgba)
+            .unwrap();
+        out
+    }
+
+    fn files(entries: &[(&str, &str)]) -> HashMap<String, Vec<u8>> {
+        let mut map: HashMap<String, Vec<u8>> = entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.as_bytes().to_vec()))
+            .collect();
+        map.insert(
+            "assets/minecraft/textures/item/stick.png".into(),
+            png(16, 16, &[255; 16 * 16 * 4]),
+        );
+        map.insert(
+            "assets/minecraft/textures/block/stone.png".into(),
+            png(16, 16, &[128; 16 * 16 * 4]),
+        );
+        map
+    }
+
+    fn bake(map: &HashMap<String, Vec<u8>>, item: &str) -> Option<HeldSprite> {
+        bake_held_v774(&mut |path| map.get(path).cloned(), item)
+    }
+
+    #[test]
+    fn definitions_resolve_plain_fallback_and_first_case_models() {
+        let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let plain = parse(r#"{"model":{"type":"minecraft:model","model":"minecraft:item/stick"}}"#);
+        assert_eq!(definition_model(&plain, 0), Some("minecraft:item/stick"));
+        let select = parse(
+            r#"{"model":{"type":"minecraft:select","cases":[{"when":"a","model":{"type":"minecraft:model","model":"item/a"}}],"fallback":{"type":"minecraft:model","model":"item/b"}}}"#,
+        );
+        assert_eq!(definition_model(&select, 0), Some("item/b"));
+        let cases = parse(
+            r#"{"model":{"type":"minecraft:select","cases":[{"when":"a","model":{"type":"minecraft:model","model":"item/a"}}]}}"#,
+        );
+        assert_eq!(definition_model(&cases, 0), Some("item/a"));
+        let special = parse(r#"{"model":{"type":"minecraft:special","base":"item/chest"}}"#);
+        assert_eq!(definition_model(&special, 0), None);
+    }
+
+    #[test]
+    fn a_generated_item_extrudes_its_texture() {
+        let map = files(&[
+            (
+                "assets/minecraft/items/stick.json",
+                r#"{"model":{"type":"minecraft:model","model":"minecraft:item/stick"}}"#,
+            ),
+            (
+                "assets/minecraft/models/item/stick.json",
+                r##"{"parent":"minecraft:item/generated","textures":{"layer0":"minecraft:item/stick"}}"##,
+            ),
+            (
+                "assets/minecraft/models/item/generated.json",
+                r#"{"parent":"builtin/generated","display":{"firstperson_righthand":{"rotation":[0,-90,25],"translation":[1.13,3.2,1.13],"scale":[0.68,0.68,0.68]}}}"#,
+            ),
+        ]);
+        let sprite = bake(&map, "minecraft:stick").expect("stick");
+        assert!(!sprite.model.block);
+        assert_eq!(sprite.model.quads.len(), 2 + 4 * 16);
+        assert_eq!(sprite.model.first_person.rotation, [0.0, -90.0, 25.0]);
+        assert_eq!(sprite.model.first_person.scale, [0.68; 3]);
+        assert_eq!(sprite.atlas.width, HELD_ATLAS);
+        assert_eq!(
+            sprite.atlas.rgba.len(),
+            (HELD_ATLAS * HELD_ATLAS * 4) as usize
+        );
+    }
+
+    #[test]
+    fn a_block_item_bakes_every_face_of_its_elements() {
+        let map = files(&[
+            (
+                "assets/minecraft/items/stone.json",
+                r#"{"model":{"type":"minecraft:model","model":"minecraft:block/stone"}}"#,
+            ),
+            (
+                "assets/minecraft/models/block/stone.json",
+                r##"{"parent":"minecraft:block/cube_all","textures":{"all":"minecraft:block/stone"}}"##,
+            ),
+            (
+                "assets/minecraft/models/block/cube_all.json",
+                r##"{"parent":"minecraft:block/cube","textures":{"particle":"#all","down":"#all","up":"#all","north":"#all","east":"#all","south":"#all","west":"#all"}}"##,
+            ),
+            (
+                "assets/minecraft/models/block/cube.json",
+                r##"{"parent":"minecraft:block/block","elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"down":{"texture":"#down"},"up":{"texture":"#up"},"north":{"texture":"#north"},"south":{"texture":"#south"},"west":{"texture":"#west"},"east":{"texture":"#east"}}}]}"##,
+            ),
+            (
+                "assets/minecraft/models/block/block.json",
+                r#"{"display":{"firstperson_righthand":{"rotation":[0,45,0],"scale":[0.4,0.4,0.4]}}}"#,
+            ),
+        ]);
+        let sprite = bake(&map, "stone").expect("stone");
+        assert!(sprite.model.block);
+        assert_eq!(sprite.model.quads.len(), 6);
+        assert_eq!(sprite.model.first_person.scale, [0.4; 3]);
+    }
+
+    #[test]
+    fn special_unknown_and_unsafe_items_have_no_model() {
+        let map = files(&[
+            (
+                "assets/minecraft/items/chest.json",
+                r#"{"model":{"type":"minecraft:special","base":"minecraft:item/chest"}}"#,
+            ),
+            (
+                "assets/minecraft/items/shield.json",
+                r#"{"model":{"type":"minecraft:model","model":"minecraft:item/shield"}}"#,
+            ),
+            (
+                "assets/minecraft/models/item/shield.json",
+                r#"{"parent":"builtin/entity"}"#,
+            ),
+        ]);
+        assert_eq!(bake(&map, "chest"), None);
+        assert_eq!(bake(&map, "shield"), None);
+        assert_eq!(bake(&map, "missing"), None);
+        assert_eq!(bake(&map, "../chest"), None);
+        assert_eq!(bake(&map, ""), None);
     }
 }

@@ -131,16 +131,18 @@ fn shadow(color: Color) -> Color {
 
 impl BitmapFont {
     fn sheet_widths(rgba: &[u8], sheet: GuiSheet) -> [u8; 256] {
+        Self::glyph_widths(|px, py| {
+            rgba[(((sheet.y + py) * GUI_ATLAS_SIZE + sheet.x + px) * 4 + 3) as usize]
+        })
+    }
+
+    fn glyph_widths(alpha: impl Fn(u32, u32) -> u8) -> [u8; 256] {
         let mut widths = [4; 256];
         for (code, width) in widths.iter_mut().enumerate() {
             let (cx, cy) = (code as u32 % 16, code as u32 / 16);
             let mut right = 0;
             for x in 0..CELL {
-                let column_used = (0..CELL).any(|y| {
-                    let px = sheet.x + cx * CELL + x;
-                    let py = sheet.y + cy * CELL + y;
-                    rgba[((py * GUI_ATLAS_SIZE + px) * 4 + 3) as usize] > 0
-                });
+                let column_used = (0..CELL).any(|y| alpha(cx * CELL + x, cy * CELL + y) > 0);
                 if column_used {
                     right = x + 1;
                 }
@@ -171,6 +173,22 @@ impl BitmapFont {
             unicode: None,
             generation,
         }
+    }
+
+    /// Glyph widths from a lone 128x128 `font/ascii.png`, as newer game
+    /// versions ship it outside the 1.8.9 GUI atlas.
+    pub fn from_sheet(sheet: &mako_assets::Image) -> Self {
+        let size = CELL * 16;
+        let mut font = Self::from_atlas(&[]);
+        if sheet.width != size
+            || sheet.height != size
+            || sheet.rgba.len() != (size * size * 4) as usize
+        {
+            return font;
+        }
+        font.widths = Self::glyph_widths(|px, py| sheet.rgba[((py * size + px) * 4 + 3) as usize]);
+        font.loaded = true;
+        font
     }
 
     pub fn galactic_width(&self, text: &str) -> f32 {

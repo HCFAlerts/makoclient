@@ -744,6 +744,41 @@ mod tests {
     }
 
     #[test]
+    fn a_small_turn_ranks_the_newly_visible_sections_first() {
+        let mut renderer = noop_renderer();
+        let mut uniforms = crate::frame_uniforms::FrameUniforms::new(&renderer.device_for_tests());
+        let eye = Vec3::new(8.0, 8.0, 8.0);
+        let look = |dir: Vec3| {
+            glam::Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+                * glam::Mat4::look_to_rh(eye, dir, Vec3::Y)
+        };
+        renderer.prepare(&mut uniforms, &look(Vec3::NEG_Z), eye);
+        let side = SectionPos {
+            x: 17,
+            y: 0,
+            z: -10,
+        };
+        let ahead = SectionPos { x: 0, y: 0, z: -30 };
+        let later = SectionPos { x: 0, y: 0, z: -31 };
+        let mut queue = MeshQueue::default();
+        queue.follow(eye, renderer.view_turns());
+        queue.push(&[side, ahead]);
+        assert_eq!(queue.pop(Some(&renderer)).map(|(pos, _)| pos), Some(ahead));
+        assert!(!renderer.sees(side));
+        let turn = 9f32.to_radians();
+        renderer.prepare(
+            &mut uniforms,
+            &look(Vec3::new(turn.sin(), 0.0, -turn.cos())),
+            eye,
+        );
+        assert!(renderer.sees(side));
+        queue.follow(eye, renderer.view_turns());
+        queue.push(&[later]);
+        assert_eq!(queue.pop(Some(&renderer)).map(|(pos, _)| pos), Some(side));
+        assert_eq!(queue.pop(Some(&renderer)).map(|(pos, _)| pos), Some(later));
+    }
+
+    #[test]
     fn mipmap_only_change_does_not_remesh() {
         let world = stone_world();
         let mut renderer = noop_renderer();

@@ -1675,6 +1675,14 @@ impl Default for LabelStyle {
     }
 }
 
+/// How far `label_styled` moves a label along the camera's up axis from the
+/// anchor it is given: down when sneaking, and with the scale so the text's
+/// bottom stays put. Callers that place labels exactly subtract it.
+pub fn label_lift(sneaking: bool, style: LabelStyle) -> f32 {
+    let sneak = if sneaking { -SNEAK_LABEL_SHIFT } else { 0.0 };
+    (sneak + LABEL_BASELINE * (style.scale() - 1.0)) * NAME_TAG_SCALE
+}
+
 impl LabelStyle {
     fn scale(&self) -> f32 {
         if self.scale.is_finite() {
@@ -2202,6 +2210,23 @@ impl EntityRenderer {
         fits
     }
 
+    /// Writes a 128x128 glyph sheet (`font/ascii.png`) where world labels
+    /// read their glyphs, for clients that bring their own font image.
+    pub fn set_label_font(&self, queue: &GatedQueue, sheet: &Image) -> bool {
+        let fits = sheet.width == GUI_FONT.size
+            && sheet.height == GUI_FONT.size
+            && sheet.rgba.len() == (sheet.width * sheet.height * 4) as usize;
+        if fits {
+            self.write_region(
+                queue,
+                &sheet.rgba,
+                FONT_ORIGIN,
+                Region::image(sheet.width, sheet.height),
+            );
+        }
+        fits
+    }
+
     pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
         if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return false;
@@ -2453,6 +2478,7 @@ mod tests {
         HeldModel {
             quads: vec![quad(0.53, 0), quad(0.47, TINT_NONE)],
             block: false,
+            frame_turned: false,
             third_person: Default::default(),
             first_person: Default::default(),
         }

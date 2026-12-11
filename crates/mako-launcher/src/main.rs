@@ -1,30 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod account;
 #[cfg(test)]
 mod acl_tests;
-#[cfg(target_os = "linux")]
-mod appimage_env;
-mod beta;
-mod client_binary;
-mod client_log;
-mod crash;
-mod delta;
-mod download;
-mod import;
-mod keychain;
-mod link;
-mod mods;
-mod packs;
-mod peakstone;
-mod preferences;
-mod process;
-mod quick_setup;
-mod roster;
-mod servers;
-mod update;
-mod version_art;
-mod versions;
+mod tauri_update;
+mod window;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -32,6 +11,10 @@ use std::time::Instant;
 
 use account::Accounts;
 use anyhow::{Context, Result};
+use mako_launcher_core::{
+    account, client_binary, crash, delta, download, import, keychain, link, mods, packs, peakstone,
+    preferences, process, quick_setup, servers, update, version_art, versions,
+};
 use preferences::{GraphicsApi, Preferences};
 use process::{ClientProcess, Session};
 use serde::Serialize;
@@ -55,6 +38,7 @@ struct Launcher {
     minecraft_dir: PathBuf,
     game_files_ready: bool,
     game_files_present: bool,
+    game_files_for: String,
 }
 
 #[derive(Serialize)]
@@ -106,9 +90,15 @@ struct QuickSetupView {
 impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
         self.track_crashes()?;
+        if self.game_files_for != self.preferences.game_version {
+            self.game_files_for
+                .clone_from(&self.preferences.game_version);
+            self.game_files_present = false;
+        }
         if !self.game_files_present {
             self.game_files_present = !self.needs_game_files()
-                || resolve_game_files(&self.minecraft_dir) != download::GameFiles::Missing;
+                || resolve_game_files(&self.minecraft_dir, &self.preferences.game_version)
+                    != download::GameFiles::Missing;
         }
         let installed_versions = mako_assets::MinecraftDir::default_root()
             .map(|root| {
@@ -256,7 +246,10 @@ fn start_quick_setup(
             work_dir,
             mode,
             crash_reports: launcher.preferences.crash_reports,
-            minecraft_dir: match resolve_game_files(&launcher.minecraft_dir) {
+            minecraft_dir: match resolve_game_files(
+                &launcher.minecraft_dir,
+                mako_assets::GAME_VERSION,
+            ) {
                 download::GameFiles::Own(dir) => Some(dir),
                 _ => None,
             },
@@ -478,7 +471,7 @@ fn pack_places(state: State<'_, Mutex<Launcher>>) -> std::result::Result<PathBuf
 
 /// The launcher's pack record sits beside its own Minecraft folder; packs go where the game will read them.
 fn resolve_pack_places(own_dir: &std::path::Path) -> packs::Places {
-    let game_dir = match resolve_game_files(own_dir) {
+    let game_dir = match resolve_game_files(own_dir, mako_assets::GAME_VERSION) {
         download::GameFiles::Existing => mako_assets::MinecraftDir::locate()
             .map(|dir| dir.root().to_path_buf())
             .unwrap_or_else(|_| own_dir.to_path_buf()),
@@ -575,15 +568,20 @@ async fn start_client(
             anyhow::bail!("Wait for the Minecraft files to finish downloading.");
         }
         launcher.launch_in_progress = true;
-        Ok((launcher.accounts.clone(), launcher.minecraft_dir.clone()))
+        Ok((
+            launcher.accounts.clone(),
+            launcher.minecraft_dir.clone(),
+            launcher.preferences.game_version.clone(),
+        ))
     })?;
-    let (accounts, own_dir) = accounts;
+    let (accounts, own_dir, version_id) = accounts;
     let pressed = std::time::Instant::now();
+    let checked_version = version_id.clone();
     let (session, files) = tauri::async_runtime::spawn_blocking(move || {
         let begun = std::time::Instant::now();
         let session = accounts.launch_session();
         let signed = begun.elapsed();
-        let files = resolve_game_files(&own_dir);
+        let files = resolve_game_files(&own_dir, &checked_version);
         eprintln!(
             "launch: sign-in check {:.1} ms, game files {:.1} ms",
             signed.as_secs_f64() * 1000.0,
@@ -601,7 +599,7 @@ async fn start_client(
             download::GameFiles::Existing => None,
             download::GameFiles::Missing if !launcher.needs_game_files() => None,
             download::GameFiles::Missing => anyhow::bail!(
-                "The Minecraft 1.8.9 files are missing. Press Play again to download them."
+                "The Minecraft {version_id} files are missing. Press Play again to download them."
             ),
         };
         let start = match (start, launcher.preferences.start_server.clone()) {
@@ -625,22 +623,31 @@ async fn start_client(
         launcher.snapshot()
     })?;
     if !snapshot.preferences.keep_open {
-        process::close_until_exit(&app, client_running);
+        let watched = app.clone();
+        process::close_until_exit(Arc::new(window::MainWindow(app)), move || {
+            client_running(&watched)
+        });
     }
     Ok(snapshot)
 }
 
-fn resolve_game_files(own_dir: &std::path::Path) -> download::GameFiles {
+fn resolve_game_files(own_dir: &std::path::Path, version_id: &str) -> download::GameFiles {
     let existing = mako_assets::MinecraftDir::locate().ok();
-    download::resolve(existing.as_ref(), own_dir)
+    download::resolve_version(existing.as_ref(), own_dir, version_id)
 }
 
 #[tauri::command]
 async fn ensure_game_files(state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    let own_dir = with_launcher(state.clone(), |launcher| Ok(launcher.minecraft_dir.clone()))?;
+    let (own_dir, version_id) = with_launcher(state.clone(), |launcher| {
+        Ok((
+            launcher.minecraft_dir.clone(),
+            launcher.preferences.game_version.clone(),
+        ))
+    })?;
     let files = {
         let own_dir = own_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || resolve_game_files(&own_dir))
+        let version_id = version_id.clone();
+        tauri::async_runtime::spawn_blocking(move || resolve_game_files(&own_dir, &version_id))
             .await
             .map_err(|_| "Could not check the Minecraft files.".to_string())?
     };
@@ -648,9 +655,7 @@ async fn ensure_game_files(state: State<'_, Mutex<Launcher>>) -> CommandResult {
         let missing = files == download::GameFiles::Missing && launcher.needs_game_files();
         launcher.game_files_ready = !missing;
         if missing && !launcher.downloader.running() {
-            launcher
-                .downloader
-                .start(own_dir, mako_assets::GAME_VERSION.to_string())?;
+            launcher.downloader.start(own_dir, version_id)?;
         }
         launcher.snapshot()
     })
@@ -671,12 +676,20 @@ fn sign_in(
     via_link: Option<bool>,
 ) -> CommandResult {
     with_launcher(state, |launcher| {
+        account_change_allowed(launcher)?;
         launcher
             .accounts
             .sign_in(via_link.unwrap_or(false), move || bring_to_front(&app))
             .map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
+}
+
+fn account_change_allowed(launcher: &mut Launcher) -> Result<()> {
+    if launcher.launch_in_progress || launcher.process.status()?.running {
+        anyhow::bail!("Close the game first, or change the account in its Accounts screen.");
+    }
+    Ok(())
 }
 
 fn bring_to_front(app: &tauri::AppHandle) {
@@ -699,6 +712,7 @@ fn cancel_sign_in(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 #[tauri::command]
 fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
+        account_change_allowed(launcher)?;
         launcher.accounts.sign_out().map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
@@ -707,6 +721,7 @@ fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 #[tauri::command]
 fn switch_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
     with_launcher(state, |launcher| {
+        account_change_allowed(launcher)?;
         launcher
             .accounts
             .switch_account(&uuid)
@@ -718,6 +733,7 @@ fn switch_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandRes
 #[tauri::command]
 fn remove_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
     with_launcher(state, |launcher| {
+        account_change_allowed(launcher)?;
         launcher
             .accounts
             .remove_account(&uuid)
@@ -895,7 +911,7 @@ fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher, manual: bool)
     let auto_update = launcher.preferences.auto_update;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        update::run_check(&app, &updates, channel, auto_update, manual).await;
+        tauri_update::run_check(&app, &updates, channel, auto_update, manual).await;
     });
     true
 }
@@ -1032,7 +1048,7 @@ fn main() -> Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            process::show_main_window(app);
+            window::show_main_window(app);
         }))
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("preferences.json");
@@ -1064,17 +1080,18 @@ fn main() -> Result<()> {
                 }
             };
             let minecraft_dir = config_path.with_file_name("minecraft");
+            import::set_launcher_minecraft_dir(minecraft_dir.clone());
             let settings = update_settings(app);
             let current_version = app.package_info().version.to_string();
             let updated_to = update::take_install_confirmation(
                 &config_path.with_file_name(update::INSTALL_MARKER),
                 &current_version,
             );
-            let bundle = tauri::utils::platform::bundle_type();
+            let kind = tauri_update::install_kind(tauri::utils::platform::bundle_type());
             let can_self_update =
-                update::can_self_update(bundle.clone(), std::env::var_os("APPIMAGE").is_some());
+                update::can_self_update(kind, std::env::var_os("APPIMAGE").is_some());
             let delta_dir =
-                update::delta_install_dir(bundle, can_self_update, &std::env::current_exe()?);
+                update::delta_install_dir(kind, can_self_update, &std::env::current_exe()?);
             if let Some(dir) = &delta_dir {
                 match delta::resume(dir, &current_version) {
                     Ok(delta::Resumed::Busy) => std::process::exit(0),
@@ -1135,6 +1152,7 @@ fn main() -> Result<()> {
                 minecraft_dir,
                 game_files_ready: false,
                 game_files_present: false,
+                game_files_for: String::new(),
             }));
             if updates_enabled {
                 spawn_update_scheduler(app.handle().clone());

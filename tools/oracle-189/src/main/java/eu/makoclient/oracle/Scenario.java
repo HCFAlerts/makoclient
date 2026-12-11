@@ -80,6 +80,7 @@ final class Scenario {
 		Attribute attribute;
 		String gamemode;
 		Boolean mount;
+		Boolean dismount;
 		Ui ui;
 		Window open;
 		Stack set;

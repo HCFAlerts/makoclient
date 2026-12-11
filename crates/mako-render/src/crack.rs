@@ -10,6 +10,7 @@ use crate::vertex::{MODEL_BIAS, MODEL_FRACTION_BITS, POS_SCALE};
 
 pub const STAGES: usize = 10;
 pub const MAX_CRACKS: usize = 256;
+const MAX_FACE_CRACK_FACES: usize = 256;
 const GROW: f32 = 0.001;
 const VERTICES_PER_CRACK: usize = 36;
 const VERTEX_SIZE: u64 = std::mem::size_of::<CrackVertex>() as u64;
@@ -21,6 +22,15 @@ pub struct Crack {
     pub max: Vec3,
     pub stage: u8,
     pub model: Option<Model>,
+}
+
+/// A crack drawn on a block's own faces, each given as four corners in block
+/// units from the block's minimum corner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceCrack {
+    pub block: [i32; 3],
+    pub stage: u8,
+    pub faces: Vec<[[f32; 3]; 4]>,
 }
 
 #[repr(C)]
@@ -214,6 +224,39 @@ fn push_model(out: &mut Vec<CrackVertex>, crack: &Crack, (set, model): (&ModelSe
     }
 }
 
+/// The axis a face is perpendicular to, from its diagonals so that a slanted
+/// plane picks the axis it leans towards most.
+fn face_axis(corners: &[Vec3; 4]) -> usize {
+    let normal = (corners[2] - corners[0])
+        .cross(corners[3] - corners[1])
+        .abs();
+    if normal.y >= normal.x && normal.y >= normal.z {
+        1
+    } else if normal.z >= normal.x {
+        2
+    } else {
+        0
+    }
+}
+
+fn push_faces(out: &mut Vec<CrackVertex>, crack: &FaceCrack) {
+    let origin = Vec3::new(
+        crack.block[0] as f32,
+        crack.block[1] as f32,
+        crack.block[2] as f32,
+    );
+    let layer = u32::from(crack.stage);
+    for face_corners in crack.faces.iter().take(MAX_FACE_CRACK_FACES) {
+        let local = face_corners.map(Vec3::from_array);
+        let corners = local.map(|c| c + origin);
+        match face_axis(&local) {
+            1 => face(out, corners, origin, layer, |l| [l.x, l.z]),
+            2 => face(out, corners, origin, layer, |l| [l.x, 1.0 - l.y]),
+            _ => face(out, corners, origin, layer, |l| [l.z, 1.0 - l.y]),
+        }
+    }
+}
+
 fn usable(crack: &Crack) -> bool {
     usize::from(crack.stage) < STAGES
         && crack.min.is_finite()
@@ -396,6 +439,7 @@ impl CrackRenderer {
         arena: &mut FrameArena,
         view_proj: &Mat4,
         cracks: &[Crack],
+        face_cracks: &[FaceCrack],
     ) {
         self.scratch.clear();
         self.vertices = None;
@@ -404,6 +448,13 @@ impl CrackRenderer {
                 (Some(model), Some(set)) => push_model(&mut self.scratch, crack, (set, model)),
                 _ => push_box(&mut self.scratch, crack),
             }
+        }
+        for crack in face_cracks
+            .iter()
+            .filter(|crack| usize::from(crack.stage) < STAGES)
+            .take(MAX_CRACKS)
+        {
+            push_faces(&mut self.scratch, crack);
         }
         self.count = self.scratch.len() as u32;
         if self.scratch.is_empty() {
@@ -502,6 +553,47 @@ mod tests {
     fn missing_stage_textures_disable_the_cracks() {
         assert!(stage_layers(&atlas(STAGES - 1, 16)).is_none());
         assert!(stage_layers(&atlas(0, 16)).is_none());
+    }
+
+    #[test]
+    fn face_cracks_pick_the_axis_a_face_is_perpendicular_to() {
+        let top = [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]
+            .map(|c| Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32));
+        let east = [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]
+            .map(|c| Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32));
+        let slanted = [
+            Vec3::new(0.3, 0.0, 0.1),
+            Vec3::new(0.3, 1.0, 0.1),
+            Vec3::new(0.7, 1.0, 0.9),
+            Vec3::new(0.7, 0.0, 0.9),
+        ];
+        assert_eq!(face_axis(&top), 1);
+        assert_eq!(face_axis(&east), 0);
+        assert_eq!(face_axis(&slanted), 0);
+    }
+
+    #[test]
+    fn face_cracks_draw_two_triangles_per_face_at_the_block() {
+        let mut out = Vec::new();
+        let crack = FaceCrack {
+            block: [3, 64, -2],
+            stage: 4,
+            faces: vec![
+                [
+                    [0.0, 0.5, 0.0],
+                    [0.0, 0.5, 1.0],
+                    [1.0, 0.5, 1.0],
+                    [1.0, 0.5, 0.0]
+                ];
+                3
+            ],
+        };
+        push_faces(&mut out, &crack);
+        assert_eq!(out.len(), 18);
+        assert!(out.iter().all(|v| v.layer == 4 && v.position[1] == 64.5));
+        assert_eq!(out[0].position, [3.0, 64.5, -2.0]);
+        assert_eq!(out[0].uv, [0.0, 0.0]);
+        assert_eq!(out[2].uv, [1.0, 1.0]);
     }
 
     #[test]

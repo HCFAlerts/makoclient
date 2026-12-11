@@ -10,7 +10,7 @@ use crate::blur::{BackgroundBlur, BlurLook};
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::{Camera, world_far};
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
-use crate::crack::{Crack, CrackRenderer};
+use crate::crack::{Crack, CrackRenderer, FaceCrack};
 use crate::daylight::{
     Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
@@ -153,16 +153,20 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
+    entities_v774: crate::v774::EntityMeshV774,
+    hand_v774: crate::v774::EntityMeshV774,
     hd_capes: Vec<(u16, HdCape)>,
     gui_entities: EntityMesh,
     hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
+    entities_v774_renderer: crate::v774::EntitiesV774,
     outline: OutlineRenderer,
-    outline_target: Option<(Vec3, Vec3)>,
+    outline_target: Vec<(Vec3, Vec3)>,
     sky: SkyRenderer,
     water_overlay: WaterOverlay,
     screen_overlay: ScreenOverlay,
     sky_state: SkyState,
+    sky_preview: Option<crate::custom_sky::SkyPreview>,
     weather: WeatherView,
     weather_renderer: WeatherRenderer,
     clouds: CloudRenderer,
@@ -185,6 +189,7 @@ pub struct Renderer {
     panorama_time: f64,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
+    face_crack_list: Vec<FaceCrack>,
     tiles: TileRenderer,
     lod: LodRenderer,
     started: Instant,
@@ -870,6 +875,7 @@ impl Renderer {
             ui_renderer,
             box_renderer,
             entity_renderer,
+            entities_v774_renderer,
             outline,
             sky,
             water_overlay,
@@ -901,6 +907,9 @@ impl Renderer {
                 scope.spawn(|| BoxRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
             let entity_renderer =
                 scope.spawn(|| EntityRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
+            let entities_v774_renderer = scope.spawn(|| {
+                crate::v774::EntitiesV774::new(&device, &frame_uniforms, format, DEPTH_FORMAT)
+            });
             let outline = scope
                 .spawn(|| OutlineRenderer::new(&device, &frame_uniforms, format, DEPTH_FORMAT));
             let sky = scope
@@ -935,6 +944,7 @@ impl Renderer {
                 joined(ui_renderer),
                 joined(box_renderer),
                 joined(entity_renderer),
+                joined(entities_v774_renderer),
                 joined(outline),
                 joined(sky),
                 joined(water_overlay),
@@ -975,16 +985,20 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
+            entities_v774: crate::v774::EntityMeshV774::default(),
+            hand_v774: crate::v774::EntityMeshV774::default(),
             hd_capes: Vec::new(),
             gui_entities: EntityMesh::default(),
             hand_entities: EntityMesh::default(),
             entity_renderer,
+            entities_v774_renderer,
             outline,
-            outline_target: None,
+            outline_target: Vec::new(),
             sky,
             water_overlay,
             screen_overlay,
             sky_state: SkyState::default(),
+            sky_preview: None,
             weather: WeatherView::default(),
             weather_renderer,
             clouds,
@@ -1007,6 +1021,7 @@ impl Renderer {
             panorama_time: 0.0,
             cracks,
             crack_list: Vec::new(),
+            face_crack_list: Vec::new(),
             tiles,
             lod,
             started: Instant::now(),
@@ -1302,6 +1317,11 @@ impl Renderer {
             .set_theme_image(&self.device, &self.queue, size, rgba)
     }
 
+    /// The glyph sheet world labels (name tags) are drawn from.
+    pub fn set_label_font(&self, sheet: &Image) -> bool {
+        self.entity_renderer.set_label_font(&self.queue, sheet)
+    }
+
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
         self.entity_renderer.set_font(&self.queue, rgba);
         self.ui_renderer.set_gui(&self.queue, rgba)
@@ -1351,6 +1371,10 @@ impl Renderer {
 
     pub fn set_custom_sky(&mut self, look: Option<crate::custom_sky::CustomSkyLook>) {
         self.sky.set_custom(look);
+    }
+
+    pub fn set_sky_preview(&mut self, preview: Option<crate::custom_sky::SkyPreview>) {
+        self.sky_preview = preview;
     }
 
     pub fn set_water_overlay_texture(&mut self, image: &Image) -> bool {
@@ -1537,6 +1561,19 @@ impl Renderer {
         &mut self.entities
     }
 
+    pub fn entities_v774_mut(&mut self) -> &mut crate::v774::EntityMeshV774 {
+        &mut self.entities_v774
+    }
+
+    pub fn hand_v774_mut(&mut self) -> &mut crate::v774::EntityMeshV774 {
+        &mut self.hand_v774
+    }
+
+    pub fn write_entity_v774_texture(&self, slot: u16, tex_size: [u32; 2], rgba: &[u8]) -> bool {
+        self.entities_v774_renderer
+            .write_texture(&self.queue, slot, tex_size, rgba)
+    }
+
     pub fn gui_entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.gui_entities
     }
@@ -1567,7 +1604,14 @@ impl Renderer {
     }
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
-        self.outline_target = target;
+        self.outline_target.clear();
+        self.outline_target.extend(target);
+    }
+
+    /// Outlines several boxes at once, at most `MAX_OUTLINE_BOXES`.
+    pub fn set_outline_boxes(&mut self, boxes: &[(Vec3, Vec3)]) {
+        self.outline_target.clear();
+        self.outline_target.extend_from_slice(boxes);
     }
 
     pub fn set_outline_style(&mut self, style: OutlineStyle) {
@@ -1581,6 +1625,11 @@ impl Renderer {
     pub fn set_cracks(&mut self, cracks: &[Crack]) {
         self.crack_list.clear();
         self.crack_list.extend_from_slice(cracks);
+    }
+
+    pub fn set_face_cracks(&mut self, cracks: &[FaceCrack]) {
+        self.face_crack_list.clear();
+        self.face_crack_list.extend_from_slice(cracks);
     }
 
     pub fn set_tile_sheet(&self, image: &Image) -> bool {
@@ -1864,6 +1913,7 @@ impl Renderer {
             self.world.set_fog(&fog);
             self.box_renderer.set_fog(&self.queue, &fog);
             self.entity_renderer.set_fog(&self.queue, &fog);
+            self.entities_v774_renderer.set_fog(&self.queue, &fog);
             self.tiles.set_fog(&self.queue, &fog);
             self.lod.set_fog(&self.queue, &fog);
         }
@@ -1885,6 +1935,12 @@ impl Renderer {
             &environment,
             self.sky_state.time,
             self.started.elapsed().as_secs_f32(),
+        );
+        self.sky.prepare_preview(
+            self.sky_preview,
+            self.sky_state.time,
+            self.started.elapsed().as_secs_f32(),
+            (self.config.width, self.config.height),
         );
         self.clouds.prepare(
             &mut self.frame_uniforms,
@@ -1949,6 +2005,18 @@ impl Renderer {
             &view_proj,
             &self.entities,
         );
+        self.entities_v774_renderer.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            &self.entities_v774,
+        );
+        self.entities_v774_renderer.prepare_hand(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &hand_projection_fov(aspect, HAND_FOV_DEGREES * self.hand_fov_scale),
+            &self.hand_v774,
+        );
         self.particles.prepare(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
@@ -1964,13 +2032,14 @@ impl Renderer {
                 &mut self.frame_arena,
                 &view_proj,
                 &self.crack_list,
+                &self.face_crack_list,
             );
         }
         self.outline.prepare(
             &mut self.frame_uniforms,
             &view_proj,
             scene_size,
-            self.outline_target,
+            &self.outline_target,
         );
         let (gui_width, gui_height) = self.ui.size();
         let gui_projection = Mat4::orthographic_rh(
@@ -1998,10 +2067,12 @@ impl Renderer {
                 * hand_bob_correction(self.view_bobbing, self.view_bob)),
             &self.hand_entities,
         );
+        let gui_layer = self.entity_renderer.has_gui() || self.sky.has_preview();
+        let preview_target = (self.config.width, self.config.height);
         let merge_overlay = blur.is_none()
             && motion.is_none()
             && scaled.is_none()
-            && !(self.panorama_active && self.entity_renderer.has_gui());
+            && !(self.panorama_active && gui_layer);
         self.ui_renderer.prepare(
             &self.device,
             &self.queue,
@@ -2110,6 +2181,9 @@ impl Renderer {
             if self.entity_shadows {
                 self.shadow_renderer.draw(&mut pass);
             }
+            // 1.21.11 bodies first: its name tags live in the shared entity
+            // pass and their see-through layer has to land on top of them.
+            self.entities_v774_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);
             timer.mark(&mut pass, Section::Entities);
             self.tiles.draw_opaque(&mut pass);
@@ -2128,15 +2202,17 @@ impl Renderer {
             self.tiles.draw_beams(&mut pass);
             timer.mark(&mut pass, Section::Particles);
             if merge_overlay {
-                if self.entity_renderer.has_hand() {
+                if self.entity_renderer.has_hand() || self.entities_v774_renderer.has_hand() {
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_hand(&mut pass);
+                    self.entities_v774_renderer.draw_hand(&mut pass);
                 }
                 self.water_overlay.draw(&mut pass);
                 self.screen_overlay.draw(&mut pass);
                 timer.mark(&mut pass, Section::Hand);
-                if self.entity_renderer.has_gui() {
+                if gui_layer {
                     self.ui_renderer.draw_before_models_in_depth_pass(&mut pass);
+                    self.sky.draw_preview(&mut pass, preview_target);
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_gui(&mut pass);
                     self.ui_renderer.draw_after_models_in_depth_pass(&mut pass);
@@ -2150,6 +2226,7 @@ impl Renderer {
             return encoder;
         }
         if self.entity_renderer.has_hand()
+            || self.entities_v774_renderer.has_hand()
             || self.water_overlay.is_active()
             || self.screen_overlay.is_active()
         {
@@ -2178,6 +2255,7 @@ impl Renderer {
             if self.entity_renderer.has_hand() {
                 self.entity_renderer.draw_hand(&mut pass);
             }
+            self.entities_v774_renderer.draw_hand(&mut pass);
             self.water_overlay.draw(&mut pass);
             self.screen_overlay.draw(&mut pass);
             timer.mark(&mut pass, Section::Hand);
@@ -2224,14 +2302,14 @@ impl Renderer {
                 timestamp_writes: timer.pass_writes(Section::Hud),
                 ..Default::default()
             });
-            if self.entity_renderer.has_gui() {
+            if gui_layer {
                 self.ui_renderer.draw_before_models(&mut pass);
             } else {
                 self.ui_renderer.draw(&mut pass);
             }
             timer.mark(&mut pass, Section::Hud);
         }
-        if self.entity_renderer.has_gui() {
+        if gui_layer {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("gui models"),
@@ -2255,6 +2333,7 @@ impl Renderer {
                     timestamp_writes: timer.pass_writes(Section::Hud),
                     ..Default::default()
                 });
+                self.sky.draw_preview(&mut pass, preview_target);
                 self.entity_renderer.draw_gui(&mut pass);
                 timer.mark(&mut pass, Section::Hud);
             }
