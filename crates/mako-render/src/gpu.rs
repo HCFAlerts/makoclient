@@ -1317,6 +1317,11 @@ impl Renderer {
             .set_theme_image(&self.device, &self.queue, size, rgba)
     }
 
+    /// The glyph sheet world labels (name tags) are drawn from.
+    pub fn set_label_font(&self, sheet: &Image) -> bool {
+        self.entity_renderer.set_label_font(&self.queue, sheet)
+    }
+
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
         self.entity_renderer.set_font(&self.queue, rgba);
         self.ui_renderer.set_gui(&self.queue, rgba)
@@ -2171,8 +2176,10 @@ impl Renderer {
             if self.entity_shadows {
                 self.shadow_renderer.draw(&mut pass);
             }
-            self.entity_renderer.draw(&mut pass);
+            // 1.21.11 bodies first: its name tags live in the shared entity
+            // pass and their see-through layer has to land on top of them.
             self.entities_v774_renderer.draw(&mut pass);
+            self.entity_renderer.draw(&mut pass);
             timer.mark(&mut pass, Section::Entities);
             self.tiles.draw_opaque(&mut pass);
             if let Some(cracks) = &self.cracks {

@@ -151,6 +151,7 @@ mod v774_overlay;
 mod v774_particles;
 mod v774_pause;
 mod v774_player;
+mod v774_server_hud;
 mod v774_settings;
 mod v774_sounds;
 mod v774_worlds;

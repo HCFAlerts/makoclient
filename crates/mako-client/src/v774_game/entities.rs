@@ -106,6 +106,16 @@ fn default_slot(uuid: u128) -> u16 {
     }
 }
 
+/// The default skin a player without a downloaded one wears, the way the
+/// entity renderer picks it.
+pub fn default_skin_model(uuid: u128) -> SkinModel {
+    if default_slot(uuid) == alex_slot() {
+        SkinModel::Slim
+    } else {
+        SkinModel::Classic
+    }
+}
+
 enum SkinState {
     Loading,
     Ready(u16),
@@ -201,6 +211,7 @@ pub struct EntityTextures {
     frame: u64,
     cache: Option<PathBuf>,
     uploads: Vec<(u16, Image)>,
+    faces: Vec<(String, Image, Image)>,
 }
 
 impl Default for EntityTextures {
@@ -216,6 +227,7 @@ impl Default for EntityTextures {
             frame: 0,
             cache: cache_dir(),
             uploads: Vec::new(),
+            faces: Vec::new(),
         }
     }
 }
@@ -275,6 +287,9 @@ impl EntityTextures {
                 self.states.remove(old);
             }
             let slot = Self::ring_slot(index);
+            if let Some((face, hat)) = crate::heads::face_layers(&image) {
+                self.faces.push((done.hash.clone(), face, hat));
+            }
             self.ring[index] = Some((done.hash.clone(), self.frame));
             self.states.insert(done.hash, SkinState::Ready(slot));
             self.uploads.push((slot, image));
@@ -352,6 +367,23 @@ impl EntitiesV774Client {
 
     pub fn drain_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
         self.textures.drain_uploads()
+    }
+
+    /// The face and hat of every skin that finished loading since the last
+    /// call, keyed by texture hash, for the tab list heads.
+    pub fn drain_faces(&mut self) -> std::vec::Drain<'_, (String, Image, Image)> {
+        self.textures.faces.drain(..)
+    }
+
+    /// Starts loading a skin that is only shown as a face (the tab list).
+    pub fn request_skin(&mut self, uuid: u128, properties: &[ProfileProperty]) {
+        if let Some(url) = self
+            .skins
+            .get(uuid, properties)
+            .and_then(|parsed| parsed.url.as_deref())
+        {
+            let _ = self.textures.skin_slot(url);
+        }
     }
 
     /// Gives the dropped items near `center` a texture cell; `bake` loads an
