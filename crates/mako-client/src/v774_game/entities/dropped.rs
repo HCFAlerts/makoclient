@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{HELD_ATLAS, HeldSprite, Image};
 use mako_protocol::v774::metadata::EntityDataValue;
 use mako_protocol::v774::slot::Slot;
-use mako_render::v774::hand::held_quads;
+use mako_render::v774::hand::{display_matrix, held_quads};
 use mako_render::v774::{EntityMeshV774, MobQuad};
 use mako_world_v774::{Entity, World};
 use rustc_hash::FxHashMap;
@@ -16,7 +16,11 @@ use super::held_item_slot;
 pub const ITEM_ENTITY: &str = "minecraft:item";
 /// The entity metadata index of an item entity's stack.
 pub const ITEM_DATA_INDEX: u8 = 8;
-pub const ITEM_RING_SLOTS: usize = 8;
+/// Cells for dropped items and items held by other players and mobs.
+pub const ITEM_RING_SLOTS: usize = 14;
+/// Equipment slots of Set Equipment: the main hand and the off hand.
+pub const MAIN_HAND: u8 = 0;
+pub const OFF_HAND: u8 = 1;
 
 const MAX_BAKED: usize = 512;
 const FLAT_SCALE: f32 = 0.5;
@@ -121,9 +125,6 @@ impl DroppedItems {
     ) {
         self.frame += 1;
         for entity in world.entities.iter() {
-            if world.entity_name(entity.id) != Some(ITEM_ENTITY) {
-                continue;
-            }
             let distance: f64 = entity
                 .position
                 .iter()
@@ -131,6 +132,20 @@ impl DroppedItems {
                 .map(|(a, b)| (a - b) * (a - b))
                 .sum();
             if distance > range * range {
+                continue;
+            }
+            // Held items first: a full ring skips what comes last.
+            for hand in [MAIN_HAND, OFF_HAND] {
+                if let Some(name) = entity
+                    .equipment
+                    .get(&hand)
+                    .filter(|stack| !stack.is_empty())
+                    .and_then(|stack| world.item_name(stack.item_id))
+                {
+                    self.ensure(name, bake);
+                }
+            }
+            if world.entity_name(entity.id) != Some(ITEM_ENTITY) {
                 continue;
             }
             let Some(name) = stack_of(entity).and_then(|stack| world.item_name(stack.item_id))
@@ -179,6 +194,44 @@ impl DroppedItems {
 
     pub fn drain_uploads(&mut self) -> std::vec::Drain<'_, (u16, Image)> {
         self.uploads.drain(..)
+    }
+
+    /// Draws an item held in a hand whose arm part has the model matrix
+    /// `arm` (vanilla `ItemInHandLayer`: turn the item out of the fist, then
+    /// the item's third-person display transform, mirrored for the left hand).
+    pub fn draw_held(
+        &mut self,
+        name: &str,
+        arm: Mat4,
+        left: bool,
+        brightness: f32,
+        mesh: &mut EntityMeshV774,
+    ) {
+        let (Some(&slot), Some(Some(sprite))) = (self.resident.get(name), self.baked.get(name))
+        else {
+            return;
+        };
+        let side = if left { -1.0 } else { 1.0 };
+        let mut display = sprite.model.third_person;
+        if left {
+            display.translation[0] = -display.translation[0];
+            display.rotation[1] = -display.rotation[1];
+            display.rotation[2] = -display.rotation[2];
+        }
+        let matrix = arm
+            * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+            * Mat4::from_rotation_y(std::f32::consts::PI)
+            * Mat4::from_translation(Vec3::new(side / 16.0, 0.125, -0.625))
+            * display_matrix(&display);
+        self.quads.clear();
+        held_quads(
+            matrix,
+            &sprite.model,
+            HELD_ATLAS as f32,
+            Mat3::IDENTITY,
+            &mut self.quads,
+        );
+        mesh.push(&self.quads, false, slot, [HELD_ATLAS; 2], brightness, false);
     }
 
     /// Draws one item entity at `position` (camera-relative feet). Items
@@ -247,6 +300,40 @@ mod tests {
                 rgba: vec![255; (HELD_ATLAS * HELD_ATLAS * 4) as usize],
             },
         }
+    }
+
+    fn held_centre(left: bool, holding: [bool; 2]) -> Vec3 {
+        use mako_render::v774::{MAX_PARTS, MobPose, mob_model};
+        let player = mob_model("minecraft:player").unwrap();
+        let pose = MobPose {
+            holding,
+            ..MobPose::default()
+        };
+        let mut quads = Vec::new();
+        let mut mats = [Mat4::IDENTITY; MAX_PARTS];
+        player.quads_and_parts(&pose, &mut quads, &mut mats);
+        let arm = player
+            .part_index(if left { "left_arm" } else { "right_arm" })
+            .unwrap();
+        let mut items = DroppedItems::default();
+        items.ensure("minecraft:stick", &mut |_| Some(sprite(false)));
+        let mut mesh = EntityMeshV774::default();
+        items.draw_held("minecraft:stick", mats[arm], left, 1.0, &mut mesh);
+        assert!(!items.quads.is_empty());
+        let corners: Vec<Vec3> = items.quads.iter().flat_map(|q| q.corners).collect();
+        corners.iter().sum::<Vec3>() / corners.len() as f32
+    }
+
+    #[test]
+    fn a_held_item_sits_in_the_hand_in_front_of_the_body() {
+        // Body yaw 0 faces +Z; the right hand is on -X, the left on +X.
+        let right = held_centre(false, [true, false]);
+        assert!(right.x < -0.15 && right.x > -0.7, "{right}");
+        assert!(right.y > 0.3 && right.y < 1.1, "{right}");
+        assert!(right.z > 0.0, "the item points forward: {right}");
+        let left = held_centre(true, [false, true]);
+        assert!(left.x > 0.15 && left.x < 0.7, "{left}");
+        assert!((left.y - right.y).abs() < 1e-3);
     }
 
     #[test]
