@@ -367,12 +367,22 @@ impl Player {
 
         self.handle_jump(input, world);
 
+        // Slow falling while moving down resets the fall distance each tick
+        // (`slow_falling_drop`), so only this tick's drop counts on landing.
+        if self.effects.slow_falling > 0 && self.velocity[1] <= 0.0 {
+            self.fall_distance = 0.0;
+        }
         let pre_fall_y = self.position[1];
         let mut fall_damage = 0.0f32;
         let collided_block = self.step_travel(input, forward, strafe, world);
 
-        if self.on_ground && self.fall_distance > 0.0 {
-            if collided_block != BlockKind::Slime && !self.in_water && !self.in_cobweb {
+        // Vanilla `checkFallDamage`: on the ground the distance always resets.
+        if self.on_ground {
+            if self.fall_distance > 0.0
+                && collided_block != BlockKind::Slime
+                && !self.in_water
+                && !self.in_cobweb
+            {
                 fall_damage = self.compute_fall_damage(collided_block);
             }
             self.fall_distance = 0.0;
@@ -687,12 +697,8 @@ impl Player {
         if self.sprinting {
             base *= 1.0 + SPRINT_SPEED_MODIFIER;
         }
-        if self.effects.speed > 0 {
-            base *= 1.0 + 0.2 * f64::from(self.effects.speed);
-        }
-        if self.effects.slowness > 0 {
-            base *= (1.0 - 0.15 * f64::from(self.effects.slowness)).max(0.0);
-        }
+        // Speed and slowness arrive as `movement_speed` modifiers in Update
+        // Attributes (`effect.speed`, `effect.slowness`), already in `base`.
         base as f32
     }
 
