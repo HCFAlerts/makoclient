@@ -12,8 +12,8 @@ First filled in on 2026-12-10 from main at #229.
 
 | Area | 1.8.9 | 1.21.11 |
 | --- | --- | --- |
-| 1. Movement and physics | 96 % | 31 % |
-| 2. Combat | 86 % | 41 % |
+| 1. Movement and physics | 96 % | 38 % |
+| 2. Combat | 86 % | 44 % |
 | 3. World and blocks | 65 % | 58 % |
 | 4. Entities | 97 % | 46 % |
 | 5. Inventory and items | 82 % | 50 % |
@@ -22,7 +22,7 @@ First filled in on 2026-12-10 from main at #229.
 | 8. Sound | 93 % | 43 % |
 | 9. Network and protocol | 88 % | 50 % |
 | 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **48 %** |
+| **All** | **83 %** | **49 %** |
 
 Update the score when a row changes.
 
@@ -36,7 +36,7 @@ Update the score when a row changes.
 | Knockback received (standing, sprinting, sneaking); explosions not yet | 🟡 | trace (`knockback_*`) | |
 | Movement and Player Command packets (sprint action ids not checked) | 🟡 | | |
 | Potion effects on movement (speed, slowness, jump boost, levitation, slow falling) | ⬜ | | |
-| Using an item while moving (eat, drink, bow, shield): slowdown and sprint end | ⬜ | | |
+| Using an item while moving (eat, drink, bow, crossbow, shield, spyglass, trident): `use_effects` slowdown, no sprint start while using (a running sprint goes on) | ✅ | trace (`1.21.11-use`, 16 scenarios) | |
 | Sprint-hit slowdown and sprint reset | ✅ | trace (`sprint_hit*`, `walk_hit`) | |
 | Creative flying | 🟡 | | |
 | Attributes (movement speed, step height, gravity, scale) from Update Attributes | 🟡 | | |
@@ -57,7 +57,7 @@ Update the score when a row changes.
 | Mobs and objects as targets with real hitbox sizes (baby and `scale` sizes not yet) | 🟡 | trace (`reach_mob_*`) | |
 | Block digging on left click | 🟡 | | |
 | Right click use in the air (use packet with sequence, release) | 🟡 | | |
-| Eat, drink, bow draw and release (use duration, animation) | ⬜ | | |
+| Eat, drink, bow draw and release: hold, retry every 4 ticks, release packet, server ends a meal (first-person eat and draw animations not yet) | 🟡 | trace (`1.21.11-use`) | |
 | **1.9+** Shield block (raise delay, block angle, disable by axe) | ⬜ | | |
 | **1.9+** Off hand: swap (F), use from the off hand, off-hand item drawn | 🟡 | | |
 | Block placement on a face (sequence, cursor, inside-player check) | 🟡 | | |
