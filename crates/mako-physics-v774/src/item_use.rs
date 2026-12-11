@@ -139,6 +139,17 @@ impl ItemUser {
         UseKey::Nothing
     }
 
+    /// A press of the use key between ticks, handled at once. Vanilla
+    /// consumes the click in the next tick after counting the delay down, so
+    /// the retry delay starts one tick higher here.
+    pub fn click(&mut self) -> UseKey {
+        if self.using.is_some() {
+            return UseKey::Nothing;
+        }
+        self.delay = USE_REPEAT_DELAY + 1;
+        UseKey::Use
+    }
+
     /// The held item started: it is in use until the key is released or the
     /// server says the hand is no longer active.
     pub fn start(&mut self, effects: UseEffects) {
@@ -233,6 +244,15 @@ mod tests {
             }
         }
         assert_eq!(uses, [0, 4, 8, 12]);
+    }
+
+    #[test]
+    fn a_click_between_ticks_retries_on_the_same_tick_as_vanilla() {
+        let mut user = ItemUser::new();
+        assert_eq!(user.click(), UseKey::Use);
+        let retries: Vec<_> = (0..5).map(|_| user.key(true, false)).collect();
+        assert_eq!(retries[..4], [UseKey::Nothing; 4]);
+        assert_eq!(retries[4], UseKey::Use);
     }
 
     #[test]

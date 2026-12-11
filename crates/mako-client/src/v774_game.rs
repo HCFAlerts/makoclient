@@ -520,6 +520,11 @@ impl Game {
     }
 
     fn set_grab(&mut self, grab: bool) {
+        if !grab {
+            // Vanilla lets go of every key when a screen opens: an item in use
+            // is released on the next tick.
+            self.local.release_use();
+        }
         let Some(gfx) = &self.gfx else {
             return;
         };
@@ -1655,6 +1660,9 @@ impl Game {
         if !pressed {
             if action == Action::Attack && !self.freecam {
                 self.local.release_attack(&mut self.outgoing);
+            }
+            if action == Action::Use {
+                self.local.release_use();
             }
             return;
         }
