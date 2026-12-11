@@ -12,8 +12,8 @@ pub mod raycast;
 pub use aabb::Aabb;
 pub use attributes::{Abilities, PlayerAttributes, PlayerEffects};
 pub use collision::{
-    BlockKind, BlockPhysics, CollisionResult, CollisionWorld, WorldCollider, classify_block,
-    collide_swept, has_collision,
+    BlockKind, BlockPhysics, BlockPhysicsTable, CollisionResult, CollisionWorld, WorldCollider,
+    classify_block, collide_swept, has_collision,
 };
 pub use combat::{
     AttackCooldown, AttackInput, AttackOutcome, WeaponKind, axe_disables_shield, can_reach_entity,
