@@ -1,26 +1,24 @@
 // Pause menu for the windowed 1.21.11 client: Esc opens it, with Back to Game,
-// Options and Save and Quit. The Options page edits the shared options.txt
-// values that matter in game (field of view, mouse sensitivity, mouse
-// inversion, fullscreen); the caller saves the file when the page closes.
+// Options and Save and Quit. Options... opens the vanilla 1.21.11 options
+// screens (`v774_options`); the caller applies an option as soon as it
+// changes and saves options.txt when a page closes.
 //
-// Layout follows the vanilla pause and options screens: 200 x 20 buttons in a
-// centred column, two 150-wide columns on the options page.
+// Layout follows the vanilla game menu: 200 x 20 buttons in a centred column.
 
 use mako_render::{Ui, Weight, rgb, rgba};
+use winit::event::MouseButton;
+use winit::keyboard::KeyCode;
 
-use crate::game_options::{GameOptions, Slider};
+use crate::game_options::GameOptions;
+use crate::v774_options::{Lang, OptionsScreen, Outcome, Page as OptionsPage, draw_button};
 use crate::widgets::Rect;
 
 const TITLE_SIZE: f32 = 8.0;
-const LABEL_SIZE: f32 = 8.0;
 const BUTTON_W: f32 = 200.0;
-const HALF_W: f32 = 150.0;
 const BUTTON_H: f32 = 20.0;
-const KNOB_W: f32 = 8.0;
 
 const WHITE: u32 = 0xffffff;
 const TEXT: u32 = 0xe0e0e0;
-const HOVER: u32 = 0xffffa0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Page {
@@ -35,11 +33,6 @@ enum Widget {
     Resume,
     Options,
     Quit,
-    Fov,
-    Sensitivity,
-    Invert,
-    Fullscreen,
-    Done,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,17 +40,27 @@ pub enum PauseAction {
     None,
     Resume,
     Quit,
-    /// An option changed; apply it now. `save` is set when the page closed.
+    /// An option changed; apply it now. `save` is set when a page closed.
     Options {
         save: bool,
     },
 }
 
+impl From<Outcome> for PauseAction {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::None => Self::None,
+            Outcome::Changed => Self::Options { save: false },
+            Outcome::Saved | Outcome::Exit => Self::Options { save: true },
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Pause {
     page: Page,
-    dragging: Option<Slider>,
     singleplayer: bool,
+    options: OptionsScreen,
 }
 
 impl Pause {
@@ -68,136 +71,108 @@ impl Pause {
         }
     }
 
+    /// The 1.21.11 translations the menus show.
+    pub fn set_language(&mut self, lang: Lang) {
+        self.options.set_language(lang);
+    }
+
     pub fn is_open(&self) -> bool {
         self.page != Page::Closed
     }
 
     pub fn open(&mut self) {
         self.page = Page::Main;
-        self.dragging = None;
+        self.options.release();
     }
 
     pub fn close(&mut self) {
         self.page = Page::Closed;
-        self.dragging = None;
+        self.options.release();
     }
 
-    /// Esc on an open menu: the options page goes back, the main page resumes.
-    pub fn escape(&mut self) -> PauseAction {
+    /// A key press while the menu is open: Esc goes back one page (the main
+    /// page resumes); on the Key Binds page a waiting bind takes the key.
+    pub fn key(&mut self, code: KeyCode, options: &mut GameOptions) -> PauseAction {
         match self.page {
             Page::Closed => PauseAction::None,
-            Page::Main => {
+            Page::Main if code == KeyCode::Escape => {
                 self.close();
                 PauseAction::Resume
             }
-            Page::Options => {
-                self.page = Page::Main;
-                self.dragging = None;
-                PauseAction::Options { save: true }
-            }
+            Page::Main => PauseAction::None,
+            Page::Options => self.options_outcome(|screen| screen.key(code, options)),
         }
     }
 
-    fn widgets(&self, (w, h): (f32, f32)) -> Vec<(Widget, Rect)> {
+    /// Esc on an open menu.
+    #[cfg(test)]
+    pub fn escape(&mut self, options: &mut GameOptions) -> PauseAction {
+        self.key(KeyCode::Escape, options)
+    }
+
+    fn options_outcome(&mut self, run: impl FnOnce(&mut OptionsScreen) -> Outcome) -> PauseAction {
+        let outcome = run(&mut self.options);
+        if outcome == Outcome::Exit {
+            self.page = Page::Main;
+        }
+        outcome.into()
+    }
+
+    fn widgets(&self, (w, h): (f32, f32)) -> [(Widget, Rect); 3] {
         let centre = (w / 2.0).floor();
-        match self.page {
-            Page::Closed => Vec::new(),
-            Page::Main => {
-                let top = (h / 4.0).floor() + 8.0;
-                let full = |row: f32| {
-                    Rect::new(
-                        centre - BUTTON_W / 2.0,
-                        top + row * 24.0,
-                        BUTTON_W,
-                        BUTTON_H,
-                    )
-                };
-                vec![
-                    (Widget::Resume, full(0.0)),
-                    (Widget::Options, full(1.0)),
-                    (Widget::Quit, full(2.0)),
-                ]
-            }
-            Page::Options => {
-                let top = (h / 6.0).floor() + 12.0;
-                let left = |row: f32| Rect::new(centre - 155.0, top + row * 24.0, HALF_W, BUTTON_H);
-                let right = |row: f32| Rect::new(centre + 5.0, top + row * 24.0, HALF_W, BUTTON_H);
-                vec![
-                    (Widget::Fov, left(0.0)),
-                    (Widget::Sensitivity, right(0.0)),
-                    (Widget::Invert, left(1.0)),
-                    (Widget::Fullscreen, right(1.0)),
-                    (
-                        Widget::Done,
-                        Rect::new(
-                            centre - BUTTON_W / 2.0,
-                            top + 6.0 * 24.0,
-                            BUTTON_W,
-                            BUTTON_H,
-                        ),
-                    ),
-                ]
-            }
-        }
+        let top = (h / 4.0).floor() + 8.0;
+        let full = |row: f32| {
+            Rect::new(
+                centre - BUTTON_W / 2.0,
+                top + row * 24.0,
+                BUTTON_W,
+                BUTTON_H,
+            )
+        };
+        [
+            (Widget::Resume, full(0.0)),
+            (Widget::Options, full(1.0)),
+            (Widget::Quit, full(2.0)),
+        ]
     }
 
-    fn slider(widget: Widget) -> Option<Slider> {
-        match widget {
-            Widget::Fov => Some(Slider::Fov),
-            Widget::Sensitivity => Some(Slider::Sensitivity),
-            _ => None,
-        }
-    }
-
-    fn set_slider(slider: Slider, rect: Rect, x: f32, options: &mut GameOptions) -> bool {
-        let t = ((x - rect.x - KNOB_W / 2.0) / (rect.w - KNOB_W)).clamp(0.0, 1.0);
-        let before = options.get(slider);
-        options.set(slider, slider.denormalize(t));
-        options.get(slider) != before
-    }
-
-    /// Left click at `cursor` (GUI units) on a window of `size` (GUI units).
+    /// Mouse button press at `cursor` (GUI units) on a window of `size` (GUI units).
     pub fn press(
         &mut self,
+        button: MouseButton,
         cursor: (f32, f32),
         size: (f32, f32),
         options: &mut GameOptions,
     ) -> PauseAction {
-        let Some((widget, rect)) = self
-            .widgets(size)
-            .into_iter()
-            .find(|(_, rect)| rect.contains(cursor))
-        else {
-            return PauseAction::None;
-        };
-        if let Some(slider) = Self::slider(widget) {
-            self.dragging = Some(slider);
-            Self::set_slider(slider, rect, cursor.0, options);
-            return PauseAction::Options { save: false };
-        }
-        match widget {
-            Widget::Resume => {
-                self.close();
-                PauseAction::Resume
+        match self.page {
+            Page::Closed => PauseAction::None,
+            Page::Options => {
+                self.options_outcome(|screen| screen.press(button, cursor, size, options))
             }
-            Widget::Options => {
-                self.page = Page::Options;
-                PauseAction::None
+            Page::Main => {
+                if button != MouseButton::Left {
+                    return PauseAction::None;
+                }
+                let Some((widget, _)) = self
+                    .widgets(size)
+                    .into_iter()
+                    .find(|(_, rect)| rect.contains(cursor))
+                else {
+                    return PauseAction::None;
+                };
+                match widget {
+                    Widget::Resume => {
+                        self.close();
+                        PauseAction::Resume
+                    }
+                    Widget::Options => {
+                        self.page = Page::Options;
+                        self.options.open(OptionsPage::Options, options);
+                        PauseAction::None
+                    }
+                    Widget::Quit => PauseAction::Quit,
+                }
             }
-            Widget::Quit => PauseAction::Quit,
-            Widget::Invert => {
-                options.invert_mouse = !options.invert_mouse;
-                PauseAction::Options { save: false }
-            }
-            Widget::Fullscreen => {
-                options.fullscreen = !options.fullscreen;
-                PauseAction::Options { save: false }
-            }
-            Widget::Done => {
-                self.page = Page::Main;
-                PauseAction::Options { save: true }
-            }
-            Widget::Fov | Widget::Sensitivity => PauseAction::None,
         }
     }
 
@@ -207,28 +182,23 @@ impl Pause {
         size: (f32, f32),
         options: &mut GameOptions,
     ) -> PauseAction {
-        let Some(slider) = self.dragging else {
+        if self.page != Page::Options {
             return PauseAction::None;
-        };
-        let Some((_, rect)) = self
-            .widgets(size)
-            .into_iter()
-            .find(|(widget, _)| Self::slider(*widget) == Some(slider))
-        else {
-            return PauseAction::None;
-        };
-        if Self::set_slider(slider, rect, cursor.0, options) {
-            PauseAction::Options { save: false }
-        } else {
-            PauseAction::None
         }
+        self.options.drag(cursor, size, options).into()
     }
 
     pub fn release(&mut self) {
-        self.dragging = None;
+        self.options.release();
     }
 
-    pub fn draw(&self, ui: &mut Ui, cursor: (f32, f32), options: &GameOptions) {
+    pub fn scroll(&mut self, notches: i32, size: (f32, f32)) {
+        if self.page == Page::Options {
+            self.options.scroll(notches, size);
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, cursor: (f32, f32), options: &GameOptions) {
         if !self.is_open() {
             return;
         }
@@ -238,77 +208,33 @@ impl Pause {
             (rgba(0x101010, 0.75), rgba(0x101010, 0.82)),
             0.0,
         );
-        let (title, title_y) = match self.page {
-            Page::Options => ("Options", (h / 6.0).floor() - 12.0),
-            _ => ("Game Menu", (h / 4.0).floor() - 16.0),
-        };
+        if self.page == Page::Options {
+            self.options.draw(ui, cursor, options);
+            return;
+        }
+        let title = self.options.tr("menu.game", "Game Menu");
         let title_w = ui.text_width(title, TITLE_SIZE, Weight::SemiBold);
         ui.text(
             (w / 2.0 - title_w / 2.0).floor(),
-            title_y,
+            (h / 4.0).floor() - 16.0,
             title,
             TITLE_SIZE,
             Weight::SemiBold,
             rgb(WHITE),
         );
         for (widget, rect) in self.widgets((w, h)) {
-            let hover = rect.contains(cursor)
-                || self
-                    .dragging
-                    .is_some_and(|s| Self::slider(widget) == Some(s));
+            let hover = rect.contains(cursor);
             let label = match widget {
-                Widget::Resume => "Back to Game".to_string(),
-                Widget::Options => "Options...".to_string(),
-                Widget::Quit if self.singleplayer => "Save and Quit to Title".to_string(),
-                Widget::Quit => "Disconnect".to_string(),
-                Widget::Fov => options.label(Slider::Fov),
-                Widget::Sensitivity => options.label(Slider::Sensitivity),
-                Widget::Invert => format!("Invert Mouse: {}", on_off(options.invert_mouse)),
-                Widget::Fullscreen => format!("Fullscreen: {}", on_off(options.fullscreen)),
-                Widget::Done => "Done".to_string(),
+                Widget::Resume => self.options.tr("menu.returnToGame", "Back to Game"),
+                Widget::Options => self.options.tr("menu.options", "Options..."),
+                Widget::Quit if self.singleplayer => self
+                    .options
+                    .tr("menu.returnToMenu", "Save and Quit to Title"),
+                Widget::Quit => self.options.tr("menu.disconnect", "Disconnect"),
             };
-            match Self::slider(widget) {
-                Some(slider) => {
-                    draw_frame(ui, rect, false);
-                    let t = slider.normalize(options.get(slider));
-                    let knob = Rect::new(rect.x + t * (rect.w - KNOB_W), rect.y, KNOB_W, rect.h);
-                    draw_frame(ui, knob, hover);
-                }
-                None => draw_frame(ui, rect, hover),
-            }
-            draw_label(ui, rect, &label, hover);
+            draw_button(ui, rect, label, true, hover, TEXT);
         }
     }
-}
-
-fn on_off(value: bool) -> &'static str {
-    if value { "ON" } else { "OFF" }
-}
-
-fn draw_frame(ui: &mut Ui, rect: Rect, hover: bool) {
-    ui.stroke(
-        rect.x - 1.0,
-        rect.y - 1.0,
-        rect.w + 2.0,
-        rect.h + 2.0,
-        rgba(0, 0.5),
-        0.0,
-        1.0,
-    );
-    let fill = if hover {
-        rgba(0x4a4a4a, 0.9)
-    } else {
-        rgba(0x3a3a3a, 0.8)
-    };
-    ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 0.0);
-}
-
-fn draw_label(ui: &mut Ui, rect: Rect, label: &str, hover: bool) {
-    let width = ui.text_width(label, LABEL_SIZE, Weight::Regular);
-    let x = rect.x + ((rect.w - width) / 2.0).floor();
-    let y = rect.y + ((rect.h - ui.line_height(LABEL_SIZE)) / 2.0).floor();
-    let color = if hover { HOVER } else { TEXT };
-    ui.text(x, y, label, LABEL_SIZE, Weight::Regular, rgb(color));
 }
 
 #[cfg(test)]
@@ -328,11 +254,12 @@ mod tests {
 
     #[test]
     fn escape_opens_nothing_when_closed_and_resumes_from_the_main_page() {
+        let mut options = GameOptions::default();
         let mut pause = Pause::default();
-        assert_eq!(pause.escape(), PauseAction::None);
+        assert_eq!(pause.escape(&mut options), PauseAction::None);
         pause.open();
         assert!(pause.is_open());
-        assert_eq!(pause.escape(), PauseAction::Resume);
+        assert_eq!(pause.escape(&mut options), PauseAction::Resume);
         assert!(!pause.is_open());
     }
 
@@ -341,63 +268,34 @@ mod tests {
         let mut options = GameOptions::default();
         let mut pause = Pause::default();
         pause.open();
+        let left = MouseButton::Left;
         let at = centre(&pause, Widget::Options);
-        assert_eq!(pause.press(at, SIZE, &mut options), PauseAction::None);
-        let at = centre(&pause, Widget::Done);
+        assert_eq!(pause.press(left, at, SIZE, &mut options), PauseAction::None);
+        assert_eq!(pause.page, Page::Options);
         assert_eq!(
-            pause.press(at, SIZE, &mut options),
+            pause.escape(&mut options),
             PauseAction::Options { save: true }
         );
+        assert_eq!(pause.page, Page::Main);
         let at = centre(&pause, Widget::Quit);
-        assert_eq!(pause.press(at, SIZE, &mut options), PauseAction::Quit);
+        assert_eq!(pause.press(left, at, SIZE, &mut options), PauseAction::Quit);
         let at = centre(&pause, Widget::Resume);
-        assert_eq!(pause.press(at, SIZE, &mut options), PauseAction::Resume);
+        assert_eq!(
+            pause.press(left, at, SIZE, &mut options),
+            PauseAction::Resume
+        );
         assert!(!pause.is_open());
     }
 
     #[test]
-    fn escape_on_the_options_page_goes_back_and_saves() {
-        let mut pause = Pause::default();
+    fn drawing_the_menu_and_the_options_page_works() {
+        let options = GameOptions::default();
+        let mut pause = Pause::new(true);
         pause.open();
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 3.0);
+        pause.draw(&mut ui, (0.0, 0.0), &options);
         pause.page = Page::Options;
-        assert_eq!(pause.escape(), PauseAction::Options { save: true });
-        assert!(pause.is_open());
-    }
-
-    #[test]
-    fn sliders_follow_the_mouse_while_dragging() {
-        let mut options = GameOptions::default();
-        let mut pause = Pause::default();
-        pause.open();
-        pause.page = Page::Options;
-        let (_, rect) = pause
-            .widgets(SIZE)
-            .into_iter()
-            .find(|(w, _)| *w == Widget::Fov)
-            .unwrap();
-        let y = rect.y + 5.0;
-        pause.press((rect.x + rect.w - 1.0, y), SIZE, &mut options);
-        assert_eq!(options.fov, 110.0);
-        pause.drag((rect.x, y), SIZE, &mut options);
-        assert_eq!(options.fov, 30.0);
-        pause.release();
-        pause.drag((rect.x + rect.w, y), SIZE, &mut options);
-        assert_eq!(options.fov, 30.0, "no drag after release");
-    }
-
-    #[test]
-    fn toggles_flip_invert_and_fullscreen() {
-        let mut options = GameOptions::default();
-        let mut pause = Pause::default();
-        pause.open();
-        pause.page = Page::Options;
-        let invert = options.invert_mouse;
-        let at = centre(&pause, Widget::Invert);
-        pause.press(at, SIZE, &mut options);
-        assert_eq!(options.invert_mouse, !invert);
-        let full = options.fullscreen;
-        let at = centre(&pause, Widget::Fullscreen);
-        pause.press(at, SIZE, &mut options);
-        assert_eq!(options.fullscreen, !full);
+        pause.draw(&mut ui, (0.0, 0.0), &options);
     }
 }
