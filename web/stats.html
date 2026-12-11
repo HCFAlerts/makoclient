@@ -26,7 +26,7 @@
 <link rel="preload" href="assets/fonts/poppins-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 <style>
-.nums { margin: 28px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.nums { margin: 28px 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .num { padding: 18px 20px; }
 .num b { display: block; font-size: clamp(34px, 5vw, 52px); line-height: 1.05; font-weight: 600; color: var(--text); }
 .num span { color: var(--muted); font-size: 14px; }
@@ -44,7 +44,7 @@
 .share em { display: block; height: 8px; border-radius: 4px; background: var(--blue-light); }
 .share small { text-align: right; }
 .when { margin: 12px 0 0; color: var(--dim); font-size: 13px; }
-@media (max-width: 720px) { .nums, .split { grid-template-columns: 1fr; } .bar span { display: none; } }
+@media (max-width: 720px) { .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr; } .bar span { display: none; } }
 </style>
 </head>
 <body>
@@ -81,6 +81,7 @@
     <h1>How many people play Mako.</h1>
     <p class="lead">Live numbers from our anonymous daily count: the same numbers we see.</p>
     <div class="nums">
+      <div class="num glass"><b id="now">–</b><span>playing now</span></div>
       <div class="num glass"><b id="today">–</b><span>playing today</span></div>
       <div class="num glass"><b id="yesterday">–</b><span>yesterday</span></div>
       <div class="num glass"><b id="hours">–</b><span>hours played in total</span></div>
@@ -98,7 +99,7 @@
   <section class="part">
     <p class="kicker">How we count</p>
     <h2>One anonymous line a day.</h2>
-    <p class="text">Once a day the client sends its version, system and the date, plus how many minutes were played on an earlier day. There is <strong>no account, no player name, no install ID and no IP address</strong> in it, so we cannot tell who played or link two days to one person. "Playing today" counts the computers that opened Mako today (UTC). Hours played add up the minutes players reported, so today's play shows up tomorrow. Counting started on 2 December 2026. You can turn it off in the launcher under Settings, Privacy. Everything else we collect is on the <a href="/privacy">privacy page</a>.</p>
+    <p class="text">Once a day the client sends its version, system and the date, plus how many minutes were played on an earlier day. There is <strong>no account, no player name, no install ID and no IP address</strong> in it, so we cannot tell who played or link two days to one person. "Playing today" counts the computers that opened Mako today (UTC). Hours played add up the minutes players reported, so today's play shows up tomorrow. "Playing now" counts open games that checked in during the last 6 minutes, with a random number made new at every start (from Mako Client 0.1.28). Counting started on 2 December 2026. You can turn it off in the launcher under Settings, Privacy. Everything else we collect is on the <a href="/privacy">privacy page</a>.</p>
   </section>
 </main>
 
@@ -151,6 +152,7 @@
     if (!r.ok) throw new Error(String(r.status));
     const p = await r.json();
     const n = (v) => Number(v).toLocaleString("en-US");
+    document.getElementById("now").textContent = p.online?.peak > 0 ? n(p.online.now) : "soon";
     document.getElementById("today").textContent = n(p.today);
     document.getElementById("yesterday").textContent = n(p.yesterday);
     document.getElementById("hours").textContent = n(p.hours_played);
