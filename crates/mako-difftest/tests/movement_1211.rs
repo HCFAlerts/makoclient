@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mako_physics_v774::{
-    Aabb, BlockKind, BlockPhysics, CollisionWorld, Input, InteractionPacket, Interactor,
-    MovePacket, PickTarget, Player, Pose, SentState, TickOutput, attack_knocks_back,
-    movement_flags, pick_entity, raycast_block, view_vector,
+    Aabb, BlockKind, BlockPhysics, CollisionWorld, Input, InteractionPacket, Interactor, ItemUser,
+    MovePacket, PickTarget, Player, Pose, SentState, TickOutput, UseAction, UseContext, UseEffects,
+    UseKey, attack_knocks_back, movement_flags, pick_entity, raycast_block, view_vector,
 };
 use serde_json::Value;
 
@@ -14,8 +14,9 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const TRACE_HINT: &str = "record it with tools/oracle-1211 (see docs/17-minecraft-1-21-11.md)";
 
-/// Scenario sets replayed here: movement, and combat (attack clicks, slot changes, knockback).
-const SETS: [&str; 2] = ["1.21.11", "1.21.11-combat"];
+/// Scenario sets replayed here: movement, combat (attack clicks, slot changes, knockback) and
+/// item use while moving (eat, drink, bow, crossbow, shield, spyglass, trident).
+const SETS: [&str; 3] = ["1.21.11", "1.21.11-combat", "1.21.11-use"];
 
 fn dir(kind: &str, set: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(kind).join(set)
@@ -136,6 +137,10 @@ struct Step {
     pitch: Option<f32>,
     /// An attack click on the first tick of the step (`L` held or `C`).
     click: bool,
+    /// The use key is held (`U`).
+    use_down: bool,
+    /// A use click on the first tick of the step (`V`, or the first tick of `U`).
+    use_click: bool,
     slot: Option<i16>,
     velocity: Option<[f64; 3]>,
 }
@@ -162,6 +167,8 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
                 yaw: s.get("yaw").map(num).transpose()?.map(|v| v as f32),
                 pitch: s.get("pitch").map(num).transpose()?.map(|v| v as f32),
                 click: keys.contains('L') || keys.contains('C'),
+                use_down: keys.contains('U'),
+                use_click: keys.contains('V') || keys.contains('U'),
                 slot: s.get("slot").map(int).transpose()?.map(|v| v as i16),
                 velocity: match s.get("velocity").and_then(Value::as_array) {
                     Some(v) => Some([num(&v[0])?, num(&v[1])?, num(&v[2])?]),
@@ -261,6 +268,10 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
             )),
             "swing" => list.push("swing".to_string()),
             "held_item" => list.push("held_item".to_string()),
+            "use" => list.push("use".to_string()),
+            "dig" if p["action"].as_str() == Some("RELEASE_USE_ITEM") => {
+                list.push("release".to_string())
+            }
             _ => {}
         }
     }
@@ -339,6 +350,14 @@ fn compare_tick(
             ));
         }
     }
+    if let Some(using) = expected.get("using").and_then(Value::as_bool)
+        && using != combat.user.is_using()
+    {
+        diffs.push(format!(
+            "using: ours {} vs vanilla {using}",
+            combat.user.is_using()
+        ));
+    }
     let strength = combat.interactor.attack_strength(0.5).to_bits();
     let theirs_strength = hex32(&expected["attack_progress"])?;
     if strength != theirs_strength {
@@ -402,9 +421,56 @@ fn item_attack_speed(item: Option<&str>) -> f64 {
     let modifier: f32 = match item.map(|i| i.strip_prefix("minecraft:").unwrap_or(i)) {
         Some(name) if name.ends_with("_sword") => -2.4,
         Some("iron_axe") => -3.1,
+        Some("trident") => -2.9,
         _ => 0.0,
     };
     4.0 + f64::from(modifier)
+}
+
+/// What using an item in the scenarios does: its use action, the hunger it fills and the item
+/// left in the hand when the server finishes it (Minecraft Wiki values).
+struct UseItem {
+    action: UseAction,
+    nutrition: i32,
+    remainder: Option<&'static str>,
+}
+
+/// Ticks between releasing a trident and the client seeing its slot empty.
+const THROW_SLOT_DELAY: usize = 2;
+
+/// Ticks the server takes to finish a consumable with the default `consume_seconds` of 1.6.
+const CONSUME_TICKS: u32 = 32;
+
+fn use_item(item: Option<&str>) -> UseItem {
+    let food = |nutrition, can_always_eat| UseItem {
+        action: UseAction::Consume {
+            food: true,
+            can_always_eat,
+        },
+        nutrition,
+        remainder: None,
+    };
+    let other = |action| UseItem {
+        action,
+        nutrition: 0,
+        remainder: None,
+    };
+    match item.map(|i| i.strip_prefix("minecraft:").unwrap_or(i)) {
+        Some("cooked_beef") => food(8, false),
+        Some("golden_apple") => food(4, true),
+        Some("potion") => UseItem {
+            action: UseAction::Consume {
+                food: false,
+                can_always_eat: false,
+            },
+            nutrition: 0,
+            remainder: Some("minecraft:glass_bottle"),
+        },
+        Some("bow") => other(UseAction::Bow),
+        Some("crossbow") => other(UseAction::Crossbow { charged: false }),
+        Some("shield" | "spyglass" | "trident") => other(UseAction::Hold),
+        _ => other(UseAction::None),
+    }
 }
 
 /// Attack state a scenario drives next to the movement physics.
@@ -417,6 +483,13 @@ struct Combat {
     pending_speed: Vec<(usize, f64)>,
     /// Interaction packets sent this tick, in order.
     sent: Vec<String>,
+    user: ItemUser,
+    /// Ticks the current use has run, to finish consumables like the server.
+    use_ticks: u32,
+    food_level: i32,
+    has_ammo: bool,
+    /// A thrown trident leaves the hand: (tick the client sees the empty slot, slot).
+    thrown: Option<(usize, i16)>,
 }
 
 impl Combat {
@@ -464,12 +537,29 @@ impl Combat {
             held,
             pending_speed: Vec::new(),
             sent: Vec::new(),
+            user: ItemUser::new(),
+            use_ticks: 0,
+            food_level: scenario.get("food").map(int).transpose()?.unwrap_or(20),
+            has_ammo: scenario["inventory"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|stack| stack["item"].as_str() == Some("minecraft:arrow")),
+            thrown: None,
         })
     }
 
     /// Key handling at the start of a tick, before the player moves (vanilla order).
-    fn before_tick(&mut self, step: &Step, first: bool, player: &mut Player, world: &GridWorld) {
+    fn before_tick(
+        &mut self,
+        tick: usize,
+        step: &Step,
+        first: bool,
+        player: &mut Player,
+        world: &GridWorld,
+    ) {
         self.sent.clear();
+        self.use_key(tick, step, first, player);
         if !first {
             return;
         }
@@ -531,18 +621,70 @@ impl Combat {
         }
     }
 
+    /// The server finishing a meal or drink, then the use key (vanilla `handleKeybinds`).
+    fn use_key(&mut self, tick: usize, step: &Step, first: bool, player: &mut Player) {
+        let item = use_item(self.held.as_deref());
+        if self.user.is_using()
+            && matches!(item.action, UseAction::Consume { .. })
+            && self.use_ticks >= CONSUME_TICKS
+        {
+            self.user.server_flag(false, UseEffects::DEFAULT);
+            self.food_level = (self.food_level + item.nutrition).min(20);
+            if let Some(remainder) = item.remainder {
+                self.hotbar
+                    .insert(self.interactor.selected_slot(), remainder.to_string());
+            }
+        }
+        match self.user.key(step.use_down, first && step.use_click) {
+            UseKey::Nothing => {}
+            UseKey::Release(_) => {
+                self.sent.push("release".to_string());
+                // The server throws a trident held for at least 10 ticks; the empty slot
+                // reaches the client two ticks later (`trident_walk`).
+                if self.held.as_deref() == Some("minecraft:trident") && self.use_ticks >= 10 {
+                    self.thrown = Some((tick + THROW_SLOT_DELAY, self.interactor.selected_slot()));
+                }
+            }
+            UseKey::Use => {
+                self.sent.push("use".to_string());
+                let held = self.hotbar.get(&self.interactor.selected_slot());
+                let context = UseContext {
+                    food_level: self.food_level,
+                    instabuild: player.abilities.instabuild,
+                    has_ammo: self.has_ammo,
+                };
+                if use_item(held.map(String::as_str)).action.starts(context) {
+                    self.user.start(UseEffects::DEFAULT);
+                    player.use_effects = UseEffects::DEFAULT;
+                    self.use_ticks = 0;
+                }
+            }
+        }
+    }
+
     /// The charge counter after the player tick, the held item check and the delayed
     /// attack speed from the server.
     fn after_tick(&mut self, tick: usize) {
+        if self.user.is_using() {
+            self.use_ticks += 1;
+        }
         self.interactor.tick_attack();
+        // A slot the server emptied (a thrown trident) gets its attack speed update two
+        // ticks later (`trident_walk`); a client slot change waits for the round trip.
+        let mut delay = ATTACK_SPEED_DELAY;
+        if let Some((at, slot)) = self.thrown
+            && at == tick
+        {
+            self.hotbar.remove(&slot);
+            self.thrown = None;
+            delay = THROW_SLOT_DELAY;
+        }
         let held = self.hotbar.get(&self.interactor.selected_slot()).cloned();
         if held != self.held {
             self.held = held;
             self.interactor.reset_attack();
-            self.pending_speed.push((
-                tick + ATTACK_SPEED_DELAY,
-                item_attack_speed(self.held.as_deref()),
-            ));
+            self.pending_speed
+                .push((tick + delay, item_attack_speed(self.held.as_deref())));
         }
         while let Some(&(at, speed)) = self.pending_speed.first() {
             if at > tick {
@@ -588,8 +730,10 @@ fn replay(path: &Path, set: &str) -> Result<Vec<String>> {
             {
                 player.velocity = v;
             }
-            combat.before_tick(&step, n == 0, &mut player, &world);
-            let out = player.tick(step.input, &world);
+            combat.before_tick(tick, &step, n == 0, &mut player, &world);
+            let mut input = step.input;
+            input.using_item = combat.user.is_using();
+            let out = player.tick(input, &world);
             combat.after_tick(tick);
             let want = expected
                 .next()

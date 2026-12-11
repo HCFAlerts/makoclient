@@ -4,6 +4,7 @@ pub mod collision;
 pub mod combat;
 pub mod dig;
 pub mod interact;
+pub mod item_use;
 pub mod math;
 pub mod player;
 pub mod pose;
@@ -22,6 +23,7 @@ pub use combat::{
 };
 pub use dig::{DigBlock, DigState, destroy_progress};
 pub use interact::{InteractionPacket, Interactor};
+pub use item_use::{ItemUser, UseAction, UseContext, UseEffects, UseKey};
 pub use math::view_vector;
 pub use player::{Input, MovePacket, Player, SentState, TickOutput, movement_flags};
 pub use pose::{Dimensions, Pose};

@@ -4,9 +4,9 @@ use std::sync::Arc;
 use glam::DVec3;
 use mako_physics_v774::dig::{self, DigBlock, DigState};
 use mako_physics_v774::{
-    BlockHit, BlockKind, CollisionWorld, EntityHit, Input, InteractionPacket, Interactor,
-    MovePacket, PickTarget, Player, WorldCollider, attack_knocks_back, movement_flags, pick_entity,
-    raycast_block, view_vector,
+    BlockHit, BlockKind, CollisionWorld, EntityHit, Input, InteractionPacket, Interactor, ItemUser,
+    MovePacket, PickTarget, Player, UseAction, UseContext, UseKey, WorldCollider,
+    attack_knocks_back, movement_flags, pick_entity, raycast_block, view_vector,
 };
 use mako_protocol::v774::PlaySender;
 use mako_protocol::v774::entities::clientbound::{
@@ -29,6 +29,8 @@ use mako_world_v774::{
 };
 use rustc_hash::FxHashMap;
 
+use crate::v774_item_use::{self, HeldUse};
+
 const TICK_SECONDS: f32 = 0.05;
 const MAX_TICKS_PER_FRAME: u32 = 5;
 const FLY_TOGGLE_TICKS: u8 = 7;
@@ -44,6 +46,9 @@ const COMMAND_STOP_SPRINTING: i32 = 2;
 const METADATA_AIR_SUPPLY: u8 = 1;
 const METADATA_FROZEN_TICKS: u8 = 7;
 const METADATA_ADDITIONAL_HEARTS: u8 = 17;
+/// Living entity flags; bit 0 is "hand active" (an item in use).
+const METADATA_LIVING_FLAGS: u8 = 8;
+const LIVING_FLAG_HAND_ACTIVE: u8 = 0x01;
 pub const MAX_AIR_SUPPLY: i32 = 300;
 const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const EFFECT_FLAG_AMBIENT: u8 = 0x01;
@@ -100,6 +105,8 @@ impl Outgoing {
 struct DigData {
     item_names: Vec<Box<str>>,
     tools: FxHashMap<Box<str>, Tool>,
+    /// Items with a held use (food, bows, shields) or non-default `use_effects`.
+    uses: FxHashMap<Box<str>, HeldUse>,
     attributes: ReportNames,
     effects: ReportNames,
 }
@@ -160,6 +167,7 @@ impl DigData {
     fn new(items: &ItemRegistry, attributes: ReportNames, effects: ReportNames) -> Self {
         let mut item_names = Vec::with_capacity(items.item_count());
         let mut tools = FxHashMap::default();
+        let mut uses = FxHashMap::default();
         for index in 0..items.item_count() {
             let Some(item) = u16::try_from(index)
                 .ok()
@@ -171,21 +179,42 @@ impl DigData {
             if let Some(tool) = &item.tool {
                 tools.insert(item.name.as_str().into(), tool.clone());
             }
+            let held_use = v774_item_use::default_use(&item.name, &item.components);
+            if held_use != HeldUse::default() {
+                uses.insert(item.name.as_str().into(), held_use);
+            }
         }
         Self {
             item_names,
             tools,
+            uses,
             attributes,
             effects,
         }
     }
 
-    fn tool(&self, item_id: i32, lookups: &RegistryLookups) -> Option<&Tool> {
-        let name = lookups.item_name(item_id).or_else(|| {
+    fn item_name<'a>(&'a self, item_id: i32, lookups: &'a RegistryLookups) -> Option<&'a str> {
+        lookups.item_name(item_id).or_else(|| {
             let index = usize::try_from(item_id).ok()?;
             self.item_names.get(index).map(|name| name.as_ref())
-        })?;
-        self.tools.get(name)
+        })
+    }
+
+    fn tool(&self, item_id: i32, lookups: &RegistryLookups) -> Option<&Tool> {
+        self.tools.get(self.item_name(item_id, lookups)?)
+    }
+
+    /// What holding the use key does with `slot`.
+    fn held_use(&self, slot: &Slot, lookups: &RegistryLookups) -> HeldUse {
+        if slot.is_empty() {
+            return HeldUse::default();
+        }
+        let base = self
+            .item_name(slot.item_id, lookups)
+            .and_then(|name| self.uses.get(name))
+            .copied()
+            .unwrap_or_default();
+        v774_item_use::patched(base, slot)
     }
 }
 
@@ -213,6 +242,10 @@ pub struct LocalPlayer {
     jump_was_down: bool,
     interactor: Interactor,
     attack_held: bool,
+    item_user: ItemUser,
+    use_down: bool,
+    /// What the use key does with the main-hand stack.
+    held_use: HeldUse,
     /// The main-hand stack at the end of the last tick. A change restarts the attack charge.
     held: Slot,
     vitals: VitalSigns,
@@ -246,6 +279,9 @@ impl LocalPlayer {
             jump_was_down: false,
             interactor: Interactor::new(),
             attack_held: false,
+            item_user: ItemUser::new(),
+            use_down: false,
+            held_use: HeldUse::default(),
             held: Slot::empty(),
             vitals: VitalSigns::default(),
             xp_progress: 0.0,
@@ -383,6 +419,8 @@ impl LocalPlayer {
             // mouse and the server ignores actions while the player is dead.
             self.attack_held = false;
             let _ = self.interactor.release_attack();
+            self.use_down = false;
+            self.item_user.stop();
         }
         self.dead = dead;
     }
@@ -532,6 +570,12 @@ impl LocalPlayer {
                 (METADATA_ADDITIONAL_HEARTS, EntityDataValue::Float(hearts)) => {
                     self.absorption = *hearts;
                 }
+                (METADATA_LIVING_FLAGS, EntityDataValue::Byte(flags)) => {
+                    // The server ends a meal or drink by clearing the flag.
+                    let active = (*flags as u8) & LIVING_FLAG_HAND_ACTIVE != 0;
+                    self.item_user.server_flag(active, self.held_use.effects);
+                    self.player.use_effects = self.held_use.effects;
+                }
                 _ => {}
             }
         }
@@ -620,7 +664,13 @@ impl LocalPlayer {
         let empty = Slot::empty();
         let current = current.unwrap_or(&empty);
         if *current != self.held {
+            // Vanilla stops a use silently when the item itself changes; a
+            // smaller stack (a bite) or new components keep it going.
+            if current.item_id != self.held.item_id {
+                self.item_user.stop();
+            }
             self.held = current.clone();
+            self.held_use = self.dig_data.held_use(current, &view.world.registries);
             self.interactor.reset_attack();
         }
     }
@@ -693,7 +743,8 @@ impl LocalPlayer {
         targets: impl IntoIterator<Item = PickTarget>,
         out: &mut Vec<Outgoing>,
     ) {
-        if self.dead {
+        // Attack clicks are swallowed while an item is in use, like vanilla.
+        if self.dead || self.item_user.is_using() {
             return;
         }
         self.attack_held = true;
@@ -768,15 +819,72 @@ impl LocalPlayer {
         self.interact(packets, out);
     }
 
+    /// A press of the use key. The click is handled now; holding the key
+    /// retries every 4 ticks and releasing it ends a use ([`Self::release_use`]).
     pub fn press_use(&mut self, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
-        if self.dead || !self.positioned {
+        if self.dead {
             return;
         }
+        self.use_down = true;
+        if self.positioned && self.item_user.click() == UseKey::Use {
+            self.use_item(world, out);
+        }
+    }
+
+    pub fn release_use(&mut self) {
+        self.use_down = false;
+    }
+
+    /// One use attempt (vanilla `startUseItem`): Use Item On for a block
+    /// under the crosshair, then Use Item when the block did nothing and the
+    /// held item has a use of its own; the item is then held if it can start.
+    fn use_item(&mut self, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
         let hit = self.crosshair_hit(world);
-        let packets = self
-            .interactor
-            .press_use(hit.as_ref(), self.player.yaw, self.player.pitch);
+        let (yaw, pitch) = (self.player.yaw, self.player.pitch);
+        let mut packets = self.interactor.press_use(hit.as_ref(), yaw, pitch);
+        let action = self.held_use.action;
+        if let Some(hit) = &hit {
+            let block_acts = !self.player.crouching && self.block_has_action(world, hit);
+            if action == UseAction::None || block_acts {
+                self.interact(packets, out);
+                return;
+            }
+            packets.extend(self.interactor.press_use(None, yaw, pitch));
+        }
         self.interact(packets, out);
+        let context = UseContext {
+            food_level: self.player.food_level,
+            instabuild: self.player.abilities.instabuild || self.player.abilities.invulnerable,
+            has_ammo: self.has_arrows(world),
+        };
+        if action.starts(context) {
+            self.item_user.start(self.held_use.effects);
+            self.player.use_effects = self.held_use.effects;
+        }
+    }
+
+    fn block_has_action(&self, world: &impl CollisionWorld, hit: &BlockHit) -> bool {
+        let Some(view) = world.dig_world() else {
+            return false;
+        };
+        let [x, y, z] = hit.pos;
+        view.world
+            .block(x, y, z)
+            .and_then(|block| view.dig_block(block))
+            .is_some_and(|block| v774_item_use::block_has_action(block.name))
+    }
+
+    fn has_arrows(&self, world: &impl CollisionWorld) -> bool {
+        let Some(view) = world.dig_world() else {
+            return false;
+        };
+        view.world.inventory.player_slots.iter().any(|slot| {
+            !slot.is_empty()
+                && self
+                    .dig_data
+                    .item_name(slot.item_id, &view.world.registries)
+                    .is_some_and(v774_item_use::is_arrow)
+        })
     }
 
     pub fn select_slot(&mut self, slot: i16, out: &mut Vec<Outgoing>) {
@@ -815,6 +923,18 @@ impl LocalPlayer {
     }
 
     fn tick(&mut self, input: Input, world: &impl CollisionWorld, out: &mut Vec<Outgoing>) {
+        // The use key before the player moves, like vanilla `handleKeybinds`.
+        match self.item_user.key(self.use_down && !self.dead, false) {
+            UseKey::Nothing => {}
+            UseKey::Use => self.use_item(world, out),
+            UseKey::Release(packet) => {
+                out.push(Outgoing::Interact(InteractionPacket::Action(packet)));
+            }
+        }
+        let input = Input {
+            using_item: self.item_user.is_using(),
+            ..input
+        };
         self.expire_effects();
         self.previous = self.player.position;
         self.update_flight(input, out);

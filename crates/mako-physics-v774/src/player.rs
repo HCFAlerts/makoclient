@@ -8,6 +8,7 @@ use mako_protocol::v774::play::serverbound::{
 use crate::aabb::Aabb;
 use crate::attributes::{Abilities, PlayerAttributes, PlayerEffects};
 use crate::collision::{BlockKind, CollisionWorld, collide_swept, has_collision};
+use crate::item_use::UseEffects;
 use crate::math::{cos, floor_double, sin, sqrt_float, wrap_degrees_f32};
 use crate::pose::Pose;
 
@@ -157,6 +158,8 @@ pub struct Player {
     pub attributes: PlayerAttributes,
     pub effects: PlayerEffects,
     pub abilities: Abilities,
+    /// The `use_effects` of the item in use; read while `Input::using_item`.
+    pub use_effects: UseEffects,
     pub sent: SentState,
 }
 
@@ -187,6 +190,7 @@ impl Player {
             attributes: PlayerAttributes::default(),
             effects: PlayerEffects::default(),
             abilities: Abilities::default(),
+            use_effects: UseEffects::DEFAULT,
             sent: SentState::at(x, y, z, yaw, pitch),
         }
     }
@@ -336,8 +340,8 @@ impl Player {
             forward *= 0.98;
             strafe *= 0.98;
             if input.using_item {
-                forward *= 0.2;
-                strafe *= 0.2;
+                forward *= self.use_effects.speed_multiplier;
+                strafe *= self.use_effects.speed_multiplier;
             }
             if prev_pose == Pose::Crouching {
                 let factor = self.attributes.sneaking_speed as f32;
@@ -402,15 +406,18 @@ impl Player {
         }
     }
 
-    fn using_item_blocks_sprint(&self, input: Input) -> bool {
-        input.using_item || self.crouching
+    /// Using an item keeps a sprint from starting (unless its `use_effects`
+    /// allow sprinting), but a running sprint goes on: the 1.21.11 traces
+    /// `eat_sprint` and `shield_sprint` keep sprinting through the use.
+    fn blocks_sprint_start(&self, input: Input) -> bool {
+        (input.using_item && !self.use_effects.can_sprint) || self.crouching
     }
 
     fn update_sprinting(&mut self, input: Input) {
         let has_food = self.food_level > 6 || self.abilities.may_fly;
         if input.sprint
             && input.has_forward_impulse()
-            && !self.using_item_blocks_sprint(input)
+            && !self.blocks_sprint_start(input)
             && has_food
             && !self.prev_horizontal_collision
             && self.effects.blindness == 0
@@ -419,7 +426,7 @@ impl Player {
         }
         if self.sprinting
             && (!input.has_forward_impulse()
-                || self.using_item_blocks_sprint(input)
+                || self.crouching
                 || !has_food
                 || self.prev_horizontal_collision
                 || self.effects.blindness > 0)
