@@ -274,7 +274,8 @@ mod tests {
         );
         assert_eq!(hit.map(|h| h.id), Some(8));
         let distance = hit.unwrap().distance_sq.sqrt();
-        assert!((distance - 1.2).abs() < 1.0e-9, "{distance}");
+        // Entity widths are floats, so the box edge is 0.3f widened to a double.
+        assert!((distance - 1.2).abs() < 1.0e-6, "{distance}");
     }
 
     #[test]
