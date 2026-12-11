@@ -15,7 +15,7 @@ First filled in on 2026-12-10 from main at #229.
 | 1. Movement and physics | 96 % | 44 % |
 | 2. Combat | 86 % | 44 % |
 | 3. World and blocks | 65 % | 58 % |
-| 4. Entities | 97 % | 46 % |
+| 4. Entities | 97 % | 50 % |
 | 5. Inventory and items | 82 % | 50 % |
 | 6. HUD | 85 % | 60 % |
 | 7. Screens and menus | 63 % | 55 % |
@@ -96,7 +96,7 @@ Update the score when a row changes.
 | Skins and capes | 🟡 | | |
 | Name tags (players, custom-named mobs, armour stands; team colour and visibility; below-name line; no crosshair-only mob names, ASCII glyphs only) | 🟡 | | |
 | Player list (add, remove, update, display name, listed) | 🟡 | | |
-| Held items and armour on players (equipment packet) | ⬜ | | |
+| Held items and armour on players (equipment packet): main and off hand items on players and mobs with the arm raised (vanilla `ArmPose.ITEM`); armour not yet, a left-handed main arm not read | 🟡 | unit test (hand position) | |
 | First person hand and held item | ✅ | | |
 | Fire on burning entities and the fire overlay | ⬜ | | |
 | View bobbing, equip dip, eat and block poses | ⬜ | | |
