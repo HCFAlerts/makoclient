@@ -2,6 +2,7 @@ pub mod entities;
 pub mod inventory;
 pub mod motion;
 pub mod registry;
+pub mod sizes;
 pub mod tool;
 pub mod ui_state;
 

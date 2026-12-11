@@ -638,7 +638,9 @@ mod loopback {
         assert_eq!(client.hud_health(), 0.0);
 
         let mut out = Vec::new();
-        client.local.press_attack(&Ground, &mut out);
+        client
+            .local
+            .press_attack(&Ground, std::iter::empty(), &mut out);
         client.local.press_use(&Ground, &mut out);
         client.local.select_slot(3, &mut out);
         assert!(out.is_empty(), "interaction input is frozen while dead");
