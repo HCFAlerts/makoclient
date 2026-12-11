@@ -727,12 +727,7 @@ impl LocalPlayer {
         self.interact(packets, out);
     }
 
-    /// The attack charge from 0 to 1 for the attack indicator.
-    pub fn attack_strength(&self, partial_ticks: f32) -> f32 {
-        self.interactor.attack_strength(partial_ticks)
-    }
-
-    fn eye(&self) -> [f64; 3] {
+    fn eye_array(&self) -> [f64; 3] {
         [
             self.player.position[0],
             self.player.position[1] + f64::from(self.player.eye_height()),
@@ -747,7 +742,7 @@ impl LocalPlayer {
         block: Option<&BlockHit>,
         targets: impl IntoIterator<Item = PickTarget>,
     ) -> Option<EntityHit> {
-        let eye = self.eye();
+        let eye = self.eye_array();
         let block_distance = block.map(|hit| {
             let dx = hit.hit[0] - eye[0];
             let dy = hit.hit[1] - eye[1];
