@@ -1821,6 +1821,7 @@ pub mod clientbound {
     }
 
     use super::super::configuration::clientbound as config_cb;
+    use super::super::containers::clientbound as containers_cb;
     use super::super::entities::clientbound as entity_cb;
     use super::super::hud::clientbound as hud_cb;
     use super::super::metadata::clientbound as meta_cb;
@@ -1853,6 +1854,7 @@ pub mod clientbound {
         CookieRequest(CookieRequest),
         Cooldown(slot_cb::Cooldown),
         DamageEvent(Box<hud_cb::DamageEvent>),
+        DeclareRecipes(Box<containers_cb::DeclareRecipes>),
         DeleteChat(hud_cb::DeleteChat),
         Disconnect(Disconnect),
         DisguisedChat(Box<hud_cb::DisguisedChat>),
@@ -2006,6 +2008,14 @@ pub mod clientbound {
             slot_cb::Cooldown::ID => PlayPacket::Cooldown(slot_cb::Cooldown::decode(payload)?),
             hud_cb::DamageEvent::ID => {
                 PlayPacket::DamageEvent(Box::new(hud_cb::DamageEvent::decode(payload)?))
+            }
+            // A recipe list we cannot read only costs the stonecutter its
+            // choices, never the connection.
+            containers_cb::DeclareRecipes::ID => {
+                match containers_cb::DeclareRecipes::decode(payload) {
+                    Ok(recipes) => PlayPacket::DeclareRecipes(Box::new(recipes)),
+                    Err(_) => PlayPacket::Other(containers_cb::DeclareRecipes::ID),
+                }
             }
             hud_cb::DeleteChat::ID => PlayPacket::DeleteChat(hud_cb::DeleteChat::decode(payload)?),
             Disconnect::ID => PlayPacket::Disconnect(Disconnect::decode(payload)?),

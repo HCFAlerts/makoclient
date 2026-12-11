@@ -179,7 +179,8 @@ fn main() -> ExitCode {
                 | PlayEvent::PlayerCombatEnd(_)
                 | PlayEvent::PlayerLookAt(_)
                 | PlayEvent::TrackedWaypoint(_)
-                | PlayEvent::MapItemData(_),
+                | PlayEvent::MapItemData(_)
+                | PlayEvent::DeclareRecipes(_),
             ) => {}
             Ok(PlayEvent::Other(id)) => *other.entry(id).or_default() += 1,
             Err(e) => {

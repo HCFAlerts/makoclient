@@ -337,7 +337,7 @@ fn fitted(wanted: f32, room: f32) -> f32 {
     }
 }
 
-fn ping_text(ping: i32) -> String {
+pub(crate) fn ping_text(ping: i32) -> String {
     if ping < 0 {
         "--".to_string()
     } else {
@@ -345,7 +345,7 @@ fn ping_text(ping: i32) -> String {
     }
 }
 
-fn ping_color(ping: i32) -> u32 {
+pub(crate) fn ping_color(ping: i32) -> u32 {
     match ping {
         0..=99 => 0x55ff55,
         100..=199 => YELLOW,

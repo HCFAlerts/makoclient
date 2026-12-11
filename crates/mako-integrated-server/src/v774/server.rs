@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use mako_protocol::v774::play::BlockPos;
 use mako_protocol::v774::play::clientbound::{self as play_cb, BlockUpdate, KeepAlive};
 use mako_world_v774::{BlockState, menu_index_to_player_inventory_slot};
 
+use super::chests::ChestStore;
 use super::items::{ItemDrop, ItemEntities};
 use super::registries::{self, item_blocks};
 use super::save::{ItemPatch, PlayerDataV774, SaveTarget, SavedItemV774, SavedSlotV774};
@@ -629,6 +630,15 @@ impl State {
         if let Err(error) = target.write_item_entities(&self.items.to_saved(&self.config.items)) {
             first_error.get_or_insert(error);
         }
+        let containers = self
+            .config
+            .chests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_saved(&self.config.items);
+        if let Err(error) = target.write_containers(&containers) {
+            first_error.get_or_insert(error);
+        }
         target.meta.time_of_day = self.time_of_day;
         if let Err(error) = target.write_meta_now(now_ms()) {
             first_error.get_or_insert(error);
@@ -780,13 +790,19 @@ impl State {
 
 fn thread_main(
     rx: Receiver<Inbound>,
-    config: ServerConfig,
+    mut config: ServerConfig,
     world: ServerWorld,
     save: Option<SaveTarget>,
 ) -> Option<SaveError> {
     let items = save.as_ref().map_or_else(ItemEntities::new, |target| {
         ItemEntities::restore(&target.item_entities, &config.items)
     });
+    if let Some(target) = &save {
+        config.chests = Arc::new(Mutex::new(ChestStore::restore(
+            &target.containers,
+            &config.items,
+        )));
+    }
     let mut state = State {
         config,
         world,

@@ -15,14 +15,14 @@ First filled in on 2026-12-10 from main at #229.
 | 1. Movement and physics | 96 % | 31 % |
 | 2. Combat | 86 % | 41 % |
 | 3. World and blocks | 65 % | 58 % |
-| 4. Entities | 97 % | 43 % |
-| 5. Inventory and items | 82 % | 45 % |
-| 6. HUD | 85 % | 50 % |
+| 4. Entities | 97 % | 46 % |
+| 5. Inventory and items | 82 % | 50 % |
+| 6. HUD | 85 % | 60 % |
 | 7. Screens and menus | 63 % | 55 % |
 | 8. Sound | 93 % | 43 % |
 | 9. Network and protocol | 88 % | 50 % |
 | 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **46 %** |
+| **All** | **83 %** | **48 %** |
 
 Update the score when a row changes.
 
@@ -94,7 +94,7 @@ Update the score when a row changes.
 | Interpolated movement | 🟡 | | |
 | Player model: classic and slim (slim is drawn on the wide model), outer layers | 🟡 | | |
 | Skins and capes | 🟡 | | |
-| Name tags | ⬜ | | |
+| Name tags (players, custom-named mobs, armour stands; team colour and visibility; below-name line; no crosshair-only mob names, ASCII glyphs only) | 🟡 | | |
 | Player list (add, remove, update, display name, listed) | 🟡 | | |
 | Held items and armour on players (equipment packet) | ⬜ | | |
 | First person hand and held item | ✅ | | |
@@ -113,7 +113,7 @@ Update the score when a row changes.
 | Hotbar selection and held item packet | ✅ | | |
 | Item rendering in GUI (special models such as chests and beds are coloured squares) | 🟡 | | |
 | Player inventory screen (armour, off hand, 2x2 crafting) | 🟡 | | |
-| Containers: chest, ender chest, hopper, furnace, anvil, enchanting, brewing, smithing | ⬜ | | |
+| Containers: chest, ender chest, hopper, furnace, anvil, enchanting, brewing, smithing (all 1.21.11 menu layouts drawn from the player's jar; loom patterns, map previews, lectern and trading missing; singleplayer chests and barrels) | 🟡 | | |
 | Click modes (pick up, place, shift-click, number keys, drag, double click) | 🟡 | | |
 | Crafting (2x2 and table, recipe results) | 🟡 | | |
 | Recipe book | ⬜ | | |
@@ -134,9 +134,9 @@ Update the score when a row changes.
 | Debug screen F3 | 🟡 | | |
 | Held item name above the hotbar | ⬜ | | |
 | Titles and action bar | 🟡 | | |
-| Boss bars (Boss Event packet) | ⬜ | | |
-| Scoreboard sidebar and teams | ⬜ | | |
-| Tab list | ⬜ | | |
+| Boss bars (Boss Event packet; colours, notches, 100 ms ease; darken/fog flags ignored) | 🟡 | | |
+| Scoreboard sidebar and teams (number formats, team-colour slots, 15 rows) | 🟡 | | |
+| Tab list (list order, heads with hat, ping sprites, scores and hearts, header and footer; no spectator italics) | 🟡 | | |
 | Mako HUD mods (keystrokes, CPS, FPS, coordinates) | ⬜ | | |
 | F1, F2, F3 combos, F11 | ✅ | | |
 
