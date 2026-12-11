@@ -31,7 +31,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::game_options::GameOptions;
+use crate::game_options::{GameOptions, Particles, SmoothLighting};
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::net::{Target, parse_uuid};
@@ -53,6 +53,7 @@ use crate::v774_particles::{self, BlockParticles, Texture};
 use crate::v774_pause::{Pause, PauseAction};
 use crate::v774_player::{LocalPlayer, Outgoing};
 use crate::v774_server_hud::{ServerHud, TabList, TabSource, TagScene};
+use crate::v774_settings::{self, ModernBind, Setting};
 use crate::v774_sounds::Sounds;
 use crate::v774_worlds::{WorldAction, WorldScreen};
 
@@ -165,7 +166,15 @@ struct Game {
     server_hud: ServerHud,
     ui_style: crate::ui_style::UiStyle,
     tag_style: mako_render::LabelStyle,
+    /// The view distance the server sent; the renderer draws the smaller of
+    /// it and the Render Distance option.
+    server_distance: u32,
+    /// What was last sent in Client Information, to send changes only.
+    sent_information: Option<v774_settings::ClientInformation>,
+    terrain: TerrainSettings,
     limiter: FrameLimiter,
+    /// The locale the menus and chat translations were loaded for.
+    loaded_locale: String,
 }
 
 pub fn run(start: Start, freecam: bool) -> Result<()> {
@@ -173,7 +182,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
     let options = GameOptions::load(crate::app::options_path().as_deref());
     let (net, player, target_name, worlds) = match start {
         Start::Connect(target) => {
-            let net = connect(&target)?;
+            let net = connect(&target, &options)?;
             let name = format!("{}:{}", target.host, target.port);
             (Some(net), target, name, None)
         }
@@ -196,7 +205,20 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut assets = assets;
-    let language = std::mem::take(&mut assets.language);
+    let mut language = std::mem::take(&mut assets.language);
+    let locale = v774_settings::locale(&options);
+    if locale != "en_us" {
+        language = crate::v774_options::load_translations(&locale);
+    }
+    let mut pause = Pause::new(singleplayer);
+    pause.set_language(language.clone());
+    let terrain = terrain_settings(&options);
+    if !terrain.fancy {
+        assets.tiles = assets.models.tile_table(&assets.atlas, false);
+    }
+    let sent_information = net
+        .as_ref()
+        .map(|_| v774_settings::client_information(&options));
     let mut game = Game {
         target_name,
         net,
@@ -206,12 +228,12 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         worlds,
         assets,
         world: World::new(Dimension::OVERWORLD),
-        mesher: MesherV774::with_settings(TerrainSettings::default()),
+        mesher: MesherV774::with_settings(terrain),
         dirty: DirtyQueue::default(),
         camera: Camera::new(Vec3::new(0.0, 100.0, 0.0), 0.0, 0.0),
         controls: Controls::new(&options),
         options,
-        pause: Pause::new(singleplayer),
+        pause,
         hud_hidden: false,
         fov_scale: 1.0,
         screenshot_pending: false,
@@ -242,8 +264,15 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         server_hud: ServerHud::default(),
         ui_style,
         tag_style,
+        server_distance: DEFAULT_RENDER_DISTANCE,
+        sent_information,
+        terrain,
         limiter: FrameLimiter::default(),
+        loaded_locale: locale,
     };
+    game.chat
+        .set_look(crate::v774_chat::ChatLook::from_options(&game.options));
+    game.sounds.set_volumes(&game.options);
     event_loop.run_app(&mut game)?;
     match game.failure {
         Some(error) => Err(error),
@@ -251,8 +280,24 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
     }
 }
 
-fn connect(target: &Target) -> Result<Net> {
-    let (options, signing) = v774_join::connect_options(target);
+/// The mesher settings of the Smooth Lighting, Mipmap Levels and See-Through
+/// Leaves options.
+fn terrain_settings(options: &GameOptions) -> TerrainSettings {
+    TerrainSettings {
+        smooth_lighting: if options.smooth_lighting == SmoothLighting::Off {
+            0
+        } else {
+            2
+        },
+        fancy: options.modern.on(Setting::CutoutLeaves),
+        mipmap_levels: options.mipmap_levels,
+        ..TerrainSettings::default()
+    }
+}
+
+fn connect(target: &Target, game_options: &GameOptions) -> Result<Net> {
+    let (mut options, signing) = v774_join::connect_options(target);
+    options.client_information = v774_settings::client_information(game_options);
     log::info!("connecting to {}:{}", target.host, target.port);
     let play = v774_join::connect(target, &options)?;
     let sender = play.sender();
@@ -293,7 +338,7 @@ fn load_assets() -> Result<Assets> {
         models.model_count(),
         models.textures().len()
     );
-    let tiles = models.tile_table(&atlas, TerrainSettings::default().fancy);
+    let tiles = models.tile_table(&atlas, true);
     let sprites = SpriteSheet::load(&mut jar);
     let language = load_language(&mut jar, &dir);
     let mut entity_textures = Vec::new();
@@ -492,6 +537,7 @@ impl Game {
             .world_mut()
             .set_tile_table(self.assets.tiles.clone());
         renderer.set_render_distance(Some(self.render_distance));
+        renderer.set_brightness(self.options.gamma);
         self.assets.sprites.upload(&renderer);
         for (slot, tex_size, rgba) in &self.assets.entity_textures {
             if !renderer.write_entity_v774_texture(*slot, *tex_size, rgba) {
@@ -558,7 +604,7 @@ impl Game {
             return;
         };
         let (width, height) = gfx.renderer.size();
-        let scale = crate::hud::gui_scale(width, height);
+        let scale = crate::hud::scale_for(width, height, self.options.gui_scale);
         let logical = (self.cursor.0 / scale, self.cursor.1 / scale);
         let size = (width as f32 / scale, height as f32 / scale);
         let menu = if table_open(&self.world.inventory) {
@@ -674,9 +720,18 @@ impl Game {
     }
 
     fn set_render_distance(&mut self, chunks: i32) {
-        let chunks = u32::try_from(chunks)
+        self.server_distance = u32::try_from(chunks)
             .unwrap_or(DEFAULT_RENDER_DISTANCE)
             .max(2);
+        self.apply_render_distance();
+    }
+
+    fn apply_render_distance(&mut self) {
+        let option = u32::from(v774_settings::render_distance(&self.options));
+        let chunks = self.server_distance.min(option);
+        if chunks == self.render_distance {
+            return;
+        }
         self.render_distance = chunks;
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_render_distance(Some(chunks));
@@ -891,7 +946,9 @@ impl Game {
                 self.sounds.on_level_event(&packet, &self.assets.registry);
                 if packet.event == LEVEL_EVENT_BLOCK_BREAK {
                     let at = [packet.location.x, packet.location.y, packet.location.z];
-                    if let Some(texture) = self.particle_texture(packet.data as BlockState) {
+                    if self.options.particles != Particles::Minimal
+                        && let Some(texture) = self.particle_texture(packet.data as BlockState)
+                    {
                         self.particles.destroy(at, texture);
                     }
                 }
@@ -1299,7 +1356,7 @@ impl Game {
             self.hud.advance(dt, &input);
             self.death.advance(dt);
             let (width, height) = gfx.renderer.size();
-            let scale = crate::hud::gui_scale(width, height);
+            let scale = crate::hud::scale_for(width, height, self.options.gui_scale);
             let ui = gfx.renderer.ui_mut();
             ui.begin(width, height, scale);
             if let Some(worlds) = &self.worlds {
@@ -1366,7 +1423,9 @@ impl Game {
             );
             self.death.draw(ui, self.local.hardcore(), cursor);
             self.pause.draw(ui, cursor, &self.options);
-            self.camera.fov_y = (self.options.fov * self.fov_scale).to_radians();
+            let effects = self.options.modern.get(Setting::FovEffectScale);
+            let scale = 1.0 + (self.fov_scale - 1.0) * effects;
+            self.camera.fov_y = (self.options.fov * scale).to_radians();
             if self.screenshot_pending {
                 gfx.renderer.request_screenshot();
             }
@@ -1439,7 +1498,7 @@ impl Game {
                     self.world.block_light(x, y, z).unwrap_or(0),
                 ]
             });
-            let Some(hit) = digging else {
+            let Some(hit) = digging.filter(|_| self.options.particles == Particles::All) else {
                 continue;
             };
             let [x, y, z] = hit.pos;
@@ -1564,13 +1623,14 @@ impl Game {
             let address = format!("127.0.0.1:{}", hosted.address().port());
             let target = Target::parse(&address, &self.player.name)?
                 .with_session(self.player.session.clone());
-            let net = connect(&target)?;
+            let net = connect(&target, &self.options)?;
             Ok((hosted, net))
         })();
         match result {
             Ok((hosted, net)) => {
                 self.hosted = Some(hosted);
                 self.net = Some(net);
+                self.sent_information = Some(v774_settings::client_information(&self.options));
                 self.worlds = None;
                 self.set_grab(true);
             }
@@ -1626,12 +1686,60 @@ impl Game {
     fn apply_options(&mut self, save: bool) {
         self.controls.apply_options(&self.options);
         self.set_fullscreen(self.options.fullscreen);
+        self.chat
+            .set_look(crate::v774_chat::ChatLook::from_options(&self.options));
+        self.sounds.set_volumes(&self.options);
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_vsync(self.options.vsync);
             gfx.renderer.set_low_latency(self.options.low_latency);
+            gfx.renderer.set_brightness(self.options.gamma);
+        }
+        self.limiter.reset();
+        self.apply_render_distance();
+        self.apply_terrain();
+        let information = v774_settings::client_information(&self.options);
+        if information.locale != self.loaded_locale {
+            let lang = crate::v774_options::load_translations(&information.locale);
+            self.chat.set_language(lang.clone());
+            self.pause.set_language(lang);
+            self.loaded_locale.clone_from(&information.locale);
+        }
+        if self.net.is_some() && self.sent_information.as_ref() != Some(&information) {
+            self.send(
+                &mako_protocol::v774::hud::serverbound::ClientInformation(information.clone()),
+                "client information",
+            );
+            self.sent_information = Some(information);
         }
         if save && let Err(error) = self.options.save(crate::app::options_path().as_deref()) {
             log::warn!("cannot save options: {error}");
+        }
+    }
+
+    /// Re-meshes every loaded section when Smooth Lighting, Mipmap Levels or
+    /// See-Through Leaves changed.
+    fn apply_terrain(&mut self) {
+        let terrain = terrain_settings(&self.options);
+        if terrain == self.terrain {
+            return;
+        }
+        let leaves_changed = terrain.fancy != self.terrain.fancy;
+        self.terrain = terrain;
+        self.mesher.set_settings(terrain);
+        if leaves_changed {
+            self.assets.tiles = self
+                .assets
+                .models
+                .tile_table(&self.assets.atlas, terrain.fancy);
+            if let Some(gfx) = &mut self.gfx {
+                gfx.renderer
+                    .world_mut()
+                    .set_tile_table(self.assets.tiles.clone());
+            }
+        }
+        let columns: Vec<(i32, i32)> = self.world.column_positions().collect();
+        for (x, z) in columns {
+            self.mark_column(x, z);
         }
     }
 
@@ -1755,7 +1863,7 @@ impl Game {
             return ((0.0, 0.0), (0.0, 0.0));
         };
         let (width, height) = gfx.renderer.size();
-        let scale = crate::hud::gui_scale(width, height).max(1.0);
+        let scale = crate::hud::scale_for(width, height, self.options.gui_scale).max(1.0);
         let size = (width as f32 / scale, height as f32 / scale);
         let cursor = (self.cursor.0 / scale, self.cursor.1 / scale);
         (size, cursor)
@@ -1823,7 +1931,10 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = crate::app::wheel_notches(delta);
-                if self.worlds.is_some() {
+                if self.pause.is_open() {
+                    let (size, _) = self.gui_geometry();
+                    self.pause.scroll(notches, size);
+                } else if self.worlds.is_some() {
                     let (size, _) = self.gui_geometry();
                     if let Some(worlds) = &mut self.worlds {
                         worlds.scroll(notches, size.1);
@@ -1850,14 +1961,12 @@ impl ApplicationHandler for Game {
                     return;
                 }
                 if self.pause.is_open() {
-                    if button == MouseButton::Left {
-                        if pressed {
-                            let (size, cursor) = self.gui_geometry();
-                            let action = self.pause.press(cursor, size, &mut self.options);
-                            self.pause_action(action, event_loop);
-                        } else {
-                            self.pause.release();
-                        }
+                    if pressed {
+                        let (size, cursor) = self.gui_geometry();
+                        let action = self.pause.press(button, cursor, size, &mut self.options);
+                        self.pause_action(action, event_loop);
+                    } else if button == MouseButton::Left {
+                        self.pause.release();
                     }
                     return;
                 }
@@ -1928,11 +2037,15 @@ impl ApplicationHandler for Game {
                     }
                     return;
                 }
-                if pressed && code == KeyCode::Escape {
-                    if self.pause.is_open() {
-                        let action = self.pause.escape();
+                if self.pause.is_open() {
+                    if pressed {
+                        let action = self.pause.key(code, &mut self.options);
                         self.pause_action(action, event_loop);
-                    } else if self.inventory_open {
+                    }
+                    return;
+                }
+                if pressed && code == KeyCode::Escape {
+                    if self.inventory_open {
                         if !self.creative.as_mut().is_some_and(Creative::stop_typing) {
                             self.close_inventory();
                             self.set_grab(true);
@@ -1941,9 +2054,6 @@ impl ApplicationHandler for Game {
                         // A hardcore death has no respawn; the pause menu is the way out.
                         self.open_pause();
                     }
-                    return;
-                }
-                if self.pause.is_open() {
                     return;
                 }
                 if self.death.screen_open() {
@@ -1972,11 +2082,12 @@ impl ApplicationHandler for Game {
                     return;
                 }
                 if pressed && !event.repeat {
-                    match code {
-                        KeyCode::F1 => self.hud_hidden = !self.hud_hidden,
-                        // Swap with offhand has no 1.8.9 bind; vanilla's default is F.
-                        KeyCode::KeyF if !self.freecam => self.swap_hands(),
-                        _ => {}
+                    let bind = Bind::Key(code);
+                    if self.options.modern.bind(ModernBind::ToggleGui) == bind {
+                        self.hud_hidden = !self.hud_hidden;
+                    }
+                    if self.options.modern.bind(ModernBind::SwapOffhand) == bind && !self.freecam {
+                        self.swap_hands();
                     }
                 }
                 let now = Instant::now();

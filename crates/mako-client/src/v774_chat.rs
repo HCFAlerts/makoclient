@@ -20,6 +20,7 @@ use winit::keyboard::KeyCode;
 
 use crate::chat_history::ChatHistory;
 use crate::clipboard::SystemClipboard;
+use crate::game_options::{ChatVisibility, GameOptions};
 use crate::text_field;
 
 const MAX_DEPTH: usize = 32;
@@ -45,7 +46,6 @@ const TEXT_SIZE: f32 = 8.0;
 const TEXT_LEFT: f32 = 2.0;
 const INPUT_LEFT: f32 = 4.0;
 const WRAP_WIDTH: f32 = 316.0;
-const BACKGROUND_WIDTH: f32 = 320.0;
 const BOTTOM_MARGIN: f32 = 28.0;
 const INPUT_STRIP_HEIGHT: f32 = 14.0;
 const INPUT_STRIP_GAP: f32 = 4.0;
@@ -617,7 +617,53 @@ fn tab_key(
     }
 }
 
+/// The Chat Settings that change how the overlay looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatLook {
+    pub visibility: ChatVisibility,
+    /// Multiplies the text alpha (vanilla: opacity * 0.9 + 0.1).
+    pub text_alpha: f32,
+    pub background_alpha: f32,
+    pub line_height: f32,
+    pub width: f32,
+    pub lines_open: usize,
+    pub lines_closed: usize,
+}
+
+impl Default for ChatLook {
+    fn default() -> Self {
+        Self {
+            visibility: ChatVisibility::Shown,
+            text_alpha: 1.0,
+            background_alpha: 0.5,
+            line_height: LINE,
+            width: WRAP_WIDTH + 4.0,
+            lines_open: MAX_VISIBLE_OPEN,
+            lines_closed: MAX_VISIBLE_CLOSED,
+        }
+    }
+}
+
+impl ChatLook {
+    pub fn from_options(options: &GameOptions) -> Self {
+        use crate::v774_settings::Setting;
+        let line_height = LINE * (1.0 + options.modern.get(Setting::ChatLineSpacing));
+        let lines =
+            |fraction: f32| ((fraction * 160.0 + 20.0) / line_height).floor().max(1.0) as usize;
+        Self {
+            visibility: options.chat_visibility,
+            text_alpha: options.chat_opacity * 0.9 + 0.1,
+            background_alpha: options.modern.get(Setting::TextBackgroundOpacity),
+            line_height,
+            width: (options.chat_width * 280.0 + 40.0).floor(),
+            lines_open: lines(options.chat_height_focused).min(MAX_LINES),
+            lines_closed: lines(options.chat_height_unfocused).min(MAX_LINES),
+        }
+    }
+}
+
 pub struct ChatOverlay {
+    look: ChatLook,
     lang: HashMap<String, String>,
     formats: Vec<ChatFormat>,
     messages: VecDeque<Message>,
@@ -633,6 +679,7 @@ pub struct ChatOverlay {
 impl ChatOverlay {
     pub fn new(lang: HashMap<String, String>) -> Self {
         Self {
+            look: ChatLook::default(),
             lang,
             formats: Vec::new(),
             messages: VecDeque::new(),
@@ -653,6 +700,14 @@ impl ChatOverlay {
     /// The language table chat components are translated with.
     pub fn lang(&self) -> &HashMap<String, String> {
         &self.lang
+    }
+
+    pub fn set_look(&mut self, look: ChatLook) {
+        self.look = look;
+    }
+
+    pub fn set_language(&mut self, lang: HashMap<String, String>) {
+        self.lang = lang;
     }
 
     pub fn set_chat_formats(&mut self, formats: Vec<ChatFormat>) {
@@ -707,7 +762,9 @@ impl ChatOverlay {
     }
 
     pub fn player_chat(&mut self, chat: &PlayerChat, now: Instant) {
-        if chat.filter_mask == FilterMask::FullyFiltered {
+        if chat.filter_mask == FilterMask::FullyFiltered
+            || self.look.visibility != ChatVisibility::Shown
+        {
             return;
         }
         let content = match &chat.unsigned_content {
@@ -757,6 +814,9 @@ impl ChatOverlay {
     }
 
     pub fn disguised(&mut self, chat: &DisguisedChat, now: Instant) {
+        if self.look.visibility != ChatVisibility::Shown {
+            return;
+        }
         let content = flatten(&chat.message, &self.lang);
         let spans = decorate(&chat.chat_type, content, &self.lang, &self.formats);
         self.push(spans, now);
@@ -910,7 +970,7 @@ impl ChatOverlay {
 
     fn wrap(&mut self, ui: &mut Ui) {
         while let Some(message) = self.messages.pop_front() {
-            for pieces in wrap_spans(ui, &message.spans) {
+            for pieces in wrap_spans(ui, &message.spans, self.look.width - 4.0) {
                 self.lines.push_back(Line {
                     pieces,
                     signature: message.signature.clone(),
@@ -959,24 +1019,27 @@ impl ChatOverlay {
         } else {
             height - BOTTOM_MARGIN
         };
-        let limit = if open {
-            MAX_VISIBLE_OPEN
-        } else {
-            MAX_VISIBLE_CLOSED
+        let look = self.look;
+        let limit = match (look.visibility, open) {
+            (ChatVisibility::Hidden, _) => 0,
+            (_, true) => look.lines_open,
+            (_, false) => look.lines_closed,
         };
         for (row, line) in self.lines.iter().rev().take(limit).enumerate() {
-            let Some(alpha) = Self::fade_alpha(line.at, open, now) else {
+            let Some(fade) = Self::fade_alpha(line.at, open, now) else {
                 continue;
             };
-            let y = bottom - (row + 1) as f32 * LINE;
+            let y = bottom - (row + 1) as f32 * look.line_height;
             ui.rect(
                 0.0,
                 y,
-                BACKGROUND_WIDTH,
-                LINE,
-                rgba(0x000000, 0.5 * alpha),
+                look.width,
+                look.line_height,
+                rgba(0x000000, look.background_alpha * fade),
                 0.0,
             );
+            let alpha = fade * look.text_alpha;
+            let y = y + ((look.line_height - LINE) / 2.0).floor();
             let mut pen = TEXT_LEFT;
             for piece in &line.pieces {
                 pen += Self::draw_piece(ui, pen, y, piece, alpha);
@@ -1062,12 +1125,8 @@ fn push_wrapped(piece: &mut String, span: &FlatSpan, lines: &mut [Vec<FlatSpan>]
     piece.clear();
 }
 
-fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan]) -> Vec<Vec<FlatSpan>> {
-    wrap_spans_to(ui, spans, WRAP_WIDTH)
-}
-
-/// Splits `spans` at newlines and wraps them at word boundaries to `limit`.
-pub(crate) fn wrap_spans_to(ui: &mut Ui, spans: &[FlatSpan], limit: f32) -> Vec<Vec<FlatSpan>> {
+/// Splits `spans` at newlines and wraps them at word boundaries.
+pub(crate) fn wrap_spans(ui: &mut Ui, spans: &[FlatSpan], wrap_width: f32) -> Vec<Vec<FlatSpan>> {
     let mut lines: Vec<Vec<FlatSpan>> = vec![Vec::new()];
     let mut width = 0.0f32;
     let mut at_line_start = true;
@@ -1085,7 +1144,7 @@ pub(crate) fn wrap_spans_to(ui: &mut Ui, spans: &[FlatSpan], limit: f32) -> Vec<
             if word.is_empty() {
                 return;
             }
-            if *width + *word_width > limit && !*at_line_start {
+            if *width + *word_width > wrap_width && !*at_line_start {
                 push_wrapped(piece, span, lines);
                 lines.push(Vec::new());
                 *width = 0.0;
@@ -1131,10 +1190,10 @@ pub(crate) fn wrap_spans_to(ui: &mut Ui, spans: &[FlatSpan], limit: f32) -> Vec<
             }
             word.push(c);
             word_width += advance;
-            if word_width > limit {
+            if word_width > wrap_width {
                 for wc in word.drain(..) {
                     let advance = ui.text_width(wc.to_string().as_str(), TEXT_SIZE, weight);
-                    if width + advance > limit && !at_line_start {
+                    if width + advance > wrap_width && !at_line_start {
                         push_wrapped(&mut piece, span, &mut lines);
                         lines.push(Vec::new());
                         width = 0.0;
@@ -1836,5 +1895,27 @@ mod tests {
         let mut ui = Ui::new();
         draw(&mut overlay, &mut ui, now);
         assert_eq!(line_texts(&overlay), vec!["Removed.".to_string()]);
+    }
+
+    #[test]
+    fn default_chat_settings_keep_the_vanilla_look() {
+        assert_eq!(
+            ChatLook::from_options(&GameOptions::default()),
+            ChatLook::default()
+        );
+    }
+
+    #[test]
+    fn commands_only_drops_player_chat_and_hidden_draws_nothing() {
+        let mut overlay = ChatOverlay::new(lang());
+        let mut options = GameOptions::default();
+        options.chat_visibility = ChatVisibility::CommandsOnly;
+        overlay.set_look(ChatLook::from_options(&options));
+        let now = Instant::now();
+        overlay.player_chat(&player_chat("hi all"), now);
+        overlay.system(&text("server note"), false, now);
+        let mut ui = Ui::new();
+        draw(&mut overlay, &mut ui, now);
+        assert_eq!(line_texts(&overlay), vec!["server note".to_string()]);
     }
 }

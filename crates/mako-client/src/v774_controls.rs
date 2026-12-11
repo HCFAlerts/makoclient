@@ -12,9 +12,11 @@ use mako_render::MoveInput;
 
 use crate::game_options::GameOptions;
 use crate::keybinds::{Action, Bind, KeyBinds};
+use crate::v774_settings::Setting;
 
-// Vanilla starts sprinting when forward is pressed again within 7 ticks.
-const SPRINT_DOUBLE_TAP: Duration = Duration::from_millis(350);
+// Vanilla starts sprinting when forward is pressed again within the Sprint
+// Window (7 ticks by default; 0 turns double-tap sprinting off).
+const TICK: Duration = Duration::from_millis(50);
 // Vanilla look scale: (sensitivity * 0.6 + 0.2)^3 * 8, times 0.15 degrees per pixel.
 const DEGREES_PER_UNIT: f32 = 0.15;
 
@@ -23,6 +25,10 @@ pub struct Controls {
     binds: KeyBinds,
     sensitivity: f32,
     invert: bool,
+    invert_x: bool,
+    sprint_window: Duration,
+    toggle_sneak: bool,
+    toggle_sprint: bool,
     forward: bool,
     back: bool,
     left: bool,
@@ -40,6 +46,10 @@ impl Controls {
             binds: KeyBinds::default(),
             sensitivity: 0.5,
             invert: false,
+            invert_x: false,
+            sprint_window: TICK * 7,
+            toggle_sneak: false,
+            toggle_sprint: false,
             forward: false,
             back: false,
             left: false,
@@ -58,6 +68,11 @@ impl Controls {
         self.binds = options.keys.clone();
         self.sensitivity = options.sensitivity;
         self.invert = options.invert_mouse;
+        self.invert_x = options.modern.on(Setting::InvertMouseX);
+        let ticks = options.modern.int(Setting::SprintWindow).max(0) as u32;
+        self.sprint_window = TICK * ticks;
+        self.toggle_sneak = options.modern.on(Setting::ToggleCrouch);
+        self.toggle_sprint = options.modern.on(Setting::ToggleSprint);
     }
 
     /// Releases every held key, for example when a screen takes the input.
@@ -95,12 +110,25 @@ impl Controls {
                 Action::Left => self.left = pressed,
                 Action::Right => self.right = pressed,
                 Action::Jump => self.jump = pressed,
-                Action::Sneak => self.sneak = pressed,
-                Action::Sprint => self.sprint_key = pressed,
+                Action::Sneak => {
+                    Self::hold_or_toggle(&mut self.sneak, self.toggle_sneak, pressed, repeat)
+                }
+                Action::Sprint => {
+                    Self::hold_or_toggle(&mut self.sprint_key, self.toggle_sprint, pressed, repeat)
+                }
                 _ => {}
             }
         }
         actions
+    }
+
+    /// Hold mode follows the key; Toggle mode flips on each fresh press.
+    fn hold_or_toggle(state: &mut bool, toggle: bool, pressed: bool, repeat: bool) {
+        if !toggle {
+            *state = pressed;
+        } else if pressed && !repeat {
+            *state = !*state;
+        }
     }
 
     fn set_forward(&mut self, pressed: bool, repeat: bool, now: Instant) {
@@ -111,7 +139,8 @@ impl Controls {
             if !self.forward
                 && self
                     .last_forward
-                    .is_some_and(|last| now.duration_since(last) <= SPRINT_DOUBLE_TAP)
+                    .is_some_and(|last| now.duration_since(last) <= self.sprint_window)
+                && !self.sprint_window.is_zero()
             {
                 self.sprint_latch = true;
             }
@@ -157,6 +186,7 @@ impl Controls {
     pub fn look(&self, dx: f64, dy: f64) -> (f32, f32) {
         let scale = self.degrees_per_pixel();
         let dy = if self.invert { -dy } else { dy };
+        let dx = if self.invert_x { -dx } else { dx };
         (dx as f32 * scale, dy as f32 * scale)
     }
 }
@@ -234,6 +264,50 @@ mod tests {
         let c = Controls::new(&options);
         let (yaw, pitch) = c.look(10.0, 4.0);
         assert!((yaw - 1.5).abs() < 1e-6 && (pitch + 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn invert_x_flips_yaw_only() {
+        let mut options = GameOptions::default();
+        options.modern.toggle(Setting::InvertMouseX);
+        let c = Controls::new(&options);
+        let (yaw, pitch) = c.look(10.0, 4.0);
+        assert!((yaw + 1.5).abs() < 1e-6 && (pitch - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sprint_window_follows_the_option() {
+        let w = Bind::Key(KeyCode::KeyW);
+        let mut options = GameOptions::default();
+        options.modern.set(Setting::SprintWindow, 2.0);
+        let mut c = Controls::new(&options);
+        let start = Instant::now();
+        c.bind_changed(w, true, false, start);
+        c.bind_changed(w, false, false, start + Duration::from_millis(20));
+        c.bind_changed(w, true, false, start + Duration::from_millis(200));
+        assert!(!c.input().sprint, "200 ms is outside a 2 tick window");
+        options.modern.set(Setting::SprintWindow, 0.0);
+        let mut c = Controls::new(&options);
+        c.bind_changed(w, true, false, start);
+        c.bind_changed(w, false, false, start + Duration::from_millis(10));
+        c.bind_changed(w, true, false, start + Duration::from_millis(20));
+        assert!(!c.input().sprint, "a zero window never sprints");
+    }
+
+    #[test]
+    fn toggle_sneak_flips_on_each_press() {
+        let shift = Bind::Key(KeyCode::ShiftLeft);
+        let mut options = GameOptions::default();
+        options.modern.toggle(Setting::ToggleCrouch);
+        let mut c = Controls::new(&options);
+        let now = Instant::now();
+        c.bind_changed(shift, true, false, now);
+        c.bind_changed(shift, false, false, now);
+        assert!(c.input().shift);
+        c.bind_changed(shift, true, true, now);
+        assert!(c.input().shift, "key repeat does not flip");
+        c.bind_changed(shift, true, false, now);
+        assert!(!c.input().shift);
     }
 
     #[test]

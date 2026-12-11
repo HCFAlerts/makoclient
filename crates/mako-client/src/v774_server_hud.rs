@@ -33,7 +33,7 @@ use crate::heads;
 use crate::scoreboard_ui::{columns, ping_color, ping_icon, ping_text};
 use crate::text::{colored_glyphs, span_lines};
 use crate::ui_style::{BoardStyle, BossStyle, TabStyle};
-use crate::v774_chat::{FlatSpan, flatten, flatten_in, named, spans_width, wrap_spans_to};
+use crate::v774_chat::{FlatSpan, flatten, flatten_in, named, spans_width, wrap_spans};
 use crate::v774_game::default_skin_model;
 
 type Lang = HashMap<String, String>;
@@ -490,7 +490,7 @@ fn banner_lines(
     if spans.is_empty() {
         return Vec::new();
     }
-    wrap_spans_to(ui, &spans, limit)
+    wrap_spans(ui, &spans, limit)
         .into_iter()
         .map(|line| {
             let width = spans_width(ui, &line);
