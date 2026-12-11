@@ -12,8 +12,8 @@ First filled in on 2026-12-10 from main at #229.
 
 | Area | 1.8.9 | 1.21.11 |
 | --- | --- | --- |
-| 1. Movement and physics | 96 % | 23 % |
-| 2. Combat | 86 % | 31 % |
+| 1. Movement and physics | 96 % | 31 % |
+| 2. Combat | 86 % | 41 % |
 | 3. World and blocks | 65 % | 58 % |
 | 4. Entities | 97 % | 43 % |
 | 5. Inventory and items | 82 % | 45 % |
@@ -22,7 +22,7 @@ First filled in on 2026-12-10 from main at #229.
 | 8. Sound | 93 % | 43 % |
 | 9. Network and protocol | 88 % | 50 % |
 | 10. Client basics | 86 % | 50 % |
-| **All** | **83 %** | **44 %** |
+| **All** | **83 %** | **46 %** |
 
 Update the score when a row changes.
 
@@ -33,15 +33,16 @@ Update the score when a row changes.
 | Walk, sprint, sneak, jump, strafe | 🟡 | trace (15 scenarios) | |
 | Water, lava, ladder, web, soul sand, slime, ice, honey, powder snow | 🟡 | | |
 | Stairs, slabs, snow, fences (step-up, collision) | 🟡 | | |
-| Knockback (ground, air), explosions | ⬜ | | |
+| Knockback received (standing, sprinting, sneaking); explosions not yet | 🟡 | trace (`knockback_*`) | |
 | Movement and Player Command packets (sprint action ids not checked) | 🟡 | | |
 | Potion effects on movement (speed, slowness, jump boost, levitation, slow falling) | ⬜ | | |
 | Using an item while moving (eat, drink, bow, shield): slowdown and sprint end | ⬜ | | |
-| Sprint-hit slowdown and sprint reset | ⬜ | | |
+| Sprint-hit slowdown and sprint reset | ✅ | trace (`sprint_hit*`, `walk_hit`) | |
 | Creative flying | 🟡 | | |
 | Attributes (movement speed, step height, gravity, scale) from Update Attributes | 🟡 | | |
 | Fall distance and damage hand-off | 🟡 | | |
 | Riding (boats, minecarts, horses) | ⬜ | | |
+| Entity pushing (walking into players and mobs) | ⬜ | | |
 | **1.9+** Swimming, crawling and the shrunken hitbox | ⬜ | | |
 | **1.9+** Elytra gliding and firework boost | ⬜ | | |
 | **1.9+** Riptide trident | ⬜ | | |
@@ -50,10 +51,10 @@ Update the score when a row changes.
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (entity interaction range attribute) | 🟡 | | |
-| Attack packet and arm swing in vanilla order | 🟡 | | |
-| **1.9+** Attack cooldown (attack speed attribute, charge, crosshair or hotbar indicator, sweep) | ⬜ | | |
-| Mobs and objects as targets with real hitbox sizes | 🟡 | | |
+| Pick target under crosshair (entity interaction range attribute, creative +2, blocks in front) | ✅ | trace (`reach_*`) | |
+| Attack packet and arm swing in vanilla order, miss swing, hold does not repeat | ✅ | trace (`cd_*`) | |
+| **1.9+** Attack cooldown: charge, reset on attack, miss and held item change (done); indicator and sweep not yet | 🟡 | trace (`cd_*`) | |
+| Mobs and objects as targets with real hitbox sizes (baby and `scale` sizes not yet) | 🟡 | trace (`reach_mob_*`) | |
 | Block digging on left click | 🟡 | | |
 | Right click use in the air (use packet with sequence, release) | 🟡 | | |
 | Eat, drink, bow draw and release (use duration, animation) | ⬜ | | |

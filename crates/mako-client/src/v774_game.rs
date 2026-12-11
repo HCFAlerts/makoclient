@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{DVec3, Vec3};
 use mako_assets::{AssetStore, BlockAtlas, MinecraftDir, VersionJar, read_language_json};
-use mako_physics_v774::{BlockHit, Input, InteractionPacket, WorldCollider};
+use mako_physics_v774::{BlockHit, BlockPhysicsTable, Input, InteractionPacket, WorldCollider};
 use mako_protocol::Packet;
 use mako_protocol::v774::entities::clientbound::CloseContainer as ClosedContainer;
 use mako_protocol::v774::entities::serverbound::{CloseContainer, HashedSlot, PlayerAction};
@@ -22,7 +22,6 @@ use mako_world::SectionPos;
 use mako_world_v774::{
     BlockRegistry, BlockState, Dimension, ItemRegistry, MotionEvent, RegistryLookups, World,
 };
-use rustc_hash::FxHashSet;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -32,6 +31,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game_options::{GameOptions, Particles, SmoothLighting};
 use crate::keybinds::{Action, Bind};
+use crate::limiter::FrameLimiter;
 use crate::net::{Target, parse_uuid};
 use crate::v774_chat::{ChatFormat, ChatOverlay, chat_formats};
 use crate::v774_controls::Controls;
@@ -54,7 +54,9 @@ use crate::v774_settings::{self, ModernBind, Setting};
 use crate::v774_sounds::Sounds;
 use crate::v774_worlds::{WorldAction, WorldScreen};
 
+mod dirty;
 mod entities;
+use dirty::DirtyQueue;
 use entities::EntitiesV774Client;
 
 pub(crate) const VERSION_ID: &str = "1.21.11";
@@ -84,6 +86,7 @@ enum NetMessage {
 
 struct Assets {
     registry: BlockRegistry,
+    physics: BlockPhysicsTable,
     items: ItemRegistry,
     models: ModelSetV774,
     atlas: BlockAtlas,
@@ -122,7 +125,7 @@ struct Game {
     assets: Assets,
     world: World,
     mesher: MesherV774,
-    dirty: FxHashSet<SectionPos>,
+    dirty: DirtyQueue,
     camera: Camera,
     controls: Controls,
     options: GameOptions,
@@ -160,7 +163,7 @@ struct Game {
     /// What was last sent in Client Information, to send changes only.
     sent_information: Option<v774_settings::ClientInformation>,
     terrain: TerrainSettings,
-    limiter: crate::limiter::FrameLimiter,
+    limiter: FrameLimiter,
     /// The locale the menus and chat translations were loaded for.
     loaded_locale: String,
 }
@@ -209,7 +212,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         assets,
         world: World::new(Dimension::OVERWORLD),
         mesher: MesherV774::with_settings(terrain),
-        dirty: FxHashSet::default(),
+        dirty: DirtyQueue::default(),
         camera: Camera::new(Vec3::new(0.0, 100.0, 0.0), 0.0, 0.0),
         controls: Controls::new(&options),
         options,
@@ -244,7 +247,7 @@ pub fn run(start: Start, freecam: bool) -> Result<()> {
         server_distance: DEFAULT_RENDER_DISTANCE,
         sent_information,
         terrain,
-        limiter: crate::limiter::FrameLimiter::default(),
+        limiter: FrameLimiter::default(),
         loaded_locale: locale,
     };
     game.chat
@@ -328,6 +331,7 @@ fn load_assets() -> Result<Assets> {
     }
     let icons = ItemIcons::new(move |path| jar.read(path).ok());
     Ok(Assets {
+        physics: BlockPhysicsTable::new(&registry),
         registry,
         items,
         models,
@@ -500,6 +504,7 @@ impl Game {
             (None, None) => bail!("no graphics backend is available"),
         };
         let mut renderer = Renderer::from_opened(gpu, &self.assets.atlas)?;
+        renderer.set_low_latency(self.options.low_latency);
         renderer
             .world_mut()
             .set_tile_table(self.assets.tiles.clone());
@@ -747,7 +752,14 @@ impl Game {
             }
             PlayEvent::LightUpdate(update) => {
                 if let Ok(true) = self.world.apply_light_update(&update) {
-                    self.mark_column(update.chunk_x, update.chunk_z);
+                    let dimension = self.world.dimension;
+                    dirty::mark_light(
+                        &mut self.dirty,
+                        (update.chunk_x, update.chunk_z),
+                        dimension.light_update_section_ys(&update.light),
+                        (dimension.min_section_y(), dimension.sections() as i32),
+                        |x, z| self.world.column(x, z).is_some(),
+                    );
                 }
             }
             PlayEvent::Respawn(respawn) => {
@@ -1023,25 +1035,20 @@ impl Game {
         if self.dirty.is_empty() {
             return;
         }
-        let eye = self.camera.eye();
-        let (cx, cz) = ((eye.x.floor() as i32) >> 4, (eye.z.floor() as i32) >> 4);
-        let mut queue: Vec<SectionPos> = self.dirty.iter().copied().collect();
-        queue.sort_unstable_by_key(|pos| {
-            std::cmp::Reverse((pos.x - cx).abs().max((pos.z - cz).abs()))
-        });
         let begun = Instant::now();
-        while let Some(pos) = queue.pop() {
-            self.dirty.remove(&pos);
+        let eye = self.camera.eye();
+        self.dirty
+            .set_center(((eye.x.floor() as i32) >> 4, (eye.z.floor() as i32) >> 4));
+        while let Some(pos) = self.dirty.pop() {
             let mesh = self.mesher.mesh_section(
                 &self.world,
                 &self.assets.registry,
                 &self.assets.models,
                 pos,
             );
-            let world = gfx.renderer.world_mut();
-            if !mesh.is_empty() || world.contains_section(pos) {
-                world.upload_section(pos, &mesh);
-            }
+            // Empty meshes are uploaded too: that records their connectivity,
+            // so all-solid sections occlude like on the 1.8.9 path.
+            gfx.renderer.world_mut().upload_section(pos, &mesh);
             if begun.elapsed() >= MESH_BUDGET {
                 break;
             }
@@ -1054,7 +1061,8 @@ impl Game {
         } else {
             Input::default()
         };
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         self.local.advance(dt, input, &collider, &mut self.outgoing);
         let sender = self.net.as_ref().map(|net| net.sender.clone());
         for packet in self.outgoing.drain(..) {
@@ -1327,7 +1335,8 @@ impl Game {
         if !self.in_world_view() {
             return None;
         }
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         self.local.crosshair_hit(&collider)
     }
 
@@ -1368,7 +1377,8 @@ impl Game {
             .dig_progress()
             .filter(|_| self.in_world_view())
             .and_then(|(pos, _)| hit.filter(|hit| hit.pos == [pos.x, pos.y, pos.z]));
-        let collider = WorldCollider::new(&self.world, &self.assets.registry);
+        let collider =
+            WorldCollider::new(&self.world, &self.assets.registry).with_table(&self.assets.physics);
         for _ in 0..ticks {
             self.particles.tick(&collider, |x, y, z| {
                 [
@@ -1569,6 +1579,7 @@ impl Game {
         self.sounds.set_volumes(&self.options);
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_vsync(self.options.vsync);
+            gfx.renderer.set_low_latency(self.options.low_latency);
             gfx.renderer.set_brightness(self.options.gamma);
         }
         self.limiter.reset();
@@ -1650,7 +1661,9 @@ impl Game {
         match action {
             Action::Attack if !self.freecam => {
                 let collider = WorldCollider::new(&self.world, &self.assets.registry);
-                self.local.press_attack(&collider, &mut self.outgoing);
+                let targets = pick_targets(&self.world);
+                self.local
+                    .press_attack(&collider, targets, &mut self.outgoing);
             }
             Action::Use if !self.freecam => {
                 let collider = WorldCollider::new(&self.world, &self.assets.registry);
@@ -1997,15 +2010,35 @@ impl ApplicationHandler for Game {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Max Framerate: wait until the next frame is due (VSync paces on its own).
-        let limit = self.options.fps_limit().filter(|_| !self.options.vsync);
-        if let Some(next) = self.limiter.wait_until(Instant::now(), limit) {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        let Some(gfx) = &self.gfx else {
             return;
-        }
-        event_loop.set_control_flow(ControlFlow::Poll);
-        if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
+        };
+        // The player's Max Framerate, paced like the 1.8.9 path.
+        match self
+            .limiter
+            .wait_until(Instant::now(), self.options.fps_limit())
+        {
+            Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
+            None => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                gfx.window.request_redraw();
+            }
         }
     }
+}
+
+/// Entities the crosshair may target, with their boxes from the size table. Lazy: nothing is
+/// collected, and it only runs on an attack click.
+fn pick_targets(
+    world: &mako_world_v774::World,
+) -> impl Iterator<Item = mako_physics_v774::PickTarget> + '_ {
+    world.entities.iter().filter_map(|entity| {
+        let name = world.registries.entity_type_name(entity.kind)?;
+        let size = mako_world_v774::sizes::entity_size(name).filter(|size| size.pickable)?;
+        let [x, y, z] = entity.position;
+        Some(mako_physics_v774::PickTarget {
+            id: entity.id,
+            bounds: mako_physics_v774::Aabb::from_feet(x, y, z, size.width, size.height),
+        })
+    })
 }
